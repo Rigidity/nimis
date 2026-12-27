@@ -745,7 +745,28 @@ describe("submitted dashboard actions", () => {
       const page = show({ threads: [threads[0], { ...upper, status }], actions: [retry] });
       expect(page.waiting).toEqual([]);
       expect(page.progress).toMatchObject([{ prs: "#2" }]);
+      expect(page.reviews).toEqual([]);
+      expect(page.ready).toEqual([]);
     }
+  });
+
+  it("keeps an unmarked PR with its submitted report and leaves a separate review intact", () => {
+    const links = [link("acme/web#1", { state: "draft" }), link("acme/web#3")];
+    for (const status of ["sending", "sent", "paused", "failed"] as const) {
+      const a = thread("a", { links, attentionAt: 1, status: status === "sent" ? "running" : status === "failed" ? "error" : "idle" });
+      const page = show({ threads: [a], actions: [{ ...action, reviews: [], ship: false, status }], notes: new Map([["acme/web#3", note()]]) });
+      expect(ids(page.ready)).toEqual(["pr:acme/web#3"]);
+      expect(page.waiting).toEqual([]);
+      expect([...page.progress, ...page.stuck]).toMatchObject([{ prs: "#1" }]);
+    }
+  });
+
+  it("keeps an independent turn visible while a suggestion reply waits for the queue", () => {
+    const view = (status: Thread["status"]) => show({ threads: [thread("a", { status, attentionAt: 1 })],
+      actions: [{ ...action, reviews: [], ship: false, item: "idea", status: "paused" }] });
+    expect(view("running").progress).toMatchObject([{ working: true }]);
+    expect(view("idle").ready).toMatchObject([{ kind: "report", unread: true }]);
+    expect(view("idle").stuck).toMatchObject([{ actionProblem: expect.stringContaining("paused") }]);
   });
 
   it("replaces a report or result with its queued work, once", () => {

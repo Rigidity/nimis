@@ -59,6 +59,20 @@ it("keeps an acknowledged reply over stale reads until a newer snapshot sees it"
   stop();
 });
 
+it("coalesces thread updates while discovering a request on a slow connection", async () => {
+  const { items, reads, emit } = store();
+  const stop = items.subscribe(() => {});
+  for (let i = 0; i < 10; i++) emit({ type: "tasks-changed", threadId: "t" } as BackendEvent);
+  expect(reads).toHaveLength(1);
+  reads[0].done({ ...snapshot(), actions: [{ threadId: "t", reviews: [], ship: false, status: "sent" }] });
+  await settle();
+  expect(reads).toHaveLength(2);
+  reads[1].done(snapshot());
+  await settle();
+  expect(items.get().snapshot?.actions).toBeUndefined();
+  stop();
+});
+
 it("refreshes a stack when another worker updates its member", async () => {
   const { items, reads, emit } = store();
   const stop = items.subscribe(() => {});

@@ -178,7 +178,7 @@ import { BRIEF_WAIT_MS, replyBrief, SPOKEN_BRIEF_PROMPT, spokenBriefInput } from
 import { parseReply } from "@shared/speakable";
 import { type DashboardLive, followUpVersion, type LatestReply } from "@shared/dashboardPage";
 import { dashboardAction, reviewTarget, type ReplyInput, type ReplySent } from "@shared/dashboardReview";
-import { dashboardActions } from "./dashboardActions";
+import { dashboardActions, requeueAction } from "./dashboardActions";
 import { DashboardReviews } from "./dashboardReviews";
 import { ReadyMerges } from "./readyMerges";
 import { lastLook, latestReply } from "./dashboardPage";
@@ -5268,8 +5268,9 @@ export class Backend {
     // As when they chose it (see dashboardReply).
     if (note) this.prInput(threadId, chosenWords(text), { direct: true });
     try {
-      this.deliverMessage(threadId, text, { attachments, resends: uuid, unsnooze: true, fromUser, directEdit, plainNames, note, source: fromUser ? undefined : resentSource(message),
+      const copy = this.deliverMessage(threadId, text, { attachments, resends: uuid, unsnooze: true, fromUser, directEdit, plainNames, note, source: fromUser ? undefined : resentSource(message),
         ...(delegatedBy && { fromThread: delegatedBy, delegated: true }) });
+      if (copy && requeueAction(this.store, threadId, uuid, copy)) this.dashboard.changed();
     } catch (err) {
       const copy = this.store.listEvents(threadId).findLast(({ seq, event }) => seq > before && event.kind === "user" && event.resends === uuid)?.event;
       if (copy?.kind === "user" && !this.inTurn(threadId)) this.resendUnstarted(threadId, copy.uuid!);

@@ -288,6 +288,10 @@ export function dashboard({ projects, threads, waiting, tasks, live, asking, not
   const listed = all.filter(pr => isListed(pr.thread));
   const progress: ProgressItem[] = [];
   const stuck: DashboardModel["stuck"] = [];
+  // Group first. Removing one member must never turn the rest into a smaller
+  // review with a Ship shortcut or a reply addressed to just part of the stack.
+  const complete = reviewGroups(listed);
+  const grouped = new Set(complete.flatMap(g => g.prs.map(p => p.id)));
   const covered = new Set<string>();
   const represented = new Set<string>();
   const rows = new Set<string>();
@@ -309,15 +313,20 @@ export function dashboard({ projects, threads, waiting, tasks, live, asking, not
     const { threadId, reviews, item, ship, status } = action;
     const thread = byId.get(threadId);
     if (!thread || !isListed(thread)) continue;
-    const members = reviews.flatMap(r => listed.filter(pr => pr.key === r.ref && !covered.has(pr.key)));
+    // A report also stands for its thread's PRs with no review row of their own.
+    const report = !reviews.length && !item;
+    const members = report
+      ? listed.filter(pr => pr.thread.id === threadId && !grouped.has("pr:" + pr.key) && !covered.has(pr.key))
+      : reviews.flatMap(r => listed.filter(pr => pr.key === r.ref && !covered.has(pr.key)));
     if (reviews.length && !members.length) continue;
-    const id = "action:" + (members[0]?.key ?? item ?? threadId);
+    const id = "action:" + (reviews[0]?.ref ?? item ?? threadId);
     if (rows.has(id)) continue;
     rows.add(id);
     // A previous merge can still be unconfirmed while a later turn runs or fails.
-    if (status !== "unconfirmed") represented.add(threadId);
+    const waitingItem = item && (status === "queued" || status === "paused");
+    if (status !== "unconfirmed" && !waitingItem) represented.add(threadId);
     for (const pr of members) covered.add(pr.key);
-    const prTitle = members.length > 1 ? stackTitle(members.map(p => p.note)) ?? `Stack of ${members.length} PRs`
+    const prTitle = report ? undefined : members.length > 1 ? stackTitle(members.map(p => p.note)) ?? `Stack of ${members.length} PRs`
       : members[0]?.link.title ?? (item && itemTitles?.get(item));
     const prs = members.map(p => shortRef(p.link.ref, repos.get(p.thread.projectId) ?? null)).join(", ");
     const problem = status === "paused" ? "Queue paused. Open the thread to resume it."
@@ -339,8 +348,12 @@ export function dashboard({ projects, threads, waiting, tasks, live, asking, not
     progress.push({ id, thread, text, prs, prTitle, action: true, tone: approval ? "warning" : "info",
       working: isWorking(thread, tasks[threadId]), unread: false, notes: [] });
   }
+  const groups = complete.filter(group => {
+    if (!group.prs.some(p => covered.has(prIdentity(p.link.ref)!))) return true;
+    for (const p of group.prs) covered.add(prIdentity(p.link.ref)!);
+    return false;
+  });
   const prs = listed.filter(pr => !covered.has(pr.key));
-  const groups = reviewGroups(prs);
   const reviews = groups.filter((g) => g.prs.some((p) => !p.blocker));
   const stuckReviews = groups.filter((g) => !reviews.includes(g) && g.prs.some((p) => p.stuck));
   stuck.push(...stuckReviews);

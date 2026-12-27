@@ -300,8 +300,9 @@ describe("a reply sent again, with a takeback the agent never read", () => {
   }
 
   it.each([["both were stopped", {}], ["the takeback was steered in first", { order: ["takeback", "ship"] }], ["the takeback still waits in the queue", { queued: true }]])("passes on the takeback when %s", async (_, how) => {
-    const { again, ship } = await takenBack(how);
+    const { again, ship, backend } = await takenBack(how);
     const { input } = again(ship);
+    expect(backend.getDashboard().actions).toMatchObject([{ ship: true, status: "sent" }]);
     expect(input.text).toContain(`- "${TAKEBACK}"`);
     expect(input.sent).toContain("Merge a quoted PR only if they ask for it");
   });

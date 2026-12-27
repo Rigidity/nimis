@@ -6,13 +6,14 @@ import type { Store } from "./db";
 const KEY = "dashboardRequests";
 type Request = Omit<DashboardAction, "status"> & { message: string; marks: (string | null)[] };
 
-/** Recovery can put an interrupted message back into the queue with a new UUID. */
+/** Recovery and Send again give a message a new UUID. */
 export function requeueAction(store: Store, threadId: string, previous: string, message: string) {
   const saved = store.getValue<Request[]>(KEY);
   const request = saved?.find(a => a.threadId === threadId && a.message === previous);
-  if (!request) return;
+  if (!request) return false;
   request.message = message;
   store.setSetting(KEY, saved);
+  return true;
 }
 
 /** Never dispatch from this index. The queue and session remain the authority. */

@@ -46,6 +46,7 @@ export class DashboardItems {
   private request = 0;
   /** The last request that ended. */
   private ended = 0;
+  private changedWhileReading = false;
   private stop: (() => void) | undefined;
 
   constructor(private readonly api: () => Pick<Window["nimis"], "getDashboard" | "onEvent">, private readonly loaded: (snapshot: DashboardSnapshot) => void = () => {}) {}
@@ -67,7 +68,8 @@ export class DashboardItems {
         const related = e.type === "thread-updated" && active?.some(a =>
           a.reviews.some(pr => e.thread.links.some(link => prIdentity(link.ref) === pr.ref)));
         if (related || e.type === "dashboard-changed" || e.type === "resync" || (e.type === "queue-updated" && (reading || active?.length || this.queued()))
-          || (id && (reading || active?.some(a => a.threadId === id)))) void this.load();
+          || (id && active?.some(a => a.threadId === id))) void this.load();
+        else if (reading && id) this.changedWhileReading = true;
       });
       this.stop = () => { stop(); unsubscribe(); };
       void this.load();
@@ -82,15 +84,19 @@ export class DashboardItems {
 
   readonly load = async () => {
     const id = ++this.request;
+    this.changedWhileReading = false;
     const before = submissions();
     try {
       const snapshot = await this.api().getDashboard();
       // A later read is on its way, and knows more.
       if (id !== this.request) return;
+      const checkNew = this.changedWhileReading && snapshot.actions?.some(a =>
+        !this.state.snapshot?.actions?.some(old => old.threadId === a.threadId));
       this.ended = id;
       if (!this.state.snapshot) this.loaded(snapshot);
       this.set({ snapshot, failed: null, retrying: false });
       reconciled(before);
+      if (checkNew && this.request === id) void this.load();
     } catch (error) {
       if (id !== this.request) return;
       this.ended = id;
