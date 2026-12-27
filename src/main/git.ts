@@ -8,7 +8,7 @@ import { promisify } from "node:util";
 import type { ChangeSection, ChangeTotals, FileChange, FileChangeStatus } from "@shared/types";
 import { command, forgetCommand, gitForReading } from "./commands";
 import { readPreview } from "./localLink";
-import { reviewContent, reviewPair, TOO_LARGE, type ReviewSide } from "./reviewContent";
+import { reviewContent, reviewPair, REVIEW_LIMIT, type ReviewSide } from "./reviewContent";
 import { foldPath } from "./insideFolder";
 
 const execFileAsync = promisify(execFile);
@@ -959,7 +959,7 @@ export async function readReview(cwd: string, file: ReviewEntry) {
       });
       return reviewContent(mode, stdout);
     } catch (error) {
-      if ((error as NodeJS.ErrnoException).code === "ERR_CHILD_PROCESS_STDIO_MAXBUFFER") return { mode, text: "", preview: TOO_LARGE };
+      if ((error as NodeJS.ErrnoException).code === "ERR_CHILD_PROCESS_STDIO_MAXBUFFER") throw REVIEW_LIMIT;
       throw error;
     }
   };
@@ -980,7 +980,7 @@ export async function readReview(cwd: string, file: ReviewEntry) {
       return blob(mode, head);
     }
     if (!info.isFile()) throw Error("Not a regular file.");
-    if (info.size > 64 * 1024 * 1024) return { mode, text: "", preview: TOO_LARGE };
+    if (info.size > 64 * 1024 * 1024) throw REVIEW_LIMIT;
     if (file.untracked && info.mode & 0o100) mode = "100755";
     const bytes = await readPreview(full, () => info.size, (opened) => {
       if (!opened.isFile() || opened.size !== info.size || opened.dev !== info.dev || opened.ino !== info.ino || realpathSync(full) !== full)

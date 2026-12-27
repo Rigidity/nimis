@@ -521,20 +521,29 @@ export class GhCli implements GitHub {
         ),
       );
       const object = result.data?.repository?.object;
-      if (!object?.isBinary && (typeof object?.text !== "string" || object.isTruncated)) throw Error("GitHub didn't return the complete file.");
+      const completeText = typeof object?.text === "string" && !object.isTruncated;
+      // GitHub can leave isBinary unknown. Try a bounded blob for it only
+      // when the text is unavailable, and never accept truncated text.
+      const unknown = object?.isBinary === null && !completeText;
+      const incomplete = "GitHub didn't return the complete file.";
+      if (!object?.isBinary && !completeText && (!unknown || object.byteSize > MAX_REVIEW_IMAGE)) throw Error(incomplete);
       const entry = result.data.repository.tree?.entries?.find((e: {name: string}) => e.name === path.split("/").at(-1));
       if (!Number.isInteger(entry?.mode)) throw Error("GitHub didn't return the file mode.");
       const mode = entry.mode.toString(8) as string;
-      if (!object.isBinary) return { text: object.text, mode };
+      if (!object.isBinary && completeText) return { text: object.text, mode };
       if (object.byteSize > MAX_REVIEW_IMAGE) return { mode, text: "", preview: TOO_LARGE };
       // Only fetch the immutable blob named by this comparison, never a download URL.
       if (mode.startsWith("100") && /^[0-9a-f]{40}$/.test(object.oid) && Number.isSafeInteger(object.byteSize)) {
         const data = await api("git/blobs/" + object.oid).catch(() => null);
         if (data?.encoding === "base64" && typeof data.content === "string" && data.sha === object.oid) {
           const bytes = Buffer.from(data.content, "base64");
-          if (bytes.length === object.byteSize) return reviewContent(mode, bytes, true);
+          if (bytes.length === object.byteSize) {
+            const side = reviewContent(mode, bytes, true);
+            if (!unknown || side.preview?.startsWith("data:")) return side;
+          }
         }
       }
+      if (unknown) throw Error(incomplete);
       return { mode, text: "", preview: "GitHub image unavailable." };
     };
     return {

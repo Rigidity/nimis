@@ -255,6 +255,7 @@ export function ChangesPanel({
         tabIndex={0}
         onKeyDown={(e) => {
           if (
+            !e.currentTarget.contains(e.target as Node) ||
             e.target instanceof HTMLInputElement ||
             e.target instanceof HTMLTextAreaElement ||
             e.target instanceof HTMLSelectElement ||
@@ -458,12 +459,12 @@ function FileRow({
   useLayoutEffect(() => {
     // Drop both copies of a binary payload offscreen. Keep its measured
     // space while the row is away and until the next read completes.
-    if (input?.binary && (!near || !open) && !marked) {
+    if (data?.binary && (data.before || data.after) && (!near || !open) && !marked) {
       if (imageArea.current) imageHeight.current = imageArea.current.offsetHeight;
       remember(undefined);
-      set(undefined);
+      set({ ...data, before: "", after: "" });
     } else if (near) remember(input);
-  }, [near, open, marked, input]);
+  }, [near, open, marked, input, data]);
   const visible = near ? input : lastVisible;
   // A poll never invalidates an outstanding read. Only leaving the row or
   // writing a new baseline does. A slow device gets one trailing refresh.
@@ -482,14 +483,13 @@ function FileRow({
       }
       active = true;
       try {
-        const r = await window.nimis.reviewFile(id, { ...request, knownBinary: previous?.binaryVersion });
+        const result = await window.nimis.reviewFile(id, { ...request, knownBinary: previous?.binaryVersion });
         if (live) {
           fail("");
-          if (previous?.binaryVersion && previous.binaryVersion === r.binaryVersion) {
-            r.before = previous.before;
-            r.after = previous.after;
-          }
-          previous = r;
+          const r = previous?.binaryVersion && previous.binaryVersion === result.binaryVersion
+            ? { ...result, before: previous.before, after: previous.after }
+            : result;
+          previous = r.binaryVersion ? r : undefined;
           set((d) =>
             d &&
             d.before === r.before &&
@@ -581,8 +581,8 @@ function FileRow({
         open &&
         (near || visited) &&
         !(only && same) &&
-        (!visible ? (
-          <p className="p-2" style={{ height: imageHeight.current || undefined }}>Loading…</p>
+        (!visible || (visible.binary && !visible.before && !visible.after) ? (
+          <p data-hunk={data?.binary || undefined} className="scroll-mt-10 p-2" style={{ height: data?.binary ? imageHeight.current || undefined : undefined }}>Loading…</p>
         ) : visible.binary ? (
           <div ref={imageArea}>
             <ReviewImages before={visible.before} after={visible.after} path={file.path} oldPath={file.oldPath} />

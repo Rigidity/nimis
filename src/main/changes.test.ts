@@ -413,7 +413,7 @@ describe("Backend changes", () => {
     expect(await read()).toMatchObject({ before: second, after: third });
     expect(await read("committed")).toMatchObject({ before: "", after: second });
     truncateSync(join(cwd, path), 65 * 1024 * 1024);
-    expect(await read()).toMatchObject({ before: second, after: expect.stringContaining("5 MiB") });
+    expect(await read()).toMatchObject({ before: second, after: expect.stringContaining("64 MiB") });
     write(3);
     const revision = sh(cwd, "rev-parse", "HEAD");
     sh(cwd, "rm", "--cached", "-q", path);
@@ -499,6 +499,28 @@ describe("Backend changes", () => {
       oldMode: "100644",
       after: "a\nc\n",
     });
+  });
+
+  it("retries a missing PR image on refresh, then caches both sides", async () => {
+    const t = await makeProject();
+    let attempts = 0;
+    const before = "data:image/gif;base64,R0lGODlh";
+    const after = "data:image/png;base64,iVBORw0KGgo=";
+    t.github.review = async () => ({
+      revision: "head.base",
+      files: [{ path: "art", status: "modified", oldPath: null, added: null, removed: null }],
+      async read() {
+        return { binary: true, before, after: ++attempts === 1 ? "Image unavailable." : after };
+      },
+    });
+    const { id } = await t.backend.createThread({ projectId: t.project.id, prompt: "hello", workspace: "local" });
+    const { ref: source } = await t.backend.addLink(id, "https://github.com/octo/demo/pull/12", "reviewing");
+    const { revision } = await t.backend.reviewList(id, source);
+    const read = () => t.backend.reviewFile(id, { source, path: "art", revision });
+    expect(await read()).toMatchObject({ before, after: "Image unavailable." });
+    expect(await read()).toMatchObject({ before, after });
+    expect(await read()).toMatchObject({ before, after });
+    expect(attempts).toBe(2);
   });
 
   it("keeps PR snapshots local to each thread, pins the merge base and rechecks links even on cache hits", async () => {
