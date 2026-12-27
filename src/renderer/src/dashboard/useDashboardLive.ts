@@ -58,7 +58,8 @@ export function useDashboardLive(key: string, showing: boolean): { live: Dashboa
   }, [key, load]);
 
   useEffect(() => window.nimis.onEvent((e) => {
-    if (e.type === "resync") void load(false);
+    // A watch report can be steered into a running turn without changing its status.
+    if (e.type === "resync" || (e.type === "thread-event" && e.event.event.kind === "user" && e.event.event.watchUpdates?.length)) void load(false);
   }), [load]);
 
   return { live, failed, retry: () => void load(false) };
