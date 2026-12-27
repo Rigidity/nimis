@@ -1,8 +1,10 @@
+import { hash } from "node:crypto";
 import { constants } from "node:fs";
 import { lstat, open, readdir } from "node:fs/promises";
 import { basename, dirname, join, relative } from "node:path";
 import { parse, type DefaultTreeAdapterTypes } from "parse5";
 import { BUILD_SCRIPT, compiledFile, HASHED, SESSION, taggedByCargo } from "./cargoArtifacts";
+import { readPreview } from "./localLink";
 
 /** Dedicated tool directories. Installed packages can contain entire repositories and symlinks. */
 const CACHES = new Set(["node_modules", "__pycache__", ".hypothesis", "htmlcov", ".pixi", ".ruby-lsp", ".elixir_ls"]);
@@ -75,6 +77,15 @@ async function bundleFiles(folder: string, child: string, entryPoints: string[])
     }
   }
   return found;
+}
+
+/** scripts/pack-even.mjs emits a standalone page. Keep unmarked and edited copies. */
+async function generatedHubPage(path: string): Promise<boolean> {
+  const limit = 1024 * 1024;
+  const bytes = await readPreview(path, (info) => info.isFile() && info.size <= limit ? limit + 1 : 0);
+  if (bytes.length > limit) return false;
+  const marker = /<!-- nimis-even ([a-f0-9]{64}) -->$/.exec(bytes.toString("latin1"));
+  return !!marker && marker.index > 0 && hash("sha256", bytes.subarray(0, marker.index)) === marker[1];
 }
 
 function buildProduct(path: string, names: Set<string>, electronPath: string | undefined): boolean {
@@ -167,6 +178,7 @@ export async function firstLocalFile(root: string, paths: string[]): Promise<str
         if (!entry.isFile()) return path;
         if (target === folder && ["CACHEDIR.TAG", ".rustc_info.json"].includes(name)) continue;
         if ((assets && name === "index.html") || item.bundle?.has(name)) continue;
+        if (assets && electronPath === "renderer" && name === "even-hub.html" && await generatedHubPage(join(root, path))) continue;
         if (!buildProduct(path.slice(start), names, electron && relative(electron, path))) return path;
       }
     }

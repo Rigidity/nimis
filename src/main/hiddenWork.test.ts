@@ -1,3 +1,4 @@
+import { hash } from "node:crypto";
 import { chmodSync, existsSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { describe, expect, it } from "vitest";
@@ -80,6 +81,23 @@ describe("removalRisk", () => {
     expect(await hidden(path)).toBeNull();
     write(join(path, file), "*\n");
     expect(await hidden(path)).toContain(JSON.stringify(file));
+  });
+
+  it("allows only the unchanged generated Even Hub page in an Electron build", async () => {
+    const { path } = worktree();
+    write(join(path, "out/main/index.js"));
+    write(join(path, "out/preload/index.cjs"));
+    write(join(path, "out/renderer/index.html"), '<script type="module" src="./assets/index-D7IRt6Pp.js"></script>');
+    write(join(path, "out/renderer/assets/index-D7IRt6Pp.js"));
+    const file = "out/renderer/even-hub.html";
+    const html = "<title>Nimis → Even Hub</title>";
+    const generated = html + `<!-- nimis-even ${hash("sha256", html)} -->`;
+    write(join(path, file), generated);
+    expect(await hidden(path)).toBeNull();
+    for (const local of [html, "notes" + generated, generated + "notes"]) {
+      write(join(path, file), local);
+      expect(await hidden(path)).toContain(file);
+    }
   });
 
   it.each(["local-20261227.js", "report-original.js"])("keeps a report with a local script named %s", async (name) => {

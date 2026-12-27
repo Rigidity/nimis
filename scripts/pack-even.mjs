@@ -1,6 +1,7 @@
 // Local only. No account or token needed, no upload. Only the package and
 // ignored staging files contain the user's HTTPS origin.
 import { execFileSync } from "node:child_process";
+import { hash } from "node:crypto";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { build } from "vite";
 
@@ -23,7 +24,8 @@ const license = read("node_modules/@evenrealities/even_hub_sdk/LICENSE");
 const html = read("src/even/index.html").replace("/* bundle */", () => `/* ${license} */\n${script}`);
 // The QR page is the same self-contained client. No address or credential in the build.
 if (web) {
-  writeFileSync("out/renderer/even-hub.html", html);
+  // This standalone page has no hashed asset references for worktree cleanup to check.
+  writeFileSync("out/renderer/even-hub.html", html + `<!-- nimis-even ${hash("sha256", html)} -->`);
   process.exit(0);
 }
 const dir = "dist/even";
