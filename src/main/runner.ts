@@ -19,12 +19,13 @@ import { ASSISTANT_INSTRUCTIONS } from "./assistant";
  * main agent, in the turn itself, may call them: never a sub-agent (they share the MCP server), a
  * Codex child thread, or a call that arrives after its turn moved on.
  */
-export const TURN_BOUND_TOOLS: readonly string[] = ["manage_thread", "manage_project", "add_project", "create_thread", "notify_user", "complete_worker", "watch_thread", "manage_desktop_work", "propose_assistant_settings", "send_message", "snooze_thread", "unsnooze_thread"] satisfies NimisToolName[];
+export const TURN_BOUND_TOOLS: readonly string[] = ["ask_user", "manage_thread", "manage_project", "add_project", "create_thread", "notify_user", "complete_worker", "watch_thread", "manage_desktop_work", "propose_assistant_settings", "send_message", "snooze_thread", "unsnooze_thread"] satisfies NimisToolName[];
 
 // Ordinary sends retain their existing behavior, including from helpers.
 export function needsCurrentTurn(name: string, input: unknown): boolean {
   const args = input as Record<string, unknown> | undefined;
   switch (name) {
+    case "ask_user": return args?.image !== undefined || (Array.isArray(args?.options) && args.options.some(o => o?.image !== undefined));
     case "send_message": return args?.delivery !== undefined || args?.overrideUsageStop === true;
     case "create_thread": return args?.overrideUsageStop === true;
     case "add_project": return args?.repo !== undefined || args?.device !== undefined;
@@ -48,7 +49,7 @@ export type PlanUsageReport = Omit<Extract<AgentEvent, { type: "plan-usage" }>, 
  */
 export type AgentEvent =
   /** A deferred interrupt belongs to a later provider turn already on the wire. */
-  | { type: "record"; event: AgentRecord; deferInterrupt?: true; providerFailed?: true; unreadInput?: string }
+  | { type: "record"; event: AgentRecord; deferInterrupt?: true; providerFailed?: true; unreadInput?: string; lateImages?: true }
   /** The session began a turn of the thread's own (not a sub-agent's): its first output is on its way. */
   | { type: "turn-start" }
   | { type: "turn-settings" }
@@ -207,6 +208,8 @@ export interface InterruptOptions {
 
 /** One live agent session for a thread. Each provider has its own; the sandbox can swap in a fake. */
 export interface AgentRunner {
+  /** Starting message for previews when the provider can reorder turns. Null for its own turns. */
+  readonly previewInput?: string | null;
   readonly activeSettings?: Thread["activeSettings"];
   composerCommands?(timeoutMs?: number): Promise<import("../shared/types").ProviderCommand[]>;
   /** False keeps agent corrections in the backend queue, where Stop can pause them. */
@@ -261,6 +264,7 @@ export function deferredRunner(ready: Promise<unknown>, make: () => AgentRunner,
   return {
     composerCommands: async timeoutMs => active?.composerCommands?.(timeoutMs) ?? [],
     get activeSettings() { return active?.activeSettings; },
+    get previewInput() { return active ? active.previewInput : null; },
     get canClose() { return active?.canClose; },
     get canSteer() { return !!active && !stopped && active.canSteer !== false; },
     send: (input, uuid, priority) => void later((r) => r.send(input, uuid, priority)).catch(() => {}),

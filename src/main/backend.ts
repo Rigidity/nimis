@@ -789,6 +789,8 @@ const agentsIn = (tasks: ReadonlyMap<string, Task> | null | undefined): boolean 
   [...(tasks?.values() ?? [])].some((t) => t.subagent || (t.active && t.type !== "command"));
 
 type PendingMessage = Pick<Unanswered, "uuid" | "userMessages"> & {
+  /** Saved file names since dispatch. A gap (null) makes numbering that source unsafe. */
+  images?: { attachment: string[] | null; tool: string[] | null };
   memory?: MemoryReceipt;
   workNotice?: string | null;
   /** The answers that kept a choice the thread made for now, told along with it (see Dashboard.context). Heard once a turn has read it. */
@@ -3600,6 +3602,25 @@ export class Backend {
 
   searchThreads(query: string): SearchResult[] {
     return this.store.search(query);
+  }
+
+  private previewImages(threadId: string) {
+    const pending = this.pending.get(threadId);
+    const runner = this.runners.get(threadId);
+    if (!runner || !pending) return;
+    const uuid = runner.previewInput;
+    return (uuid === undefined ? pending[0] : pending.find(m => m.uuid === uuid))?.images;
+  }
+
+  /** A steer can be saved before the model reads it, even across a restart. Count only live results since dispatch. */
+  questionImage(threadId: string, source: "attachment" | "tool", number: number): string {
+    const images = this.previewImages(threadId);
+    if (!images) throw new Error("Question images need an active turn started by a message. Omit the image.");
+    const files = images[source];
+    if (!files) throw new Error("Some images from this source are missing, so their numbers are uncertain. Omit the image.");
+    const file = files[number - 1];
+    if (!file) throw new Error("No saved image at that position in this turn. Check the source and number or omit the image.");
+    return file;
   }
 
   /** An image saved from one of a thread's tool results, as a data: URL; null if there's none. */
@@ -6440,7 +6461,7 @@ export class Backend {
           // The relaunch tool asks the user itself, once it knows what it would relaunch into (see relaunchApp).
           // Only a guarded completion request can run without an ordinary cleanup prompt.
           (toolName === RELAUNCH_TOOL && !safetyCheck && !userOnly) ||
-          // The dashboard's tools only save or send text inside Nimis, and asking first would stop the thread to ask whether it may ask.
+          // Dashboard questions only use text and images already in this thread. Asking first would stop the thread to ask whether it may ask.
           ((toolName === COMPLETE_WORKER_TOOL || toolName === ASK_USER_TOOL || toolName === CLOSE_ITEM_TOOL) && !agentId && !safetyCheck && !userOnly && this.store.getThread(threadId)?.permissionMode !== "plan")
             ? Promise.resolve({ allow: true, input })
             : this.requestApproval(threadId, toolName, input, toolUseId, reason, signal, agentId, safetyCheck, userOnly)
@@ -6550,11 +6571,17 @@ export class Backend {
     const command = !!stored?.fromUser && isSlashCommand(text);
     const dashboard = compact || command ? null : this.dashboard.context(threadId, !!stored?.fromUser);
     const pending: PendingMessage = { uuid, userMessages, workNotice, ...(dashboard?.kept.length && { keptChoices: dashboard.kept }), ...(running && { steered: true as const }) };
-    this.pending.set(threadId, [...(this.pending.get(threadId) ?? []), pending]);
+    const earlier = this.pending.get(threadId) ?? [];
+    this.pending.set(threadId, [...earlier, pending]);
     // A follow-up sent while an approval is open doesn't answer it; the thread still needs the user.
     this.update(threadId, { status: this.hasPendingApproval(threadId) ? "awaiting-approval" : "running", error: null, attentionAt: null });
     // Apply only at dispatch, after authorization checks and outside persisted user messages.
     const input = agentInput(text, attachments, this.images, threadId);
+    // A rejected steer can start its own turn. Never count a steer into a provider-only turn.
+    if (!running || earlier[0]?.images || runner.previewInput !== undefined) {
+      const files = attachments?.flatMap(a => a.kind === "image" ? [a.file] : []) ?? [];
+      pending.images = { attachment: files.length === input.images.length ? files : null, tool: [] };
+    }
     // Only what the user typed themselves. A schedule's prompt can be a thread's, and so can part of a
     // queued message the user edited.
     if (stored?.fromUser) input.fromUser = true;
@@ -6885,7 +6912,7 @@ export class Backend {
   }
 
   /** Something the session did that goes in the thread's timeline. */
-  private onRecord(threadId: string, record: AgentRecord, { deferInterrupt, providerFailed }: { deferInterrupt?: boolean; providerFailed?: boolean } = {}, compactBoundary?: number): void {
+  private onRecord(threadId: string, record: AgentRecord, { deferInterrupt, providerFailed, lateImages }: { deferInterrupt?: boolean; providerFailed?: boolean; lateImages?: boolean } = {}, compactBoundary?: number): void {
     const own = !("agent" in record && record.agent);
     // A finished message replaces whatever was streaming.
     if ((record.kind === "reply" && own) || record.kind === "turn-end") this.clearPartial(threadId);
@@ -6950,7 +6977,7 @@ export class Backend {
       const directReportAt = this.turnOrigin(threadId).directAt;
       if (directReportAt) record = { ...record, directReportAt };
     }
-    const stored = this.appendEvent(threadId, this.withSavedImages(threadId, record));
+    const stored = this.appendEvent(threadId, this.withSavedImages(threadId, record, lateImages));
     if (stored && supplied.length) {
       // A steered batch can answer several inputs. Keep one bounded set per turn.
       const first = supplied[0];
@@ -7120,9 +7147,10 @@ export class Backend {
    * file's name, so the timeline can show it without the database holding every screenshot. For a
    * thread that's gone (late output from a session winding down) the data is dropped.
    */
-  private withSavedImages(threadId: string, record: AgentRecord): AgentRecord {
+  private withSavedImages(threadId: string, record: AgentRecord, lateImages?: boolean): AgentRecord {
     if (record.kind !== "tool-results" || !record.results.some((r) => r.images?.some((i) => i.data))) return record;
     const images = this.store.hasThread(threadId) ? this.images : null;
+    const previews = !lateImages && !record.agent && this.previewImages(threadId);
     return {
       ...record,
       results: record.results.map((r) => {
@@ -7130,6 +7158,10 @@ export class Backend {
         const kept = r.images.flatMap((image) => {
           if (!image.data) return [image];
           const file = images?.save(threadId, image.mediaType, image.data);
+          if (previews) {
+            if (file) previews.tool?.push(file);
+            else previews.tool = null;
+          }
           return file ? [{ mediaType: image.mediaType, file }] : [];
         });
         const lost = r.images.length - kept.length;

@@ -77,8 +77,11 @@ export const DASHBOARD_TABLES = `CREATE TABLE dashboard_items (
 type Row = Record<string, unknown>;
 type SeenPr = Pick<ThreadLink, "kind" | "state" | "pr">;
 
+// Persist references with their revision, but keep them off the text shared with other computers.
+type StoredBody = DashboardBody & Pick<DashboardItem, "images">;
+
 export interface NewItem {
-  body: DashboardBody;
+  body: StoredBody;
   threadId: string;
   threadTitle: string;
   projectId: string | null;
@@ -119,12 +122,12 @@ export class DashboardStore {
 
   private toItem(r: Row): DashboardItem {
     const id = String(r.id);
-    const body = JSON.parse(String(r.body)) as DashboardBody;
+    const { images, ...body } = JSON.parse(String(r.body)) as StoredBody;
     const seen = r.pr_seen ? JSON.parse(String(r.pr_seen)) as SeenPr : null;
     // rowid settles two answers in one millisecond. One the user says they didn't give is none of theirs.
     const answer = this.db.prepare("SELECT * FROM dashboard_answers WHERE item_id = ? AND taken_back = 0 ORDER BY rowid DESC LIMIT 1").get(id);
     return {
-      id, body, state: r.state as DashboardState, revision: Number(r.revision),
+      id, body, ...(images && { images }), state: r.state as DashboardState, revision: Number(r.revision),
       threadId: text(r.live_id), threadTitle: String(r.live_title ?? r.thread_title),
       projectId: text(r.project_id), projectName: String(r.live_project ?? r.project_name),
       leadId: text(r.live_lead), pr: text(r.pr), toolUseId: text(r.tool_use_id),
@@ -235,7 +238,7 @@ export class DashboardStore {
    * The agent rewords an item, which puts it back on the user, answered or not: an answer can leave part of
    * it open. Its earlier answers stay in its history. Not while the thread has yet to get the last one.
    */
-  reword(id: string, body: DashboardBody, now: number, pr = this.must(id).pr): DashboardItem {
+  reword(id: string, body: StoredBody, now: number, pr = this.must(id).pr): DashboardItem {
     return this.atomic(() => {
       const item = this.must(id);
       if (item.body.kind !== body.kind) throw new Error(`That item is a ${item.body.kind}, not a ${body.kind}.`);

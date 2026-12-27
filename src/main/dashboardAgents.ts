@@ -1,12 +1,13 @@
 // The agents' half of the dashboard: asking without stopping, recording a choice made for now, seeing
-// what's open and closing it. These tools only save and send text inside Nimis. None can approve anything
-// or answer for the user, which is why ask_user and close_item skip the ordinary permission check
+// what's open and closing it. These tools only save text and references to existing images inside Nimis.
+// None can approve anything or answer for the user, which is why ask_user and close_item skip the ordinary permission check
 // (see RunnerHooks.requestApproval in backend.ts).
 
 import { z } from "zod";
 import {
   DASHBOARD_LIMITS as MAX, isQuestion, questionMode,
   type DashboardItem, type QuestionBody, type QuestionItem,
+  type QuestionImage,
 } from "@shared/dashboard";
 import { hasCredential } from "@shared/credentialMarkers";
 import { itemAtUrl, parseGitHubRef } from "@shared/links";
@@ -32,11 +33,19 @@ const reliedOn = z.strictObject({
   pr: z.string().trim().min(1).optional().describe("Its pull request, if it has one: a URL or owner/repo#12."),
 });
 
+const image = z.strictObject({
+  source: z.enum(["attachment", "tool"]).describe("Main agent only. Images attached to the message that started this turn, or images saved from your own tool results since then (such as browser screenshots)."),
+  number: z.number().int().positive().describe("Which image from that source, starting at 1 in conversation order."),
+  alt: line(MAX.consequence).describe("Describe the relevant visual difference for someone who can't see it. Leave out secrets."),
+}).optional().describe("Show an existing image from this thread. Use only images safe for the dashboard. Keep the text understandable alone. On update, omit to remove.");
+
 const askShape = {
+  image,
   question: line(MAX.question).describe('One plain question about what the user will notice, ending in "?". Like "Should guests still see a booking after they cancel it?"'),
   context: z.string().trim().min(1).max(MAX.context).describe("Why it came up, for someone who hasn't seen this conversation. No jargon, ids or commit hashes."),
   options: z.array(z.strictObject({
     label: line(MAX.label),
+    image,
     consequence: line(MAX.consequence).describe("What picking it means for the user, not how it's built."),
   })).min(2).max(4).describe('The choices that really differ. Not "Other": the user can always write their own.'),
   recommended: line(MAX.label).describe("The label of the choice you recommend. With decidedForNow, the one you made."),
@@ -108,6 +117,7 @@ export function questionBody(args: AskArgs, instructed: boolean): { body: Questi
   if (decided && decided.until !== "never" && !decided.costLater) throw new Error("decidedForNow.costLater: say what changing it takes later, or set until to never.");
   if (decided?.until === "step" && !decided.step) throw new Error("decidedForNow.step: name the step.");
   const texts = {
+    images: [args.image, ...args.options.map(o => o.image)].map(i => i && flat(i.alt)).join("\n"),
     question, context, options: options.flatMap((o) => [o.label, o.consequence]).join("\n"), why, held, carryingOn, reply,
     decidedForNow: decided && [decided.costNow, decided.costLater, decided.step, ...(decided.reliedOnBy ?? []).map((r) => r.label)].filter(Boolean).join("\n"),
   };
@@ -161,15 +171,30 @@ export class DashboardAgents {
       if (relied.pr) relied.pr = this.pr(caller, relied.pr);
     }
     const pr = args.pr !== undefined ? this.pr(caller, args.pr) : before ? before.pr : this.onlyPr(caller);
+    const images = this.images(self, args);
+    const stored = images ? { ...body, images } : body;
     if (before) {
       this.hear(before);
-      return this.result(dashboard.reword(before.id, body, this.now(), pr), warning);
+      return this.result(dashboard.reword(before.id, stored, this.now(), pr), warning);
     }
-    const twin = this.twin(self, body, pr);
+    const twin = this.twin(self, body, pr, images);
     if (twin) return this.repeated(twin);
     const limit = this.limit(caller, body);
     if (limit) throw new Error(limit);
-    return this.result(dashboard.add({ body, ...this.backend.dashboard.about(caller), pr, toolUseId }, this.now()), warning);
+    return this.result(dashboard.add({ body: stored, ...this.backend.dashboard.about(caller), pr, toolUseId }, this.now()), warning);
+  }
+
+  /** Resolve positions once, before saving. Never read a caller-supplied path, URL or thread id. */
+  private images(self: string, args: AskArgs): QuestionImage[] | undefined {
+    const result: QuestionImage[] = [];
+    const add = (input: AskArgs["image"], option: string | null) => {
+      if (!input) return;
+      const file = this.backend.questionImage(self, input.source, input.number);
+      result.push({ file, alt: flat(input.alt), option });
+    };
+    add(args.image, null);
+    for (const o of args.options) add(o.image, flat(o.label));
+    return result.length ? result : undefined;
   }
 
   /** Native Codex questions have no recommendation or decision, like a question the user could once put off. */
@@ -225,10 +250,13 @@ export class DashboardAgents {
   }
 
   /** The thread's item with this question, open or answered: asking again tells it nothing new. An answer about another PR or other choices is no answer to it. */
-  private twin(self: string, { question, options }: QuestionBody, pr: string | null): QuestionItem | undefined {
+  private twin(self: string, { question, options }: QuestionBody, pr: string | null, images?: QuestionImage[]): QuestionItem | undefined {
     const { dashboard } = this.store;
     const labels = (all: QuestionBody["options"]) => JSON.stringify(all.map((o) => normal(o.label)).sort());
+    const visuals = (all?: QuestionImage[]) => JSON.stringify(all?.map(i => [normal(i.option ?? ""), i.file, i.alt])
+      .sort(([a], [b]) => a.localeCompare(b)));
     const same = (i: DashboardItem): i is QuestionItem => isQuestion(i) && normal(i.body.question) === normal(question)
+      && visuals(i.images) === visuals(images)
       && labels(i.body.options) === labels(options) && (!pr || !i.pr || prIdentity(i.pr) === prIdentity(pr));
     return dashboard.open({ threadId: self }).find(same) ?? dashboard.closed(self).filter(same).find((i) =>
       ["answered", "kept", "changed", "chat"].includes(i.closed!.reason));
