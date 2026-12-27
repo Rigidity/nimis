@@ -1206,6 +1206,12 @@ export const MIGRATIONS = [
   BRIEFINGS_GONE,
   SNIPPETS_GONE,
   SETTINGS_TRIMMED,
+  // An older build must not consume scheduled work without rechecking authority.
+  // Allow thread deletion to cascade. Current builds clear origin inside the claim.
+  `CREATE TRIGGER checked_schedule BEFORE DELETE ON queued_messages
+   WHEN OLD.direct_edit = 0 AND json_valid(OLD.origin) AND json_extract(OLD.origin, '$.scheduled.check') IS NOT NULL
+     AND EXISTS (SELECT 1 FROM threads WHERE id = OLD.thread_id)
+   BEGIN SELECT RAISE(ABORT, 'Update Nimis to send this scheduled message.'); END;`,
 ];
 
 /**
@@ -3070,6 +3076,7 @@ export class Store {
   beginQueuedTurn(threadId: string, message: Extract<ThreadEvent, { kind: "user" }> & { uuid: string }): StoredEvent {
     const event = { ...message };
     return this.beginTurn(threadId, event, () => {
+      if (message.scheduled?.check) this.setQueuedOrigin(message.uuid, null);
       const removed = this.db.prepare("DELETE FROM queued_messages WHERE id = ? AND thread_id = ? RETURNING id").get(message.uuid, threadId);
       if (!removed) throw new Error("This message is no longer queued.");
     });
@@ -3458,6 +3465,13 @@ export class Store {
       .all(threadId, limit, offset) as { id: string; createdAt: number; attachmentCount: number }[];
   }
 
+  /** A change of ceiling never makes another copy of the same task due.
+   * Keep the waiting input's own authorization until delivery or removal. */
+  pendingSchedule(threadId: string, scheduled: ScheduledInput, prompt: string) {
+    return this.listQueue(threadId).find(q => !q.directEdit && q.origin?.scheduled?.id === scheduled.id &&
+      q.origin.scheduled.check?.task === scheduled.check?.task && (scheduled.check || q.text === prompt));
+  }
+
   listQueue(threadId: string): StoredQueuedMessage[] {
     return this.db.prepare("SELECT * FROM queued_messages WHERE thread_id = ? ORDER BY position, created_at").all(threadId).map((r) => toQueued(r as Row));
   }
@@ -3502,6 +3516,14 @@ export class Store {
     return messages.flatMap((m, i) => {
       const row = mark.get(threadId, m.seq) as Row | undefined;
       if (m.report) return [];
+      // A later tick can already be waiting when the first session fails.
+      // Keep that queued delivery, including its position and current checks.
+      const scheduled = m.origin?.scheduled;
+      // Legacy inputs recorded only the display name and have no identity to match.
+      if (scheduled?.id && !m.directEdit) {
+        const waiting = this.pendingSchedule(threadId, scheduled, m.text);
+        if (waiting) return [{ ...m, id: waiting.id }];
+      }
       const id = randomUUID();
       insert.run(id, threadId, m.text, JSON.stringify(m.attachments ?? []), first - messages.length + i, Date.now(), m.fromUser ? 1 : 0, m.directEdit ? 1 : 0);
       // It keeps when it was first sent, for the agent and the timeline, without moving its place in the queue.
@@ -3537,7 +3559,16 @@ export class Store {
   }
 
   dequeue(id: string): void {
-    this.db.prepare("DELETE FROM queued_messages WHERE id = ?").run(id);
+    this.db.exec("SAVEPOINT dequeue");
+    try {
+      this.setQueuedOrigin(id, null);
+      this.db.prepare("DELETE FROM queued_messages WHERE id = ?").run(id);
+    } catch (err) {
+      this.db.exec("ROLLBACK TO dequeue");
+      throw err;
+    } finally {
+      this.db.exec("RELEASE dequeue");
+    }
   }
 
   /** Puts these queued messages of one thread in this order. Its messages not listed keep their place after them. */
@@ -3580,10 +3611,9 @@ export class Store {
     if (!result.changes) throw new Error("Schedule request already used. Check list_schedules before retrying.");
   }
 
-  hasActiveDelegatedSchedule(id: string): boolean {
-    return !!this.db.prepare(`SELECT 1 FROM schedules s JOIN schedule_delegations d ON s.id = d.schedule_id
-      WHERE (d.owner = ? OR s.thread_id = ?) AND NOT s.paused
-      AND COALESCE(NULLIF(s.delegated_check_at, -1), s.delegated_next_run_at, s.next_run_at) IS NOT NULL LIMIT 1`).get(id, id);
+  queuedSchedules(): StoredQueuedMessage[] {
+    return this.db.prepare(`SELECT * FROM queued_messages WHERE direct_edit = 0 AND json_valid(origin)
+      AND json_extract(origin, '$.scheduled.id') IS NOT NULL`).all().map(row => toQueued(row as Row));
   }
 
   scheduleDelegation(id: string) {

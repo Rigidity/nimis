@@ -177,9 +177,18 @@ export interface DashboardReply {
 /** How hard a choice made for now is to change: still cheap, about to get harder (GitHub shows its PR can merge), or harder already. */
 export type ChoiceStage = "cheap" | "soon" | "hard";
 
+/** A saved image in the asking thread. A null option illustrates the question itself. */
+export interface QuestionImage {
+  file: string;
+  alt: string;
+  option: string | null;
+}
+
 export interface DashboardItem<B extends DashboardBody = DashboardBody> {
   id: string;
   body: B;
+  /** Local to the owning dashboard and its paired phones. Keep out of the shareable question text. */
+  images?: QuestionImage[];
   state: DashboardState;
   /** Goes up each time the agent rewords it. An answer names the one it was written for. */
   revision: number;

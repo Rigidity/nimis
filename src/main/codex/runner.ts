@@ -142,6 +142,7 @@ export class CodexRunner implements AgentRunner {
   /** The running turn's id, or "" between asking for a turn and Codex saying it started. */
   private turnId: string | null = null;
   private startingInput?: string;
+  private previewTurn?: string;
   private queue: Queued[] = [];
   private stopped = false;
   private exited = false;
@@ -302,6 +303,10 @@ export class CodexRunner implements AgentRunner {
     return !!this.turnId && !!this.threadId && !!this.conn && !this.stopped && !this.held && !this.interruptPending.length;
   }
 
+  get previewInput(): string | null {
+    return this.liveTurn && this.turnId === this.previewTurn ? this.startingInput ?? null : null;
+  }
+
   get canSteer(): boolean {
     // A mode change only reaches Codex on turn/start. Don't steer into the old policy.
     return this.liveTurn && this.events.compactRequested === null && this.turnMode === this.mode;
@@ -363,6 +368,7 @@ export class CodexRunner implements AgentRunner {
     if (!item) return;
     this.turnId = "";
     this.startingInput = item.uuid;
+    this.previewTurn = undefined;
     this.turnMode = this.mode;
     const threadId = this.threadId;
     const policy = codexPolicy(this.mode, this.writableRoots, this.planProfile ?? null);
@@ -396,6 +402,9 @@ export class CodexRunner implements AgentRunner {
           return conn.fail(err);
         }
         const turn = isObj(result) && isObj(result.turn) ? result.turn : null;
+        // A provider turn can replace this one before its completion. Only the matching
+        // start response identifies which turn may use this message's images.
+        if (this.startingInput === item.uuid && turn && typeof turn.id === "string") this.previewTurn = turn.id;
         if (this.turnId === "" && turn && typeof turn.id === "string") this.turnStarted(turn.id);
       },
       (err) => {

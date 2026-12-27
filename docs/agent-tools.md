@@ -157,17 +157,17 @@ An agent can schedule work in any project. It sees every schedule in the project
 
 - **Limits:** a run never gets more permissions than the thread that made the schedule, and is skipped once that thread is settled or deleted. Recurring runs can spend usage while you're away.
 - **Times** follow the computer's time zone, which can differ from your phone's. `preview_schedule` shows the exact local time first.
-- **Where it runs:** a new thread each time, or an existing one, which has to be idle with an empty queue.
+- **Where it runs:** a new thread each time, or an existing one. Timed messages queue once when busy and respect queue pauses. Nimis checks access again before sending queued work. Editing the task or deleting the schedule can hold a queued message for review. Remove the old message and resume the queue.
 - **Missed runs:** if Nimis was closed at the time, a schedule runs once when it's back, not once per missed time.
-- **Run now** works for ordinary schedules the thread made, even paused ones, and leaves the next time as it was.
+- **Run now** works for schedules the thread manages, including paused schedules and assistant follow-ups. It checks the same conditions, can queue a message, and leaves the next time and pause state unchanged.
 
 ### Assistant follow-ups
 
 These are schedules that go through an assistant (`primaryId`). A follow-up reports to the assistant, messages a thread or starts a worker.
 
-- **It waits** until the assistant, and the thread it follows if there is one, are ready. It can also wait for that thread to need attention, or for a usage limit to reset.
+- **Once when idle** waits for both conversations to be idle with empty queues. Timed follow-ups can run while either is busy. Snoozes, a usage stop or a requirement for attention can still hold delivery.
 - **It pauses** if the thread that made it is settled, or if the last turn of that thread, the assistant or the followed thread failed or was stopped, including by the usage stop. Reopen or continue that thread, then resume the follow-up.
-- **It also pauses** if the assistant's provider has changed, or the permission mode of the assistant or the followed thread. Ask an agent to update the follow-up and resume it. After a change of browser profile or folder, it needs a new schedule.
+- **It follows provider switches** and accepts lower permissions within the assistant’s current limit. Higher permissions pause it. Ask an agent to update the follow-up and resume it. After a change of browser profile or folder, it needs a new schedule.
 - **Model and usage:** reports to the assistant and new workers use the assistant's current model and effort. A message to a thread uses that thread's own.
 
 ### What a schedule sends
@@ -248,7 +248,11 @@ Whether an agent stops, asks here or decides cheap things itself is [your choice
 - **A thread with an unanswered question isn't finished.** It doesn't settle by itself, and other agents can't settle it unless you ask. Choices made for now don't hold it. One leaves your dashboard a week after its PR merges or closes or, if it has no PR, after its thread is settled.
 - **Limits.** A thread can have three questions and three choices made for now open at once. An assistant can have twelve of each.
 
-`ask_user` and `close_item` don't ask for permission first, because they only save text in Nimis and send messages between your threads. They still ask from a subagent, in Plan mode, and when a rule of yours or a safety check says so. In Plan mode, `ask_user` can only update a question that's already on the dashboard, such as to reply when you ask something back. The agent asks you anything new directly.
+An agent can illustrate the question and each choice with one image. Tap or click a preview to enlarge it without choosing an answer. For a large screenshot, choose Actual size to scroll through the details, then Fit to see the whole image. Close it with Close or Escape. Images appear on the computer running the thread and its paired phones. Linked desktops get no previews. Images stay with the thread that supplied them. After a handoff, or if an image is unavailable, the card can show its description instead.
+
+Pass `image` on the question or an option, for example `{"source":"attachment","number":1,"alt":"The blue button says Ship"}`. Only the main agent can add images. Count images from 1 in order, either those attached as images to the message that started this turn (`attachment`) or those saved from the agent's own tool results since that message (`tool`, such as browser screenshots). Attachments on follow-ups sent into a running turn, paths, URLs and images from other threads aren't accepted. Only use images safe to share on the dashboard. Keep the question and choices understandable without them. Updating a question replaces its images, so omit them to remove them.
+
+`ask_user` and `close_item` don't ask for permission first, because they only save text and references to existing thread images in Nimis and send messages between your threads. They still ask from a subagent, in Plan mode, and when a rule of yours or a safety check says so. In Plan mode, `ask_user` can only update a question that's already on the dashboard, such as to reply when you ask something back. The agent asks you anything new directly.
 
 Before telling you a PR is ready, an agent must make sure it's on the dashboard. For a linked worker, `list_dashboard` with scope `all` includes `linkedReady` with the computer, PR and worker ID on online control links. Only the worker or a coordinator on its computer can mark it. Ask that worker to use `mark_ready` if needed. Don't link its PR to a different thread to put it on the dashboard. A passing CI reminder requests a decision and grants no additional authority.
 

@@ -13,8 +13,14 @@ export function stopAction(e: Pick<KeyboardEvent, "key" | "repeat" | "defaultPre
   return armedAt !== null && e.timeStamp - armedAt < CONFIRM_MS ? "stop" : "arm";
 }
 
-/** Listen in bubble phase so voice, queue edits and Radix overlays get Escape first. */
-export function listenForStop(chat: HTMLElement, composer: HTMLTextAreaElement, prompt: () => () => void, stop: () => void) {
+/**
+ * Escape in the chat takes off the reply being written, if there is one, or else stops the running turn on a second press.
+ * One listener does both, so a press that takes off a reply never counts towards stopping. `removeReply` returns whether
+ * it took one off. `turn` is null when nothing is running. Listens in bubble phase so voice, queue edits and Radix
+ * overlays get Escape first.
+ */
+export function listenForEscape(chat: HTMLElement, composer: HTMLTextAreaElement, removeReply: () => boolean,
+  turn: { prompt: () => () => void; stop: () => void } | null) {
   let armedAt: number | null = null;
   let dismiss: (() => void) | undefined;
   let timer: number | undefined;
@@ -31,12 +37,20 @@ export function listenForStop(chat: HTMLElement, composer: HTMLTextAreaElement, 
         (target !== composer && holdsKeys(target)) || document.querySelector("[role=dialog], [role=alertdialog], [role=menu], [role=listbox], [role=tooltip]")) {
       return reset();
     }
+    // A held key does nothing more, whether its first press took off a reply, closed a menu or armed the stop.
     if (action === "ignore") return;
+    if (removeReply()) {
+      e.preventDefault();
+      // Focus may be on the quote that's going away, which would leave the next Escape outside the chat.
+      composer.focus({ preventScroll: true });
+      return reset();
+    }
+    if (!turn) return;
     e.preventDefault();
     reset();
-    if (action === "stop") return stop();
+    if (action === "stop") return turn.stop();
     armedAt = e.timeStamp;
-    dismiss = prompt();
+    dismiss = turn.prompt();
     timer = window.setTimeout(reset, CONFIRM_MS);
   }
   window.addEventListener("keydown", onKeyDown);

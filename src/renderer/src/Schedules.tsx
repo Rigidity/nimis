@@ -50,7 +50,7 @@ function useSchedules(): { schedules: Schedule[] | null; error: string | null; r
     };
     load();
     const off = window.nimis.onEvent((e) => {
-      if (e.type === "resync") return load();
+      if (e.type === "resync" || e.type === "queue-updated") return load();
       if (e.type !== "schedules-changed") return;
       latest++;
       setError(null);
@@ -185,7 +185,7 @@ export function SchedulesView({
   );
 }
 
-function ScheduleCard({
+export function ScheduleCard({
   roleLabel,
   schedule: s,
   projects,
@@ -211,11 +211,16 @@ function ScheduleCard({
   const checksReadiness = idle || !!s.route;
   const done = (!!s.route || s.when.kind !== "cron") && s.nextRunAt === null && !s.paused;
 
+  const unconfirmed = checksReadiness && s.lastError?.startsWith("Delivery unconfirmed.");
   const runNow = async () => {
     setRunning(true);
     try {
       const thread = await window.nimis.runScheduleNow(s.id);
-      toast.success(s.threadId === null ? "Started a thread." : "Sent the prompt.", { action: { label: "Open", onClick: () => openThread(thread.id) } });
+      if (s.route?.condition === "attention" && s.route.delivery === "thread") {
+        toast.success("Sent or queued the prompt. You can send a queued prompt here without clearing unread attention.");
+        return;
+      }
+      toast.success((s.route ? s.route.delivery === "worker" : s.threadId === null) ? "Started a thread." : "Sent or queued the prompt.", { action: { label: "Open", onClick: () => openThread(thread.id) } });
     } catch (err) {
       showError(err);
     } finally {
@@ -227,10 +232,11 @@ function ScheduleCard({
     <Card className="gap-1.5 px-4.5 py-4">
       <div className="flex items-start gap-3">
         <div className="min-w-0 flex-1">
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             <span className="truncate font-medium">{s.name}</span>
+            {s.queuedThreadId && <Badge variant="secondary">Queued</Badge>}
             {s.paused && <Badge variant="secondary">Paused</Badge>}
-            {done && <Badge variant="secondary">{s.launching ? "Starting worker" : checksReadiness && s.lastError ? "Unconfirmed" : s.lastError?.startsWith("Skipped") ? "Skipped" : s.lastError ? "Failed" : "Done"}</Badge>}
+            {(unconfirmed || (done && !s.queuedThreadId)) && <Badge variant="secondary">{s.launching ? "Starting worker" : unconfirmed ? "Unconfirmed" : s.lastError?.startsWith("Skipped") ? "Skipped" : s.lastError ? "Failed" : "Dispatched"}</Badge>}
           </div>
           <p className="mt-0.5 text-xs text-muted-foreground">
             {whenText(s)} · {project?.name ?? "Unknown project"} ·{" "}
@@ -249,7 +255,7 @@ function ScheduleCard({
           </p>
         </div>
         <div className="flex shrink-0 items-center gap-0.5">
-          {!checksReadiness && <IconButton label="Run now" onClick={() => void runNow()} disabled={running}>
+          {(!idle || s.route) && <IconButton label="Run now" onClick={() => void runNow()} disabled={running || !!s.launching || !!unconfirmed}>
             <Zap />
           </IconButton>}
           <IconButton label={s.paused ? "Resume" : "Pause"} onClick={() => window.nimis.setSchedulePaused(s.id, !s.paused).catch(showError)} disabled={done}>
@@ -272,7 +278,7 @@ function ScheduleCard({
         )}
         {!s.launching && s.lastRunAt !== null && (
           <span className="text-muted-foreground">
-            {s.lastError && (!checksReadiness || done) ? "Last attempted" : "Last ran"} {timeAgoPhrase(s.lastRunAt)}
+            {s.lastError && (!checksReadiness || done || unconfirmed || s.lastError.startsWith("Skipped:")) ? "Last attempted" : "Last dispatched"} {timeAgoPhrase(s.lastRunAt)}
             {lastThread && s.lastError === null && (
               <>
                 {" · "}
@@ -284,13 +290,37 @@ function ScheduleCard({
           </span>
         )}
       </div>
-      {creator && creator.settledAt !== null && (!done || s.lastError) && (
+      {s.queuedThreadId && <p className="text-xs">
+        {idle && "This follow-up needs idle conversations and resumed queues. "}
+        {!idle && s.queuedAttentionId && <>
+          <button type="button" className="underline" disabled={running} onClick={async () => {
+            setRunning(true);
+            try {
+              await window.nimis.sendQueuedMessage(s.queuedAttentionId!, "scheduled");
+              toast.success("Sent the queued prompt.");
+            } catch (err) {
+              showError(err);
+            } finally {
+              setRunning(false);
+            }
+          }}>Send queued prompt</button> while idle. This leaves any queue pause in place.{" "}
+        </>}
+        <button type="button" className="underline" onClick={() => openThread(s.queuedThreadId!)}>View queued prompt</button>
+        {s.paused && ". Resuming this schedule only affects future runs."}
+        {s.route?.condition === "attention" && s.route.delivery === "thread" && " Opening this thread clears unread attention and may hold the prompt."}
+      </p>}
+      {s.reviewQueue && <p className="text-xs">
+        An earlier prompt is still queued. <button type="button" className="underline" onClick={() => openThread(s.reviewQueue!)}>Open the conversation</button>
+        {s.route || s.creatorId ? " to remove it and resume the queue." : " to remove it. Otherwise it will still run."}
+      </p>}
+      {creator && creator.settledAt !== null && (!done || s.lastError || s.queuedThreadId) && (
         <p className="text-xs">
           Unsettle the creator{" "}
           <button type="button" className="underline" onClick={() => openThread(creator.id)}>{creator.title}</button>.
+          {s.queuedThreadId && " Then resume the recipient’s queue if paused."}
           {s.route && s.paused && (s.when.kind === "once" ? " Edit the time if it has passed, then choose Resume." : " Choose Resume for future checks.")}
-          {!s.route && s.paused && (s.when.kind === "cron" ? " Choose Resume for future runs." : " Choose Run now or edit the time if it has passed.")}
-          {!s.route && s.lastError && " Choose Run now to retry."}
+          {!s.route && !s.queuedThreadId && s.paused && (s.when.kind === "cron" ? " Choose Resume for future runs." : " Choose Run now or edit the time if it has passed.")}
+          {!s.route && !s.queuedThreadId && s.lastError && " Choose Run now to retry."}
         </p>
       )}
       {s.skippedAt != null && <p className="text-xs">Skipped while paused from {clockTime(s.skippedAt)}. Use Run now to catch up.</p>}
@@ -300,7 +330,10 @@ function ScheduleCard({
         <AlertDialogContent>
           <AlertDialogHeader>
             <AlertDialogTitle>Delete this schedule?</AlertDialogTitle>
-            <AlertDialogDescription>"{s.name}" won't run again. Threads it already started are kept.</AlertDialogDescription>
+            <AlertDialogDescription>"{s.name}" won't run again. Threads it already started are kept.
+              {((s.reviewQueue || s.queuedThreadId) && (s.route || s.creatorId)) && " Remove outdated prompts from the queue to let other messages through."}
+              {(s.queuedThreadId || s.reviewQueue) && !s.route && !s.creatorId && " The queued prompt will still run unless you remove it from the queue."}
+            </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
             <AlertDialogCancel>Cancel</AlertDialogCancel>
@@ -352,7 +385,7 @@ function ScheduleEditor({
   const fixedOwner = !!(current?.creatorId && current.route);
   const owner = route && assistants.find(t => t.id === route.primaryId && t.assistantId === route.assistantId);
   // The threads it can write to: the project's open ones, and the one it writes to now, wherever that is.
-  const targets = threads.filter(t => t.projectId === draft.projectId && (!fixedOwner || t.id !== current?.creatorId) &&
+  const targets = threads.filter(t => t.projectId === draft.projectId &&
     (route || draft.repeat === "idle" ? !t.assistant && t.settledAt === null : t.settledAt === null || t.id === initial.target));
   const next = draftNextRun(draft, Date.now(), current);
   const input = draftInput(draft);
@@ -360,7 +393,7 @@ function ScheduleEditor({
   const target = targets.find(t => t.id === draft.target);
   if (input?.route && owner) {
     input.permissionMode = owner.permissionMode;
-    input.route = { ...input.route, targetMode: target?.permissionMode ?? null };
+    input.route = { ...input.route, provider: owner.provider, targetMode: target?.permissionMode ?? null };
   } else if (idle && input && target) input.permissionMode = target.permissionMode;
   const roles = templatesFor(templates, "role", draft.projectId);
   const worker = route?.delivery === "worker";
@@ -387,7 +420,7 @@ function ScheduleEditor({
       </SettingRow>
       {(route || (!scheduleId && assistants.length > 0)) && (
         <SettingRow id="schedule-owner" title="Owner" description={owner
-          ? `Uses ${providerLabel(owner.provider)} with ${permissionModeLabel(owner.permissionMode)}. Provider, permission or browser profile changes pause delivery. Both conversations must be idle and awake with empty queues. Nimis checks every minute after the trigger.`
+          ? `Uses ${providerLabel(owner.provider)} with ${permissionModeLabel(owner.permissionMode)}. Follows provider changes. Higher permissions or a different browser profile pause delivery. ${idle ? "Waits for idle conversations with empty queues." : worker ? "Each run can start a worker while the assistant is busy." : "Messages queue once if the recipient is busy."}`
           : fixedOwner ? "The original assistant is unavailable. Restore it or create a new schedule." : "Choose an assistant to own this follow-up."}>
           <OptionSelect id="schedule-owner" label="Owner" disabled={fixedOwner} value={route?.primaryId ?? "none"}
             options={[...(!scheduleId ? [{ value: "none", label: "No assistant" }] : []),
@@ -425,12 +458,12 @@ function ScheduleEditor({
         />
       </SettingRow>
       {route && <>
-        <SettingRow title="Condition" description="Wait for readiness alone, or also require unread attention on the watched thread.">
+        <SettingRow title="Condition" description="Optionally require unread attention on the watched thread.">
           <OptionSelect label="Condition" value={route.condition} options={[{ value: "ready", label: "Ready" }, { value: "attention", label: "Ready and needs attention" }]} onChange={condition => set("route", { ...route, condition })} />
         </SettingRow>
         <SettingRow title="Delivery" description={<>
           {worker && "Start a fresh worker each time. "}
-          {target && `Watched thread uses ${permissionModeLabel(target.permissionMode)}. Changing its permissions pauses delivery. `}
+          {target && `Watched thread uses ${permissionModeLabel(target.permissionMode)}. Increasing its permissions pauses delivery. `}
           No phone delivery.
         </>}>
           <OptionSelect label="Delivery" value={route.delivery} options={[{ value: "assistant", label: "Assistant conversation" }, { value: "thread", label: "Watched thread" }, { value: "worker", label: "New worker" }]} onChange={delivery => set("route", { ...route, delivery, roleId: undefined })} />
