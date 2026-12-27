@@ -1225,16 +1225,16 @@ export class Backend {
   readonly buildOutput = new BuildOutput(this.buildOutputHost());
 
   async getComputerStats() {
-    const [disk, ram, lowMemory] = await Promise.all([
+    const [disk, ram, memoryWarning] = await Promise.all([
       readSpace(this.store.getValue<string>("worktreesDir") ?? DEFAULT_SETTINGS.worktreesDir).catch(() => null),
       this.machine.availableForDisplay().then((free) => ({ free, total: totalmem() })).catch(() => null),
-      process.platform === "darwin" ? this.machine.lowMemoryForDisplay() : null,
+      process.platform === "darwin" ? this.machine.memoryWarningForDisplay() : null,
     ]);
     let cpu: CpuTimes | null = null;
     try {
       cpu = realCpuTimes();
     } catch { /* The other readings are still useful. */ }
-    return { disk, cpu, ram, lowMemory };
+    return { disk, cpu, ram, memoryWarning };
   }
 
   readonly space = new SpaceWatch({

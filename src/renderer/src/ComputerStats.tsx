@@ -17,18 +17,28 @@ export function percentages(sample: Sample | null, previous: Sample["cpu"]) {
   };
 }
 
-// Shared across the narrow and wide layouts. Dismissing a warning silences it until recovery.
-let warned = false;
-export function showMemoryWarning(low: boolean | null) {
-  if (low === null || low === warned) return;
-  warned = low;
+// A resize remounts the strip. A new window on the same Mac also remembers a dismissal.
+let shown: string | null = null;
+export function showMemoryWarning(warning: string | null, storage?: Pick<Storage, "getItem" | "setItem">) {
+  if (warning === shown) return;
+  shown = warning;
   const id = "low-memory";
-  if (!low) return void toast.dismiss(id);
+  if (!warning) return void toast.dismiss(id);
+  const key = "nimis.dismissedMemoryWarning";
+  try {
+    if ((storage ?? localStorage).getItem(key) === warning) return;
+  } catch { /* Storage is optional. */ }
+  const dismiss = () => {
+    try {
+      (storage ?? localStorage).setItem(key, warning);
+    } catch { /* Still dismissed in this window. */ }
+  };
   toast.warning("Your Mac is low on memory", {
     id,
     duration: Infinity,
     description: "Nimis will leave your commands running. Check Memory in Activity Monitor and quit apps you no longer need.",
-    cancel: { label: "Dismiss", onClick: () => toast.dismiss(id) },
+    cancel: { label: "Dismiss", onClick: dismiss },
+    onDismiss: dismiss,
   });
 }
 
@@ -46,7 +56,7 @@ export function ComputerStats({ narrow }: { narrow: boolean }) {
       async function refresh() {
         const sample = await window.nimis.getComputerStats().catch(() => null);
         if (current !== generation) return;
-        showMemoryWarning(sample?.lowMemory ?? null);
+        if (sample) showMemoryWarning(sample.memoryWarning);
         setValues(percentages(sample, previous));
         previous = sample?.cpu ?? null;
         timer = setTimeout(refresh, 2500);

@@ -2,6 +2,7 @@
 // and from that, whether there's room for another heavy run and whether it's calm.
 
 import { execFile } from "node:child_process";
+import { randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { cpus, totalmem } from "node:os";
 import { errorMessage } from "./errorMessage";
@@ -113,7 +114,8 @@ export interface CommandUse {
 /** Follows how much memory is left and how busy the processors are, for deciding whether more work may start. */
 export class MachineMonitor {
   private available = Infinity;
-  private pressure: MemoryPressure = "normal";
+  /** One identity through escalation and short lulls, even while the window is closed. */
+  private warning: string | null = null;
   private warnedAt = -Infinity;
   /** What the threads' commands used as that was read. What they took since hasn't come off it yet. */
   private uses: readonly CommandUse[] = [];
@@ -146,6 +148,7 @@ export class MachineMonitor {
   start(): void {
     this.timer ??= setInterval(() => {
       if (this.needed()) void this.read();
+      else if (this.warning && process.platform === "darwin") void this.memoryWarningForDisplay();
     }, SAMPLE_MS);
     this.timer.unref?.();
   }
@@ -164,7 +167,7 @@ export class MachineMonitor {
       .then(([level, available]) => {
         this.failed = false;
         this.available = available;
-        this.pressure = level;
+        this.updateWarning(level);
         this.uses = uses;
         this.readAt = this.clock();
         if (level !== "normal") this.raisedAt = this.readAt;
@@ -188,13 +191,22 @@ export class MachineMonitor {
     return this.lately(this.readAt, SAMPLE_MS) && !this.failed ? this.available : this.memory.available();
   }
 
-  /** Independent of free bytes and slot settings. A failed reading cannot announce a recovery. */
-  async lowMemoryForDisplay(): Promise<boolean | null> {
-    const level = this.lately(this.readAt, SAMPLE_MS) && !this.failed ? this.pressure : await this.memory.pressure().catch(() => null);
-    if (!level) return null;
-    // Keep a single warning through brief lulls, even when the scheduler isn't sampling.
-    if (level !== "normal") this.warnedAt = this.clock();
-    return this.lately(this.warnedAt);
+  private updateWarning(level: MemoryPressure): void {
+    if (level !== "normal") {
+      this.warning ??= randomUUID();
+      this.warnedAt = this.clock();
+    } else if (!this.lately(this.warnedAt)) {
+      this.warning = null;
+    }
+  }
+
+  /** Independent of free bytes and slot settings. Only a successful reading can clear a warning. */
+  async memoryWarningForDisplay(): Promise<string | null> {
+    if (!this.lately(this.readAt, SAMPLE_MS) || this.failed) {
+      const level = await this.memory.pressure().catch(() => null);
+      if (level) this.updateWarning(level);
+    }
+    return this.warning;
   }
 
   /** Notes whether the processors have been busy since the last look, if that was long enough ago to tell. */

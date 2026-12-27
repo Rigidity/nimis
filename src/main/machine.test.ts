@@ -104,19 +104,22 @@ describe("room for another heavy run", () => {
     const warning = (level: MemoryPressure, ms = SAMPLE_MS) => {
       t.now += ms;
       t.level = level;
-      return t.monitor.lowMemoryForDisplay();
+      return t.monitor.memoryWarningForDisplay();
     };
-    expect(await warning("normal")).toBe(false);
+    expect(await warning("normal")).toBeNull();
     t.free = 20;
-    expect(await warning("raised")).toBe(true);
-    expect(await warning("critical")).toBe(true);
-    expect(await warning("normal", EASE_MS - 1)).toBe(true);
-    expect(await warning("raised")).toBe(true);
+    const first = await warning("raised");
+    expect(first).toBeTruthy();
+    expect(await warning("critical")).toBe(first);
+    expect(await warning("normal", EASE_MS - 1)).toBe(first);
+    expect(await warning("raised")).toBe(first);
     t.fails = true;
-    expect(await warning("normal", EASE_MS)).toBeNull();
+    expect(await warning("normal", EASE_MS)).toBe(first);
     t.fails = false;
-    expect(await warning("normal")).toBe(false);
-    expect(await warning("critical")).toBe(true);
+    expect(await warning("normal")).toBeNull();
+    const next = await warning("critical");
+    expect(next).toBeTruthy();
+    expect(next).not.toBe(first);
     expect(t.changes).toBe(0);
     expect(t.monitor.quietFor(EASE_MS, false)).toBe(true);
   });
@@ -124,15 +127,42 @@ describe("room for another heavy run", () => {
   it("shares recent pressure readings with the scheduler and ignores a failed first reading", async () => {
     const t = setup();
     t.fails = true;
-    expect(await t.monitor.lowMemoryForDisplay()).toBeNull();
+    expect(await t.monitor.memoryWarningForDisplay()).toBeNull();
     t.fails = false;
     t.level = "critical";
     await t.monitor.read();
-    expect(await t.monitor.lowMemoryForDisplay()).toBe(true);
+    const first = await t.monitor.memoryWarningForDisplay();
+    expect(first).toBeTruthy();
     expect(t.reads).toHaveBeenCalledTimes(2);
+    // The window misses a brief lull and then a full recovery while hidden.
+    await t.after(EASE_MS);
+    t.level = "normal";
+    await t.after(SAMPLE_MS);
+    expect(await t.monitor.memoryWarningForDisplay()).toBe(first);
+    await t.after(EASE_MS);
+    t.level = "raised";
+    await t.after(SAMPLE_MS);
+    const next = await t.monitor.memoryWarningForDisplay();
+    expect(next).toBeTruthy();
+    expect(next).not.toBe(first);
+  });
+
+  it.runIf(process.platform === "darwin")("checks for recovery with the window closed and slots off until the warning clears", async () => {
+    vi.useFakeTimers();
+    onTestFinished(() => void vi.useRealTimers());
+    const t = setup();
+    t.needed = false;
+    t.level = "raised";
+    const first = await t.monitor.memoryWarningForDisplay();
+    t.monitor.start();
     t.level = "normal";
     t.now += EASE_MS;
-    expect(await t.monitor.lowMemoryForDisplay()).toBe(false);
+    await vi.advanceTimersByTimeAsync(SAMPLE_MS * 2);
+    expect(t.reads).toHaveBeenCalledTimes(2);
+    t.level = "critical";
+    expect(await t.monitor.memoryWarningForDisplay()).not.toBe(first);
+    t.monitor.stop();
+    expect(t.changes).toBe(0);
   });
 
   it("keeps what each run may still need, and takes off what it already uses", async () => {

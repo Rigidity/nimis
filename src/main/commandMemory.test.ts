@@ -170,12 +170,12 @@ describe("memory in the backend", () => {
   it("leaves even oversized commands and their threads alone at every pressure level", async () => {
     const t = await thread("slow");
     t.memory.sizes[201] = 100;
-    for (const [level, warn] of [["normal", false], ["raised", true], ["critical", true], [null, null], ["normal", true]] as const) {
+    for (const [level, warn] of [["normal", false], ["raised", true], ["critical", true], [null, true], ["normal", true]] as const) {
       t.memory.level = level;
       await t.look();
       await t.backend["machine"].read();
-      const { lowMemory } = await t.backend.getComputerStats();
-      expect(lowMemory).toBe(process.platform === "darwin" ? warn : null);
+      const { memoryWarning } = await t.backend.getComputerStats();
+      expect(!!memoryWarning).toBe(process.platform === "darwin" && warn);
       expect(t.system.signals).toEqual([]);
       expect(t.notes()).toEqual([]);
       expect(t.hooks.note?.("worker", { id: "build", background: false, ms: 60_000 })).toBeUndefined();

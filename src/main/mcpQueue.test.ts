@@ -332,7 +332,16 @@ it("identifies the sender on a requested usage exception", async () => {
   expect(t.dispatch.mock.calls[0][0].origin).toContain("Message from thread " + t.senderId);
 });
 
-it.each(["memory", "steer"])("does not inherit a prior turn's Stop while queuing a %s during the next turn", async kind => {
+it.each(["assistant", "worker"] as const)("preserves %s idleOnly authority on a Nimis note and revokes it on watch news", async sender => {
+  const { backend, senderId, threadId } = await steeringFixture(sender);
+  backend["deliverMessage"](senderId, "note", { unsnooze: false, steer: true, note: true });
+  expect(() => backend["checkIdleSender"](senderId, threadId)).not.toThrow();
+  backend["deliverMessage"](senderId, "news", { unsnooze: false, steer: true, watch: [{ event: "finished", source: "other", key: "k", line: "news", urgent: true, checks: true }] });
+  expect(() => backend["checkIdleSender"](senderId, threadId)).toThrow(/Instructions changed/);
+  backend.shutdown();
+});
+
+it.each(["note", "steer"])("does not inherit a prior turn's Stop while queuing a %s during the next turn", async kind => {
   const t = await steeringFixture();
   const { backend, threadId } = t;
   backend.sendUserMessage(threadId, "second");
@@ -342,9 +351,9 @@ it.each(["memory", "steer"])("does not inherit a prior turn's Stop while queuing
   stopped();
   expect(t.dispatch).toHaveBeenCalledOnce();
   const [third] = t.queue().items;
-  if (kind === "memory") {
+  if (kind === "note") {
     await backend.interruptThread(threadId);
-    backend["tellOfMemory"]({ threadId, action: "ended", bytes: 2, limit: 1, largest: { name: "test", pid: 1, bytes: 2 } });
+    backend["deliverMessage"](threadId, "note", { unsnooze: false, enqueue: true, note: true });
   } else {
     await backend.sendQueuedMessage(third.id, "now");
     const sent = await t.tools.call("send_message", { threadId, text: "correction", delivery: "steer", userRequested: true });
