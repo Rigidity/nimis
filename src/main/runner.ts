@@ -65,7 +65,9 @@ export type AgentEvent =
    */
   | { type: "plan-usage"; windows: UsageWindow[]; complete: boolean; codex?: { readAt?: number } }
   /** The session started or stopped compacting its conversation. */
-  | { type: "compacting"; active: boolean };
+  | { type: "compacting"; active: boolean }
+  /** What the user might say next, which Claude Code can suggest once a turn is over. */
+  | { type: "prompt-suggestion"; text: string };
 
 /** A tool call's approval: allowed (with its input, which answering a question adds to) or denied, with why. */
 export type ApprovalDecision = { allow: true; input: Record<string, unknown> } | { allow: false; message: string; userReason?: string; bypassDenied?: true };
@@ -123,6 +125,8 @@ export interface RunnerHooks {
    * when that's a Claude model. Runners that can't run it as a sub-agent ignore it.
    */
   lookupModel?: string;
+  /** Asks for a suggested next message after each turn (see Settings.suggestReplies). Codex has none and ignores it. */
+  suggestReplies?: boolean;
   /** Added to the session's environment, which its commands inherit (see buildJobsEnv). */
   env?: Record<string, string>;
   /** Starts a new session even for a fork without one: the thread moved here from another provider, with a handoff. */

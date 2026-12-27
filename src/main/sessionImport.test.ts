@@ -62,9 +62,11 @@ it("makes an idle thread on a copy, with the history, and starts a turn only whe
   expect(t.runnersCreated()).toBe(0);
   expect(named).not.toHaveBeenCalled();
 
+  await t.backend.updateSettings({ suggestReplies: "interactive" });
   t.backend.sendMessage(thread.id, "And the moss?");
   await waitFor(() => t.results(thread.id).length === 1, "the first turn");
   expect(t.runnerThreads).toMatchObject([{ id: thread.id, sessionId: thread.sessionId, cwd: thread.cwd, permissionMode: "auto" }]);
+  expect(t.runners[0]["hooks"].suggestReplies).toBe(true);
   expect(file(path)).toEqual(before);
   // It keeps the name it was picked by for now.
   expect([titleDue(thread, 1), titleDue(thread, 3)]).toEqual([false, true]);
