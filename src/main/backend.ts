@@ -624,6 +624,8 @@ export const DEFAULT_SETTINGS: Settings = {
  * as activity, whether it's in the background, and the sub-agent that started it, if one did.
  */
 interface Task {
+  /** A later report may arrive after a different turn, including one run by a schedule. */
+  interactive?: boolean;
   unknownOrigin?: boolean;
   directAt: number | null;
   subagent: boolean;
@@ -990,7 +992,7 @@ export class Backend {
   private tasks = new Map<string, Map<string, Task>>();
   /** A background report has no input of its own. The task can finish
    * during another turn and wait for that turn to finish before reporting. */
-  private pendingReports = new Map<string, { directAt: number | null; expired?: boolean }>();
+  private pendingReports = new Map<string, { directAt: number | null; interactive: boolean; expired?: boolean }>();
   private reportOrigins = new Map<string, ReportOrigin>();
   /** Finished threads whose watchers wait for a command it left running (see waitForCommand), with the turn they wait to hear of. */
   private commandWaits = new Map<string, { origin: ReportOrigin; timer: ReturnType<typeof setTimeout> }>();
@@ -6392,7 +6394,7 @@ export class Backend {
     // A schedule can start a fresh session in a user thread, or reuse its live one.
     const interactive = () => !currentThread.startedByAgent && !stored?.scheduled
       // A recovery note for lost background tasks may cover no known user input.
-      && (!recovered || (recovered.length > 0 && recovered.every(m => !this.store.userEvent(threadId, m.uuid)?.scheduled)))
+      && (!recovered || (recovered.length > 0 && !recovered.some(m => m.scheduled)))
       && !this.ledElsewhere(threadId);
     const compact = isCompactCommand(text);
     const preserveSession = () => interrupted || compact || pendingFork();
@@ -6844,6 +6846,8 @@ export class Backend {
         if (this.runners.get(threadId)?.activeSettings) this.emitThread(threadId);
         if (first && this.ownTurns.has(threadId)) {
           const report = this.pendingReports.get(threadId);
+          const session = this.suggestedReplies.get(threadId);
+          if (session) session.interactive = !!report?.interactive && !report.expired;
           const limits = this.deliveryLimits.get(threadId);
           if (limits) limits.reporting = limits.canReport && !!report && !report.expired;
           const origin = report ?? this.turnOrigin(threadId);
@@ -7309,6 +7313,7 @@ export class Backend {
       const parent = event.parentTaskId ? tasks.get(event.parentTaskId) : undefined;
       tasks.set(event.taskId, {
         directAt: (parent ?? this.turnOrigin(threadId)).directAt,
+        interactive: event.parentTaskId ? parent?.interactive : this.suggestedReplies.get(threadId)?.interactive,
         // A resumed assignment or missing owner cannot borrow the current
         // turn's delegation. Keep its approvals private from the assistant.
         unknownOrigin: event.codex && (event.codex.resumed || (event.parentTaskId !== undefined && (!parent || parent.unknownOrigin))),
@@ -7342,7 +7347,9 @@ export class Backend {
       // id. Treat an ambiguous group as direct until a new origin is known.
       const prior = this.pendingReports.get(threadId);
       const directAt = Math.max(ended.directAt ?? 0, prior?.expired ? 0 : prior?.directAt ?? 0) || null;
-      this.pendingReports.set(threadId, { directAt });
+      // A combined report is interactive only if all its tasks were.
+      const interactive = !!ended.interactive && (!prior || (prior.interactive && !prior.expired));
+      this.pendingReports.set(threadId, { directAt, interactive });
     }
     this.setTasks(threadId, tasks, reported);
   }

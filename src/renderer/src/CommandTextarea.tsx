@@ -192,7 +192,7 @@ export function CommandTextarea({ textareaRef, value, setValue, model, providers
         Use suggestion
         <kbd className="rounded border px-1 font-sans text-[10px] pointer-coarse:hidden">Tab</kbd>
       </Button>
-      <span className="sr-only" id={id + "dismiss"}>Press Escape to dismiss the suggestion.</span>
+      <span className="sr-only" id={id + "dismiss"}>Press Tab or Right Arrow to accept, or Escape to dismiss.</span>
     </div>}
   </>;
 }

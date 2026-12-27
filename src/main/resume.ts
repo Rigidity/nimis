@@ -10,11 +10,11 @@ import { withAttachments } from "./attachments";
 /** Recover restrictions only. A resume note is never itself user consent. */
 export function coveredInputs(events: StoredEvent[], covers: string[]) {
   const wanted = new Set(covers);
-  const inputs: { uuid: string; text: string; seq: number }[] = [];
+  const inputs: { uuid: string; text: string; seq: number; scheduled?: true }[] = [];
   for (let i = events.length - 1; i >= 0 && wanted.size; i--) {
     const { event } = events[i];
     if ((event.kind !== "user" && event.kind !== "resumed") || !event.uuid || !wanted.delete(event.uuid)) continue;
-    if (event.kind === "user") inputs.push({ uuid: event.uuid, text: event.text, seq: events[i].seq });
+    if (event.kind === "user") inputs.push({ uuid: event.uuid, text: event.text, seq: events[i].seq, ...(event.scheduled && { scheduled: true }) });
     else for (const id of event.covers) wanted.add(id);
   }
   return inputs.reverse();

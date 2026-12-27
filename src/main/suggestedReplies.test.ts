@@ -6,8 +6,8 @@ import { setup as rollbackSetup } from "../test/rollbackSetup";
 const SUGGESTION = "Use the first option, and add a test for it";
 const late = { type: "prompt-suggestion", text: "Late" } as const;
 
-async function fixture(suggestReplies?: SuggestedReplies) {
-  const t = await makeProject({ backend: { scheduleTimer: false, findAgent: () => "/fake/agent" } });
+async function fixture(suggestReplies?: SuggestedReplies, backgroundRuns?: () => Promise<void>) {
+  const t = await makeProject({ fake: { backgroundRuns }, backend: { scheduleTimer: false, findAgent: () => "/fake/agent" } });
   if (suggestReplies) await t.backend.updateSettings({ suggestReplies });
   const idle = async (id: string, turns = 1) => {
     await waitFor(() => t.statusOf(id) === "idle" && t.results(id).length === turns, "the turn");
@@ -195,6 +195,24 @@ it("rejects a late scheduled suggestion after the next turn is stopped on the sa
   expect(t.hooks(id)).toBe(hooks);
   hooks.onEvent(late);
   expect(t.shown(id)).toBeUndefined();
+});
+
+it.each([true, false])("keeps a background report’s original scope after another turn (scheduled %s)", async scheduled => {
+  let release!: () => void;
+  const gate = new Promise<void>(resolve => { release = resolve; });
+  const t = await fixture("interactive", () => gate);
+  const { id } = await t.backend.createThread({ projectId: t.project.id, prompt: "hello", workspace: "local", fromUser: true, permissionMode: "bypassPermissions" });
+  await t.idle(id);
+  if (scheduled) await t.backend.runScheduleNow(t.schedule(id, "background"));
+  else t.backend.sendUserMessage(id, "background");
+  await t.idle(id, 2);
+  if (scheduled) t.backend.sendUserMessage(id, "another turn");
+  else await t.backend.runScheduleNow(t.schedule(id, "another turn"));
+  await t.idle(id, 3);
+  release();
+  await t.idle(id, 4);
+  t.say(id);
+  expect(t.shown(id)).toBe(scheduled ? undefined : late.text);
 });
 
 it.each(["slow", "slow background"])("does not enable suggestions on recovery of scheduled work (%s)", async prompt => {

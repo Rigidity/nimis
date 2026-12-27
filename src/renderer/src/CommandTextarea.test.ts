@@ -37,7 +37,7 @@ it("shows a suggestion in the empty box, with a button to use it", async () => {
   expect(html).toContain('placeholder="Run the tests"');
   expect(html).toContain('aria-label="Reply to Claude…"');
   const [description, dismiss] = html.match(/aria-describedby="([^"]+)"/)?.[1].split(" ") ?? [];
-  expect(html).toContain(`id="${dismiss}">Press Escape to dismiss the suggestion.`);
+  expect(html).toContain(`id="${dismiss}">Press Tab or Right Arrow to accept, or Escape to dismiss.`);
   const button = html.match(/<button[^>]*>/)?.[0];
   expect(button).toContain(`id="${description}"`);
   expect(button).toContain('aria-label="Use suggestion: Run the tests"');
