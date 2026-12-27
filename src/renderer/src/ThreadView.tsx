@@ -84,7 +84,8 @@ import { touchScreen, useNoRoomBeside } from "./narrow";
 import { RoleReviewProviders } from "./Templates";
 import { timeAgoPhrase, useMinuteTick } from "./time";
 import { type MessageFocus, Timeline } from "./Timeline";
-import { listenForStop } from "./stopShortcut";
+import { removeReply } from "./replyDraft";
+import { listenForEscape } from "./stopShortcut";
 import { focusAtEnd, holdsKeys, shouldFocusComposer, SIDE_CHAT, typingSideChat } from "./typeToFocus";
 import { ReadAloudBar } from "./ReadAloud";
 import { UsageStopBanner } from "./UsageMeter";
@@ -369,11 +370,14 @@ export const ThreadView = memo(function ThreadView({
   const lastMessage = events.findLast(({ event }) => !("agent" in event && event.agent) &&
     TURN_BOUNDARY_KINDS.includes(event.kind))?.seq ?? 0;
   useEffect(() => {
-    if (!busy || panels.shown !== "chat" || !chat.current || !composer.current) return;
-    return listenForStop(chat.current, composer.current, () => {
-      const id = toast("Press Esc again to stop this turn", { position: "top-center" });
-      return () => toast.dismiss(id);
-    }, () => void interruptThread(thread.id, false, lastMessage));
+    if (panels.shown !== "chat" || !chat.current || !composer.current) return;
+    return listenForEscape(chat.current, composer.current, () => removeReply(thread.id), busy ? {
+      prompt: () => {
+        const id = toast("Press Esc again to stop this turn", { position: "top-center" });
+        return () => toast.dismiss(id);
+      },
+      stop: () => void interruptThread(thread.id, false, lastMessage),
+    } : null);
   }, [busy, panels.shown, thread.id, lastMessage]);
 
   // Typing anywhere else in the thread goes to the composer, or in the side chat to its own box, so you don't have to click it first.

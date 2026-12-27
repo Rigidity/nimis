@@ -54,12 +54,12 @@ export function draftRouteError(
   if (!route) return null;
   if (!owner) return current?.creatorId ? "Restore the original assistant or create a new schedule." : "Choose an available assistant.";
   const saved = current?.route;
-  if (route.provider !== owner.provider || (saved && saved.assistantId === route.assistantId &&
-      (saved.primaryId !== owner.id || saved.provider !== owner.provider || current.permissionMode !== owner.permissionMode))) {
+  if (saved && saved.assistantId === route.assistantId &&
+      (saved.primaryId !== owner.id || !permissionWithin(owner.permissionMode, current.permissionMode))) {
     return "The assistant or its access changed. Restore the original settings or create a new schedule.";
   }
   if (!target) return draft.target === NEW_THREAD ? null : "Choose an active thread.";
-  if (saved && current.threadId === target.id && saved.targetMode !== target.permissionMode) {
+  if (saved && current.threadId === target.id && (!saved.targetMode || !permissionWithin(target.permissionMode, saved.targetMode))) {
     return "Thread permissions changed. Restore the original mode or create a new schedule.";
   }
   return permissionWithin(target.permissionMode, owner.permissionMode) ? null : "The thread exceeds the assistant’s permission limit.";

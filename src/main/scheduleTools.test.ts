@@ -37,6 +37,17 @@ function revision(s: { id: string; updatedAt: number }) {
   return { id: s.id, expectedUpdatedAt: s.updatedAt };
 }
 
+it("lets the user pause during a regular delegated launch before the thread is created", async () => {
+  const t = await fixture();
+  const s = await t.call("create_schedule", t.create);
+  const run = t.backend.runScheduleNow(s.id);
+  t.backend.setSchedulePaused(s.id, true);
+  await expect(run).rejects.toThrow(/changed/);
+  expect(t.store.getSchedule(s.id)?.paused).toBe(true);
+  expect(t.backend.listThreads()).toHaveLength(1);
+  t.backend.shutdown();
+});
+
 it("reports a missed time on resume without hiding the last dispatch", async () => {
   const t = await fixture();
   const s = await t.call("create_schedule", t.create);
@@ -152,27 +163,50 @@ it("can retarget a repository schedule to its creator without changing project o
   await expect(t.call("create_schedule", { ...t.create, requestId: "other", input: { ...input, projectId } })).rejects.toThrow(/in this project/);
 });
 
-it("never leaves a delegated message in a busy target's queue", async () => {
+it("queues delegated work once for a busy target and rechecks permissions before sending", async () => {
   const t = await fixture();
   const threadId = await t.thread();
   const s = await t.call("create_schedule", { ...t.create, input: { ...t.input, threadId } });
   t.store.updateThread(threadId, { status: "running" });
   await t.due(s.nextRunAt);
-  expect(t.backend.listSchedules()[0].lastError).toMatch(/busy/);
-  expect(t.backend.getQueue(threadId).items).toHaveLength(0);
+  expect(t.backend.listSchedules()[0].lastError).toBeNull();
+  await t.due(t.backend.listSchedules()[0].nextRunAt!);
+  expect(t.backend.getQueue(threadId).items).toHaveLength(1);
+  t.backend.pauseForUser(threadId);
+  t.store.updateThread(threadId, { status: "idle", permissionMode: "bypassPermissions" });
+  t.backend.resumeQueue(threadId);
+  expect(t.backend.getQueue(threadId).paused).toMatch(/permissions/);
+  expect(t.backend.getQueue(threadId).items).toHaveLength(1);
 });
 
-it("skips a delegated message while the user has paused the idle target's queue", async () => {
+it("never authorizes a second queued copy by widening and restoring a ceiling", async () => {
+  const t = await fixture();
+  const threadId = await t.thread("plan");
+  const input = { ...t.input, threadId, permissionMode: "plan" as const };
+  const s = await t.call("create_schedule", { ...t.create, input });
+  t.backend.pauseForUser(threadId);
+  await t.backend.runScheduleNow(s.id);
+  t.backend.updateSchedule(s.id, { ...input, permissionMode: "auto" });
+  await expect(t.backend.runScheduleNow(s.id)).rejects.toThrow(/outdated/);
+  expect(t.backend.getQueue(threadId).items[0].staleSchedule).toBe(true);
+  t.backend.updateSchedule(s.id, input);
+  expect(t.store.listQueue(threadId)).toHaveLength(1);
+  expect(t.backend.getQueue(threadId).items[0].staleSchedule).toBeUndefined();
+  t.backend.resumeQueue(threadId);
+  expect(t.store.listQueue(threadId)).toHaveLength(0);
+  t.backend.shutdown();
+});
+
+it("holds a delegated message while the user has paused the idle target's queue", async () => {
   const t = await fixture();
   const threadId = await t.thread();
   const s = await t.call("create_schedule", { ...t.create, input: { ...t.input, threadId } });
   t.backend.pauseForUser(threadId);
   await t.due(s.nextRunAt);
-  const [skipped] = t.backend.listSchedules();
-  expect(skipped.lastError).toMatch(/user paused/);
-  expect(t.backend.getQueue(threadId).items).toHaveLength(0);
+  expect(t.backend.getQueue(threadId).paused).toBeTruthy();
+  expect(t.backend.getQueue(threadId).items).toHaveLength(1);
   t.backend.resumeQueue(threadId);
-  await t.due(skipped.nextRunAt!);
+  expect(t.backend.getQueue(threadId).items).toHaveLength(0);
   expect(t.backend.listSchedules()[0]).toMatchObject({ lastThreadId: threadId, lastError: null });
 });
 
@@ -310,6 +344,42 @@ async function followUpFixture() {
   return { ...t, primary, role, input, schedule };
 }
 
+it("runs a managed follow-up for its busy creator once per revision, preserving sender and pause", async () => {
+  const t = await followUpFixture();
+  const { roleId, ...base } = t.input;
+  const input = { ...base, threadId: t.owner, delivery: "assistant" };
+  const s = await t.call("create_schedule", { requestId: "self", input });
+  const paused = await t.call("set_schedule_paused", { ...revision(s), paused: true });
+  t.store.updateThread(t.primary.id, { status: "running" });
+  t.store.updateThread(t.owner, { status: "running" });
+  expect(await t.call("run_schedule_now", revision(paused))).toEqual({ threadId: t.primary.id });
+  await expect(t.call("run_schedule_now", revision(paused))).rejects.toThrow(/changed/);
+  expect(t.store.listQueue(t.primary.id)).toMatchObject([{ text: expect.stringContaining(t.owner), origin: { scheduled: { id: s.id } } }]);
+  expect(t.store.getSchedule(s.id)).toMatchObject({ paused: true, nextRunAt: null, lastThreadId: t.primary.id });
+  t.backend.shutdown();
+});
+
+it("keeps a queued one-off's creator active until the user removes it, even across a downgrade", async () => {
+  const t = await followUpFixture();
+  const { roleId, ...base } = t.input;
+  const input = { ...base, delivery: "assistant", when: { kind: "once", at: Date.now() + 60000 } };
+  const s = await t.call("create_schedule", { requestId: "once", input });
+  t.backend.pauseForUser(t.primary.id);
+  await t.due(s.nextRunAt);
+  const [message] = t.store.listQueue(t.primary.id);
+  expect(t.backend.listSchedules()[0]).toMatchObject({ nextRunAt: null, queuedThreadId: t.primary.id });
+  expect(t.backend.scheduleTools.hasActiveDelegation(t.owner)).toBe(true);
+  expect(t.backend.scheduleTools.needsThread(t.owner)).toBe(true);
+  await expect(t.call("settle_thread", {})).rejects.toThrow(/Pending work/);
+  expect(() => t.store["db"].prepare("DELETE FROM queued_messages WHERE id = ? AND thread_id = ? RETURNING id")
+    .get(message.id, t.primary.id)).toThrow(/Update Nimis/);
+  t.backend.removeQueuedMessage(message.id);
+  expect(t.backend.scheduleTools.hasActiveDelegation(t.owner)).toBe(false);
+  expect(t.backend.scheduleTools.needsThread(t.owner)).toBe(false);
+  expect(t.backend.listSchedules()[0].queuedThreadId).toBeUndefined();
+  t.backend.shutdown();
+});
+
 it("keeps delegated checks dormant on older builds and rechecks creator permissions on startup", async () => {
   const t = await followUpFixture();
   const s = await t.schedule();
@@ -393,6 +463,7 @@ it("waits for the watched thread, rechecks its mode and delivers once to the exa
   const input = { ...base, threadId, delivery: "thread", when: { kind: "idle" } };
   const s = await t.call("create_schedule", { requestId: "idle", input });
   t.store.updateThread(threadId, { status: "running" });
+  await expect(t.call("run_schedule_now", revision(s))).rejects.toThrow(/not ready/);
   await t.due(s.nextRunAt);
   const waiting = t.store.getSchedule(s.id)!;
   expect(waiting.nextRunAt).toBeGreaterThan(s.nextRunAt);

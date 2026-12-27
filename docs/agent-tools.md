@@ -157,17 +157,17 @@ An agent can schedule work in any project. It sees every schedule in the project
 
 - **Limits:** a run never gets more permissions than the thread that made the schedule, and is skipped once that thread is settled or deleted. Recurring runs can spend usage while you're away.
 - **Times** follow the computer's time zone, which can differ from your phone's. `preview_schedule` shows the exact local time first.
-- **Where it runs:** a new thread each time, or an existing one, which has to be idle with an empty queue.
+- **Where it runs:** a new thread each time, or an existing one. Timed messages queue once when busy and respect queue pauses. Nimis checks access again before sending queued work. Editing the task or deleting the schedule can hold a queued message for review. Remove the old message and resume the queue.
 - **Missed runs:** if Nimis was closed at the time, a schedule runs once when it's back, not once per missed time.
-- **Run now** works for ordinary schedules the thread made, even paused ones, and leaves the next time as it was.
+- **Run now** works for schedules the thread manages, including paused schedules and assistant follow-ups. It checks the same conditions, can queue a message, and leaves the next time and pause state unchanged.
 
 ### Assistant follow-ups
 
 These are schedules that go through an assistant (`primaryId`). A follow-up reports to the assistant, messages a thread or starts a worker.
 
-- **It waits** until the assistant, and the thread it follows if there is one, are ready. It can also wait for that thread to need attention, or for a usage limit to reset.
+- **Once when idle** waits for both conversations to be idle with empty queues. Timed follow-ups can run while either is busy. Snoozes, a usage stop or a requirement for attention can still hold delivery.
 - **It pauses** if the thread that made it is settled, or if the last turn of that thread, the assistant or the followed thread failed or was stopped, including by the usage stop. Reopen or continue that thread, then resume the follow-up.
-- **It also pauses** if the assistant's provider has changed, or the permission mode of the assistant or the followed thread. Ask an agent to update the follow-up and resume it. After a change of browser profile or folder, it needs a new schedule.
+- **It follows provider switches** and accepts lower permissions within the assistant’s current limit. Higher permissions pause it. Ask an agent to update the follow-up and resume it. After a change of browser profile or folder, it needs a new schedule.
 - **Model and usage:** reports to the assistant and new workers use the assistant's current model and effort. A message to a thread uses that thread's own.
 
 ### What a schedule sends

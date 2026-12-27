@@ -102,7 +102,7 @@ import {
 import { forkPoints } from "@shared/forks";
 import { FRESH_CODEX_KEY, GOAL_WORKER_NOTICE_KEY, RETIRED_WORKERS_KEY, type QueuedOrigin, type StoredQueuedMessage, type Store } from "./db";
 import type { WakeRequest, WakeResult } from "./wake";
-import { sameRepository, scheduleDirectory, Scheduler } from "./schedules";
+import { CreatorOffline, sameRepository, scheduleDirectory, Scheduler } from "./schedules";
 import { reviewKey, type ReviewRequest, type ReviewList, turnOf } from "@shared/types";
 import { READING_TOOLS, TurnSnapshots } from "./turnSnapshots";
 import { withoutOldOutput } from "./toolOutput";
@@ -430,6 +430,10 @@ const movedPause = (provider: ProviderId) => `The thread moved to ${providerLabe
 
 function legacyPrReport(text: string, direct: boolean, attachments?: readonly unknown[]): boolean {
   return !direct && !attachments?.length && /^From [Nn]imis: (?:Checks failed on |New review comments on )?PR [\w.-]+\/[\w.-]+#\d+/.test(text);
+}
+
+function canAutoSend(item: StoredQueuedMessage) {
+  return !legacyPrReport(item.text, !!(item.fromUser || item.directEdit), item.attachments);
 }
 
 function checkSteering(text: string): void {
@@ -1136,6 +1140,7 @@ export class Backend {
   private queueAuthors = new Map<string, { sender: string; correction: boolean; agentMessage: boolean; revoked?: true } | typeof WATCH_AUTHOR>();
   private queuePausedBy = new Map<string, string>();
   private queueRevisions = new Map<string, string>();
+  private readonly retryingSchedules = new Set<string>();
   /**
    * The queued message each thread is sending now: its running turn was interrupted for it, and it's
    * sent once that turn's result arrives, so it comes after the stopped turn in the timeline.
@@ -1573,14 +1578,14 @@ export class Backend {
         workerRoles: (owner, project) => this.workerRoles(owner, project),
         recovering: id => this.resumes.has(id),
         followUpInput: request => this.followUpInput(request),
-        checkParticipants: (creator, assistant, target) => {
+        checkParticipants: (creator, assistant, target, continuing) => {
           if (creator && !this.eligibleForSettings(creator)) throw new Error("Follow-up creator unavailable.");
           for (const [name, t] of [["creator", creator], ["assistant", assistant], ["watched thread", target]] as const) {
             if (!t || (name === "assistant" && t.id === creator?.id)) continue;
             if (!available(t) || (name !== "creator" && (!this.localProposalCaller(t) || this.changingPermissions.has(t.id)))) {
               throw new Error(`Follow-up ${name} unavailable.`);
             }
-            if (stopped(t.id) || (name === "creator" && !this.inTurn(t.id) && !finished(t))) {
+            if (t.id !== continuing && (stopped(t.id) || (name === "creator" && !this.inTurn(t.id) && !finished(t)))) {
               throw new Error(`Continue the ${name} manually before resuming this follow-up.`);
             }
           }
@@ -1590,29 +1595,29 @@ export class Backend {
           const browser = readAssistantBrowser(this.store, home, primary);
           return `0:${browser.revision}:${browser.profile}`;
         },
-        idleReady: (thread) => {
+        followUpReady: (thread, requireIdle, queuedId, continuing) => {
           const { id } = thread;
-          if (stopped(id) || this.forcing.has(id) || thread.status === "error") {
+          if (id !== continuing && (stopped(id) || this.forcing.has(id) || thread.status === "error")) {
             throw new Error("Thread stopped or failed. Continue it manually before resuming this follow-up.");
           }
           if (!available(thread)) {
             throw new Error("Thread unavailable. Review the target before resuming.");
           }
-          if (thread.status !== "idle" || thread.snoozedUntil !== null || this.activeWork(thread)
-            || this.inTurn(id) || this.queuePaused.has(id) || this.handoffs.has(id) || this.changingPermissions.has(id)) return false;
-          if (!finished(thread)) throw new Error("Last turn unfinished. Continue manually before resuming this follow-up.");
+          if (thread.snoozedUntil !== null || isSettingUp(thread.status) || this.resumes.has(id)
+            || this.handoffs.has(id) || this.changingPermissions.has(id) || this.checkingSessions.has(id)) return false;
+          if (requireIdle && (thread.status !== "idle" || this.activeWork(thread, false, queuedId) || this.inTurn(id) || this.queuePaused.has(id))) return false;
+          if (id !== continuing && !isBusy(thread.status) && !this.inTurn(id) && !finished(thread)) throw new Error("Last turn unfinished. Continue manually before resuming this follow-up.");
           this.checkCanSend(thread);
           return true;
         },
         usageStopped: (thread) => !!this.stopped(thread.provider),
         sendMessage: (threadId, text, owner, scheduled) => {
-          // A queued message loses its delegation and could run later under different permissions.
+          // Never race an unconfirmed permission change, even for a queued message.
           if (owner && this.changingPermissions.has(threadId)) throw new Error("Scheduled target is changing permissions.");
           if (owner && (this.handoffs.has(threadId) || this.resumes.has(threadId))) throw new Error("Scheduled target is switching sessions.");
-          if (owner && this.pausedByUser(threadId)) throw new Error("Skipped: the user paused the scheduled target's queue. Run again once they resume it.");
-          this.deliverMessage(threadId, text, { fromThread: owner, unsnooze: false, source: "Scheduled input.", scheduled });
+          const enqueue = this.queuePaused.has(threadId) || this.inTurn(threadId) || this.hasPendingApproval(threadId);
+          this.deliverMessage(threadId, text, { fromThread: owner, unsnooze: false, source: "Scheduled input.", scheduled, enqueue });
         },
-        queued: (threadId) => this.store.listQueue(threadId).map((m) => m.text),
       },
       options.scheduleTimer !== false,
     );
@@ -2029,7 +2034,7 @@ export class Backend {
     // A turn Claude Code started by itself answers none of the user's messages, so it shows only in
     // its output; a busy thread with neither (one whose session crashed, say) has nothing to pick up.
     const ownTurn = !!plan && inOwnTurn(events);
-    if (codex && plan && unanswered && plan.resend.length) {
+    if (plan && unanswered && plan.resend.length) {
       // Display-only watch updates lack the live routing metadata needed to revalidate delivery.
       // A conflict's instructions would start an attempt that isn't counted if they were sent from the queue.
       const restored = this.restoreInputs(events, plan.resend).filter(m => !(m.origin?.fromNimis && this.conflicts.isInstructions(threadId, m.text)));
@@ -2041,7 +2046,10 @@ export class Backend {
       // A continuation could act before a missed correction, and Stop cannot pause a
       // second message inside Codex. Keep this batch in the visible queue for review.
       const needsReview = inputs.some(m => legacyPrReport(m.text, m.direct, m.attachments));
-      if (needsReview || skippedReports || uncertain || plan.resend.length > 1 || plan.covers.length || lost || ownTurn) {
+      // A checked input committed before provider receipt still needs live authorization.
+      // On either provider, restore it to the queue so normal delivery checks run again.
+      const checked = inputs.some(m => m.origin?.scheduled?.check);
+      if (checked || (codex && (needsReview || skippedReports || uncertain || plan.resend.length > 1 || plan.covers.length || lost || ownTurn))) {
         const text = uncertain
           ? "Nimis couldn't verify delivery before restart. Remove any duplicates before resuming the queue."
           : "Review the queued messages before continuing the interrupted work.";
@@ -2052,7 +2060,7 @@ export class Backend {
           if (!this.pausedByUser(threadId)) this.queuePaused.set(threadId, text);
           this.saveQueuePauses();
         } else if (skippedReports) this.pauseQueue(threadId, "Check interrupted watch updates before continuing.");
-        let notice = count ? `Nimis restored ${count} message${count === 1 ? "" : "s"} to the front of the queue. ${text}` : skippedReports ? "" : QUIT_MID_TURN;
+        let notice = count ? `Nimis restored ${count} message${count === 1 ? "" : "s"} to the queue. ${text}` : skippedReports ? "" : QUIT_MID_TURN;
         if (skippedReports) notice = "Check the interrupted watch updates above. Nimis could not revalidate them for replay." + (notice ? " " + notice : "");
         if (this.stillRunning.has(threadId)) notice += " " + SESSION_OUTLIVED_QUIT;
         const followUps = inputs.filter(m => held.has(m.uuid)).length;
@@ -5320,7 +5328,7 @@ export class Backend {
       if (stuck) this.pauseQueue(threadId, HALF_ROLLED_BACK);
       if (ahead) this.putNewsLast(threadId);
       if (how.watch) this.watchDelivery.recordWatchNote(id, trimmed, how.watch);
-      else if (fromThread && !attachments.length) this.queueAuthors.set(id, { sender: fromThread, correction: !!how.correction, agentMessage: !!delegatedBy });
+      else if (fromThread && !attachments.length && !how.scheduled) this.queueAuthors.set(id, { sender: fromThread, correction: !!how.correction, agentMessage: !!delegatedBy });
       this.emitQueue(threadId);
       // An idle thread whose queue is waiting on nothing (it was cut off, say) starts on it now.
       this.drainQueue(threadId);
@@ -5457,9 +5465,17 @@ export class Backend {
     const reason = this.queuePaused.get(threadId) ?? null;
     // Resuming would run what waits on half-restored files, which the user's own pause mustn't hide.
     const halfway = reason === QUEUE_PAUSED.user && this.queueWaiting(threadId) && this.rollbacks.stuck(threadId);
+    const items = this.store.listQueue(threadId);
+    const head = this.retryingSchedules.size && items.find(canAutoSend);
     return {
       threadId,
-      items: this.store.listQueue(threadId).map((m) => ({ ...m, editor: this.queueEditing.get(m.id) ?? null, sending: m.id === forcing })),
+      ...(head && this.retryingSchedules.has(head.id) && { waitingForCreator: true as const }),
+      items: items.map((m) => ({
+        ...m,
+        ...(m.origin?.scheduled?.check && !m.directEdit && this.scheduler?.staleMessage(m) && { staleSchedule: true as const }),
+        editor: this.queueEditing.get(m.id) ?? null,
+        sending: m.id === forcing,
+      })),
       paused: this.rollbacks.pauseReason(threadId, halfway ? HALF_ROLLED_BACK : reason),
       ...(reason && lifts(reason) && { lifts: true as const }),
       ...(this.queuePaused.has(threadId) && this.hasWaitingUpdates(threadId) && { heldUpdates: true }),
@@ -5974,6 +5990,31 @@ export class Backend {
    */
   async sendQueuedMessage(id: string, how: QueueSend): Promise<void> {
     const item = this.mustQueued(id);
+    const schedule = this.pairedQueuedSchedule(item);
+    if (!schedule) return this.sendQueuedNow(id, how);
+    return this.withQueuedOwner(schedule.id, item.threadId, () => this.sendQueuedNow(id, how));
+  }
+
+  /** Send now applies to the selected queue and turn, even across a paired lookup. */
+  private withQueuedOwner<T>(schedule: string, threadId: string, send: () => T) {
+    const revision = this.queueRevisions.get(threadId);
+    const input = this.store.lastInputSequence(threadId);
+    return this.scheduler.withOwner(schedule, () => {
+      if (revision !== this.queueRevisions.get(threadId) || input !== this.store.lastInputSequence(threadId))
+        throw new Error("Queue or conversation changed. Review the queue before sending.");
+      return send();
+    });
+  }
+
+  private pairedQueuedSchedule(item: StoredQueuedMessage) {
+    const id = item.origin?.scheduled?.id;
+    if (!id || !item.origin?.scheduled?.check || item.directEdit) return;
+    const owner = this.store.scheduleDelegation(id)?.owner;
+    return owner?.startsWith("paired:") ? { id, owner } : undefined;
+  }
+
+  private async sendQueuedNow(id: string, how: QueueSend): Promise<void> {
+    const item = this.mustQueued(id);
     if (this.checkingSessions.has(item.threadId)) throw new Error("Nimis is checking the earlier session. Refresh the queue before sending.");
     if (this.pendingStops.has(item.threadId)) throw new Error("Wait for the stop to finish.");
     if (this.handoffs.has(item.threadId)) throw new Error("Wait for the session switch to finish.");
@@ -5985,6 +6026,10 @@ export class Backend {
     const forcing = this.forcing.get(threadId);
     if (forcing?.id === id) return;
     if (forcing) throw new Error("Another message is already being sent now.");
+    // From Schedules the user saw the saved prompt, not any queue edits or a running turn.
+    if (how === "scheduled" && (!item.origin?.scheduled?.check || item.directEdit || thread.status !== "idle" || this.inTurn(threadId)))
+      throw new Error("The prompt changed or the recipient is busy. Check the schedule before sending.");
+    this.checkQueuedSchedule(item);
     // Leave the original queue entry (and its attachments and owner) intact until Codex can take it.
     if (thread.provider === "codex" && how === "steer" && isBusy(thread.status)
       && (!this.canSteerTurn(thread) || this.changingPermissions.has(threadId) || isCompactCommand(item.text))) {
@@ -6033,9 +6078,21 @@ export class Backend {
     this.afterResult(threadId, false);
   }
 
+  private checkQueuedSchedule(item: StoredQueuedMessage, continuing?: string) {
+    if (!item.origin?.scheduled?.check || item.directEdit) return;
+    if (this.changingPermissions.has(item.threadId)) throw new Error("Scheduled target is changing permissions.");
+    if (continuing) {
+      const thread = this.mustThread(item.threadId);
+      this.checkUsageStop(thread.provider);
+      this.checkCanSend(thread);
+    }
+    this.scheduler.checkQueued(item, continuing);
+  }
+
   /** Takes a message off the queue and sends it (see sendNow). */
-  private dispatchQueued(item: StoredQueuedMessage, steer = false): void {
+  private dispatchQueued(item: StoredQueuedMessage, steer = false, continuing?: string): void {
     const { threadId, text, attachments, id } = item;
+    this.checkQueuedSchedule(item, continuing);
     const sentAt = item.origin?.sentAt ?? item.createdAt;
     if (this.queueAuthors.get(id) !== WATCH_AUTHOR && !this.onlyAnswers(item.origin, text)) this.prInput(threadId, text, { dispatch: true, direct: !!item.fromUser, sentAt });
     // One sent before a stop doesn't lift it.
@@ -6060,7 +6117,7 @@ export class Backend {
     // Keep live attribution only. A queue entry cannot carry immediate delivery authority.
     // @prompt Queued delivery
     // One put back after a restart may have been read by now.
-    const source = resent && item.origin?.sentAt === undefined ? resentSource(resent) : author?.agentMessage ? `Queued message from thread ${author.sender}.` : reports ? "Automated input." : item.origin?.dashboard ? answersSource(item.origin.dashboard) : item.origin?.fromNimis ? chosenSource(text) : undefined;
+    const source = !item.directEdit && item.origin?.scheduled ? "Scheduled input." : resent && item.origin?.sentAt === undefined ? resentSource(resent) : author?.agentMessage ? `Queued message from thread ${author.sender}.` : reports ? "Automated input." : item.origin?.dashboard ? answersSource(item.origin.dashboard) : item.origin?.fromNimis ? chosenSource(text) : undefined;
     // @endprompt
     this.forgetQueuedItem(item);
     if (item.origin?.dashboard) this.dashboard.delivered(item.origin.dashboard, id, threadId);
@@ -6073,11 +6130,11 @@ export class Backend {
    * As dispatchQueued. If a session couldn't be started for the message, which is off the queue by then, its
    * turn ends with the error, so the thread isn't left working on nothing. Throws either way.
    */
-  private sendQueued(item: StoredQueuedMessage, steer = false): void {
+  private sendQueued(item: StoredQueuedMessage, steer = false, continuing?: string): void {
     const { threadId } = item;
     const working = this.inTurn(threadId);
     try {
-      this.dispatchQueued(item, steer);
+      this.dispatchQueued(item, steer, continuing);
     } catch (err) {
       if (!working && !this.store.getQueued(item.id)) {
         const error = errorMessage(err);
@@ -6096,7 +6153,7 @@ export class Backend {
   }
 
   /** Sends the first queued message if the thread is free, the queue isn't paused and it isn't being edited. */
-  private drainQueue(threadId: string): void {
+  private drainQueue(threadId: string, checked?: string): void {
     const thread = this.store.getThread(threadId);
     if (!thread || thread.assistantDisabled || thread.id === this.managingAssistant || this.quitting || this.queuePaused.has(threadId) || this.forcing.has(threadId) || this.handoffs.has(threadId)) return;
     if (this.holdingForHandoff(threadId)) {
@@ -6109,7 +6166,7 @@ export class Backend {
     const queue = this.store.listQueue(threadId);
     // Ambiguous old check lists can contain arbitrary GitHub text. They
     // require inspection, never a paid replay. Leave direct work runnable.
-    const head = queue.find(item => !legacyPrReport(item.text, !!(item.fromUser || item.directEdit), item.attachments));
+    const head = queue.find(canAutoSend);
     if (!head && queue.length) {
       this.pauseQueue(threadId, "Inspect the older PR report. Edit or remove it before resuming.");
       return;
@@ -6128,13 +6185,34 @@ export class Backend {
       this.pauseQueue(threadId, errorMessage(err));
       return;
     }
+    // Paired authority lasts only for this synchronous dispatch. After the lookup, check
+    // the queue head, pause state and live thread again before consuming the message.
+    const schedule = this.pairedQueuedSchedule(head);
+    if (schedule && checked !== head.id) {
+      if (this.retryingSchedules.has(head.id)) return;
+      // Recurrence can advance updatedAt during lookup. Recheck the task itself in dispatchQueued.
+      void this.scheduler.refreshCreator(schedule.owner, () => this.drainQueue(threadId, head.id)).then(send => send()).catch(err => {
+        if (this.quitting || this.queuePaused.has(threadId) || this.store.listQueue(threadId).find(canAutoSend)?.id !== head.id) return;
+        if (!(err instanceof CreatorOffline)) return this.pauseQueue(threadId, errorMessage(err));
+        // Like a paired timer, retry a transient disconnect with fresh authority.
+        // Never resume the queue here. Stop, removal or a later pause must win.
+        if (this.retryingSchedules.has(head.id)) return;
+        this.retryingSchedules.add(head.id);
+        this.emit({ type: "queue-updated", queue: this.getQueue(threadId) });
+        setTimeout(() => {
+          this.retryingSchedules.delete(head.id);
+          if (!this.quitting && this.store.getQueued(head.id)) this.drainQueue(threadId);
+        }, 5000).unref();
+      });
+      return;
+    }
     this.sendNext(head);
   }
 
   /** Sends a queued message whose turn has come. One session failing to start must not strand the other queues or interrupted turns. */
-  private sendNext(item: StoredQueuedMessage, steer = false): void {
+  private sendNext(item: StoredQueuedMessage, steer = false, continuing?: string): void {
     try {
-      this.sendQueued(item, steer);
+      this.sendQueued(item, steer, continuing);
     } catch (err) {
       this.pauseQueue(item.threadId, errorMessage(err));
     }
@@ -7061,9 +7139,22 @@ export class Backend {
   private afterResult(threadId: string, failed: boolean): void {
     const forcing = this.forcing.get(threadId);
     if (forcing) {
-      this.forcing.delete(threadId);
+      // Send now stopped this recipient specifically to continue with the selected
+      // message. Another Stop or removal cancels the attempt during a paired lookup.
+      const send = () => {
+        if (this.forcing.get(threadId) !== forcing) return;
+        this.forcing.delete(threadId);
+        const item = this.store.getQueued(forcing.id);
+        if (item && !this.quitting) this.sendNext(item, false, threadId);
+      };
       const item = this.store.getQueued(forcing.id);
-      if (item) this.sendNext(item);
+      const schedule = item && this.pairedQueuedSchedule(item);
+      if (!schedule) return send();
+      void this.withQueuedOwner(schedule.id, threadId, send).catch(err => {
+        if (this.forcing.get(threadId) !== forcing) return;
+        this.forcing.delete(threadId);
+        this.pauseQueue(threadId, errorMessage(err));
+      });
       return;
     }
     const status = this.store.getThread(threadId)?.status;
@@ -7999,10 +8090,10 @@ export class Backend {
     };
   }
 
-  private activeWork(thread: Thread, self = false): boolean {
+  private activeWork(thread: Thread, self = false, exceptQueued?: string): boolean {
     const id = thread.id;
     return isSettingUp(thread.status) || (!self && (isBusy(thread.status) || this.pending.has(id))) || this.resumes.has(id)
-      || this.hasActiveTasks(id) || this.hasPendingApproval(id) || this.store.listQueue(id).length > 0;
+      || this.hasActiveTasks(id) || this.hasPendingApproval(id) || this.store.listQueue(id).some(m => m.id !== exceptQueued);
   }
 
   private quietForSettlement(id: string): boolean {

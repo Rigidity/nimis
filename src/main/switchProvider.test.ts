@@ -272,6 +272,85 @@ describe("continuing a thread on another provider", { timeout: 60_000 }, () => {
     expect(t.backend.previewProviderSwitch(id, "codex").model).not.toBe(CODEX);
   });
 
+  it.each(["auto", "plan"] as const)("rechecks a delegated prompt after rollback with a %s limit", async mode => {
+    const t = await setup();
+    const creator = await t.start("owner", { permissionMode: "auto" });
+    const id = await t.start("target", { permissionMode: mode });
+    const s = t.backend.scheduleTools.createFor(creator, "rollback", {
+      projectId: t.project.id, name: "check", prompt: "report", threadId: id, workspace: "local",
+      model: CLAUDE, permissionMode: "auto", effort: "low", when: { kind: "cron", cron: "@daily" },
+    });
+    t.state.held = true;
+    await t.backend.switchProvider(id, { provider: "codex", model: CODEX });
+    await t.backend.runScheduleNow(s.id);
+    await waitFor(() => last(t.sent).provider === "codex", "new session");
+    if (mode === "plan") t.backend.updateSchedule(s.id, { ...s, permissionMode: mode });
+    // A second occurrence queues while the first is still starting.
+    await t.backend.runScheduleNow(s.id);
+    expect(t.store.listQueue(id)).toHaveLength(1);
+    t.state.held = false;
+    last(t.hooksOf).onExit(new Error("Not signed in."));
+    await waitFor(() => t.thread(id)!.provider === "claude", "rollback");
+    t.store.updateThread(id, { permissionMode: "bypassPermissions" });
+    t.backend.resumeQueue(id);
+    expect(t.backend.getQueue(id).paused).toMatch(/permissions/);
+    expect(t.store.listQueue(id)).toHaveLength(1);
+    expect(t.store.listQueue(id)[0].origin?.scheduled?.check?.mode).toBe(mode);
+    t.store.updateThread(id, { permissionMode: mode });
+    t.backend.resumeQueue(id);
+    await t.done(id, 2);
+    expect(last(t.sent)).toMatchObject({ provider: "claude", text: expect.stringContaining("report") });
+  });
+
+  it("sends a queued follow-up once after its owner and paused recipient switch providers", async () => {
+    const t = await setup({ backend: { scheduleTimer: false } });
+    const owner = await t.backend.createAssistant({ permissionMode: "auto", model: CLAUDE });
+    const id = await t.start("first", { permissionMode: "plan" });
+    const s = t.backend.createSchedule({
+      projectId: t.project.id, name: "check", prompt: "report", threadId: id, workspace: "local",
+      model: CLAUDE, permissionMode: "auto", effort: "low", when: { kind: "cron", cron: "@daily" },
+      route: { assistantId: owner.projectId, primaryId: owner.id, delivery: "thread", provider: owner.provider, targetMode: "plan", condition: "ready" },
+    });
+    t.backend.pauseForUser(id);
+    await t.backend.runScheduleNow(s.id);
+    await t.backend.startNewSession(owner.id, CODEX);
+    await t.backend.switchProvider(id, { provider: "codex", model: CODEX });
+    expect(t.backend.getQueue(id).paused).toBeTruthy();
+    await expect(t.backend.runScheduleNow(s.id)).rejects.toThrow(/already queued/);
+    t.backend.resumeQueue(id);
+    await t.done(id, 2);
+    expect(last(t.sent)).toMatchObject({ provider: "codex", text: expect.stringContaining("report") });
+    expect(t.thread(id)?.permissionMode).toBe("plan");
+    const events = t.backend.getEvents(id).filter(e => e.event.kind === "user" && e.event.scheduled?.id === s.id);
+    expect(events).toMatchObject([{ event: { scheduled: { check: { mode: "auto", target: "plan" } } } }]);
+    expect(t.store.listQueue(id)).toHaveLength(0);
+  });
+
+  it("can resume a recovered idle assistant follow-up once all other work is gone", async () => {
+    const t = await setup({ backend: { scheduleTimer: false } });
+    const owner = await t.backend.createAssistant({ permissionMode: "auto" });
+    const id = await t.start("target", { permissionMode: "auto" });
+    const s = t.backend.createSchedule({
+      projectId: t.project.id, name: "check", prompt: "report", threadId: id, workspace: "local",
+      model: CLAUDE, permissionMode: "auto", effort: "low", when: { kind: "idle" },
+      route: { assistantId: owner.projectId, primaryId: owner.id, delivery: "thread", provider: owner.provider, targetMode: "auto", condition: "ready" },
+    });
+    t.state.broken = "codex";
+    await t.backend.switchProvider(id, { provider: "codex", model: CODEX });
+    await t.backend.runScheduleNow(s.id);
+    await waitFor(() => t.thread(id)!.provider === "claude", "rollback");
+    t.backend.sendUserMessage(id, "continue");
+    await t.done(id, 2);
+    t.store.enqueue({ id: "other", threadId: id, text: "later", createdAt: Date.now(), attachments: [] });
+    t.backend.resumeQueue(id);
+    expect(t.backend.getQueue(id).paused).toMatch(/not ready/);
+    t.backend.removeQueuedMessage("other");
+    t.backend.resumeQueue(id);
+    await t.done(id, 3);
+    expect(last(t.sent).text).toContain("report");
+    expect(t.store.listQueue(id)).toHaveLength(0);
+  });
+
   it("remembers which unread message one in the queue sends again when it goes back", async () => {
     const t = await setup();
     const id = await t.start();
