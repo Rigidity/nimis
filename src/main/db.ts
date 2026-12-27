@@ -30,6 +30,7 @@ import type {
   PermissionMode,
   PrStatus,
   Project,
+  ProjectPatch,
   QueuedMessage,
   Schedule,
   ScheduledInput,
@@ -1975,7 +1976,7 @@ export class Store {
     }
   }
 
-  updateProject(id: string, patch: Partial<Pick<Project, "name" | "setupScript" | "defaults" | "saveCodexImages">>): void {
+  updateProject(id: string, patch: ProjectPatch): void {
     if (this.isPrivateHome(id)) throw new Error("Project not found.");
     if (patch.name !== undefined) this.db.prepare("UPDATE projects SET name = ? WHERE id = ?").run(patch.name, id);
     if (patch.setupScript !== undefined)

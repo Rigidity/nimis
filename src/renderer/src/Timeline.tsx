@@ -1389,7 +1389,7 @@ function SubagentChat({ agent, ctx, focus }: { agent: Subagent; ctx: Ctx; focus?
         <ItemList items={agent.items} ctx={ctx} liveAfter={running ? agent.liveAfter ?? -1 : null} days={false} />
         {!said && agent.report && (
           // Sessions from before nimis asked for sub-agents' text only have their report.
-          <Message from="assistant" className="max-w-full" data-source={`${agent.seq}.report`}>
+          <Message from="assistant" className="max-w-full" data-source={agent.reportKey}>
             <MessageContent className="w-full">
               <MessageResponse parseMarkdownIntoBlocksFn={parseChatBlocks} components={RESPONSE_COMPONENTS}>{agent.report}</MessageResponse>
             </MessageContent>

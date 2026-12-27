@@ -59,6 +59,7 @@ import {
   type PlanUsage,
   type TurnUsage,
   type Project,
+  type ProjectPatch,
   type QueuedMessagePatch,
   type QueueSend,
   type Schedule,
@@ -3476,7 +3477,7 @@ export class Backend {
     return newThreadDefaults(this.getSettings(), project);
   }
 
-  updateProject(id: string, patch: Partial<Pick<Project, "name" | "setupScript" | "defaults" | "saveCodexImages">>): Project {
+  updateProject(id: string, patch: ProjectPatch): Project {
     if (id === NO_PROJECT) throw new Error("Unknown project.");
     this.store.updateProject(id, patch);
     this.emit({ type: "projects-changed" });
@@ -6424,19 +6425,22 @@ export class Backend {
       const access = this.options.browser && browserAccess(this.store, thread);
       const switches = this.switches.get(threadId);
       const keepsTools = this.idleClosed.get(threadId)?.refresh === false;
+      const savingViews = () => !this.quitting && this.runners.get(threadId) === created && thread.provider === "codex" &&
+        this.store.hasThread(threadId) && this.store.getProject(thread.projectId)?.saveCodexImages;
       const hooks: RunnerHooks = {
         onEvent: (event) => {
           if (event.type === "prompt-suggestion" && this.runners.get(threadId) !== created) return;
+          // Order-preserving delivery can wait on other reads. Recheck opt-in at the write.
+          if (event.type === "record" && event.viewedImage && event.event.kind === "tool-results" &&
+              event.event.results[0]?.images && !savingViews()) delete event.event.results[0].images;
           if (this.switches.get(threadId) === switches && (!thread.assistant || this.runners.get(threadId) === created)) this.onAgentEvent(threadId, event);
         },
         readViewedImage: (path) => {
-          const allowed = () => !this.quitting && this.runners.get(threadId) === created && thread.provider === "codex" &&
-            this.store.hasThread(threadId) && this.store.getProject(thread.projectId)?.saveCodexImages;
           const src = viewedImageSource(path);
           // Never queue a stale read of a path that might already be overwritten.
-          if (!src || !this.images || this.readingViews >= 4 || !allowed()) return;
+          if (!src || !this.images || this.readingViews >= 4 || !savingViews()) return;
           this.readingViews++;
-          return readLocalImage(src, homedir(), thread.cwd).then(image => allowed() ? image : null)
+          return readLocalImage(src, homedir(), thread.cwd)
             .finally(() => this.readingViews--);
         },
         nimis: nimisMcp(this, threadId),

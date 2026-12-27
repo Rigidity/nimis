@@ -3,7 +3,7 @@ import remarkParse from "remark-parse";
 import remarkRehype from "remark-rehype";
 import { unified } from "unified";
 import { localImageSource, viewedImageSource, VIEWED_IMAGE } from "@shared/localLink";
-import { toolLabel } from "@shared/tools";
+import { isAgentTool, toolLabel } from "@shared/tools";
 import type { ToolImage } from "@shared/types";
 import { parseChatBlocks, REHYPE_PLUGINS, REMARK_PLUGINS } from "./lib/markdownPlugins";
 import { disclosureId, endsTurn, type Item, type Timeline, type ToolItem } from "./timelineItems";
@@ -26,7 +26,7 @@ export function replyImages(text: string): Picture[] {
     if (node.type === "element") {
       const { path, src, alt } = node.properties;
       const title = typeof alt === "string" && alt.trim();
-      if (node.tagName === "nimis-image" && typeof path === "string" && localImageSource(path))
+      if (node.tagName === "nimis-image" && typeof path === "string" && path && localImageSource(path))
         found.push({ image: { kind: "local", path }, title: title || path.split("/").at(-1)! });
       if (node.tagName === "img" && typeof src === "string" && /^https:\/\//i.test(src) && URL.canParse(src))
         found.push({ image: { kind: "remote", url: src }, title: title || new URL(src).host });
@@ -53,7 +53,7 @@ function toolImages(tool: ToolItem): Picture[] {
   if (!result) return [];
   if (result.images.length) return result.images.map(image => ({ image, title }));
   // Only a completed image view, never an arbitrary Read, a denial, or a filename in output.
-  const src = !tool.denied && !result.isError && result.text === VIEWED_IMAGE && viewedImageSource(path);
+  const src = !tool.denied && !result.isError && (result.text === VIEWED_IMAGE || result.text === VIEWED_IMAGE + "\n[image]") && viewedImageSource(path);
   return src ? [{ image: { kind: "local", path: src }, title }] : [];
 }
 
@@ -67,7 +67,7 @@ export function galleryIndex() {
     function collect(items: Item[], agent?: string) {
       for (const item of items) {
         if (item.kind === "tools") {
-          for (const tool of item.tools) if (tool.result) entries.push({ item: tool, row: item.key, agent });
+          for (const tool of item.tools) if (tool.result && !isAgentTool(tool.name)) entries.push({ item: tool, row: item.key, agent });
         } else if (item.kind === "user" || item.kind === "assistant-text" || endsTurn(item))
           entries.push({ item, row: item.key, agent });
       }
@@ -76,13 +76,15 @@ export function galleryIndex() {
     for (const agent of timeline.agents.values()) {
       collect(agent.items, agent.toolUseId);
       // Older sessions can show only the report at the end of SubagentChat.
-      if (agent.report && !agent.items.some(i => i.kind === "assistant-text")) {
-        const key = `${agent.seq}.report`;
+      if (agent.reportKey && agent.report && !agent.items.some(i => i.kind === "assistant-text")) {
+        const key = agent.reportKey;
         entries.push({ item: { kind: "assistant-text", key, text: agent.report, at: agent.lastAt }, row: key, agent: agent.toolUseId });
       }
     }
     // Each list already preserves the order of blocks in an event. Merge child activity by event.
-    if (timeline.agents.size) entries.sort((a, b) => parseInt(a.item.key, 10) - parseInt(b.item.key, 10));
+    if (timeline.agents.size) entries.sort((a, b) => parseInt(a.item.key, 10) - parseInt(b.item.key, 10)
+      || (a.item.key.includes(".report") && b.item.key.includes(".report")
+        ? a.item.key.localeCompare(b.item.key, undefined, { numeric: true }) : 0));
     const runs: Run[] = [];
     let run: Run | undefined;
     const seen = new Map<string, Capture>();

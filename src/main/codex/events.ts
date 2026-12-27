@@ -355,7 +355,7 @@ export class CodexEvents {
     ];
   }
 
-  notification(method: string, params: unknown): AgentEvent[] {
+  notification(method: string, params: unknown, capture = false): AgentEvent[] {
     if (!isObj(params)) return [];
     if (this.threadId && typeof params.threadId === "string" && (params.threadId !== this.threadId ||
         (isObj(params.item) && (params.item.type === "collabAgentToolCall" || params.item.type === "subAgentActivity")))) {
@@ -382,7 +382,7 @@ export class CodexEvents {
           ? [{ type: "stream-text", text: params.delta }]
           : [];
       case "item/completed":
-        return this.itemCompleted(params.item, params.threadId === this.threadId && params.turnId === this.turnId ? this.turnId : undefined);
+        return this.itemCompleted(params.item, params.threadId === this.threadId && params.turnId === this.turnId ? this.turnId : undefined, capture);
       case "thread/tokenUsage/updated": {
         this.requests++;
         const report = isObj(params.tokenUsage) ? params.tokenUsage : null;
@@ -442,7 +442,7 @@ export class CodexEvents {
     }
   }
 
-  private itemCompleted(item: unknown, turnId?: string): AgentEvent[] {
+  private itemCompleted(item: unknown, turnId?: string, capture = false): AgentEvent[] {
     if (!isObj(item)) return [];
     switch (item.type) {
       case "userMessage":
@@ -491,7 +491,7 @@ export class CodexEvents {
         if (view) this.viewed.add(view);
         // Late screenshots still belong on the timeline, never among the next turn's previews.
         if (result) events.push({ type: "record", event: { kind: "tool-results", results: [result] },
-          ...(turnId && view && str(item.path) && { viewedImage: item.path as string }),
+          ...(capture && turnId && view && str(item.path) && { viewedImage: item.path as string }),
           ...(!turnId && result.images?.length && { lateImages: true as const }) });
         return events;
       }

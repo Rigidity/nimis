@@ -46,7 +46,7 @@ function watchPreview(key: string, read: () => Promise<string | null>, listener:
           );
           for (const notify of entry.listeners) notify(entry.image);
         } finally {
-          if (!entry.listeners.size) previews.delete(key);
+          if ((!entry.listeners.size || entry.image?.problem) && previews.get(key) === entry) previews.delete(key);
           active--;
           drain();
         }
@@ -61,6 +61,6 @@ function watchPreview(key: string, read: () => Promise<string | null>, listener:
   drain();
   return () => {
     preview.listeners.delete(listener);
-    if (!preview.listeners.size && (queued.delete(preview) || preview.image)) previews.delete(key);
+    if (!preview.listeners.size && previews.get(key) === preview && (queued.delete(preview) || preview.image)) previews.delete(key);
   };
 }

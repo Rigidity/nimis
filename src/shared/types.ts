@@ -235,6 +235,8 @@ export interface Project {
   saveCodexImages?: boolean;
 }
 
+export type ProjectPatch = Partial<Pick<Project, "name" | "setupScript" | "defaults" | "saveCodexImages">>;
+
 /** A project's own defaults for new threads. A missing key uses the global default. The model also picks the provider. */
 export interface ProjectDefaults {
   model?: string;
@@ -2214,7 +2216,7 @@ export interface NimisApi {
   /** A page of the issues in the project's GitHub repository. `refresh` asks again even if it was just asked. */
   projectIssues(projectId: string, filter: IssueFilter, page?: { after?: string | null; refresh?: boolean }): Promise<IssuePage>;
   projectIssue(projectId: string, number: number): Promise<Issue>;
-  updateProject(id: string, patch: Partial<Pick<Project, "name" | "setupScript" | "defaults" | "saveCodexImages">>): Promise<Project>;
+  updateProject(id: string, patch: ProjectPatch): Promise<Project>;
   removeProject(id: string): Promise<void>;
   toggleProjectCollapsed(id: string): Promise<void>;
   /** Puts the projects in the sidebar in this order. */

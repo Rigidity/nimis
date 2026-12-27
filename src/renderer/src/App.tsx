@@ -789,11 +789,26 @@ function ProjectSettings({
   });
   const { patch } = useEdits(queue);
   useEffect(() => queue.flush, [queue]);
-  const set = <K extends "name" | "setupScript" | "defaults" | "saveCodexImages">(key: K, value: Project[K]) =>
+  // Show only the confirmed privacy choice. A failed opt-out must never look like saving stopped.
+  const [savingImages, setSavingImages] = useState(false);
+  const [saveError, setSaveError] = useState(false);
+  const setImages = async (saveCodexImages: boolean) => {
+    setSavingImages(true);
+    setSaveError(false);
+    try {
+      await syncProject(project.id, { saveCodexImages });
+    } catch (error) {
+      setSaveError(true);
+      showError(error);
+    } finally {
+      setSavingImages(false);
+    }
+  };
+  const set = <K extends "name" | "setupScript" | "defaults">(key: K, value: Project[K]) =>
     queue.edit(project, key, value, async change => {
       if (change.name !== undefined && !change.name.trim()) throw new Error("Enter a project name.");
       await syncProject(project.id, change);
-    }, key, key === "setupScript" ? null : key === "saveCodexImages" ? 0 : 350);
+    }, key, key === "setupScript" ? null : 350);
   const [removing, setRemoving] = useState(false);
 
   return (
@@ -831,8 +846,10 @@ function ProjectSettings({
       <Card className="gap-0 py-0">
         <SettingRow compact id="save-codex-images" title="Save images viewed by Codex"
           description="Keep a copy when the main Codex agent views a local image in this project, including files outside the project. Applies to future views in all its threads. PNG, JPEG, GIF or WebP up to 8 MB. Copies stay with the thread until deletion, even if you turn this off.">
-          <Checkbox id="save-codex-images" checked={patch.saveCodexImages ?? project.saveCodexImages ?? false} onCheckedChange={v => set("saveCodexImages", v === true)} />
+          <Checkbox id="save-codex-images" disabled={savingImages} checked={project.saveCodexImages ?? false} onCheckedChange={v => void setImages(v === true)} />
+          {savingImages && <span role="status" className="ml-2 text-xs">Saving…</span>}
         </SettingRow>
+        {saveError && <p role="alert" className="px-4 pb-3 text-sm text-destructive">Couldn’t confirm the change. Check your connection and try again.</p>}
       </Card>
       <Heading>New threads</Heading>
       <ProjectThreadDefaults value={patch.defaults ?? project.defaults ?? {}} settings={settings} onChange={value => set("defaults", value)} />

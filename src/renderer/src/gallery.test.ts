@@ -88,3 +88,22 @@ it("uses Claude result bytes and visible child chats, ignoring failed and unrela
   expect(run.images[2].sources[0]).toMatchObject({ agent: "child", reveal: "view" });
   for (const path of ["https://example.org", "//example.org", "../x.png", "/a/../x", "file:///x", "\0"]) expect(viewedImageSource(path)).toBeNull();
 });
+
+it("orders parallel legacy reports by their actual results and keeps jumps unique", () => {
+  const run = galleryIndex()(timeline([
+    { kind: "reply", blocks: ["left", "right"].map(id => ({ type: "tool", name: "Agent", id, input: {} })) },
+    call("step", "first.png", "left"), view("step"),
+    { kind: "tool-results", results: ["right", "left"].map(toolId => ({ toolId, text: `![${toolId}](${toolId}.png)`, isError: false })) },
+  ]), "t", false)[0];
+  expect(run.images.map(c => c.title)).toEqual(["first.png", "right", "left"]);
+  expect(run.images.map(c => c.sources[0].agent)).toEqual(["left", "right", "left"]);
+  expect(new Set(run.images.map(c => c.id)).size).toBe(3);
+});
+
+it("keeps a current-file fallback and chat jump if saving the copy failed", () => {
+  const [run] = galleryIndex()(timeline([
+    call("a", "shot.png"),
+    { kind: "tool-results", results: [{ toolId: "a", text: VIEWED_IMAGE + "\n[image]", isError: false }] },
+  ]), "t", false);
+  expect(run.images[0]).toMatchObject({ image: { kind: "local", path: "shot.png" }, sources: [{ reveal: "a" }] });
+});

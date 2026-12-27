@@ -43,6 +43,10 @@ it("keeps live Codex views only on opt-in, across overwrites, deletion and resta
   expect(await view("before")).toBeUndefined(); // replay
   expect(await view("late", path, "old")).toBeUndefined();
   expect(await view("failed", path, turnId, "failed")).toBeUndefined();
+  const pending = view("cancelled");
+  backend.updateProject(project.id, { saveCodexImages: false });
+  expect(await pending).toBeUndefined();
+  backend.updateProject(project.id, { saveCodexImages: true });
   const a = await view("one");
   expect(a).toMatch(/^[a-f0-9]{64}\.png$/);
   expect(await view("again", path)).toBe(a);
@@ -77,4 +81,55 @@ it("keeps live Codex views only on opt-in, across overwrites, deletion and resta
   expect(saved.every(i => !i.data)).toBe(true);
   await reopened.backend.deleteThread(id, false);
   expect(existsSync(join(t.dir, "images", id))).toBe(false);
+});
+
+it("preserves the final reply, excludes child views and never captures a deferred view on replay", async () => {
+  const server = new FakeCodexServer();
+  const reads: string[] = [];
+  let release!: () => void;
+  const t = await makeProject({
+    backend: { findAgent: () => "/opt/codex" },
+    runner: (th, hooks) => new CodexRunner(th, { ...hooks, readViewedImage: path => {
+      reads.push(path);
+      if (path !== "main.png") return Promise.resolve({ mediaType: "image/png", data: "AAAA" });
+      return new Promise(resolve => { release = () => resolve(null); });
+    } }, () => server, async () => []),
+  });
+  await t.backend.updateSettings({ providers: ["claude", "codex"] });
+  const { id } = await t.backend.createThread({ projectId: t.project.id, prompt: "check", workspace: "local", provider: "codex" });
+  await waitFor(() => !!server.last("turn/start"), "start");
+  const threadId = "codex-thread";
+  const start = (id: string) => server.notify("turn/started", { threadId, turn: { id } });
+  const finish = (id: string) => server.notify("turn/completed", { threadId, turn: { id, status: "completed" } });
+  const view = (id: string, turnId: string, owner = threadId) => server.notify("item/completed", {
+    threadId: owner, turnId, item: { id, type: "imageView", path: id + ".png" },
+  });
+  t.backend.updateProject(t.project.id, { saveCodexImages: true });
+  start("first");
+  server.notify("item/started", { threadId, item: { type: "userMessage", clientId: server.last("turn/start")!.clientUserMessageId } });
+  server.notify("item/completed", { threadId, turnId: "first", item: {
+    id: "launch", type: "subAgentActivity", kind: "started", agentThreadId: "child",
+  } });
+  view("nested", "first", "child");
+  view("main", "first");
+  for (let i = 1; i <= 4; i++) view(String(i), "first");
+  await new Promise<void>(resolve => setImmediate(resolve));
+  t.backend.updateProject(t.project.id, { saveCodexImages: false });
+  server.notify("item/completed", { threadId, turnId: "first", item: {
+    id: "last", type: "agentMessage", phase: "final_answer", text: "Done",
+  } });
+  finish("first");
+  start("second");
+  view("queued", "second");
+  finish("second");
+  expect(t.results(id)).toHaveLength(0);
+  release();
+  await waitFor(() => t.results(id).length === 2, "queued turn");
+  expect(reads).toEqual(["main.png", "1.png", "2.png", "3.png"]);
+  const events = t.backend.getEvents(id);
+  const end = events.find(e => e.event.kind === "turn-end")!;
+  expect(t.store.finalReply(id, end.seq)).toEqual(events.find(e => e.event.kind === "reply" && e.event.id === "last")!.seq);
+  const views = events.flatMap(e => e.event.kind === "tool-results" ? e.event.results.filter(r => r.text === "Viewed the image.") : []);
+  expect(views).toHaveLength(7);
+  expect(views.every(r => !r.images)).toBe(true);
 });

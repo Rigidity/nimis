@@ -136,6 +136,7 @@ export type Subagent = {
   lastTool: ToolItem | null;
   /** The report it handed back, once finished: its last text, or the tool call's result. */
   report: string | null;
+  reportKey?: string;
   tokens: number | null;
   startedAt: number;
   /** When it ended, or when it was last heard from. */
@@ -437,7 +438,7 @@ export function buildTimeline(events: StoredEvent[], liveTasks?: ReadonlySet<str
             agent.items.splice(agent.liveAfter + 1 + i, 0, { kind: "user", key: id, text });
           } else addAgentUserText(agent, id, text);
         });
-        for (const result of event.results) {
+        for (const [index, result] of event.results.entries()) {
           const tool = tools.get(result.toolId);
           // Claude can only be told that a question was put off by refusing the call.
           if (tool) tool.result = { text: result.text, images: toolResultImages(result, threadId), isError: result.isError && !isPutOff(result.text), ...(result.leftOut && { leftOut: { seq } }) };
@@ -450,7 +451,10 @@ export function buildTimeline(events: StoredEvent[], liveTasks?: ReadonlySet<str
           } else {
             if (result.subagent?.tokens !== undefined) started.tokens = result.subagent.tokens;
             end(started, result.isError ? "failed" : "completed", at);
-            if (tool?.result && !started.report) started.report = tool.result.text;
+            if (tool?.result && !started.report) {
+              started.report = tool.result.text;
+              started.reportKey = `${key}.report${index}`;
+            }
           }
         }
         break;

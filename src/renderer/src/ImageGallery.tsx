@@ -25,7 +25,7 @@ function Preview({ capture, threadId, large = false }: { capture: Capture; threa
   if (image.kind === "remote" && !attempt) {
     const host = new URL(image.url).host;
     return large
-      ? <Button variant="outline" className="max-w-full" onClick={() => setAttempt(1)}><Globe /><span className="truncate">Load from {host}</span></Button>
+      ? <Button variant="outline" className="h-auto max-h-full max-w-full overflow-y-auto py-2 whitespace-normal" onClick={() => setAttempt(1)}><Globe /><span className="wrap-anywhere">Load from {host}</span></Button>
       : <span className="flex min-w-0 items-center gap-2 text-xs"><Globe className="size-4 shrink-0" /><span className="truncate">{host}</span></span>;
   }
   const url = "url" in image ? image.url : loaded?.url;
@@ -106,7 +106,9 @@ export function ImageGallery({ threadId, timeline, running, problem, retry, clos
   const page = new Set(all.slice(start, start + PAGE));
   return (
     <Dialog open onOpenChange={open => { if (!open) close(); }}>
-      <DialogContent className="flex h-[92dvh] max-w-[96vw] flex-col gap-0 overflow-hidden p-0 max-sm:h-dvh max-sm:max-w-full max-sm:rounded-none sm:max-w-[min(96vw,72rem)]"
+      <DialogContent className="flex h-[92dvh] max-w-[96vw] flex-col gap-0 overflow-hidden p-0 max-sm:h-dvh max-sm:max-w-full max-sm:rounded-none sm:max-w-[min(96vw,72rem)]
+        pt-[env(safe-area-inset-top)] pr-[env(safe-area-inset-right)] pb-[env(safe-area-inset-bottom)] pl-[env(safe-area-inset-left)]
+        [&>[data-slot=dialog-close]]:top-[calc(1rem+env(safe-area-inset-top))] [&>[data-slot=dialog-close]]:right-[calc(1rem+env(safe-area-inset-right))]"
         onEscapeKeyDown={e => { if (current) { e.preventDefault(); showGrid(); } }}
         onKeyDown={e => {
           if (!current || e.target instanceof HTMLSelectElement || e.altKey || e.ctrlKey || e.metaKey) return;
