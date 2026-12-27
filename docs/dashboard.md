@@ -43,7 +43,11 @@ Open a pull request to read its GitHub description, with everything you can do a
 
 These actions cover this computer’s dashboard and its paired phones. They don’t compare work across linked computers.
 
-**If an agent finishes without saying whether its pull request is ready**, the finished thread is in Ready to look at as a report you haven't read, with why the pull request isn't listed, such as "not marked ready" or "checks failed". That goes for a thread that another one coordinates too, unless the coordinator is still working. Once you've read and closed it, it's in Stuck.
+When a thread row represents a pull request, the pull request title comes first, with the thread name below if it differs. Other pull requests on the same row show their titles beside their numbers. Until the first title loads, the thread name stands in.
+
+**If an agent finishes without saying whether its pull request is ready**, look for the unread reply in Ready to look at. A missing ready note or checks still running won't hide fresh work. Once you close the report, a pull request that only lacks a ready note moves to Stuck.
+
+If nobody is working on a draft, a conflict, failing checks, requested changes or unresolved comments, the reply is in Stuck from the start. Look for “not read yet” and expand the thread or stack to read it. One blocked pull request puts the whole report there. Separately ready pull requests stay available for review. A working coordinator can still see to its worker's pull request, so the worker's report waits until the coordinator finishes.
 
 Other open pull requests are in Stuck or In progress with the reason, such as "checks failed", "not marked ready" or, when GitHub shows nothing wrong, what the agent says is missing. To take one out of Ready to look at, tell its agent what's missing. A note goes when its pull request merges or closes.
 
