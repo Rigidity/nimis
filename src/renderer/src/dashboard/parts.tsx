@@ -85,8 +85,8 @@ export function Row({ icon, title, detail, note, open, onToggle, onOpen, web, ac
       <div className={cn("flex items-center has-[>:first-child:is(button):hover]:bg-accent", action && actionLine)}>
         {toggle ? <button type="button" aria-expanded={!!open} aria-controls={open ? panel : undefined} onClick={toggle} className={cn(line, "text-left")}>{text}</button>
           : <div className={line}>{text}</div>}
-        {action}
         {web && <Button asChild size="icon-sm" variant="ghost" className="shrink-0 text-muted-foreground"><a href={web.url} target="_blank" rel="noreferrer" aria-label={web.label} title={web.label}><ExternalLink /></a></Button>}
+        {action}
         {onOpen && <OpenThread title={title} onOpen={onOpen} />}
       </div>
       {open && <Opened id={panel}>{children}</Opened>}
