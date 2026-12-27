@@ -2,7 +2,7 @@ import { expect, it } from "vitest";
 import { type ThreadEvent } from "@shared/types";
 import { viewedImageSource, VIEWED_IMAGE } from "@shared/localLink";
 import { fromSdk } from "../../test/sdkEvents";
-import { captureLabel, capturePosition, galleryIndex, pageStart, provenance, replyImages } from "./gallery";
+import { captureLabel, capturePosition, galleryIndex, pageStart, provenance, replyImages, selectedSource } from "./gallery";
 import { buildTimeline } from "./timelineItems";
 
 const timeline = (events: ThreadEvent[]) => buildTimeline(events.map((event, i) => ({ seq: i + 1, threadId: "t", at: i + 1, event })));
@@ -156,4 +156,15 @@ it("keeps the selected capture when a slower duplicate becomes its first source"
   expect(run.images).toHaveLength(1);
   expect(run.images[0].id).not.toBe(selected);
   expect(capturePosition(run.images, selected)).toBe(0);
+  expect(selectedSource(run.images[0], selected).reveal).toBe("second");
+});
+
+it("keeps a manually chosen source when a duplicate lands before it", () => {
+  const events = [call("a", "x.png"), call("b", "x.png"), call("c", "x.png"), view("a", "same.png"), view("c", "same.png")];
+  const index = galleryIndex();
+  const before = index(timeline(events), "t", true)[0].images[0];
+  const chosen = before.sources[1].occurrence;
+  const after = index(timeline([...events, view("b", "same.png")]), "t", true)[0].images[0];
+  expect(after.sources.map(s => s.reveal)).toEqual(["a", "b", "c"]);
+  expect(selectedSource(after, chosen)).toMatchObject({ key: "3.0", reveal: "c" });
 });

@@ -3,7 +3,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import type { CardItem } from "./cardAnswer";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog";
-import { type Capture, captureLabel, capturePosition, galleryIndex, PAGE, pageStart, provenance, type Source } from "./gallery";
+import { type Capture, captureLabel, capturePosition, galleryIndex, PAGE, pageStart, provenance, selectedSource, type Source } from "./gallery";
 import { type LocalImage, watchLocalImage, watchSavedImage } from "./localImages";
 import { LoadFailure } from "./LoadFailure";
 import { timeOfDay, timeOnDay } from "./time";
@@ -93,14 +93,14 @@ function sourceName(source: Source) {
   return source.label + (source.at ? " · " + timeOfDay(source.at) : "");
 }
 
-function Sources({ capture, jump }: { capture: Capture; jump: (source: Source) => void }) {
-  const [index, setIndex] = useState(0);
+function Sources({ capture, initial, jump }: { capture: Capture; initial?: string; jump: (source: Source) => void }) {
+  const [chosen, choose] = useState(initial);
   const { sources } = capture;
-  const source = sources[index] ?? sources[0];
+  const source = selectedSource(capture, chosen);
   return <div className="flex items-center justify-between gap-2 border-t p-3 text-xs">
     {sources.length === 1 ? <span className="truncate text-muted-foreground">{sourceName(source)}</span> :
-      <select aria-label="Source in chat" className="min-w-0 truncate rounded-md border bg-background p-2" value={index} onChange={e => setIndex(Number(e.target.value))}>
-        {sources.map((s, i) => <option key={i} value={i}>{i + 1} of {sources.length} · {sourceName(s)}</option>)}
+      <select aria-label="Source in chat" className="min-w-0 truncate rounded-md border bg-background p-2" value={source.occurrence} onChange={e => choose(e.target.value)}>
+        {sources.map((s, i) => <option key={s.occurrence} value={s.occurrence}>{i + 1} of {sources.length} · {sourceName(s)}</option>)}
       </select>}
     <Button variant="secondary" onClick={() => jump(source)}><MessageSquare />Show in chat</Button>
   </div>;
@@ -167,7 +167,7 @@ export function ImageGallery({ threadId, timeline, running, shown, problem, retr
               <Button size="icon-lg" variant="outline" aria-label="Next image" disabled={position === all.length - 1} onClick={() => step(1)}><ChevronRight /></Button>
             </div>
           </div>
-          <Sources key={current.id} capture={current} jump={jump} />
+          <Sources key={selected} initial={selected} capture={current} jump={jump} />
         </>}
         <div ref={grid} hidden={!!current} className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-4 sm:px-6">
           {problem && <LoadFailure text={problem} retry={retry} />}

@@ -165,6 +165,10 @@ export function capturePosition(images: Capture[], selected?: string) {
   return selected ? images.findIndex(c => c.sources.some(s => s.occurrence === selected)) : -1;
 }
 
+export function selectedSource(capture: Capture, occurrence?: string) {
+  return capture.sources.find(s => s.occurrence === occurrence) ?? capture.sources[0];
+}
+
 export const PAGE = 60;
 
 export function pageStart(index: number, total: number) {
