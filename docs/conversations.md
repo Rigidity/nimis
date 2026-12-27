@@ -77,7 +77,7 @@ Agents can't roll threads back. A linked computer's thread can only be rolled ba
 
 ## Replying to a message and referencing one
 
-Hover over a message (on a phone the buttons always show) and choose **Reply**, or right-click it or hold it for the same menu, which **⋯** also opens. The quote goes above the text box, where **×** removes it and a click goes back to the message. It stays with the thread's draft until it's sent, across thread switches, failed sends and reloads, and with the message in the queue, where editing keeps or removes it. A thread's draft replies to one message at a time. [Speaking with the assistant](voice.md#talk-with-the-assistant) hands-free sends what you say without it, and leaves it in the draft.
+Hover over a message (on a phone the buttons always show) and choose **Reply**, or right-click it or hold it for the same menu, which **⋯** also opens. The quote goes above the text box, where **×** or Escape removes it and a click goes back to the message. It stays with the thread's draft until it's sent, across thread switches, failed sends and reloads, and with the message in the queue, where editing keeps or removes it. A thread's draft replies to one message at a time. [Speaking with the assistant](voice.md#talk-with-the-assistant) hands-free sends what you say without it, and leaves it in the draft.
 
 **Copy reference** in the same menu copies a line you can paste into any thread, or anywhere else. Once sent, Nimis shows it as a chip with the thread's name and the start of the message, which opens the thread there.
 
@@ -137,7 +137,7 @@ It works from phones and [linked desktops](linked-devices.md) too, if the comput
 
 Messages sent while a thread works wait in its queue and go one at a time. A paused queue says why, and new messages to the idle thread still go straight away, unless a rollback stopped partway or Nimis couldn’t verify that an earlier session stopped. Under [your own pause](#pausing-a-queue-yourself), only your messages and ones you send again do.
 
-**Stop** ends the current turn. Waiting messages can start the next turn immediately, using the thread’s current settings and usage. Pressing Escape twice does the same. Neither action releases an existing pause.
+**Stop** ends the current turn. Waiting messages can start the next turn immediately, using the thread’s current settings and usage. Pressing Escape twice does the same, unless you’re replying to a message: the first press then only removes the quote. Neither action releases an existing pause.
 
 For **Stop and pause**, open Stop options beside the Stop button or use the command palette. This ends the turn and holds waiting messages and watch updates for **Resume**. Messages that arrive while the turn is stopping wait too. If nothing is waiting when the turn ends, future messages go through as usual. Neither choice cancels every background task. Both pause [conflict resolution](github.md#automatic-base-conflict-resolution) in the thread, those it started and on PRs it follows. Your next message there, even a question, resumes it, which can start paid turns. There are [exceptions](github.md#automatic-base-conflict-resolution), like a message that’s a stop and PRs you paused yourself.
 
