@@ -133,12 +133,12 @@ export function stackDetail(prs: readonly ReviewPr[]): string[] {
 }
 
 /** A thread that failed, was stopped, or left PRs no agent marked ready. */
-function StuckRow({ item: { thread, failed, unread, prs, notes }, project, open, onToggle, context }: { item: StuckThread; project: string; open: boolean; onToggle: () => void; context: ReportContext }) {
+function StuckRow({ item: { thread, failed, unread, prTitle, prs, notes }, project, open, onToggle, context }: { item: StuckThread; project: string; open: boolean; onToggle: () => void; context: ReportContext }) {
   return (
     <Row
       icon={failed ? <CircleAlert className="text-destructive" /> : <CirclePause className="text-warning" />}
-      title={thread.title}
-      detail={<>{project} · {failed ? "stopped by an error" : prs ? "stopped" : "stopped before it finished"} {timeAgoPhrase(stoppedAt([thread]))}{unread && ", not read yet"}{prs && <span className="block"><Problem>{prs}</Problem></span>}</>}
+      title={prTitle ?? thread.title}
+      detail={<>{project}{prTitle && prTitle !== thread.title && ` · ${thread.title}`} · {failed ? "stopped by an error" : prs ? "stopped" : "stopped before it finished"} {timeAgoPhrase(stoppedAt([thread]))}{unread && ", not read yet"}{prs && <span className="block"><Problem>{prs}</Problem></span>}</>}
       note={!open && failed && thread.error && (explained(thread.error) ?? thread.error)}
       open={open}
       onToggle={onToggle}
@@ -157,8 +157,8 @@ function ReadyRow({ item, stack, conflicts, project, open, onToggle, context }: 
     return (
       <Row
         icon={<CircleCheck className="text-muted-foreground" />}
-        title={thread.title}
-        detail={`${project} · finished ${timeAgoPhrase(item.since)}${item.unread ? ", not read yet" : ""}${item.prs && ` · ${item.prs}`}`}
+        title={item.prTitle ?? thread.title}
+        detail={`${project}${item.prTitle && item.prTitle !== thread.title ? ` · ${thread.title}` : ""} · finished ${timeAgoPhrase(item.since)}${item.unread ? ", not read yet" : ""}${item.prs && ` · ${item.prs}`}`}
         note={open ? undefined : thread.headline?.text}
         open={open}
         onToggle={onToggle}

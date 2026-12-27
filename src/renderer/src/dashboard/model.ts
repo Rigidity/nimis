@@ -53,7 +53,7 @@ export type ReadyItem =
    * Finished work with no open PR or with one no agent has said anything about. `unread` turns false once it's
    * opened here, and it stays until it's closed. `prs` says why its open PRs aren't ready.
    */
-  | { kind: "report"; id: string; thread: Thread; since: number; unread: boolean; prs: string };
+  | { kind: "report"; id: string; thread: Thread; since: number; unread: boolean; prTitle?: string; prs: string };
 
 /** A thread with work left that nobody is doing: it `failed`, was stopped before it finished, or left PRs that need more, as `prs` says. */
 export interface StuckThread {
@@ -62,6 +62,7 @@ export interface StuckThread {
   thread: Thread;
   failed: boolean;
   unread: boolean;
+  prTitle?: string;
   prs: string;
   notes: ReadyNote[];
 }
@@ -71,6 +72,7 @@ export interface ProgressItem {
   thread: Thread;
   /** How it stands, then its PRs. */
   text: string;
+  prTitle?: string;
   /** How `text` ends where it names PRs, or "". */
   prs: string;
   tone?: keyof typeof TONE;
@@ -276,12 +278,21 @@ export function dashboard({ projects, threads, waiting, tasks, live, asking, not
     const blocked = own.filter((pr) => pr.blocker);
     // Those with no row of their own.
     const left = blocked.filter((pr) => !inReady.has(`pr:${pr.key}`) && !inStuck.has(`pr:${pr.key}`));
-    /** Those among `shown` that aren't ready, with why. */
-    const refsOf = (shown: readonly OpenPr[]) => shown.map(({ link, blocker }) => `${shortRef(link.ref, repos.get(thread.projectId) ?? null)} ${blocker}`).join(", ");
+    // The first PR names the row. Keep other titles beside their numbers.
+    const summary = (shown: readonly OpenPr[], heading = true) => ({
+      prTitle: heading ? shown[0]?.link.title?.trim() || undefined : undefined,
+      prs: shown.map(({ link, blocker }, i) => {
+        const title = (!heading || i > 0) && link.title?.trim();
+        return `${shortRef(link.ref, repos.get(thread.projectId) ?? null)}${title ? ` ${title} ·` : ""} ${blocker}`;
+      }).join(", "),
+    });
     const notesOf = (shown: readonly OpenPr[]) => shown.flatMap(({ note, blocker }) => (note?.body.notReady && blocker !== unmarked(notes, note) ? [note] : []));
     // Reading one report must never open and mark the next turn read, even after a fast reply.
     const turn = `${thread.id}:${recentActivity(thread)}`;
-    const list = (shown: readonly OpenPr[]) => progress.push({ id: `progress:${turn}`, thread, ...progressText(thread, working, refsOf(shown), leads[0]), prs: refsOf(shown), working, unread, notes: notesOf(shown) });
+    const list = (shown: readonly OpenPr[]) => {
+      const detail = summary(shown);
+      progress.push({ id: `progress:${turn}`, thread, ...progressText(thread, working, detail.prs, leads[0]), ...detail, working, unread, notes: notesOf(shown) });
+    };
     if (working) {
       list(blocked);
       continue;
@@ -302,15 +313,15 @@ export function dashboard({ projects, threads, waiting, tasks, live, asking, not
     // Keep a stack's reply in its existing review even after opening it clears attention.
     const grouped = blockedReport && stuckReviews.flatMap(g => g.prs).find(p => p.thread === thread);
     if (grouped) {
-      grouped.report = { unread, prs: refsOf(left) };
+      grouped.report = { unread, prs: summary(left, false).prs };
     } else if (blockedReport && (unread || reading === `stuck:${turn}`)) {
-      stuck.push({ kind: "thread", id: `stuck:${turn}`, thread, failed, unread, prs: refsOf(reported), notes: notesOf(reported) });
+      stuck.push({ kind: "thread", id: `stuck:${turn}`, thread, failed, unread, ...summary(reported), notes: notesOf(reported) });
     } else if (toRead && cutOff === false) {
-      ready.push({ kind: "report", id: `report:${turn}`, thread, since: recentActivity(thread), unread, prs: refsOf(reported) });
+      ready.push({ kind: "report", id: `report:${turn}`, thread, since: recentActivity(thread), unread, ...summary(reported) });
     } else if (failed || (finished && cutOff) || left.some((pr) => pr.stuck)) {
       if (coordinated(thread)) list(left);
       // Its PR's row says why it stopped.
-      else if (left.length || !own.some((pr) => inStuck.has(`pr:${pr.key}`))) stuck.push({ kind: "thread", id: `stuck:${turn}`, thread, failed, unread, prs: refsOf(left), notes: notesOf(left) });
+      else if (left.length || !own.some((pr) => inStuck.has(`pr:${pr.key}`))) stuck.push({ kind: "thread", id: `stuck:${turn}`, thread, failed, unread, ...summary(left, !failed && !cutOff), notes: notesOf(left) });
     // Until it's known how it ended, it's in progress, so a failed refresh hides nothing.
     } else if (left.length || toRead || !finished) list(left);
     // The rest is done, and has been read or is reported by the thread that coordinates it.

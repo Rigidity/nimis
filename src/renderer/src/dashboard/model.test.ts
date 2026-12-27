@@ -8,7 +8,7 @@ import { prIdentity } from "@shared/workDecision";
 
 const project = (id: string, extra: Partial<Project> = {}) => ({ id, name: id, path: `/tmp/${id}`, githubRepo: `acme/${id}`, ...extra }) as Project;
 const pr = (extra: Partial<PrStatus> = {}) => ({ checks: "passing", review: null, unresolved: 0, conflicts: false, below: null, ...extra }) as PrStatus;
-const link = (ref: string, extra: Partial<ThreadLink> = {}) => ({ kind: "github-pr", ref, role: "implementing", state: "open", title: ref, createdAt: 10, updatedAt: 10, pr: pr(), ...extra }) as ThreadLink;
+const link = (ref: string, extra: Partial<ThreadLink> = {}) => ({ kind: "github-pr", ref, role: "implementing", state: "open", title: null, createdAt: 10, updatedAt: 10, pr: pr(), ...extra }) as ThreadLink;
 const thread = (id: string, extra: Partial<Thread> = {}) =>
   ({ id, title: `Title ${id}`, projectId: "web", status: "idle", links: [], createdAt: 0, updatedAt: 0, settledAt: null, snoozedUntil: null, attentionAt: null, parentId: null, ...extra }) as unknown as Thread;
 const ask = (id: string, threadId: string, requestedAt: number) =>
