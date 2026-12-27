@@ -453,9 +453,17 @@ function FileRow({
   const effectiveSince = since && data?.viewed != null;
   const input = useMemo(() => data && { ...data, ignore, since: effectiveSince }, [data, ignore, effectiveSince]);
   const [lastVisible, remember] = useState(input);
-  useEffect(() => {
-    if (near) remember(input);
-  }, [near, input]);
+  const imageArea = useRef<HTMLDivElement>(null);
+  const imageHeight = useRef(0);
+  useLayoutEffect(() => {
+    // Drop both copies of a binary payload offscreen. Keep its measured
+    // space while the row is away and until the next read completes.
+    if (input?.binary && (!near || !open) && !marked) {
+      if (imageArea.current) imageHeight.current = imageArea.current.offsetHeight;
+      remember(undefined);
+      set(undefined);
+    } else if (near) remember(input);
+  }, [near, open, marked, input]);
   const visible = near ? input : lastVisible;
   // A poll never invalidates an outstanding read. Only leaving the row or
   // writing a new baseline does. A slow device gets one trailing refresh.
@@ -508,6 +516,7 @@ function FileRow({
     refresh.current = load;
     return () => {
       live = false;
+      previous = undefined;
       refresh.current = null;
     };
   }, [enabled, id, key]);
@@ -573,9 +582,11 @@ function FileRow({
         (near || visited) &&
         !(only && same) &&
         (!visible ? (
-          <p className="p-2">Loading…</p>
+          <p className="p-2" style={{ height: imageHeight.current || undefined }}>Loading…</p>
         ) : visible.binary ? (
-          <ReviewImages before={visible.before} after={visible.after} path={file.path} oldPath={file.oldPath} />
+          <div ref={imageArea}>
+            <ReviewImages before={visible.before} after={visible.after} path={file.path} oldPath={file.oldPath} />
+          </div>
         ) : (
           <ReviewDiff input={visible} path={file.path} previousPath={file.oldPath} display={display} select={select} />
         ))

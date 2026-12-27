@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { chmodSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, truncateSync, utimesSync, writeFileSync } from "node:fs";
 import { join, relative } from "node:path";
 import { describe, expect, it } from "vitest";
 import { reviewKey, type ChangeTotals } from "@shared/types";
@@ -412,6 +412,9 @@ describe("Backend changes", () => {
     sh(cwd, "commit", "-qm", "Replace image");
     expect(await read()).toMatchObject({ before: second, after: third });
     expect(await read("committed")).toMatchObject({ before: "", after: second });
+    truncateSync(join(cwd, path), 65 * 1024 * 1024);
+    expect(await read()).toMatchObject({ before: second, after: expect.stringContaining("5 MiB") });
+    write(3);
     const revision = sh(cwd, "rev-parse", "HEAD");
     sh(cwd, "rm", "--cached", "-q", path);
     expect(await read()).toMatchObject({ before: second, after: "" });

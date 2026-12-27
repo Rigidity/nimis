@@ -350,11 +350,14 @@ case "$*" in
  *repos/a/b/pulls/7) echo '{"head":{"sha":"tip"},"base":{"sha":"main"},"changed_files":1}' ;;
  *repos/a/b/compare/main...tip?per_page=1) echo '{"merge_base_commit":{"sha":"fork"},"files":[{"filename":"new","previous_filename":"old","status":"renamed"}]}' ;;
  *expression=fork:old) echo '{"data":{"repository":{"tree":{"entries":[{"name":"old","mode":33188}]},"object":{"isBinary":true,"oid":"${oid}","byteSize":12}}}}' ;;
- *expression=tip:new) echo '{"data":{"repository":{"tree":{"entries":[{"name":"new","mode":33188}]},"object":{"isBinary":true,"oid":"${"b".repeat(40)}","byteSize":9000000}}}}' ;;
+ *expression=tip:new) if [ ! -e "$0.seen" ]; then touch "$0.seen"; exit 1; fi; echo '{"data":{"repository":{"tree":{"entries":[{"name":"new","mode":33188}]},"object":{"isBinary":true,"oid":"${"b".repeat(40)}","byteSize":9000000}}}}' ;;
  *repos/a/b/git/blobs/${oid}) echo '{"encoding":"base64","sha":"${oid}","content":"${bytes.toString("base64")}"}' ;;
  *) exit 1 ;;
 esac`);
     const review = await gh.review("a/b", 7);
+    expect(await review.read(review.files[0])).toMatchObject({
+      binary: true, before: "data:image/webp;base64," + bytes.toString("base64"), after: expect.stringContaining("unavailable"),
+    });
     expect(await review.read(review.files[0])).toMatchObject({
       binary: true, before: "data:image/webp;base64," + bytes.toString("base64"), after: expect.stringContaining("5 MiB"),
     });

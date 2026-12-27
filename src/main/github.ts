@@ -542,12 +542,11 @@ export class GhCli implements GitHub {
       revision: revision + "." + base,
       warning: pr.changed_files > files.length ? "GitHub returned only the first " + files.length + " files." : undefined,
       async read(file) {
-        const absent = { text: "", mode: "000000" };
-        const [before, after] = await Promise.all([
+        const absent = Promise.resolve({ text: "", mode: "000000" });
+        return reviewPair(
           file.status === "added" ? absent : blob(base, file.oldPath ?? file.path),
           file.status === "deleted" ? absent : blob(revision, file.path),
-        ]);
-        return reviewPair(before, after);
+        );
       },
     };
   }

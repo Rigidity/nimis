@@ -22,7 +22,15 @@ export function reviewContent(mode: string, bytes: Buffer, binary = bytes.includ
   return { mode, text: "", preview };
 }
 
-export function reviewPair(before: ReviewSide, after: ReviewSide): ReviewFile {
+// Keep a good image if only its counterpart failed. Text diffs must still
+// reject incomplete reads rather than presenting them as adds or deletions.
+export async function reviewPair(old: Promise<ReviewSide>, next: Promise<ReviewSide>): Promise<ReviewFile> {
+  const [a, b] = await Promise.allSettled([old, next]);
+  const unavailable = { mode: "", text: "", preview: "Image unavailable. Refresh to retry." };
+  if (a.status === "rejected" && (b.status === "rejected" || !b.value.preview)) throw a.reason;
+  if (b.status === "rejected" && (a.status === "rejected" || !a.value.preview)) throw b.reason;
+  const before = a.status === "fulfilled" ? a.value : unavailable;
+  const after = b.status === "fulfilled" ? b.value : unavailable;
   const modes = { oldMode: before.mode, mode: after.mode };
   if (!before.preview && !after.preview) return { ...modes, before: before.text, after: after.text };
   // Never interpret the text side of a type change as a URL.
