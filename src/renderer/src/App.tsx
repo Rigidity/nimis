@@ -845,8 +845,8 @@ function ProjectSettings({
       </Card>
       <Card className="gap-0 py-0">
         <SettingRow compact id="save-codex-images" title="Save images viewed by Codex"
-          description="Keep a copy when the main Codex agent views a local image in this project, including files outside the project. Applies to future views in all its threads. PNG, JPEG, GIF or WebP up to 8 MB. Copies stay with the thread until deletion, even if you turn this off.">
-          <Checkbox id="save-codex-images" disabled={savingImages} checked={project.saveCodexImages ?? false} onCheckedChange={v => void setImages(v === true)} />
+          description={<span id="save-codex-images-description">Keep a copy when the main Codex agent views a local image in this project, including files outside the project. Applies to future views in all its threads. PNG, JPEG, GIF or WebP up to 8 MB. Copies stay with the thread until deletion, even if you turn this off.</span>}>
+          <Checkbox id="save-codex-images" aria-describedby="save-codex-images-description" disabled={savingImages} checked={project.saveCodexImages ?? false} onCheckedChange={v => void setImages(v === true)} />
           {savingImages && <span role="status" className="ml-2 text-xs">Saving…</span>}
         </SettingRow>
         {saveError && <p role="alert" className="px-4 pb-3 text-sm text-destructive">Couldn’t confirm the change. Check your connection and try again.</p>}

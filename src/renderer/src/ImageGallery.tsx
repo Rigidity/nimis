@@ -46,7 +46,7 @@ function Preview({ capture, threadId, large = false }: { capture: Capture; threa
     </span>
   );
   if (!url) return <span className="animate-pulse text-xs">Loading…</span>;
-  const picture = <img key={attempt} ref={img} src={url} alt={title} referrerPolicy="no-referrer" decoding="async" onError={() => setFailed(true)}
+  const picture = <img key={attempt} ref={img} src={url} alt={large ? title : ""} referrerPolicy="no-referrer" decoding="async" onError={() => setFailed(true)}
     onLoad={e => sizeChatImage(e.currentTarget, large ? 512 : 192)} style={{ width: zoom }}
     className={zoom ? "max-w-none" : "max-h-full max-w-full object-contain"} />;
   if (!large) return picture;
@@ -75,8 +75,7 @@ function Tile({ capture, threadId, open }: { capture: Capture; threadId: string;
   const { sources } = capture;
   const title = captureLabel(capture);
   return (
-    <button ref={ref} type="button" className="group min-w-0 rounded-lg text-left outline-offset-4" onClick={open} data-capture={capture.id} title={title}
-      aria-label={`${title}, ${provenance(capture)}${sources.length > 1 ? ", " + sources.length + " sources" : ""}`}>
+    <button ref={ref} type="button" className="group min-w-0 rounded-lg text-left outline-offset-4" onClick={open} data-capture={capture.id} title={title}>
       <span className="flex aspect-[4/3] items-center justify-center overflow-hidden rounded-lg border bg-muted/50 p-1 text-muted-foreground group-hover:border-ring">
         {near && <Preview key={sources.at(-1)?.key} capture={capture} threadId={threadId} />}
       </span>
