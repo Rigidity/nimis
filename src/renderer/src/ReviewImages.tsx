@@ -27,7 +27,12 @@ function ImageDetail({ url, alt }: { url: string; alt: string }) {
         </button>
       </div>
       <div ref={viewport} className="min-h-0 overflow-auto overscroll-contain rounded" style={checkerboard}>
-        <img alt={alt} src={url} className={zoom ? "h-[200%] w-[200%] max-w-none object-contain" : "size-full object-contain"} />
+        <img
+          alt={alt}
+          src={url}
+          onLoad={e => sizeChatImage(e.currentTarget, 512)}
+          className={zoom ? "h-[200%] w-[200%] max-w-none object-contain" : "size-full object-contain"}
+        />
       </div>
     </DialogContent>
   );
