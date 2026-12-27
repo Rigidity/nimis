@@ -735,6 +735,12 @@ describe("submitted dashboard actions", () => {
     expect(view.stuck).toMatchObject([{ thread: { id: "a" }, prs: "#1", actionProblem: expect.stringContaining("snoozed") }]);
   });
 
+  it.each(["queued", "paused"] as const)("shows a %s correction alongside the active Ship request", status => {
+    const view = show({ threads: [{ ...threads[0], status: "running" }, threads[1]], actions: [action, { ...action, ship: false, status }] });
+    expect(view.ready).toEqual([]);
+    expect(view.progress).toMatchObject([{ text: expect.stringContaining("Working · Ship request · Follow-up " + status) }]);
+  });
+
   it("keeps separate running work when a queued review is paused", () => {
     const view = show({ threads: [{ ...threads[0], status: "running" }, threads[1]], actions: [{ ...action, status: "paused" }] });
     expect(view.stuck).toMatchObject([{ prs: "#1, #2" }]);

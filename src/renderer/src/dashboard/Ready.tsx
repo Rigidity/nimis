@@ -142,7 +142,7 @@ export function stackDetail(prs: readonly ReviewPr[]): string[] {
 function StuckRow({ item: { thread, failed, unread, prTitle, prs, notes, actionProblem }, project, open, onToggle, context }: { item: StuckThread; project: string; open: boolean; onToggle: () => void; context: ReportContext }) {
   if (actionProblem) return (
     <Row icon={<CircleAlert className="text-warning" />} title={prTitle ?? thread.title}
-      detail={dotted(project, prs, <Problem>{actionProblem}</Problem>)} note={failed && thread.error}
+      detail={dotted(project, prs, <Problem>{actionProblem}</Problem>)} note={failed && thread.error && (explained(thread.error) ?? thread.error)}
       onOpen={() => context.onOpen(thread.id)} />
   );
   return (

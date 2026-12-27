@@ -11,7 +11,7 @@ import type { Outcome, Suggestion } from "./notes";
 import { Ready } from "./Ready";
 import type { ReportContext } from "./Report";
 import { InProgress } from "./Rest";
-import { submissions, reconciled } from "./submissions";
+import { submissions, reconciled, sendAnswer } from "./submissions";
 import { SuggestionRow } from "./Suggestions";
 
 // What agents wrote reaches its rows. Every fold is open, as static markup can't be clicked.
@@ -204,4 +204,21 @@ it("keeps both changes in progress through background checks and a resumed turn,
   expect(done).toContain("Stuck");
   expect(done.match(/finished without saying/g)).toHaveLength(2);
   expect(done).not.toMatch(/In progress|Waiting for you/);
+});
+
+it("keeps an unread report out of Ready while the phone sends its last answer", async () => {
+  const snapshot = { items: [item({ kind: "question", question: "Keep both?", context: "", options: [], decided: null })], closed: [] };
+  const cards = dashboardCards(snapshot, { client: "me", paired: false }, () => false);
+  let finish!: (ok: boolean) => void;
+  const sending = sendAnswer(cards.waiting[0], () => new Promise(resolve => { finish = resolve; }));
+  try {
+    const saved = { snapshot, failed: null, cards: { ...cards, waiting: [] } };
+    const html = renderToStaticMarkup(createElement(DashboardPage, { projects, threads: [{ ...threads[0], attentionAt: 1, links: [] }],
+      waiting: [], saved, tasks: {}, settings: null, loadRemoteImages: false, loaded: true, linked: null, onOpen }));
+    expect(html).toMatch(/In progress.*Keep both.*Sending answer/s);
+    expect(html).not.toMatch(/Waiting for you|Ready to look at|Stuck/);
+  } finally {
+    finish(true);
+    await sending;
+  }
 });

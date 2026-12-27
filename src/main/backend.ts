@@ -5178,13 +5178,18 @@ export class Backend {
         throw new Error("Already asked to ship. Check the original thread before trying again.");
       }
     }
-    const key = JSON.stringify([target, viewing, text]);
+    // After an edit or stop the active receipt may already be gone. Keep
+    // the double-tap guard until the review is explicitly marked again.
+    const key = JSON.stringify([target, viewing, text, action.ship && action.reviews.map(requests.mark)]);
     const last = this.repliedFrom.get(threadId);
     const said = choice ?? text;
     const hold = holdsPrWork(said);
-    if (stays && !action.ship && !hold && last?.key === key && Date.now() - last.at < 30_000) {
+    if (stays && !hold && last?.key === key && Date.now() - last.at < 30_000) {
       // One a stop discarded unread isn't sent.
-      if (this.store.getQueued(last.id) || (this.store.userMessage(threadId, last.id) && !this.store.unreadMessages(threadId).has(last.id))) return state(last.id);
+      if (this.store.getQueued(last.id) || (this.store.userMessage(threadId, last.id) && !this.store.unreadMessages(threadId).has(last.id))) {
+        if (action.ship) throw new Error("Already asked to ship. Check the thread before trying again.");
+        return state(last.id);
+      }
     }
     // Honor "do not push" on receipt, even when queued. A choice is still the agent's wording:
     // send as a note so it can't run a slash command or resume paused conflict work.

@@ -315,7 +315,12 @@ export function dashboard({ projects, threads, waiting, tasks, live, asking, not
   // The receiving thread owns the request even if a different worker now represents
   // a PR. A partial merge leaves only the open members in this row.
   for (const action of [...actions].reverse()) {
-    const { threadId, reviews, item, ship, status } = action;
+    const { threadId, reviews, item, ship } = action;
+    // A second device can queue a correction before seeing the active Ship.
+    // Keep both statuses on the review until the agent reads the correction.
+    const followUp = !ship && (action.status === "queued" || action.status === "paused") &&
+      actions.some(a => a.threadId === threadId && a.ship && a.status === "sent" && reviews.some(r => a.reviews.some(p => p.ref === r.ref)));
+    const status = followUp ? "sent" : action.status;
     const thread = byId.get(threadId);
     if (!thread || !isOrdinary(thread) || (!isListed(thread) && !reviews.length)) continue;
     // A report also stands for its thread's PRs with no review row of their own.
@@ -350,8 +355,9 @@ export function dashboard({ projects, threads, waiting, tasks, live, asking, not
     const label = status === "sending" ? "Sending…" : status === "queued" ? "Queued"
       : approval ? waiting.some(w => w.thread.id === threadId && w.kind === "question") ? "Waiting for your answer" : "Waiting for approval"
       : "Working";
-    const text = [label, ship && "Ship request", prs].filter(Boolean).join(" · ");
-    progress.push({ id, thread, text, prs, prTitle, action: true, tone: approval ? "warning" : "info",
+    const extra = followUp && (action.status === "paused" ? "Follow-up paused. Open the thread to resume." : "Follow-up queued");
+    const text = [label, (ship || followUp) && "Ship request", extra, prs].filter(Boolean).join(" · ");
+    progress.push({ id, thread, text, prs, prTitle, action: true, tone: approval || action.status === "paused" ? "warning" : "info",
       working: isWorking(thread, tasks[threadId]), unread: false, notes: [] });
   }
   const groups = complete.filter(group => {

@@ -752,7 +752,7 @@ describe("dashboard requests on desktop and phone", () => {
   });
 
   it("does not reinstate Ship over an edited queue entry", async () => {
-    const { api, backend, ids: [,,id], targets: [,,target] } = await setup();
+    const { api, backend, idle, store, ids: [,,id], targets: [,,target] } = await setup();
     backend.sendUserMessage(id, "slow");
     const send = () => api.dashboardReply(id, { target, text: "Ship it" });
     expect(send()).toBe("queued");
@@ -761,6 +761,13 @@ describe("dashboard requests on desktop and phone", () => {
     expect(backend.getDashboard().actions).toMatchObject([{ ship: false, status: "queued" }]);
     expect(send).toThrow(/edited/);
     expect(backend.getQueue(id).items).toHaveLength(1);
+    await idle(id);
+    expect(backend.getDashboard().actions).toEqual([]);
+    const before = store.lastEventSequence(id);
+    expect(send).toThrow(/Already asked/);
+    expect(store.lastEventSequence(id)).toBe(before);
+    await backend.notes.markReady(id, { pr: ref(3), changed: "Updated", tested: "Tests" });
+    expect(send()).toBe("sent");
   });
 
   it("refuses a stale preview after another worker sees the merge", async () => {

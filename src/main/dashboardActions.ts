@@ -71,7 +71,7 @@ export function dashboardActions(store: Store, paused: (id: string) => boolean, 
   }
   if (saved.length !== keep.length) store.setSetting(KEY, keep);
   return {
-    tracked, editedShips,
+    tracked, editedShips, mark,
     actions: tracked.filter(a => {
       const shown = (id: string) => byId.get(id)?.snoozedUntil === null && byId.get(id)?.settledAt === null;
       return shown(a.threadId) || a.reviews.some(pr => links.get(pr.ref)?.some(w => shown(w.thread.id)));
