@@ -5232,7 +5232,7 @@ export class Backend {
     if (target.report && said?.at !== target.report) throw new Error("The thread changed. Check its current state before sending.");
     // "Retry" alone wouldn't say what. Its row says this. A thread can have written something before it failed.
     const wanted = target.conflict;
-    const conflict = !said && thread.links.find(link => link.conflictGivenUp && link.pr?.conflicts && (!wanted || prIdentity(link.ref) === wanted.ref));
+    const conflict = !said && thread.status !== "error" && thread.links.find(link => link.conflictGivenUp && link.pr?.conflicts && (!wanted || prIdentity(link.ref) === wanted.ref));
     if ((conflict && !currentConflict(conflict, this.store.pollThreads())) ||
         (wanted && (!conflict || thread.status !== "idle" || wanted.threadId !== threadId || reviewTarget(threadId, conflict).revision !== wanted.revision))) {
       throw new Error("The conflict changed. Check the thread before sending.");

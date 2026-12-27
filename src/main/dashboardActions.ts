@@ -4,13 +4,15 @@ import { latestLink, mergeRevision } from "@shared/readyMerges";
 import type { Store } from "./db";
 
 const KEY = "dashboardRequests";
-type Request = Omit<DashboardAction, "status"> & { message: string; marks: (string | null)[] };
+type Request = Omit<DashboardAction, "status"> & { message: string; edited?: boolean; marks: (string | null)[] };
 
 /** Recovery and Send again give a message a new UUID. */
 export function requeueAction(store: Store, threadId: string, previous: string, message: string) {
   const saved = store.getValue<Request[]>(KEY);
   const request = saved?.find(a => a.threadId === threadId && a.message === previous);
   if (!request) return false;
+  // Send again copies the text but starts a fresh edit history.
+  if (request.ship && store.userEvent(threadId, previous)?.editedAt) request.edited = true;
   request.message = message;
   store.setSetting(KEY, saved);
   return true;
@@ -42,7 +44,7 @@ export function dashboardActions(store: Store, paused: (id: string) => boolean, 
     if (!queued && !sent) continue;
     // Keep an edit attached to the review until delivered. A delayed second
     // tap must not send Ship after the user replaced it with a correction.
-    const edited = queued?.origin?.editedAt ?? (sent && sent.editedAt);
+    const edited = request.edited || queued?.origin?.editedAt || (sent && sent.editedAt);
     let status: DashboardAction["status"];
     if (queued) status = paused(threadId) ? "paused" : "queued";
     else if (working(threadId, message)) status = "sent";

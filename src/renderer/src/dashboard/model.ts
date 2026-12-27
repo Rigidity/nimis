@@ -15,7 +15,7 @@ import { CHECKS_LABEL, REVIEW_LABEL } from "@shared/links";
 import { type ApprovalRequest, isSettingUp, type Project, type TaskCounts, type Thread, type ThreadLink } from "@shared/types";
 import { toolLabel } from "@shared/tools";
 import { prIdentity } from "@shared/workDecision";
-import { type CardItem, unfinished } from "../cardAnswer";
+import { type CardItem, currentCard, unfinished } from "../cardAnswer";
 import { count, isWorking } from "../activity";
 import { CONFLICTS_LABEL, githubState, isDone, shortRef, unresolvedLabel } from "../linkView";
 import { STATUS, statusLabel, type TONE } from "../status";
@@ -298,14 +298,11 @@ export function dashboard({ projects, threads, waiting, tasks, live, asking, not
   for (const card of answers) {
     const receiver = card.answer?.queuedOn ?? card.threadId;
     const thread = receiver && byId.get(receiver);
-    if (!thread || !isListed(thread) || !("answer" in card.state)) continue;
-    // A previous turn may have finished without confirming one or more
-    // changes. A resumed turn or a background check can still finish them.
-    const active = thread.status !== "error" && isBusy(thread, tasks);
-    const state = card.state.is === "changing" && card.state.unconfirmed && active && card.state.answer.delivery === "sent"
-      ? { ...card.state, unconfirmed: false } : card.state;
+    if (!thread || !isListed(thread)) continue;
     // Keep the original owner for image lookups. Only Open follows the queue.
-    const question = { ...card, state, threadTitle: thread.title };
+    const question = { ...currentCard(card, thread, tasks[thread.id]), threadTitle: thread.title };
+    const { state } = question;
+    if (!("answer" in state)) continue;
     const id = "answer:" + question.id;
     if (state.answer.delivery === "saved" || state.answer.delivery === "unsent" || (state.is === "changing" && state.unconfirmed)) {
       stuck.push({ kind: "thread", id, thread, question, failed: false, unread: false, notes: [], prs: "" });

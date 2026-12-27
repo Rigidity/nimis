@@ -332,8 +332,11 @@ describe("a reply sent again, with a takeback the agent never read", () => {
   });
 
   it("doesn't miss it when they edited the reply in the queue after it", async () => {
-    const { again, ship } = await takenBack({ edited: true });
+    const { again, ship, backend, idle, id } = await takenBack({ edited: true });
     const { input } = again(ship);
+    expect(backend.getDashboard().actions).toMatchObject([{ ship: false, status: "sent" }]);
+    await idle(id);
+    expect(backend.getDashboard().actions).toEqual([]);
     expect(input.text).toContain("Ship it please");
     expect(input.text).toContain(`oldest first:\n- "${TAKEBACK}"\nBefore`);
   });
@@ -788,7 +791,7 @@ describe("dashboard requests on desktop and phone", () => {
     expect(backend.getQueue(id).items).toHaveLength(1);
   });
 
-  it("tracks the conflict being retried and rejects an unrelated target", async () => {
+  it.each([false, true])("checks a conflict retry without blocking a separate error retry (error %s)", async failed => {
     const { api, backend, store, said, links, thread, ids: [,,id], targets: [other,, conflict] } = await setup();
     store.saveLink({ ...links[2], pr: { ...links[2].pr!, conflicts: true }, dismissed: false });
     for (let i = 0; i < 3; i++) {
@@ -800,6 +803,12 @@ describe("dashboard requests on desktop and phone", () => {
     expect(() => api.dashboardReply(id, { target: { version, conflict: other }, text: "Retry" })).toThrow(/conflict changed/);
     store.saveLink({ ...links[2], id: "merged", threadId: other.threadId, state: "merged", dismissed: false });
     expect(() => api.dashboardReply(id, { target: { version, conflict }, text: "Retry" })).toThrow(/conflict changed/);
+    if (failed) {
+      store.updateThread(id, { status: "error", error: "Overloaded" });
+      api.dashboardReply(id, { target: { version: followUpVersion(thread(id)!) }, text: "Retry" });
+      expect(said(id).reply?.text).toContain("Overloaded");
+      return;
+    }
     store.saveLink({ ...links[2], id: "merged", threadId: other.threadId, state: "merged", dismissed: true });
     expect(api.dashboardReply(id, { target: { version, conflict }, text: "Retry" })).toBe("sent");
     expect(said(id).reply?.text).toContain(ref(3) + " still conflicts");

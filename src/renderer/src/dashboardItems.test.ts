@@ -1,10 +1,10 @@
 import type { DashboardAnswer, DashboardBody, DashboardItem, DashboardSnapshot, QuestionItem } from "@shared/dashboard";
-import type { BackendEvent } from "@shared/types";
+import type { BackendEvent, Thread } from "@shared/types";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { toast } from "sonner";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { askedIn, cardActions, cardsNeeded, dashboardCards, DashboardItems, dashboardItems, leftInPlace, nothingOpen, useDashboardItems } from "./dashboardItems";
+import { askedIn, cardActions, cardsNeeded, dashboardCards, DashboardItems, dashboardItems, leftInPlace, nothingOpen, useAsked, useDashboardItems } from "./dashboardItems";
 import { readCardDraft, saveCardDraft, startedBefore, toCard } from "./cardAnswer";
 import { isReply, reconciled, submit, submissions } from "./dashboard/submissions";
 import { DraftStore, itemDraftKey } from "./drafts";
@@ -343,6 +343,39 @@ describe("what a card's controls do", () => {
     expect(waiting()).toBe("1");
     expect(submissions()).toEqual([]);
     stop();
+  });
+
+  it.each([false, true])("keeps a queue pause read before the answer response arrives (resend %s)", async resend => {
+    let finish!: () => void;
+    const response = new Promise<void>(resolve => { finish = resolve; });
+    const queued = answered({ delivery: "queued" });
+    const paused = snapshot([], [answered({ delivery: "saved" })]);
+    const getDashboard = vi.fn(async () => paused).mockResolvedValueOnce(snapshot([saved]));
+    api({ getDashboard, answerDashboardItem: async () => { await response; return { item: queued, status: "done" }; },
+      resendDashboardAnswer: async () => { await response; return queued; } });
+    const stop = dashboardItems.subscribe(() => {});
+    await settle();
+    const sent = resend ? cardActions().resend(toCard(answered({ delivery: "unsent" }), { client: "me", paired: false }))
+      : cardActions().answer(item, { choice: "No", note: "" });
+    await dashboardItems.load();
+    finish();
+    await sent;
+    expect(getDashboard).toHaveBeenCalledTimes(3);
+    expect(dashboardItems.get().snapshot).toEqual(paused);
+    stop();
+  });
+
+  it("opening the thread keeps both changes active until the last command or resumed turn ends", async () => {
+    const changes = ["a", "b"].map(id => ({ ...saved, id, answer: { ...answer, itemId: id }, state: "changing" as const, unconfirmed: true }));
+    api({ getDashboard: async () => snapshot(changes) });
+    await dashboardItems.load();
+    const flags = (status: Thread["status"], otherTasks = 0) => renderToStaticMarkup(createElement(() => {
+      const cards = useAsked({ id: "t", status } as Thread, { subagents: 0, otherTasks });
+      return cards!.items.map(({ state }) => String(state.is === "changing" && state.unconfirmed)).join(",");
+    }));
+    expect(flags("idle", 2)).toBe("false,false");
+    expect(flags("running")).toBe("false,false");
+    expect(flags("idle")).toBe("true,true");
   });
 
   it("tracks starting a thread for an undelivered answer until the request ends", async () => {

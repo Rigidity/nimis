@@ -1,9 +1,10 @@
+import type { TaskCounts, Thread } from "@shared/types";
 import { prIdentity } from "@shared/workDecision";
 import { nanoid } from "nanoid";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useSyncExternalStore } from "react";
 import { toast } from "sonner";
 import { type DashboardItem, type DashboardResult, type DashboardSnapshot, isQuestion, type QuestionItem } from "@shared/dashboard";
-import { answerTitle, beingChanged, type CardItem, closedUnanswered, dropSent, isBeingChanged, type Started, startedBefore, toCard, type Viewer } from "./cardAnswer";
+import { answerTitle, beingChanged, type CardItem, currentCard, closedUnanswered, dropSent, isBeingChanged, type Started, startedBefore, toCard, type Viewer } from "./cardAnswer";
 import { isReply, sendAnswer, startItem, submissions, reconciled, subscribe as onSubmission } from "./dashboard/submissions";
 import { outcomes, suggestions } from "./dashboard/notes";
 import { drafts, itemDraftKey } from "./drafts";
@@ -108,6 +109,16 @@ export class DashboardItems {
     this.set({ ...this.state, retrying: true });
     void this.load();
   };
+
+  /** A phone can receive the updated queue or a finished turn before the
+   * answer call returns. Don't replace that snapshot with the older response. */
+  async applyResponse<T extends DashboardResult | DashboardItem>(response: Promise<T>) {
+    const before = this.state.snapshot;
+    const result = await response;
+    if (before !== this.state.snapshot) await this.load();
+    else this.apply("item" in result ? result.item : result);
+    return result;
+  }
 
   /** Shows items as a call just returned them, without waiting to read everything again. */
   apply(...changed: DashboardItem[]): void {
@@ -265,7 +276,6 @@ export function useDraftsOf(keys: readonly string[], store = drafts): string {
 
 /** Shows what an answer came to, and says when something else happened first. Returns whether it was sent. */
 function settled({ status, item }: DashboardResult): boolean {
-  dashboardItems.apply(item);
   if (status === "done") return true;
   // The open card shows the new wording itself.
   if (status === "reworded") return false;
@@ -282,9 +292,9 @@ export function cardActions(openThread?: (threadId: string) => void): CardAction
   const { client } = viewer();
   return {
     answer: (item, answer, replaces) => sendAnswer(item, async () =>
-      settled(await window.nimis.answerDashboardItem({ id: item.id, revision: item.revision, ...answer, ...(replaces && { replaces }), client }))),
+      settled(await dashboardItems.applyResponse(window.nimis.answerDashboardItem({ id: item.id, revision: item.revision, ...answer, ...(replaces && { replaces }), client })))),
     resend: item => sendAnswer(item, async () => {
-      if ("answer" in item.state) dashboardItems.apply(await window.nimis.resendDashboardAnswer(item.state.answer.id));
+      if ("answer" in item.state) await dashboardItems.applyResponse(window.nimis.resendDashboardAnswer(item.state.answer.id));
       return true;
     }),
     start: async item => {
@@ -296,7 +306,7 @@ export function cardActions(openThread?: (threadId: string) => void): CardAction
       return true;
     },
     dismiss: ({ id }) => window.nimis.dismissDashboardItem(id),
-    reopen: async ({ id }) => dashboardItems.apply(await window.nimis.reopenDashboardItem(id)),
+    reopen: async ({ id }) => { await dashboardItems.applyResponse(window.nimis.reopenDashboardItem(id)); },
     ...(openThread && { openThread }),
   };
 }
@@ -311,10 +321,10 @@ export const askedIn = (threadId: string, { items, closed }: DashboardSnapshot, 
   [...items, ...closed].filter(isQuestion).filter((i) => i.threadId === threadId).sort((a, b) => a.createdAt - b.createdAt).map((i) => toCard(i, me));
 
 /** A thread's questions, for showing each in its chat in the order they were asked. Undefined while there are none. */
-export function useAsked(threadId: string): Asked | undefined {
+export function useAsked(thread: Thread, tasks?: TaskCounts): Asked | undefined {
   const { snapshot } = useSyncExternalStore(dashboardItems.subscribe, dashboardItems.get, dashboardItems.get);
   return useMemo(() => {
-    const items = snapshot ? askedIn(threadId, snapshot, viewer()) : [];
+    const items = snapshot ? askedIn(thread.id, snapshot, viewer()).map(card => currentCard(card, thread, tasks)) : [];
     return items.length ? { items, actions: cardActions() } : undefined;
-  }, [snapshot, threadId]);
+  }, [snapshot, thread, tasks]);
 }
