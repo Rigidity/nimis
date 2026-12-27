@@ -4931,8 +4931,16 @@ export class Backend {
           if (risk) throw new Error(`The worktree wasn't removed because ${risk}.`);
           await removeWorktree(project.path, worktreePath, branch, forkStart(thread, true));
         } catch (err) {
-          this.update(thread.id, { worktreePath, branch, cwd: worktreePath });
-          this.setupCutOff(thread.id, `Setup was cancelled. ${errorMessage(err)}`);
+          // Git can unregister the checkout before failing to remove its files. Never
+          // attach a potentially partial checkout as a working directory.
+          if (await isRegisteredWorktree(project.path, worktreePath).catch(() => false)) {
+            this.update(thread.id, { worktreePath, branch, cwd: worktreePath });
+            this.setupCutOff(thread.id, `Setup was cancelled. ${errorMessage(err)}`);
+          } else {
+            const reason = `Nimis couldn't verify the worktree after removal failed. Check ${worktreePath} for leftover files.`;
+            this.update(thread.id, { cleanupBlocked: reason });
+            this.setupCutOff(thread.id, reason);
+          }
         }
         return null;
       }
@@ -8376,7 +8384,7 @@ export class Backend {
     await this.cancelSetup(threadId);
     const thread = this.mustThread(threadId);
     // The delete dialog couldn't offer to keep a worktree that didn't exist yet.
-    if (creating && thread.worktreePath && thread.error) throw new ThreadKeptError(thread.error);
+    if (creating && (thread.worktreePath || thread.cleanupBlocked) && thread.error) throw new ThreadKeptError(thread.error);
     const project = this.store.getProject(thread.projectId);
     // A private thread's own worktree is protected only from others.
     if (removeWorktreeToo && thread.worktreePath) {

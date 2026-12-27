@@ -206,8 +206,6 @@ Each computer has its own. To use or manage those of a [linked computer](linked-
 
 Worktrees of Rust projects can each hold many GB of build output while their PRs wait for review. **Settings → Storage and updates → Disk usage → Build output** lists how much each thread has, settled or not, and clears it for one thread or for all that aren't in use. The worktree, branch, changes and history stay. The next build starts from scratch. Below it, **Worktrees** lists each one with its size and whether it holds work, and removes the ones you no longer need without losing any. **Largest threads** and **By project** show where the space goes.
 
-**Removing a worktree** stops if it contains ignored files, even dependencies, build output or a local `.env`. This also blocks automatic cleanup of settled threads. Inspect the worktree with `git status --ignored --untracked-files=normal` and save anything you need before clearing files yourself. To delete only the thread, uncheck **Also remove the worktree and branch**. The computer that owns the worktree checks it, including for requests from a linked desktop or phone.
-
 Only what Cargo made is deleted: what it put in the `deps`, `build`, `incremental` and `.fingerprint` folders of each profile, in a real folder called `target` with the `CACHEDIR.TAG` Cargo writes. It's recognized by the names Cargo and rustc give things, with a hash in them. Everything else stays, ignored by Git or not:
 
 - Finished programs and libraries, such as `target/debug/app` and `target/release/libapp.a`, so you can still launch a build you kept a thread for. Test programs, which Cargo leaves only in `deps`, do go. On a Mac, crash reports from debug builds then lack line numbers, which are in the compiled files.
@@ -230,6 +228,10 @@ Worktrees that several threads or projects use are neither cleared nor counted, 
 Nimis warns once when the disk your worktrees are on has less than 60 GB free, or less than 10% on disks under 600 GB. It warns again only after space has recovered to a quarter more than that.
 
 This works for threads on the computer whose Settings you have open, including from a paired phone. Threads on linked desktops aren't listed. Clear them in Settings there.
+
+## Removing worktrees
+
+Nimis skips a worktree if it contains ignored files, even dependencies, build output or a local `.env`. Automatic cleanup of settled threads will retry. Choose **Unsettle** before moving files if you want to keep the thread. Inspect the worktree with `git status --ignored --untracked-files=normal` and save anything you need before clearing files yourself. To delete only the thread, uncheck **Also remove the worktree and branch**. The computer that owns the worktree checks it, including for requests from a linked desktop or phone.
 
 ## Private threads from earlier versions
 

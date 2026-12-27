@@ -1,4 +1,4 @@
-import { chmodSync, existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { DatabaseSync } from "node:sqlite";
 import { basename, join } from "node:path";
@@ -133,19 +133,32 @@ describe("worktree threads", () => {
     expect(buildItems(events).find((i) => i.kind === "setup")).toMatchObject({ failed: true });
   });
 
-  it("keeps ignored files written by a checkout hook when deletion cancels worktree creation", async () => {
+  it.each(["ignored", "partial"])("keeps a thread when cancellation can't remove the new worktree (%s)", async (kind) => {
     const t = await makeProject();
     commit(t.repo, ".gitignore", ".env\n");
+    mkdirSync(join(t.repo, "locked"));
+    commit(t.repo, "locked/file", "tracked\n");
     const ready = join(t.dir, "ready");
     writeFileSync(join(t.repo, ".git/hooks/post-checkout"), `#!/bin/sh
-echo local > .env
-touch "${ready}"
-while test -e "${ready}"; do sleep 0.05; done
+${kind === "ignored" ? "echo local > .env" : "chmod 555 locked"}
+pwd > "${ready}"
+for i in $(seq 1 200); do test -e "${ready}" || break; sleep 0.05; done
 `, { mode: 0o755 });
     const { id } = await t.backend.createThread({ projectId: t.project.id, prompt: "hello", workspace: "worktree" });
-    await waitFor(() => existsSync(ready), "the checkout hook");
+    await waitFor(() => existsSync(ready) && !!readFileSync(ready, "utf8").trim(), "the checkout hook");
+    const path = readFileSync(ready, "utf8").trim();
     const deletion = t.backend.deleteThread(id, false);
     rmSync(ready);
+    if (kind === "partial") {
+      try {
+        await expect(deletion).rejects.toThrow(/leftover files/);
+        expect(t.thread(id)).toMatchObject({ worktreePath: null, status: "error", cleanupBlocked: expect.stringContaining(basename(path)) });
+        expect(() => t.backend.sendMessage(id, "go")).toThrow(/no worktree/);
+      } finally {
+        chmodSync(join(path, "locked"), 0o755);
+      }
+      return;
+    }
     await expect(deletion).rejects.toThrow(/ignored or untracked files/);
     const thread = t.thread(id)!;
     expect(thread.status).toBe("error");

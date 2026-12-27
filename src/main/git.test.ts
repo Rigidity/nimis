@@ -193,6 +193,22 @@ describe("removeWorktree", () => {
     expect(await workAtRisk(path)).toMatch(/untracked files/); // …but not from nimis
   });
 
+  it.skipIf(process.getuid?.() === 0)("keeps an unreadable ignored directory even when git only warns", async () => {
+    const { clone, path } = await worktreeFromOrigin(tempDir(), "test/unreadable");
+    commit(path, ".gitignore", "node_modules/\n");
+    const folder = join(path, "node_modules");
+    mkdirSync(folder);
+    writeFileSync(join(folder, "local"), "x");
+    chmodSync(folder, 0);
+    try {
+      await expect(removeWorktree(clone, path, "test/unreadable")).rejects.toThrow(/couldn't check every folder/);
+      expect(await isRegisteredWorktree(clone, path)).toBe(true);
+    } finally {
+      chmodSync(folder, 0o755);
+    }
+    expect(readFileSync(join(folder, "local"), "utf8")).toBe("x");
+  });
+
   it("sees a bisect or a stopped rebase in the worktree as at risk", async () => {
     const { path } = await worktreeFromOrigin(tempDir(), "test/in-progress");
     commit(path, "a.txt", "a\n");
