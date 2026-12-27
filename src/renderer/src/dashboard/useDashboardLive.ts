@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { DashboardLive } from "@shared/dashboardPage";
 import { useWindowFocused } from "../alerts";
+import { reconciled, submissions, subscribe } from "./submissions";
 import { errorText } from "../errors";
 
 /** How often the page reads again, for what no event tells it (a thread no longer coordinated), and says whether the user used it meanwhile. */
@@ -21,11 +22,13 @@ export function useDashboardLive(key: string, showing: boolean): { live: Dashboa
   const request = useRef(0);
   const load = useCallback(async (looking: boolean) => {
     const id = ++request.current;
+    const before = submissions();
     try {
       const next = await window.nimis.dashboardLive(looking);
       if (id !== request.current) return;
       last = next;
       setLive(next);
+      reconciled(before);
       setFailed(null);
     } catch (err) {
       if (id === request.current) setFailed(errorText(err));
@@ -58,7 +61,13 @@ export function useDashboardLive(key: string, showing: boolean): { live: Dashboa
   }, [key, load]);
 
   useEffect(() => window.nimis.onEvent((e) => {
-    if (e.type === "resync") void load(false);
+    if (e.type === "resync" || e.type === "dashboard-changed" || e.type === "queue-updated"
+      || (e.type === "tasks-changed" || e.type === "thread-updated") && last?.actions?.some(a =>
+        a.threadId === (e.type === "thread-updated" ? e.thread.id : e.threadId))) void load(false);
+  }), [load]);
+
+  useEffect(() => subscribe(() => {
+    if (submissions().some(a => a.status !== "sending")) void load(false);
   }), [load]);
 
   return { live, failed, retry: () => void load(false) };

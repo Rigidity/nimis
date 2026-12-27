@@ -177,7 +177,8 @@ import { speakableText, speechContext } from "@shared/speakable";
 import { BRIEF_WAIT_MS, replyBrief, SPOKEN_BRIEF_PROMPT, spokenBriefInput } from "@shared/brief";
 import { parseReply } from "@shared/speakable";
 import { type DashboardLive, followUpVersion, type LatestReply } from "@shared/dashboardPage";
-import type { ReplyInput, ReplySent } from "@shared/dashboardReview";
+import { dashboardAction, type ReplyInput, type ReplySent } from "@shared/dashboardReview";
+import { dashboardActions } from "./dashboardActions";
 import { DashboardReviews } from "./dashboardReviews";
 import { ReadyMerges } from "./readyMerges";
 import { lastLook, latestReply } from "./dashboardPage";
@@ -5160,11 +5161,23 @@ export class Backend {
     }
     const state = (id: string) => !this.store.getQueued(id) ? "sent" : this.queuePaused.has(threadId) ? "paused" : "queued";
     const quoted = this.dashboardQuote(thread, target, choice, viewing);
+    const action = dashboardAction(threadId, { target, text });
+    const requests = this.dashboardActions();
+    if (action.ship) {
+      const current = requests.actions.find(a => a.ship && a.reviews.some(pr => action.reviews.some(p => p.ref === pr.ref))
+        && ["queued", "paused", "sent", "unconfirmed"].includes(a.status));
+      if (current) {
+        if (current.threadId === threadId && current.reviews.length === action.reviews.length &&
+            current.reviews.every((pr, i) => pr.revision === action.reviews[i].revision) &&
+            (current.status === "queued" || current.status === "paused" || current.status === "sent")) return current.status;
+        throw new Error("Already asked to ship. Check the original thread before trying again.");
+      }
+    }
     const key = JSON.stringify([target, viewing, text]);
     const last = this.repliedFrom.get(threadId);
     const said = choice ?? text;
     const hold = holdsPrWork(said);
-    if (stays && !hold && last?.key === key && Date.now() - last.at < 30_000) {
+    if (stays && !action.ship && !hold && last?.key === key && Date.now() - last.at < 30_000) {
       // One a stop discarded unread isn't sent.
       if (this.store.getQueued(last.id) || (this.store.userMessage(threadId, last.id) && !this.store.unreadMessages(threadId).has(last.id))) return state(last.id);
     }
@@ -5183,6 +5196,8 @@ export class Backend {
       ? this.deliverMessage(threadId, chosenStep(choice), { note: true, chosen: true, source: chosenSource(chosenStep(choice)), unsnooze: true })
       : this.deliverMessage(threadId, joinReply(quoted ? replyBlock(quoted, onPr) : "", text), { direct: true, fromUser: true, unsnooze: true });
     if (!id) throw new Error("Enter a message.");
+    requests.record(action, id);
+    if (!("outcome" in target)) this.dashboard.changed();
     if (stays) this.repliedFrom.set(threadId, { key, id, at: Date.now() });
     if ("outcome" in target) this.dashboard.dismiss(target.outcome);
     return state(id);
@@ -10042,6 +10057,13 @@ export class Backend {
     return change;
   }
 
+  private dashboardActions() {
+    return dashboardActions(this.store, id => this.queuePaused.has(id),
+      (id, message) => this.resumes.has(id) || !!this.pending.get(id)?.some(m => m.uuid === message)
+        || (this.autoResumed.has(id) || this.hasActiveTasks(id)) && this.store.userEvent(id, message)?.seq === this.store.lastInputSequence(id),
+      id => this.lastTurnStopped.has(id) || this.store.stoppedSinceMessage(id) || this.store.lastTurnCutOff(id));
+  }
+
   /** See NimisApi.dashboardLive. */
   dashboardLive(looking: boolean): DashboardLive {
     const since = lastLook(this.store, looking, this.now());
@@ -10056,7 +10078,7 @@ export class Backend {
         heardBy: this.directTurn(id) ? [] : coordinators.filter((watcher) => this.hearsNow(watcher)),
       };
     }
-    return { since, open, merged: this.store.prs.mergedSince(since) };
+    return { since, open, actions: this.dashboardActions().actions, merged: this.store.prs.mergedSince(since) };
   }
 
   /** Whether news reaches a watcher now, rather than waiting for the user to resume its queue. */

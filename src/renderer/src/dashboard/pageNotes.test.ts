@@ -147,3 +147,32 @@ it("offers a reply to an idle report listed in In progress", () => {
   const row = renderToStaticMarkup(createElement(InProgress, { items: progress, tasks: {}, reading: progress[0].id, context, nameOf: () => "web", setReading: vi.fn() }));
   expect(row).toContain("Ask, or say what’s next…");
 });
+
+it("shows one submitted review, its current status and its original thread, including after a failure", () => {
+  const snapshot = Object.assign(live, { actions: [{ threadId: "t", reviews: [{ ref: "acme/web#1", revision: "v" }], ship: true, status: "queued" }] });
+  try {
+    const queued = page([note({})], [{ ...threads[0], status: "running" }]);
+    expect(queued).not.toContain("Ready to look at");
+    expect(queued).toMatch(/In progress.*Tax line.*Queued · Ship request.*#1/s);
+    expect(queued.match(/>Tax line</g)).toHaveLength(1);
+    expect(queued).not.toContain("Ship it");
+    buttons.get("Open thread: Tax line")!();
+    snapshot.actions[0].status = "paused";
+    const paused = page([note({})]);
+    expect(paused).toMatch(/Stuck.*Tax line.*Queue paused.*resume/s);
+    expect(paused).not.toMatch(/Ready to look at|In progress/);
+  } finally {
+    Reflect.deleteProperty(live, "actions");
+  }
+});
+
+it("keeps queued answers and their controls in progress and offers recovery in Stuck when blocked", () => {
+  const question = item({ kind: "question", question: "Keep both?", context: "", options: [], recommended: null, why: null, held: null, carryingOn: null, decided: null },
+    { id: "q", revision: 1, projectId: "web", state: "asked-back", closed: null, stage: null, outdated: null, unconfirmed: false });
+  const draw = (delivery: string) => page([{ ...question, answer: { id: "a", itemId: "q", revision: 1, delivery, kind: "ask-back", note: "Why?", choice: null } } as DashboardItem], [{ ...threads[0], links: [] }]);
+  const queued = draw("queued");
+  expect(queued).toMatch(/In progress.*Keep both.*thread’s queue/s);
+  expect(queued).not.toContain("Answered questions");
+  expect(draw("saved")).toMatch(/Stuck.*Keep both.*resume/s);
+  expect(draw("unsent")).toMatch(/Stuck.*Keep both.*Not sent/s);
+});

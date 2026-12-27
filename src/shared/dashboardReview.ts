@@ -35,3 +35,21 @@ export interface Description {
   body: string;
   checkedAt: number;
 }
+
+/** Enough to place the request without keeping a second copy of the user's message. */
+export interface DashboardAction {
+  threadId: string;
+  reviews: { ref: string; revision: string }[];
+  item?: string;
+  ship: boolean;
+  status: "sending" | "unknown" | ReplySent | "failed" | "stopped" | "unconfirmed";
+}
+
+export function dashboardAction(threadId: string, { target, text }: ReplyInput): DashboardAction {
+  const prs = "stack" in target ? target.stack : "ref" in target ? [target] : [];
+  return {
+    threadId, reviews: prs.map(({ ref, revision }) => ({ ref, revision })),
+    item: "suggestion" in target ? target.suggestion : "outcome" in target ? target.outcome : undefined,
+    ship: !!prs.length && /^(ship it|ship the stack)[.!]?$/i.test(text.trim()), status: "sending",
+  };
+}

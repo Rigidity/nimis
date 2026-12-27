@@ -4,7 +4,7 @@ import type { DecidedForNow } from "@shared/dashboard";
 import { reviewTarget } from "@shared/dashboardReview";
 import { DASHBOARD_AUTHOR, splitReply } from "@shared/messageRefs";
 import type { PrStatus } from "@shared/types";
-import { makeProject, waitFor } from "../test/helpers";
+import { makeBackend, makeProject, waitFor, withhold } from "../test/helpers";
 import { createHandlers } from "./api";
 import { chosenStep } from "@shared/watchNote";
 import { remoteCallAllowed } from "./remote";
@@ -688,4 +688,53 @@ it("shows an answer with what it answers", async () => {
   backend.sendUserMessage(id, "Thanks");
   await idle(id);
   expect(backend.latestReply(id)!.about).toBeUndefined();
+});
+
+describe("dashboard requests on desktop and phone", () => {
+  it("tracks a stack through a paused queue and restart, deduplicating even another preview", async () => {
+    const { api, backend, dir, github, ids: [id], targets: [bottom, top] } = await setup();
+    const input = { target: { stack: [bottom, top] }, text: "Ship the stack" };
+    backend.sendUserMessage(id, "slow");
+    expect(api.dashboardReply(id, input)).toBe("queued");
+    expect(backend.dashboardLive(false).actions).toMatchObject([{ threadId: id, ship: true, status: "queued", reviews: [{ ref: bottom.ref }, { ref: top.ref }] }]);
+    backend.pauseForUser(id);
+    expect(backend.dashboardLive(false).actions).toMatchObject([{ status: "paused" }]);
+    await backend.interruptThread(id);
+    await backend.shutdown();
+    const again = await makeBackend(dir, { github });
+    const phone = createHandlers(again.backend, {} as never);
+    expect(again.backend.dashboardLive(false).actions).toMatchObject([{ status: "paused" }]);
+    expect(phone.dashboardReply(id, { ...input, viewing: top.ref })).toBe("paused");
+    const queue = again.backend.getQueue(id).items;
+    expect(queue).toHaveLength(1);
+    again.backend.removeQueuedMessage(queue[0].id);
+    expect(again.backend.dashboardLive(false).actions).toEqual([]);
+  });
+
+  it("does not mistake a completed turn for a merge or send Ship twice before a fresh mark", async () => {
+    const { api, backend, idle, ids: [,, id], targets: [,, target] } = await setup();
+    const send = () => api.dashboardReply(id, { target, text: "Ship it" });
+    expect(send()).toBe("sent");
+    expect(backend.dashboardLive(false).actions).toMatchObject([{ ship: true, status: "sent" }]);
+    await idle(id);
+    expect(backend.dashboardLive(false).actions).toMatchObject([{ status: "unconfirmed" }]);
+    expect(send).toThrow(/Already asked/);
+    await backend.notes.markReady(id, { pr: ref(3), changed: "Updated", tested: "Tests" });
+    expect(backend.dashboardLive(false).actions).toEqual([]);
+    expect(send()).toBe("sent");
+    expect(backend.dashboardLive(false).actions).toMatchObject([{ status: "sent" }]);
+  });
+
+  it("reports failed replies and drops them after recovery, without exposing withheld threads", async () => {
+    const { api, backend, statusOf, store, idle, ids: [id], targets: [target] } = await setup();
+    api.dashboardReply(id, { target, text: "fail" });
+    await waitFor(() => statusOf(id) === "error", "failure");
+    expect(backend.dashboardLive(false).actions).toMatchObject([{ status: "failed" }]);
+    api.dashboardReply(id, { target, text: "Try again" });
+    await idle(id);
+    expect(backend.dashboardLive(false).actions).toEqual([]);
+    api.dashboardReply(id, { target, text: "slow" });
+    withhold(store, id);
+    expect(backend.dashboardLive(false).actions).toEqual([]);
+  });
 });

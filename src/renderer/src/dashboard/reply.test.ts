@@ -7,6 +7,7 @@ import { UNREACHABLE } from "../errors";
 import { PrDescription } from "./Description";
 import type { ReviewPr } from "./model";
 import { reviewTarget } from "@shared/dashboardReview";
+import { reconciled, submissions } from "./submissions";
 import { shipAction } from "./Ship";
 import { Reply } from "./Reply";
 
@@ -59,6 +60,7 @@ const draw = (element: ReactNode) => {
 };
 beforeEach(() => vi.stubGlobal("window", { nimis: api }));
 afterEach(() => {
+  reconciled(submissions());
   vi.unstubAllGlobals();
   vi.clearAllMocks();
   state.slots = [];
@@ -89,7 +91,7 @@ it("sends a reply at once, and asks once more only if the PR changed while it wa
   type("Why this way?");
   field();
   buttons.get("Send")!();
-  await vi.waitFor(() => expect(field()).toContain("Added to the agent’s queue: “Why this way?”"));
+  await vi.waitFor(() => expect(toast.success).toHaveBeenCalledWith("Added to the agent’s queue."));
   expect(draft().text).toBe("");
   type("Ship it");
   expect(field({ target: target("two") })).toContain("This changed since you opened it.");
@@ -142,7 +144,7 @@ it("says when it waits in a paused queue", async () => {
   field();
   api.dashboardReply.mockResolvedValueOnce("paused");
   buttons.get("Send")!();
-  await vi.waitFor(() => expect(field()).toContain("which is paused until you resume it in the thread: “Fix it”"));
+  await vi.waitFor(() => expect(toast.success).toHaveBeenCalledWith(expect.stringContaining("which is paused until you resume it in the thread")));
 });
 
 it("sends which PR of a stack is open", async () => {
@@ -151,7 +153,7 @@ it("sends which PR of a stack is open", async () => {
   type("Rename it");
   field(stack);
   buttons.get("Send")!();
-  await vi.waitFor(() => expect(field(stack)).toContain("Rename it"));
+  await vi.waitFor(() => expect(submissions()[0]?.status).toBe("queued"));
   expect(api.dashboardReply).toHaveBeenCalledWith("t1", { target: stack.target, text: "Rename it", viewing: "acme/web#1" });
 });
 
@@ -176,12 +178,12 @@ it("keeps a draft about a stack with the rest once its bottom PR merged, or anot
 });
 
 it("says what it sent in a message when its row is about to go", async () => {
-  field({ leaves: true });
+  field();
   type("Fix it");
-  field({ leaves: true });
+  field();
   buttons.get("Send")!();
   await vi.waitFor(() => expect(toast.success).toHaveBeenCalledWith("Added to the agent’s queue."));
-  expect(field({ leaves: true })).not.toContain("Added to");
+  expect(field()).not.toContain("Added to");
 });
 
 it("keeps a draft that's too long, and says why when a thread can't take a reply", () => {
@@ -229,9 +231,8 @@ it("loads a description when opened, and keeps the saved copy while it checks or
 
 it("previews every commit, cancels, then sends just one stack reply to the bottom worker without touching the draft", async () => {
   const prs = [reviewPr(1), reviewPr(2)];
-  const onOpen = vi.fn();
   const stack = prs.map(p => reviewTarget(p.thread.id, p.link));
-  const show = () => draw(createElement("div", null, shipAction(prs, [], onOpen, "acme/web#2", ["#3"]), createElement(Reply, { thread: prs[0].thread, target: { stack }, placeholder: "Ask" })));
+  const show = () => draw(createElement("div", null, shipAction(prs, [], "acme/web#2", ["#3"]), createElement(Reply, { thread: prs[0].thread, target: { stack }, placeholder: "Ask" })));
   show();
   type("Wait for the report");
   buttons.get("preview")!();
@@ -243,6 +244,7 @@ it("previews every commit, cancels, then sends just one stack reply to the botto
   expect(preview).toContain("After this merges, #3 will need its conflicts fixed.");
   buttons.get("Cancel")!();
   expect(show()).not.toContain("Send “Ship");
+  expect(submissions()).toEqual([]);
   expect(api.dashboardReply).not.toHaveBeenCalled();
   buttons.get("preview")!();
   show();
@@ -250,25 +252,19 @@ it("previews every commit, cancels, then sends just one stack reply to the botto
   api.dashboardReply.mockResolvedValueOnce("paused");
   send();
   send();
-  expect(show()).toContain("Sending…");
-  await vi.waitFor(() => expect(show()).toMatch(/Request queued.*queue was paused/s));
+  const stale = submissions();
+  expect(stale).toMatchObject([{ status: "sending", ship: true }]);
+  await vi.waitFor(() => expect(submissions()).toMatchObject([{ threadId: "t1", reviews: stack.map(({ ref, revision }) => ({ ref, revision })), status: "paused" }]));
+  reconciled(stale);
+  expect(submissions()[0].status).toBe("paused");
   expect(draft().text).toBe("Wait for the report");
-  state.slots = [];
-  expect(show()).toContain("Request queued");
-  buttons.get("preview")!();
-  expect(show()).not.toContain("Send “Ship");
-  prs[0].thread.id = "other";
-  expect(show()).toContain("Open original thread");
-  buttons.get("Open original thread")!();
-  expect(onOpen).toHaveBeenCalledWith("t1");
-  expect(show()).not.toContain("queue was paused");
-  prs[0].link.pr!.target!.base = "release";
-  expect(show()).toContain("Ship, stack of 2 PRs ·");
+  reconciled(submissions());
+  expect(submissions()).toEqual([]);
   expect(api.dashboardReply.mock.calls).toEqual([["t1", { target: { stack }, text: "Ship the stack", viewing: "acme/web#2" }]]);
 });
 
 it("shows newly compared PRs on the next preview without moving Send or closing the current one", () => {
-  const show = (conflicts: string[]) => draw(shipAction([reviewPr(1)], [], vi.fn(), undefined, conflicts));
+  const show = (conflicts: string[]) => draw(shipAction([reviewPr(1)], [], undefined, conflicts));
   show([]);
   buttons.get("preview")!();
   const before = show([]);
@@ -284,7 +280,7 @@ it("shows newly compared PRs on the next preview without moving Send or closing 
 
 it("allows retry on a refusal, distinguishes lost connections, and ties receipts to the commit", async () => {
   const pr = reviewPr(1);
-  const show = () => draw(shipAction([pr], [], vi.fn()));
+  const show = () => draw(shipAction([pr], []));
   const send = () => {
     show();
     buttons.get("preview")!();
@@ -295,14 +291,15 @@ it("allows retry on a refusal, distinguishes lost connections, and ties receipts
   };
   api.dashboardReply.mockRejectedValueOnce(new Error("Review changed."));
   send();
-  await vi.waitFor(() => expect(show()).toContain("Not sent. Review changed."));
+  await vi.waitFor(() => expect(toast.error).toHaveBeenCalledWith(expect.stringContaining("Not sent. Review changed.")));
+  expect(submissions()).toEqual([]);
   api.dashboardReply.mockResolvedValueOnce("sent");
   send();
-  await vi.waitFor(() => expect(show()).toContain("Request sent"));
+  await vi.waitFor(() => expect(submissions()[0].status).toBe("sent"));
   expect(api.dashboardReply).toHaveBeenLastCalledWith("t1", { target: reviewTarget("t1", pr.link), text: "Ship it" });
   pr.link.pr!.head = sha(3);
   api.dashboardReply.mockRejectedValueOnce(new Error(UNREACHABLE));
   send();
-  await vi.waitFor(() => expect(show()).toContain("Delivery uncertain"));
-  expect(show()).not.toContain("Ship ·");
+  await vi.waitFor(() => expect(submissions()).toMatchObject([{ reviews: [{ revision: reviewTarget("t1", pr.link).revision }], status: "unknown" }]));
+  expect(toast.error).toHaveBeenCalledWith(expect.stringContaining("Check the thread"));
 });

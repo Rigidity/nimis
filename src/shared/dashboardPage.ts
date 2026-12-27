@@ -1,5 +1,6 @@
 /** What the dashboard needs that the window can't work out from its threads. */
 export interface DashboardLive {
+  actions?: import("./dashboardReview").DashboardAction[];
   /** When the user last looked before this visit. */
   since: number;
   /** What the window doesn't know about each open thread, by its id. */

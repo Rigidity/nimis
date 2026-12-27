@@ -683,3 +683,53 @@ it("knows an idle PR that goes nowhere by itself from one that waits for checks 
   const { stuck, progress } = show({ threads: [thread("a", { links: [link("acme/web#1", { pr: pr({ below: 2 }) })] }), thread("b", { links: [link("acme/web#2", { pr: pr({ checks: "pending" }) })] })] });
   expect([stuck, progress.map((p) => p.text)]).toEqual([[], ["Waiting · #1 waiting for #2 below it to be ready", "Waiting · #2 checks running"]]);
 });
+
+describe("submitted dashboard actions", () => {
+  const links = [link("acme/web#1", { title: "Bottom" }), link("acme/web#2", { title: "Top", pr: pr({ below: 1 }) })];
+  const reviews = links.map(l => ({ ref: l.ref, revision: "v" }));
+  const action = { threadId: "a", reviews, ship: true, status: "sent" as const };
+  const threads = [thread("a", { links: [links[0]] }), thread("b", { links: [links[1]] })];
+
+  it("moves the whole stack immediately, keeps unrelated PRs and never hides approvals", () => {
+    const worker = { ...threads[0], links: [links[0], link("acme/web#3")] };
+    const view = (status: Thread["status"], approvals: ApprovalRequest[] = []) => show({
+      threads: [{ ...worker, status }, threads[1]], approvals, actions: [action, { ...action, status: status === "idle" ? "sending" : "sent" }],
+    });
+    const sending = view("idle");
+    expect(ids(sending.ready)).toEqual(["pr:acme/web#3"]);
+    expect(sending.reviews).toHaveLength(1);
+    expect(sending.progress.map(p => p.text)).toEqual(["Sending… · Ship request · #1, #2"]);
+    const approval = view("awaiting-approval", [permit("p", "a", 1)]);
+    expect(ids(approval.waiting)).toEqual(["permission:a"]);
+    expect(approval.progress.map(p => p.text)).toEqual(["Waiting for approval · Ship request · #1, #2"]);
+    expect(view("running").progress).toHaveLength(1);
+    expect(show({ threads, actions: [] }).reviews[0].prs).toHaveLength(2);
+  });
+
+  it("follows the receiving thread through a worker change and partial merge, then disappears", () => {
+    const receiver = thread("a", { status: "running" });
+    const next = thread("next", { links: [links[0]] });
+    const view = (state: string) => show({ threads: [receiver, next, thread("b", { links: [{ ...links[1], state } as ThreadLink] })], actions: [action] });
+    expect(view("open").progress).toMatchObject([{ thread: { id: "a" }, prs: "#1, #2" }]);
+    next.links[0] = { ...links[0], state: "merged" };
+    const partial = view("open");
+    expect(partial.ready).toEqual([]);
+    expect(partial.progress).toMatchObject([{ thread: { id: "a" }, prTitle: "Top", prs: "#2" }]);
+    expect(view("merged").progress.map(p => p.prs)).toEqual([""]);
+  });
+
+  it.each(["failed", "paused", "stopped", "unconfirmed", "unknown"] as const)("shows one recoverable Stuck row when %s", status => {
+    const a = { ...threads[0], status: "error" as const, attentionAt: 1, error: "Overloaded" };
+    const page = show({ threads: [a, threads[1]], actions: [{ ...action, status }] });
+    expect([page.waiting, page.ready, page.progress]).toEqual([[], [], []]);
+    expect(page.stuck).toMatchObject([{ prs: "#1, #2", actionProblem: expect.stringMatching(/thread/) }]);
+  });
+
+  it("replaces a report or result with its queued work, once", () => {
+    const a = thread("a", { attentionAt: 1 });
+    const view = (item?: string) => show({ threads: [a], actions: [{ ...action, reviews: [], ship: false, status: "queued", item }], itemTitles: new Map([["result", "Export options"]]) });
+    expect(view().ready).toEqual([]);
+    expect(view().progress).toMatchObject([{ text: "Queued", unread: false }]);
+    expect(view("result").progress).toMatchObject([{ prTitle: "Export options" }]);
+  });
+});

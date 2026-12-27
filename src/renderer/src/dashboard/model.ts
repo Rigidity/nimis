@@ -6,6 +6,8 @@
 
 import { implementations, isOpenPr, latestLink, prWorkers } from "@shared/readyMerges";
 import { prReady } from "@shared/dashboard";
+import type { DashboardAction } from "@shared/dashboardReview";
+import { stackTitle } from "./notes";
 import type { DashboardLive } from "@shared/dashboardPage";
 import { isOrdinary } from "@shared/privacy";
 import { type Question, questionsIn } from "@shared/questions";
@@ -13,6 +15,7 @@ import { CHECKS_LABEL, REVIEW_LABEL } from "@shared/links";
 import { type ApprovalRequest, isSettingUp, type Project, type TaskCounts, type Thread, type ThreadLink } from "@shared/types";
 import { toolLabel } from "@shared/tools";
 import { prIdentity } from "@shared/workDecision";
+import type { CardItem } from "../cardAnswer";
 import { count, isWorking } from "../activity";
 import { CONFLICTS_LABEL, githubState, isDone, shortRef, unresolvedLabel } from "../linkView";
 import { STATUS, statusLabel, type TONE } from "../status";
@@ -61,6 +64,8 @@ export interface StuckThread {
   id: string;
   thread: Thread;
   failed: boolean;
+  actionProblem?: string;
+  question?: CardItem;
   unread: boolean;
   prTitle?: string;
   prs: string;
@@ -75,6 +80,8 @@ export interface ProgressItem {
   prTitle?: string;
   /** How `text` ends where it names PRs, or "". */
   prs: string;
+  action?: boolean;
+  question?: CardItem;
   tone?: keyof typeof TONE;
   working: boolean;
   /** Agents' notes that say its open PRs aren't ready, where `text` gives another reason. */
@@ -125,6 +132,9 @@ export interface DashboardInput {
   asking?: ReadonlySet<string>;
   /** What agents wrote about PRs, by prIdentity (see notesByPr). Without a note that it's ready, a PR isn't listed as ready. Null when they couldn't be loaded. */
   notes: ReadonlyMap<string, ReadyNote> | null;
+  actions?: readonly DashboardAction[];
+  answers?: readonly CardItem[];
+  itemTitles?: ReadonlyMap<string, string>;
   /** The item whose report is open on the page, which stays listed though it's been read. */
   reading?: string | null;
 }
@@ -248,7 +258,7 @@ export function needsYou({ threads, approvals }: { threads: readonly Thread[]; a
 /** Settled and snoozed threads are out of the way, and withheld private ones are never listed. */
 const isListed = (t: Thread) => t.settledAt === null && t.snoozedUntil === null && isOrdinary(t);
 
-export function dashboard({ projects, threads, waiting, tasks, live, asking, notes, reading }: DashboardInput): DashboardModel {
+export function dashboard({ projects, threads, waiting, tasks, live, asking, notes, reading, actions = live?.actions ?? [], answers = [], itemTitles }: DashboardInput): DashboardModel {
   const byId = new Map(threads.map((t) => [t.id, t]));
   /** The threads that tell the user what this one found, unless that's no longer so. Two that watch each other report to nobody. */
   const leadsOf = (id: string) => {
@@ -257,22 +267,77 @@ export function dashboard({ projects, threads, waiting, tasks, live, asking, not
   };
   const repos = new Map(projects.map((p) => [p.id, p.githubRepo ?? null]));
   const open = threads.filter(isListed);
+  const actionThreads = new Set(actions.map(a => a.threadId));
+  // An approval is still a separate decision, even while a request waits behind it.
+  waiting = waiting.filter(w => w.kind === "permission" || w.kind === "question" || !actionThreads.has(w.thread.id));
   const stopped = new Set(waiting.map((w) => w.thread.id));
 
   const asks = (thread: Thread) => !thread.assistant && !!asking?.has(thread.id);
   const coordinated = (thread: Thread) => leadsOf(thread.id).some((lead) => isBusy(lead, tasks));
   // One that waits for the user is listed there already.
   const all = openPrs({ threads, tasks, live, notes }, (t) => isBusy(t, tasks) || stopped.has(t.id) || asks(t) || coordinated(t));
-  const prs = all.filter((pr) => isListed(pr.thread));
+  const listed = all.filter(pr => isListed(pr.thread));
+  const progress: ProgressItem[] = [];
+  const stuck: DashboardModel["stuck"] = [];
+  const covered = new Set<string>();
+  const represented = new Set<string>();
+  const rows = new Set<string>();
+  for (const question of answers) {
+    const thread = question.threadId && byId.get(question.threadId);
+    if (!thread || !isListed(thread) || !("answer" in question.state)) continue;
+    const { state } = question;
+    const id = "answer:" + question.id;
+    if (state.answer.delivery === "saved" || state.answer.delivery === "unsent" || (state.is === "changing" && state.unconfirmed)) {
+      stuck.push({ kind: "thread", id, thread, question, failed: false, unread: false, notes: [], prs: "" });
+    } else {
+      progress.push({ id, thread, question, text: "", prs: "", working: isWorking(thread, tasks[thread.id]), unread: false, notes: [] });
+      if (isWorking(thread, tasks[thread.id])) represented.add(thread.id);
+    }
+  }
+  // The receiving thread owns the request even if a different worker now represents
+  // a PR. A partial merge leaves only the open members in this row.
+  for (const action of [...actions].reverse()) {
+    const { threadId, reviews, item, ship, status } = action;
+    const thread = byId.get(threadId);
+    if (!thread || !isListed(thread)) continue;
+    const members = reviews.flatMap(r => listed.filter(pr => pr.key === r.ref && !covered.has(pr.key)));
+    if (reviews.length && !members.length) continue;
+    const id = "action:" + (members[0]?.key ?? item ?? threadId);
+    if (rows.has(id)) continue;
+    rows.add(id);
+    represented.add(threadId);
+    for (const pr of members) covered.add(pr.key);
+    const prTitle = members.length > 1 ? stackTitle(members.map(p => p.note)) ?? `Stack of ${members.length} PRs`
+      : members[0]?.link.title ?? (item && itemTitles?.get(item));
+    const prs = members.map(p => shortRef(p.link.ref, repos.get(p.thread.projectId) ?? null)).join(", ");
+    const problem = status === "paused" ? "Queue paused. Open the thread to resume it."
+      : status === "unknown" ? "Delivery uncertain. Check the thread before sending again."
+      : status === "failed" ? "Request failed. Open the thread to retry."
+      : status === "stopped" ? "Stopped before finishing. Open the thread to continue."
+      : status === "unconfirmed" ? "Merge unconfirmed. Check the thread before trying again." : null;
+    if (problem) {
+      const blockers = members.flatMap(p => p.blocker ? [p.blocker] : []);
+      stuck.push({ kind: "thread", id, thread, failed: status === "failed", unread: thread.attentionAt !== null,
+        prTitle, prs, notes: [], actionProblem: [problem, ...new Set(blockers)].join(" · ") });
+      continue;
+    }
+    const approval = thread.status === "awaiting-approval" || stopped.has(threadId);
+    const label = status === "sending" ? "Sending…" : status === "queued" ? "Queued"
+      : approval ? waiting.some(w => w.thread.id === threadId && w.kind === "question") ? "Waiting for your answer" : "Waiting for approval"
+      : "Working";
+    const text = [label, ship && "Ship request", prs].filter(Boolean).join(" · ");
+    progress.push({ id, thread, text, prs, prTitle, action: true, tone: approval ? "warning" : "info",
+      working: isWorking(thread, tasks[threadId]), unread: false, notes: [] });
+  }
+  const prs = listed.filter(pr => !covered.has(pr.key));
   const groups = reviewGroups(prs);
   const reviews = groups.filter((g) => g.prs.some((p) => !p.blocker));
   const stuckReviews = groups.filter((g) => !reviews.includes(g) && g.prs.some((p) => p.stuck));
-  const stuck: DashboardModel["stuck"] = [...stuckReviews];
+  stuck.push(...stuckReviews);
   const idsIn = (some: readonly ReviewGroup[]) => new Set(some.flatMap((g) => g.prs.map((p) => p.id)));
   const [inReady, inStuck] = [idsIn(reviews), idsIn(stuckReviews)];
   const ready: ReadyItem[] = reviews.flatMap(group => group.prs.flatMap(p =>
     !p.blocker && p.note ? [{ ...p, note: p.note }] : []));
-  const progress: ProgressItem[] = [];
   for (const thread of open) {
     if (stopped.has(thread.id)) continue;
     const working = isWorking(thread, tasks[thread.id]);
@@ -282,6 +347,7 @@ export function dashboard({ projects, threads, waiting, tasks, live, asking, not
     const unread = finished && thread.attentionAt !== null;
     const own = prs.filter((pr) => pr.thread.id === thread.id);
     const blocked = own.filter((pr) => pr.blocker);
+    if (represented.has(thread.id) && !blocked.length) continue;
     // Those with no row of their own.
     const left = blocked.filter((pr) => !inReady.has(`pr:${pr.key}`) && !inStuck.has(`pr:${pr.key}`));
     // The first PR names the row. Keep other titles beside their numbers.
@@ -300,18 +366,19 @@ export function dashboard({ projects, threads, waiting, tasks, live, asking, not
       progress.push({ id: `progress:${turn}`, thread, ...progressText(thread, working, detail.prs, leads[0]), ...detail, working, unread, notes: notesOf(shown) });
     };
     if (working) {
-      list(blocked);
+      if (!represented.has(thread.id)) list(blocked);
+      else if (left.length) list(left);
       continue;
     }
     // Any open PR stands for the thread, including one another thread is doing the work on, once an agent has said
     // whether it's ready. Until then nothing else would say that there's something to look at. An assistant's
     // replies are conversation: what came of its work it shares (see Outcomes.tsx).
-    const forgotten = all.filter((pr) => pr.forgottenBy.includes(thread));
+    const forgotten = all.filter((pr) => !covered.has(pr.key) && pr.forgottenBy.includes(thread));
     // A coordinator may still mark one, but only while it works.
     const heard = forgotten.length ? coordinated(thread) : leads.length > 0;
     const cutOff = live?.open[thread.id]?.stopped ?? null;
     const failed = thread.status === "error";
-    const reports = finished && !heard && (forgotten.length > 0 || (!thread.assistant && !thread.links.some(isOpenPr)));
+    const reports = !represented.has(thread.id) && finished && !heard && (forgotten.length > 0 || (!thread.assistant && !thread.links.some(isOpenPr)));
     const toRead = reports && (unread || reading === `report:${turn}`);
     const reported = [...new Set([...blocked, ...forgotten])];
     // Missing a ready note alone counts as stuck only after the report is closed.
