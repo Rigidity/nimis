@@ -83,6 +83,7 @@ import {
   cleanupDueAt,
   BYPASS_ASKS,
   RELAUNCH_POLICIES,
+  SUGGESTED_REPLIES,
   VOICE_MODELS,
   DEFAULT_SNOOZE_MINUTES,
   MAX_SNOOZE_MINUTES,
@@ -564,6 +565,10 @@ const HEADLINE_WAIT_MS = 3_000;
 /** The longest Settings.commitInstructions may be, so they stay a small part of the utility model's input. */
 const MAX_COMMIT_INSTRUCTIONS = 4000;
 
+function allowsSuggestions(mode: Settings["suggestReplies"], interactive: boolean): boolean {
+  return mode === "all" || (mode === "interactive" && interactive);
+}
+
 export const DEFAULT_SETTINGS: Settings = {
   assistantHandoff: true,
   providers: [DEFAULT_PROVIDER],
@@ -592,6 +597,7 @@ export const DEFAULT_SETTINGS: Settings = {
   autoLink: true,
   autoSettleMerged: DEFAULT_SETTLE_MERGED,
   questionModes: DEFAULT_QUESTION_MODES,
+  suggestReplies: "off",
   hideFromComputers: false,
   notifyPrActivity: false,
   resolveConflicts: true,
@@ -619,6 +625,8 @@ export const DEFAULT_SETTINGS: Settings = {
  * as activity, whether it's in the background, and the sub-agent that started it, if one did.
  */
 interface Task {
+  /** A later report may arrive after a different turn, including one run by a schedule. */
+  interactive?: boolean;
   watchTargets?: WatchTarget[];
   unknownOrigin?: boolean;
   directAt: number | null;
@@ -982,6 +990,8 @@ export class Backend {
   private setups = new Map<string, Setup>();
   /** Text of the content block each thread is currently streaming, and how much of it the UI was sent. */
   private partials = new Map<string, { text: string; sent: string }>();
+  /** Only sessions started with suggestions enabled. Eligibility for display can change between turns. */
+  private suggestedReplies = new Map<string, { userStarted: boolean; interactive: boolean; text?: string }>();
   /** Threads whose session is compacting its conversation right now (not persisted). */
   private compacting = new Set<string>();
   /** Threads that sent streaming text recently, until PARTIAL_INTERVAL_MS is up and they may send again. */
@@ -990,7 +1000,7 @@ export class Backend {
   private tasks = new Map<string, Map<string, Task>>();
   /** A background report has no input of its own. The task can finish
    * during another turn and wait for that turn to finish before reporting. */
-  private pendingReports = new Map<string, { directAt: number | null; expired?: boolean; watchTargets?: WatchTarget[] }>();
+  private pendingReports = new Map<string, { directAt: number | null; expired?: boolean; interactive: boolean; watchTargets?: WatchTarget[] }>();
   private reportOrigins = new Map<string, ReportOrigin>();
   /** Finished threads whose watchers wait for a command it left running (see waitForCommand), with the turn they wait to hear of. */
   private commandWaits = new Map<string, { origin: ReportOrigin; timer: ReturnType<typeof setTimeout> }>();
@@ -2548,6 +2558,7 @@ export class Backend {
       ...settings,
       routineUpdates: checkRoutineUpdates(settings.routineUpdates, this.store),
       assistantProfiles: true,
+      suggestReplies: SUGGESTED_REPLIES.find(o => o.value === settings.suggestReplies)?.value ?? "off",
       relaunchPolicy: RELAUNCH_POLICIES.find(o => o.value === settings.relaunchPolicy)?.value ?? "ask",
       wakeAlarms: settings.wakeAlarms === true,
       providers,
@@ -2605,6 +2616,9 @@ export class Backend {
     }
     if (patch.branchPrefix !== undefined && !(await isValidBranchPrefix(patch.branchPrefix))) {
       throw new Error(`"${patch.branchPrefix}" can't start a git branch name. Use something like "nimis/" or "yourname/".`);
+    }
+    if (patch.suggestReplies !== undefined && !SUGGESTED_REPLIES.some(o => o.value === patch.suggestReplies)) {
+      throw new Error("Choose which threads can suggest replies.");
     }
     if (patch.relaunchPolicy !== undefined && !RELAUNCH_POLICIES.some(o => o.value === patch.relaunchPolicy)) {
       throw new Error("Unknown automatic relaunch policy.");
@@ -2688,6 +2702,11 @@ export class Backend {
     }
     if (patch.routineUpdates || patch.alertPreview !== undefined ||
         patch.phoneQuietHours || patch.ntfyTopic !== undefined || patch.ntfyToken !== undefined) this.phoneDigest.refresh(patch.ntfyTopic);
+    if (patch.suggestReplies !== undefined) {
+      for (const [id, session] of this.suggestedReplies) {
+        if (!allowsSuggestions(patch.suggestReplies, session.interactive)) this.dropSuggestedReply(id);
+      }
+    }
     if (patch.assistantHandoff !== undefined || patch.providers) {
       this.rotation?.controller.abort();
       // A due handoff checks again against the new setting, and lets news it held go if it's off.
@@ -3510,7 +3529,10 @@ export class Backend {
     const idle = !isBusy(thread.status) && !isSettingUp(thread.status);
     // A settled or snoozed thread's queue waits for more than its turn.
     const resumeWait = this.resumePace && !(idle && (thread.settledAt !== null || thread.snoozedUntil !== null)) && this.awaitsResume(thread.id) ? this.resumePace.why : undefined;
-    const live = ports || resumeWait ? { ...thread, ...(ports && { listeningPorts: [...ports] }), ...(resumeWait && { resumeWait }) } : thread;
+    const suggestedReply = thread.status === "idle" && thread.settledAt === null && thread.snoozedUntil === null
+      ? this.suggestedReplies?.get(thread.id)?.text : undefined;
+    const live = ports || resumeWait || suggestedReply
+      ? { ...thread, ...(ports && { listeningPorts: [...ports] }), ...(resumeWait && { resumeWait }), ...(suggestedReply && { suggestedReply }) } : thread;
     const runner = this.runners.get(thread.id);
     const permissionChange = this.changingPermissions.get(thread.id)?.pending;
     if (runner && permissionChange) return { ...live, permissionChange };
@@ -3804,7 +3826,7 @@ export class Backend {
     const uuid = randomUUID();
     const paired = reservedId && this.desktops.inbound(id);
     const delegatedBy = paired ? "paired desktop" : recheckSchedule ? undefined : lead;
-    this.appendEvent(id, { kind: "user", text: prompt, uuid, ...(roleNames?.length && { plainNames: roleNames }), ...(request?.scheduled && { scheduled: request.scheduled }), ...(delegatedBy && { delegatedBy }), ...(input.fromUser && !fromThread && { fromUser: true as const }), ...(request?.dashboard && { dashboardAnswers: request.dashboard }), ...withAttachments(attachments) });
+    this.appendEvent(id, { kind: "user", text: prompt, uuid, ...(roleNames?.length && { plainNames: roleNames }), ...(request?.scheduled && { scheduled: request.scheduled }), ...(delegatedBy && { delegatedBy }), ...(input.fromUser && !fromThread && { fromUser: true as const }), ...(request?.dashboard && { dashboardAnswers: request.dashboard }), ...(request?.suggestion && { startedFromSuggestion: true as const }), ...withAttachments(attachments) });
     if (request?.dashboard) this.dashboard.delivered(request.dashboard, uuid, id);
     if (fromThread) this.delegated(fromThread);
     if (request?.pairedDevice) this.store.setSetting("pairedLead:" + id, { device: request.pairedDevice, owner: lead });
@@ -6404,7 +6426,11 @@ export class Backend {
       && !this.store.sessionInstructions(threadId);
     // Interrupted work owns its original transcript until all inputs and approvals finish. A message
     // recovery sends again never reached the session, so it isn't interrupted work.
-    const interrupted = recovered !== undefined && !this.store.userMessage(threadId, uuid);
+    const stored = this.store.userMessage(threadId, uuid);
+    const interrupted = recovered !== undefined && !stored;
+    // A schedule can reuse a user thread. An automatic recovery note can also combine a user
+    // message with lost scheduled tasks, so only consider actual messages for Interactive.
+    const interactiveInput = !!stored && !stored.scheduled;
     const compact = isCompactCommand(text);
     const preserveSession = () => interrupted || compact || pendingFork();
     // Refreshing closes the old session, including ambient dev servers.
@@ -6429,6 +6455,7 @@ export class Backend {
       const keepsTools = this.idleClosed.get(threadId)?.refresh === false;
       const hooks: RunnerHooks = {
         onEvent: (event) => {
+          if (event.type === "prompt-suggestion" && this.runners.get(threadId) !== created) return;
           if (this.switches.get(threadId) === switches && (!thread.assistant || this.runners.get(threadId) === created)) this.onAgentEvent(threadId, event);
         },
         nimis: nimisMcp(this, threadId),
@@ -6526,7 +6553,14 @@ export class Backend {
         try {
           // A settled sweep promise alone is no guarantee the old session stopped.
           this.checkSessionReady(threadId);
-          return this.createRunner(thread, hooks);
+          const mode = this.getSettings().suggestReplies;
+          const eligible = thread.provider === "claude" && !thread.assistant && mode !== "off";
+          const userStarted = eligible && !thread.startedByAgent && !this.ledElsewhere(threadId) && this.store.startedManually(threadId);
+          const interactive = userStarted && interactiveInput;
+          hooks.suggestReplies = eligible && allowsSuggestions(mode, interactive);
+          const session = this.createRunner(thread, hooks);
+          if (hooks.suggestReplies) this.suggestedReplies.set(threadId, { userStarted, interactive });
+          return session;
         } catch (err) {
           void this.checkSwitch(threadId);
           throw err;
@@ -6538,11 +6572,13 @@ export class Backend {
       // The prompt can now differ from the last note, and which one its agent goes by isn't known.
       if (this.store.questionNote(threadId) !== questionStep) this.store.forgetQuestionNote(threadId);
       this.idleClosed.delete(threadId);
+    } else {
+      const session = this.suggestedReplies.get(threadId);
+      if (session) session.interactive = session.userStarted && interactiveInput && (!this.inTurn(threadId) || session.interactive);
     }
     // Whether the message holds PR work, from the user's own words, before Nimis adds anything to them.
     // Recovery resends prior UUIDs here without going through prInput.
     const inputs = recovered?.length ? recovered.map(m => m.text) : [text];
-    const stored = this.store.userMessage(threadId, uuid);
     // An answer adds to a running turn's work, and a note of Nimis's own (on a command's memory) changes nothing about it.
     const adds = !!stored?.dashboardAnswers || (steer && !!stored?.note);
     const superseded = (steer && !adds) || inputs.some(holdsPrWork);
@@ -6846,6 +6882,7 @@ export class Backend {
         this.emitThread(threadId);
         return;
       case "turn-start":
+        this.dropSuggestedReply(threadId);
         if (this.rotation?.id === threadId) this.rotation.controller.abort();
         // A turn can emit several message starts. Consume one origin only.
         const first = !this.ownTurns.has(threadId) || this.ownTurnWaits.has(threadId);
@@ -6855,6 +6892,9 @@ export class Backend {
         if (this.runners.get(threadId)?.activeSettings) this.emitThread(threadId);
         if (first && this.ownTurns.has(threadId)) {
           const report = this.pendingReports.get(threadId);
+          const session = this.suggestedReplies.get(threadId);
+          // A scheduled message can be steered in before the report's first output.
+          if (session) session.interactive = !!report?.interactive && !report.expired && (!this.pending.has(threadId) || session.interactive);
           const limits = this.deliveryLimits.get(threadId);
           if (limits) limits.reporting = limits.canReport && !!report && !report.expired;
           const origin = report ?? this.turnOrigin(threadId);
@@ -6889,6 +6929,9 @@ export class Backend {
         return;
       case "compacting":
         this.setCompacting(threadId, event.active);
+        return;
+      case "prompt-suggestion":
+        this.suggestReply(threadId, event.text);
         return;
       case "record":
         if (event.unreadInput) this.dashboard.unread([event.unreadInput], this.pendingStops.has(threadId) ? "stopped" : "cut off");
@@ -7324,6 +7367,7 @@ export class Backend {
       const parent = event.parentTaskId ? tasks.get(event.parentTaskId) : undefined;
       tasks.set(event.taskId, {
         directAt: (parent ?? this.turnOrigin(threadId)).directAt,
+        interactive: event.parentTaskId ? parent?.interactive : this.suggestedReplies.get(threadId)?.interactive,
         watchTargets: parent ? parent.watchTargets : this.turnWatchTargets(threadId),
         // A resumed assignment or missing owner cannot borrow the current
         // turn's delegation. Keep its approvals private from the assistant.
@@ -7358,8 +7402,10 @@ export class Backend {
       // id. Treat an ambiguous group as direct until a new origin is known.
       const prior = this.pendingReports.get(threadId);
       const directAt = Math.max(ended.directAt ?? 0, prior?.expired ? 0 : prior?.directAt ?? 0) || null;
+      // Even a timed-out report can still arrive together with this one. Only suggest if both were interactive.
+      const interactive = !!ended.interactive && (!prior || prior.interactive);
       const watchTargets = [...new Set([...(prior?.expired ? [] : prior?.watchTargets ?? []), ...(ended.watchTargets ?? [])])];
-      this.pendingReports.set(threadId, { directAt, watchTargets });
+      this.pendingReports.set(threadId, { directAt, interactive, watchTargets });
     }
     this.setTasks(threadId, tasks, reported);
   }
@@ -7550,6 +7596,27 @@ export class Backend {
       this.pokeRotation(threadId);
     }
     if (this.store.hasThread(threadId)) this.emit({ type: "thread-compacting", threadId, compacting });
+  }
+
+  private ledElsewhere(id: string): boolean {
+    return !!this.store.getValue("pairedLead:" + id) || (!this.store.getThread(id)?.forkedFrom && this.desktops.inbound(id));
+  }
+
+  /** It comes a little after its turn, so another may have begun, or the setting been turned off, by then. */
+  private suggestReply(threadId: string, text: string): void {
+    const thread = this.store.getThread(threadId);
+    const session = this.suggestedReplies.get(threadId);
+    if (!session || thread?.status !== "idle" || thread.settledAt !== null || thread.snoozedUntil !== null
+      || this.inTurn(threadId) || this.lastTurnStopped.has(threadId) || !allowsSuggestions(this.getSettings().suggestReplies, session.interactive)) return;
+    session.text = text;
+    this.emitThread(threadId);
+  }
+
+  private dropSuggestedReply(threadId: string): void {
+    const session = this.suggestedReplies.get(threadId);
+    if (!session?.text) return;
+    delete session.text;
+    this.emitThread(threadId);
   }
 
   /** Threads whose session is compacting its conversation right now. */
@@ -9730,7 +9797,7 @@ export class Backend {
   private dashboardHost(): DashboardHost {
     return {
       // A fork of such a thread is up to whoever made it.
-      ledElsewhere: (id) => !!this.store.getValue("pairedLead:" + id) || (!this.store.getThread(id)?.forkedFrom && this.desktops.inbound(id)),
+      ledElsewhere: (id) => this.ledElsewhere(id),
       thread: (id) => this.mustThread(id),
       now: () => this.now(),
       update: (id, patch) => this.update(id, patch),
@@ -10306,6 +10373,8 @@ export class Backend {
     // A message being sent now stays queued; whatever ended the session says what the queue does next.
     if (this.forcing.delete(threadId)) this.emitQueue(threadId);
     this.runners.delete(threadId);
+    this.dropSuggestedReply(threadId);
+    this.suggestedReplies.delete(threadId);
     this.devServers.wake(); // Its servers stop with it.
     // A replacement session must not inherit the previous runner's pending change.
     if (this.changingPermissions.delete(threadId)) this.emitThread(threadId);
@@ -10560,6 +10629,8 @@ export class Backend {
     this.workerReviews.noticed(stored);
     this.autoResumed.noticed(stored);
     this.emit({ type: "thread-event", event: stored });
+    // The user, a rollback or a new session moved the conversation on. What still comes in after a turn didn't.
+    if (!["task", "usage", "linked"].includes(stored.event.kind) && !("agent" in stored.event && stored.event.agent)) this.dropSuggestedReply(stored.threadId);
     for (const follow of this.eventFollowers) follow(stored.threadId, stored.event);
   }
 }
