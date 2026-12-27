@@ -559,13 +559,14 @@ export function App() {
       <main ref={main} className={cn("relative flex min-w-0 flex-1 flex-col", !welcome && "page-panel", !showMain && "hidden")}>
         {narrow && view.kind !== "empty" && (
           // Sticky and opaque so iOS 26 shows its colour at the top rather than blurring (see the strip in the sidebar).
-          <div className="sticky top-0 z-10 flex shrink-0 items-center border-b bg-background px-1.5 py-1">
+          <div className="sticky top-0 z-10 flex shrink-0 flex-wrap items-center border-b bg-background px-1.5 py-1">
             <Button variant="ghost" size="sm" onClick={goBack}>
               <ChevronLeft /> {back.label}
             </Button>
             <span className="flex-1" />
             {view.kind === "dashboard" ? activitySummary
               : back.to !== "dashboard" && <DashboardButton needs={needs} current={false} onOpen={openDashboard} className="mr-1 h-8" />}
+            {view.kind === "dashboard" && <div className="w-full px-1.5"><ComputerStats /></div>}
           </div>
         )}
         {onDashboard && (

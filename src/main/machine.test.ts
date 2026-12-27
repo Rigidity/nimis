@@ -127,8 +127,10 @@ describe("room for another heavy run", () => {
     t.free = 1;
     expect(await t.monitor.availableForDisplay()).toBe(2048 * MB);
     t.now += SAMPLE_MS;
-    expect(await t.monitor.availableForDisplay()).toBe(1024 * MB);
+    const desktop = t.monitor.availableForDisplay();
     t.free = 3;
+    const phone = t.monitor.availableForDisplay();
+    expect(await Promise.all([desktop, phone])).toEqual([1024 * MB, 1024 * MB]);
     expect(await t.monitor.availableForDisplay()).toBe(1024 * MB);
     t.now += 2500;
     expect(await t.monitor.availableForDisplay()).toBe(3072 * MB);
