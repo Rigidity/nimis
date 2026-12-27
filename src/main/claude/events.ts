@@ -292,6 +292,10 @@ export function claudeEvents(message: unknown): AgentEvent[] {
     if (report) events.push({ type: "plan-usage", ...report });
     return events;
   }
+  if (m.type === "prompt_suggestion") {
+    const text = typeof m.suggestion === "string" ? m.suggestion.trim() : "";
+    return text ? [{ type: "prompt-suggestion", text }] : [];
+  }
   // Claude Code reports "compacting" when it starts summarizing the conversation, and another status once it's done.
   if (m.type === "system" && m.subtype === "status") events.push({ type: "compacting", active: m.status === "compacting" });
   const record = claudeRecord(m);
