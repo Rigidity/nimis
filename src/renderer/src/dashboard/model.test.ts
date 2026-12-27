@@ -492,6 +492,31 @@ describe("finished work", () => {
     }
   });
 
+  it("keeps the reply readable when the worker's other failing PR is in a partially ready stack", () => {
+    const links = [
+      link("acme/web#1"), link("acme/web#2", { pr: pr({ checks: "failing", below: 1 }) }),
+      link("acme/web#3", { pr: pr({ checks: "failing" }) }),
+    ];
+    const threads = [thread("lead", { status: "running" }), thread("worker", { links, attentionAt: 5 })];
+    const live = known(threads, { worker: ["lead"] });
+    live.open.worker.attendedBy = [{ id: "lead", pr: "acme/web#3" }];
+    const page = show({ threads, live });
+    expect(ids(page.ready)).toEqual(["pr:acme/web#1"]);
+    expect(page.stuck).toEqual([]);
+    expect(page.progress).toMatchObject([{ text: "Working" }, { text: "Coordinated by Title lead · #3 checks failed", unread: true }]);
+    expect(page.progress[1].skipReport).toBeFalsy();
+  });
+
+  it("shows who handles CI even when another worker represents the same PR", () => {
+    const links = [link("acme/web#3", { pr: pr({ checks: "failing" }) })];
+    const threads = [thread("lead", { status: "running" }), thread("old", { links }), thread("new", { links, activityAt: 9 })];
+    const live = known(threads, { old: ["lead"], new: ["lead"] });
+    live.open.old.attendedBy = [{ id: "lead", pr: "acme/web#3" }];
+    const page = show({ threads, live });
+    expect(page.stuck).toEqual([]);
+    expect(page.progress).toMatchObject([{ text: "Working" }, { thread: { id: "new" }, text: "Coordinated by Title lead · #3 checks failed" }]);
+  });
+
   it("leaves what a worker left undone to the thread that coordinates it, while that works", () => {
     const of = (lead: Partial<Thread>, own: Partial<Thread>, stopped: string[] = []) => {
       const threads = [thread("lead", lead), thread("w", own)];
