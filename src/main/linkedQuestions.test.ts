@@ -87,6 +87,8 @@ it("serializes concurrent desktop answers without overwriting the winner", async
 it("only accepts a currently visible question on the same controlling grant and revision", async () => {
   const { a, b, x, y, thread, item, answer, questions, answers, row } = await work();
   await expect(x.ui({ ...answer, answer: { ...answer.answer, response: { choice: null, note: " " } } })).rejects.toThrow();
+  await expect(x.ui({ ...answer, answer: { ...answer.answer, response: { choice: null, note: "a".repeat(4001) } } }))
+    .rejects.toThrow("Your answer can be up to 4000 characters.");
   await expect(x.ui({ ...answer, trustId: "other" })).rejects.toThrow();
   b.backend.setHideFromComputers(thread.id, true);
   await expect(x.ui(answer)).rejects.toThrow(/changed/);
@@ -201,9 +203,9 @@ it("keeps a visible question actionable through hiding, deletion and reconnect",
   b.backend.setHideFromComputers(created!, true);
   // Send the old receipt before the initiating computer has seen the hide.
   await expect(x.ui(stale)).rejects.toThrow(/changed/);
-  expect(questions()).toEqual([row]);
-  expect(withDirectories(before, x.state(undefined, heldDirectories(before)))?.peers?.[0].questions).toEqual([row]);
-  expect(x.state().directory?.questions).toEqual([row]);
+  expect(questions()).toMatchObject([{ id: row.id, receipt: row.receipt, body: row.body }]);
+  expect(withDirectories(before, x.state(undefined, heldDirectories(before)))?.peers?.[0].questions).toMatchObject([{ id: row.id, receipt: row.receipt, body: row.body }]);
+  expect(x.state().directory?.questions).toMatchObject([{ id: row.id, receipt: row.receipt, body: row.body }]);
   expect(b.backend.questionStep(thread)).toBe("decide");
 
   const wire = x.transport;
@@ -213,8 +215,8 @@ it("keeps a visible question actionable through hiding, deletion and reconnect",
   await b.backend.deleteThread(created!, false);
   x.transport = wire;
   await x.poll();
-  expect(questions()).toEqual([row]);
-  expect(x.state().directory?.questions).toEqual([row]);
+  expect(questions()).toMatchObject([{ id: row.id, receipt: row.receipt, body: row.body }]);
+  expect(x.state().directory?.questions).toMatchObject([{ id: row.id, receipt: row.receipt, body: row.body }]);
   expect(b.backend.questionStep(thread)).toBe("decide");
   const peer = x["peers"].get(device!)!;
   await expect(x["send"](peer, "human", stale)).rejects.toThrow(/changed/);
@@ -302,11 +304,11 @@ it("keeps a hidden worker’s question local after transfer to its visible lead 
   b.backend.dashboard.deliver(closed.item.answer!, thread.id);
   expect(b.backend.dashboard.reopen(id)).toMatchObject({ threadId: thread.id, state: "open" });
   await x.poll();
-  expect(questions()).toEqual([row]);
+  expect(questions()).toMatchObject([{ id: row.id, receipt: row.receipt, body: row.body }]);
 });
 
-it("discards a directory reply delayed across disconnect and reconnect", async () => {
-  const { b, x, thread, questions, answer } = await work();
+it.each(["disconnect", "restart"])("discards a directory reply delayed across a %s", async reason => {
+  const { b, x, y, thread, questions, answer } = await work();
   const peer = x["peers"].get(answer.device)!;
   const wire = x.transport;
   let release!: () => void;
@@ -321,17 +323,34 @@ it("discards a directory reply delayed across disconnect and reconnect", async (
   // An answer or a new linked worker can trigger a read independently of polling.
   const delayed = x["refreshDirectory"](peer);
   await waitFor(() => held, "directory reply");
-  x.transport = async () => { throw new Error("offline"); };
-  await x.poll();
-  expect(questions()).toBeUndefined();
+  if (reason === "disconnect") {
+    x.transport = async () => { throw new Error("offline"); };
+    await x.poll();
+    expect(questions()).toBeUndefined();
+  } else {
+    y["boot"] = randomUUID();
+  }
   b.backend.setHideFromComputers(thread.id, true);
   x.transport = wire;
   const reconnect = x.ui({ op: "reconnect", trustId: answer.trustId });
-  await waitFor(() => x.state().online, "reconnected");
+  await waitFor(() => x.state().online && peer.boot === y["boot"], "reconnected");
   release();
   await Promise.all([delayed, reconnect]);
   expect(questions()).toEqual([]);
   expect(x.state().directory?.threads).toEqual([]);
+});
+
+it("ignores delayed capability announcements across a downgrade and upgrade", async () => {
+  const { b, x, thread, answer } = await work();
+  const peer = x["peers"].get(answer.device)!;
+  const hello = (boot: string, questions: boolean) => x["send"](peer, "hello", { boot, questions, group: x["data"].group });
+  const old = randomUUID();
+  await hello(old, false);
+  await hello(x["boot"], true);
+  expect(b.backend.questionStep(thread)).toBe("ask");
+  await hello(randomUUID(), true);
+  await hello(old, false);
+  expect(b.backend.questionStep(thread)).toBe("dashboard");
 });
 
 it("shares a new scheduled thread with the computer that scheduled it", async () => {

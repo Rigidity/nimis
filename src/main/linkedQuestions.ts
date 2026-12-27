@@ -37,9 +37,15 @@ export function linkedQuestions(store: Store, threads: Thread[], trust: string, 
   return rows;
 }
 
-export const linkedAnswer = z.strictObject({
+const answerSchema = z.strictObject({
   receipt: z.string().length(64),
-  response: z.strictObject({ choice: z.string().nullable(), note: z.string().max(DASHBOARD_LIMITS.answer) }),
+  response: z.strictObject({ choice: z.string().nullable(), note: z.string().trim() }),
 });
+
+export function linkedAnswer(value: unknown) {
+  const answer = answerSchema.parse(value);
+  if (answer.response.note.length > DASHBOARD_LIMITS.answer) throw new Error(`Your answer can be up to ${DASHBOARD_LIMITS.answer} characters.`);
+  return answer;
+}
 
 export const changedQuestion = "This question changed, was answered or is no longer shared. Check the owning computer.";

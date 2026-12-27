@@ -574,12 +574,18 @@ export class Desktops {
   // Keep known thread titles, but never revive stale questions during that gap.
   private disconnect(p: Peer) {
     p.online = false;
-    // A post-answer read may still be in flight when the regular poll fails.
-    delete p.refreshing;
     this.forgetQuestions(p);
   }
 
+  private ownerBoot(p: Peer, stated: unknown) {
+    const boot = uuid.parse(stated);
+    if (p.boot && p.boot !== boot) this.forgetQuestions(p);
+    p.boot = boot;
+  }
+
   private forgetQuestions(p: Peer) {
+    // A post-answer read may still be in flight when a poll fails or the owner restarts.
+    delete p.refreshing;
     if (!p.directory?.questions) return;
     p.directory = { ...p.directory, questions: undefined };
     p.directoryStamp = undefined;
@@ -854,7 +860,7 @@ export class Desktops {
     const response = open(p.secret, context + "/" + nonce, result);
     if (response.error) throw new PeerRefusal(response.error);
     if (channel === "management" && (body as { action: string }).action === "health")
-      p.boot = uuid.parse(response.value.update.boot);
+      this.ownerBoot(p, response.value.update.boot);
     return response.value;
   }
   async ui(a: DesktopAction): Promise<DesktopResponse> {
@@ -1032,7 +1038,7 @@ export class Desktops {
       }
       case "answerLinked": {
         const p = this.check(this.byTrust(a.trustId));
-        const answer = linkedAnswer.parse(a.answer);
+        const answer = linkedAnswer(a.answer);
         requireThat(p.device === a.device && p.online && p.directory?.control &&
           p.directory.questions?.some(q => q.receipt === answer.receipt), changedQuestion);
         // Never retry a write after losing its response. The next directory settles what happened.
@@ -1163,8 +1169,7 @@ export class Desktops {
       return {};
     }
     if (channel === "hello") {
-      p.acceptsQuestions = body.questions === true;
-      this.callerBoot(p.device, body.boot);
+      if (this.callerBoot(p.device, body.boot)) p.acceptsQuestions = body.questions === true;
       return { id: this.data.id, features: capabilities, sharing: p.sharing ?? "legacy" };
     }
     return this.dispatch(p, channel, body);
@@ -1209,8 +1214,7 @@ export class Desktops {
         this.save();
       }
       this.learnAddress(p, body.address);
-      p.acceptsQuestions = body.questions === true;
-      this.callerBoot(p.device, body.boot);
+      if (this.callerBoot(p.device, body.boot)) p.acceptsQuestions = body.questions === true;
       return reply({ id: this.data.id, features: capabilities, sharing: "control", group: this.data.group,
         address: this.advertisedAddress(), boot: this.boot });
     }
@@ -1289,7 +1293,7 @@ export class Desktops {
         if (body.op === "answerLinked") {
           const host = p.host;
           requireThat(host && this.supportsQuestions(this.trustId(p)) && body.device === this.data.id, "Control or version changed. Check the owning computer.");
-          const { receipt, response } = linkedAnswer.parse(body.answer);
+          const { receipt, response } = linkedAnswer(body.answer);
           const visible = this.backend.desktopView.threads(this.backend.pollThreads());
           const match = linkedQuestions(this.store, visible, this.trustId(p), host.grant)
             .find(({ row }) => row.receipt === receipt);
@@ -1887,6 +1891,12 @@ export class Desktops {
       if (caller.ended.size > 16) caller.ended.delete(caller.ended.values().next().value!);
     }
     caller.boot = boot;
+    const peer = this.peers.get(device);
+    if (peer) {
+      // An agent request can announce a restart before the new hello states its capabilities.
+      peer.acceptsQuestions = false;
+      if (peer.boot && peer.boot !== boot) this.forgetQuestions(peer);
+    }
     this.endAgentControl(device);
     return true;
   }
@@ -2786,7 +2796,7 @@ export class Desktops {
           if (merged.group.changes.length !== this.data.group.changes.length) this.install(merged.group);
         }
         this.check(p);
-        p.boot = uuid.parse(hello.boot);
+        this.ownerBoot(p, hello.boot);
         this.learnAddress(p, hello.address);
         const pending = this.data.pendingDismissals?.[p.device];
         if (pending) for (const [id, stamp] of Object.entries(pending)) {
