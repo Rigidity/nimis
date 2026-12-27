@@ -509,12 +509,16 @@ describe("finished work", () => {
 
   it("shows who handles CI even when another worker represents the same PR", () => {
     const links = [link("acme/web#3", { pr: pr({ checks: "failing" }) })];
-    const threads = [thread("lead", { status: "running" }), thread("old", { links }), thread("new", { links, activityAt: 9 })];
+    const threads = [thread("lead", { status: "running" }), thread("old", { links }), thread("new", { links, activityAt: 9, attentionAt: 5 })];
     const live = known(threads, { old: ["lead"], new: ["lead"] });
     live.open.old.attendedBy = [{ id: "lead", pr: "acme/web#3" }];
-    const page = show({ threads, live });
-    expect(page.stuck).toEqual([]);
-    expect(page.progress).toMatchObject([{ text: "Working" }, { thread: { id: "new" }, text: "Coordinated by Title lead · #3 checks failed" }]);
+    for (const notes of [marked(threads), new Map()]) {
+      const page = show({ threads, live, notes });
+      expect([page.stuck, page.ready]).toEqual([[], []]);
+      expect(page.progress).toMatchObject([{ text: "Working" }, { thread: { id: "new" }, text: "Coordinated by Title lead · #3 checks failed", unread: true }]);
+    }
+    live.open.new.heardBy = [];
+    expect(ids(show({ threads, live, notes: new Map() }).ready)).toEqual(["report:new:9"]);
   });
 
   it("leaves what a worker left undone to the thread that coordinates it, while that works", () => {

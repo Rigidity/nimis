@@ -335,7 +335,9 @@ export function dashboard({ projects, threads, waiting, tasks, live, asking, not
     // replies are conversation: what came of its work it shares (see Outcomes.tsx).
     const forgotten = all.filter((pr) => pr.forgottenBy.includes(thread));
     // A coordinator may still mark one, but only while it works.
-    const heard = forgotten.length ? forgotten.every(pr => handling(thread, pr.key)) : leadsOf(thread.id).length > 0;
+    const leads = leadsOf(thread.id);
+    const heard = forgotten.length ? forgotten.every(pr =>
+      handling(thread, pr.key) || (pr.thread === thread && pr.lead && leads.includes(pr.lead))) : leads.length > 0;
     const reports = finished && !heard && (forgotten.length > 0 || (!thread.assistant && !thread.links.some(isOpenPr)));
     const toRead = reports && (unread || reading === `report:${turn}`);
     const reported = [...new Set([...blocked, ...forgotten])].filter(pr => !separate.has(pr));
