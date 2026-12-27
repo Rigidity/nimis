@@ -38,13 +38,13 @@ export function Ready({ reviews, items, stuck, outcomes, threads, nameOf, readin
   // A stack's upper PRs merge into the one below, so only its bottom one can conflict with others.
   const conflictsOf = useConflicts(items.flatMap(i => i.kind === "pr" && !i.basedOn && mergeRepo(i.link) ? [i.link] : []));
   const groups = [...reviews, ...stuck.filter((s): s is ReviewGroup => !("kind" in s))];
-  const opened = groups.find(g => g.prs.length > 1 && (g.id === reading || g.prs.some(p => p.id === reading)));
+  const opened = groups.find(g => (g.prs.length > 1 && g.id === reading) || g.prs.some(p => p.id === reading));
   const last = useRef<{ reading: string; group: ReviewGroup }>(undefined);
   useLayoutEffect(() => {
     if (reading && opened) last.current = { reading, group: opened };
     else if (last.current?.reading === reading) {
-      const next = stillOpen(groups, last.current!.group);
-      if (next) setReading(next);
+      // Forget a review that disappears during work so its next reply stays unread.
+      setReading(stillOpen(groups, last.current!.group) ?? null);
     }
   });
   const firstReady = new Map(reviews.map(group => [group.prs.find(p => !p.blocker)?.id, group]));

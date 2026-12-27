@@ -350,6 +350,15 @@ describe("finished work", () => {
     }
   });
 
+  it("protects a worker's stuck reply once its coordinator finishes", () => {
+    const links = [link("acme/web#1"), link("acme/web#2", { pr: pr({ checks: "failing" }) })];
+    const threads = [thread("lead"), thread("w", { attentionAt: 5, links })];
+    const notes = new Map([["acme/web#1", note()], ["acme/web#2", note("Needs work")]]);
+    const { reviews, stuck } = show({ threads, notes, live: known(threads, { w: ["lead"] }) });
+    expect(reviews[0].prs[0].report).toBeNull();
+    expect(stuck).toMatchObject([{ id: "stuck:w:0", unread: true }]);
+  });
+
   it("keeps the whole report in Stuck when only one of two unmarked PRs needs work", () => {
     for (const extra of [{ conflicts: true }, { checks: "failing" }, { review: "changes-requested" }, { unresolved: 1 }] as const) {
       const links = [...pull(extra).links, link("acme/web#2")];

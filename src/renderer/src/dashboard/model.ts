@@ -316,7 +316,7 @@ export function dashboard({ projects, threads, waiting, tasks, live, asking, not
     const reported = [...new Set([...blocked, ...forgotten])];
     // Missing a ready note alone counts as stuck only after the report is closed.
     // A review with a note can also turn red. Keep a partially ready stack together.
-    const blockedReport = finished && !heard && cutOff !== true && (reports || !thread.assistant)
+    const blockedReport = finished && !coordinated(thread) && cutOff !== true && (reports || !thread.assistant)
       && reported.some(pr => pr.stuck && !prReady(pr.link) && (reports || !inReady.has(`pr:${pr.key}`)));
     // An open review mustn't read the reply during the refresh that tells us how the turn ended.
     if (blockedReport) {
