@@ -8,11 +8,13 @@ import { useKept } from "./keep";
 import { SavedQuestion } from "./Questions";
 import { Card, Section } from "./parts";
 
-export function linkedQuestions(peers: readonly DesktopState[], failed: boolean, refresh: () => void, draftsFor: (peer: DesktopState) => DraftStore) {
+export function linkedQuestions(knownPeers: readonly DesktopState[] | undefined, failed: boolean, refresh: () => void, draftsFor: (peer: DesktopState) => DraftStore) {
+  const peers = knownPeers ?? [];
   const available = peers.filter(p => !failed && p.online && p.questions && p.trustId && p.device);
   const items = available.flatMap(p => p.questions!);
   const missing = peers.filter(p => !p.online || !p.questions).map(p => desktopName(p) + (!p.online ? " (offline)" : " (check version and control)"));
   return {
+    pending: !knownPeers && !failed,
     waiting: items.filter(q => !q.body.decided).length,
     decided: items.filter(q => q.body.decided).length,
     needs: items.filter(q => !q.body.decided || q.stage === "soon").length,

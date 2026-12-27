@@ -84,13 +84,13 @@ export function DashboardPage({ questions, projects, threads, waiting, saved, ta
   const clear = !counts.waiting && !counts.decided && !counts.ready && !counts.stuck;
   const nothing = clear && !model.progress.some((p) => p.unread);
   const answered = cards ? answeredCards(cards, live?.since ?? null) : [];
-  const unknown = failed !== null || saved.failed !== null || (linked === null && !!questions?.unavailable);
+  const unknown = questions?.pending || failed !== null || saved.failed !== null || (linked === null && !!questions?.unavailable);
   return (
     <div ref={page} {...{ [SCROLLER]: "" }} className="overflow-y-auto pointer-coarse:overscroll-none">
       <div className="mx-auto flex w-full max-w-190 flex-col gap-7 px-6 pt-13 pb-10 max-md:px-4 max-md:pt-4">
         <header>
           <h1 tabIndex={-1} className="text-xl font-semibold tracking-tight">Dashboard</h1>
-          <p role="status" className="mt-1 text-muted-foreground">{!loaded && failure ? "" : !ready ? "Loading…" : !(clear && (unknown || !nothing)) && summary(counts, linked)}</p>
+          <p role="status" className="mt-1 text-muted-foreground">{!loaded && failure ? "" : !ready || (clear && questions?.pending) ? "Loading…" : !(clear && (unknown || !nothing)) && summary(counts, linked)}</p>
           {questions?.unavailable && <p role="status" className="mt-1 text-sm text-muted-foreground wrap-anywhere">
             Can’t check questions on {questions.unavailable}. Check the dashboard there for earlier questions. New work may ask in chat.
           </p>}

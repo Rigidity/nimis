@@ -3,6 +3,7 @@ import type { PrAssignment } from "./workDecision";
 
 /** The longest message, denial reason or answer an agent sends to a paired desktop. */
 export const PAIRED_TEXT_MAX = 32000;
+export const LINKED_ANSWER_UNCONFIRMED = "Couldn’t confirm the answer. Check the owning computer before sending again.";
 
 export interface DesktopJob {
   activity?: { updatedAt: number; tasks: number; decisions: number };

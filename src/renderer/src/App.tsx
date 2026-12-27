@@ -302,12 +302,12 @@ export function App() {
   const waiting = useMemo(() => needsYou({ threads, approvals }), [threads, approvals]);
   const saved = useDashboardItems();
   /** The one count of what waits for the user, on the top bar's button and the sidebar's row. */
-  const questions = linkedQuestions(peers, !!pair.error, pair.refresh, p => bufferFor(draftsKey(p)).drafts);
+  const questions = linkedQuestions(pair.state ? peers : undefined, !!pair.error, pair.refresh, p => bufferFor(draftsKey(p)).drafts);
   const needs = waiting.length + questions.needs + (saved.cards ? cardsNeeded(saved.cards) : 0);
   // With nothing picked, a window wide enough for both shows the dashboard beside the sidebar.
   const atDashboard = view.kind === "dashboard" || (view.kind === "empty" && !narrow);
   /** Nothing to show there yet: how to start is more use. The dashboard is what says that saved items couldn't load. */
-  const welcome = atDashboard && loaded && !peers.length && !pair.error && threads.length === 0 && !saved.failed && nothingOpen(saved);
+  const welcome = atDashboard && loaded && !questions.pending && !peers.length && !pair.error && threads.length === 0 && !saved.failed && nothingOpen(saved);
   /** Not while a reload is about to bring back a thread: that isn't a look at the dashboard. */
   const onDashboard = atDashboard && !welcome && !reopen;
   useSavedFailure(saved, onDashboard);

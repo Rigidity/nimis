@@ -346,6 +346,9 @@ it("says a send may have gone through when its answer is lost, but not when it's
     await expect(api.createAssistant({} as never)).rejects.toThrow("Couldn't confirm the assistant was created.");
     await expect(api.startNewSession("a")).rejects.toThrow("Couldn't confirm the new session started.");
     await expect(api.listProjects()).rejects.toThrow(UNREACHABLE);
+    await expect(api.desktop({ op: "state" })).rejects.toThrow(UNREACHABLE);
+    await expect(api.desktop({ op: "answerLinked", device: "owner", trustId: "link",
+      answer: { receipt: "r", response: { choice: null, note: "Yes" } } })).rejects.toThrow("Check the owning computer before sending again.");
     // Cut off partway through the answer.
     post.mockResolvedValueOnce(new Response("{", { status: 200 }));
     await expect(api.sendMessage("t", "hello")).rejects.toThrow("Delivery unconfirmed.");

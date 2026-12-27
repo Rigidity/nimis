@@ -11,7 +11,9 @@ import { digest } from "./deviceGroup";
 export const LINKED_CLIENT = "linked-desktop";
 export const questionSource = (id: string) => "questionSource:" + id;
 
-export function linkedQuestions(store: Store, threads: Thread[], trust: string, grant: string) {
+export function linkedQuestions(store: Store, threads: Thread[], trust: string, grant: string, now: number) {
+  // Apply the same review deadline even when nobody has opened the owner's dashboard.
+  store.dashboard.fold(now);
   // Both directory reads and incoming answers use the owner's current DesktopView.
   // Prose can mention private work. Structured references stay on the owner.
   const visible = new Set(threads.map(t => t.id));

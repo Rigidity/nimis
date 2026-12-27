@@ -166,9 +166,13 @@ const page = (threads: Thread[], loaded = true, from = store(), failure?: string
   projects: [{ id: "web", name: "web", githubRepo: "acme/web" } as never], threads, waiting: needsYou({ threads, approvals: [] }), saved: from, tasks: {}, settings: null, loadRemoteImages: false, loaded, failure, linked, questions, onOpen: vi.fn(),
 }));
 
-it("doesn’t announce an all-clear if the first linked question check failed", () => {
+it("doesn’t announce an all-clear while the first linked question check is pending or failed", () => {
   Object.assign(state, { live: live(), failed: null });
-  const questions = linkedQuestions([], true, vi.fn(), () => new DraftStore(() => undefined));
+  const checking = linkedQuestions(undefined, false, vi.fn(), () => new DraftStore(() => undefined));
+  const pending = page([], true, store(), undefined, null, checking);
+  expect(pending).toContain("Loading…");
+  expect(pending).not.toMatch(/caught up|Nothing needs you/);
+  const questions = linkedQuestions(undefined, true, vi.fn(), () => new DraftStore(() => undefined));
   const failed = page([], true, store(), undefined, null, questions);
   expect(failed).toContain("Can’t check questions on linked computers");
   expect(failed).not.toMatch(/caught up|Nothing needs you/);

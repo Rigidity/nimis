@@ -240,6 +240,16 @@ it.each(["snoozed", "settled"])("still lets a linked answer reach a %s thread wi
   expect(b.thread(thread.id)).toMatchObject({ snoozedUntil: null, settledAt: null });
 });
 
+it("folds expired decisions without waiting for the owner to open the dashboard", async () => {
+  const { b, x, thread, item, questions, answers } = await work(false, "decidefornow");
+  await b.backend.settleThread(thread.id);
+  vi.spyOn(b.backend, "now").mockReturnValue(b.backend.now() + 8 * 86400000);
+  await x.poll();
+  expect(questions()).toEqual([]);
+  expect(b.store.dashboard.get(item.id)?.closed?.reason).toBe("unreviewed");
+  expect(answers()).toEqual([]);
+});
+
 it("reports a saved but unsent answer without sending the folder name", async () => {
   const { b, x, thread, answer, answers, delivered } = await work();
   b.store.updateThread(thread.id, { cwd: thread.cwd + "/missing" });

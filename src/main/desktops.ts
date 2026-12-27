@@ -2,7 +2,7 @@ import { attentionStamp } from "./attentionDelivery";
 import { isOrdinary } from "@shared/privacy";
 import { STALE_DECISION } from "@shared/workDecision";
 import { createHash, randomBytes, randomUUID, createHmac, timingSafeEqual } from "node:crypto";
-import { desktopName, PAIRED_TEXT_MAX, PAIRED_TURN_NEWS, type DesktopDirectory, type ThreadAccess } from "@shared/desktop";
+import { desktopName, LINKED_ANSWER_UNCONFIRMED, PAIRED_TEXT_MAX, PAIRED_TURN_NEWS, type DesktopDirectory, type ThreadAccess } from "@shared/desktop";
 import { changedQuestion, linkedAnswer, linkedQuestions, LINKED_CLIENT } from "./linkedQuestions";
 import { PairedThreads } from "./pairedThreads";
 import { INSPECTION_UNAVAILABLE, type PAIRED_INSPECTIONS } from "./mcpInspection";
@@ -1047,7 +1047,7 @@ export class Desktops {
           return { answerDelivery };
         } catch (error) {
           if (error instanceof PeerRefusal) throw error;
-          throw new Error("Couldn’t confirm the answer. Check the owning computer before sending again.");
+          throw new Error(LINKED_ANSWER_UNCONFIRMED);
         } finally {
           await p.refreshing?.catch(() => {});
           if (this.peers.get(p.device) === p && p.directory?.control) {
@@ -1295,7 +1295,7 @@ export class Desktops {
           requireThat(host && this.supportsQuestions(this.trustId(p)) && body.device === this.data.id, "Control or version changed. Check the owning computer.");
           const { receipt, response } = linkedAnswer(body.answer);
           const visible = this.backend.desktopView.threads(this.backend.pollThreads());
-          const match = linkedQuestions(this.store, visible, this.trustId(p), host.grant)
+          const match = linkedQuestions(this.store, visible, this.trustId(p), host.grant, this.backend.now())
             .find(({ row }) => row.receipt === receipt);
           requireThat(match, changedQuestion);
           const target = { id: match.id, revision: match.row.revision };
@@ -1309,7 +1309,7 @@ export class Desktops {
           if (body.op === "directory") {
             const directory = this.directory(host);
             if (this.supportsQuestions(this.trustId(p))) {
-              directory.questions = linkedQuestions(this.store, directory.threads, this.trustId(p), host.grant).map(q => q.row);
+              directory.questions = linkedQuestions(this.store, directory.threads, this.trustId(p), host.grant, this.backend.now()).map(q => q.row);
             }
             const changes: Record<string, string> = {};
             for (const t of directory.threads) {
