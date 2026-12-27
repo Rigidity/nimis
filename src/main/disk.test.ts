@@ -362,13 +362,10 @@ describe("disk cleanup", () => {
     const t = await setup();
     const thread = await t.worktreeThread();
     const path = thread.worktreePath!;
-    // An ignored folder git can't delete: git forgets the worktree, then fails on the files.
-    writeFileSync(join(path, ".gitignore"), "out/\n");
-    sh(path, "add", ".gitignore");
-    sh(path, "commit", "-qm", "Ignore out");
+    // A tracked folder git can't delete: git forgets the worktree, then fails on the files.
     const locked = join(path, "out", "locked");
     mkdirSync(locked, { recursive: true });
-    writeFileSync(join(locked, "f"), "x\n");
+    commit(path, "out/locked/f", "x\n");
     chmodSync(locked, 0o555);
     try {
       await t.backend.settleThread(thread.id);

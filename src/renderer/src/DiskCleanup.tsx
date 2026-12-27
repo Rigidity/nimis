@@ -166,13 +166,13 @@ export function WorktreesPart({
               {total.buildBytes > 0 && `, ${fileSize(total.buildBytes)} of it build output and dependencies`}
               {total.measuring ? " · measuring…" : total.partial && " · some couldn't be measured"}
             </>
-          ) : "Open to check which can go. Removing one never loses work."
+          ) : "Open to check which worktrees can be removed."
         }
         onOpen={() => void (list || scanning || scan(false))}
       >
         {list ? (
           <>
-            <p className="text-xs text-muted-foreground">Removing one never loses work: uncommitted changes and unmerged branches are kept.</p>
+            <p className="text-xs text-muted-foreground">Nimis skips worktrees with ignored files or uncommitted changes and keeps unmerged branches.</p>
             <div className="flex flex-wrap gap-2">
               <Button variant="outline" size="sm" disabled={busy || !orphaned?.items.length} onClick={() => askBulk("orphaned")}>
                 <Trash2 /> Remove worktrees without a thread{orphaned?.items.length ? ` (${orphaned.items.length})` : ""}
@@ -260,8 +260,8 @@ export function RemovalNotes({ bytes, partial, settledThreads }: { bytes: number
         </p>
       )}
       <p>
-        Removing never loses work: Nimis refuses if there are uncommitted changes. A branch is deleted with its worktree only if all its commits are merged; otherwise it's
-        kept. Files the project's <code>.gitignore</code> covers, such as build output and <code>.env</code> files, are deleted with the worktree.
+        Nimis checks again before removal. Ignored files (including <code>.env</code> and build output) or uncommitted changes keep the worktree in place.
+        Nimis deletes the branch only if all its commits are merged.
       </p>
     </>
   );

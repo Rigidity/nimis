@@ -1,12 +1,12 @@
 // Work in a worktree that `git status` and `git worktree remove` don't notice, looked for before a
-// worktree is deleted. Files the project's own .gitignore covers are not work here: they go with it.
+// worktree is deleted.
 
 import { existsSync, lstatSync, readFileSync } from "node:fs";
 import { lstat, readdir } from "node:fs/promises";
 import { basename, dirname, join, relative, resolve, sep } from "node:path";
 import { mapLimit } from "@shared/mapLimit";
 import { errorMessage } from "./errorMessage";
-import { git, gitOutput, listWorktrees, privateIndex, realPath, workAtRisk } from "./git";
+import { git, gitOutput, listWorktrees, privateIndex, realPath, untrackedRemovalRisk, workAtRisk } from "./git";
 
 /** Folders tools fill and can fill again, by name. Others say so themselves (see isCache). */
 const CACHES = new Set(["node_modules", "__pycache__", ".hypothesis", "htmlcov", ".pixi", ".ruby-lsp", ".elixir_ls"]);
@@ -21,7 +21,7 @@ const RUNS_COMMANDS = /^(filter\.|hook\.|lfs\.extension\.|core\.fsmonitor$|exten
  * Why deleting the worktree at `path` would lose work, or null if it wouldn't. Besides what workAtRisk
  * sees, that's:
  * - edits to files git was told not to look at (assume-unchanged, skip-worktree);
- * - files hidden only by a .gitignore that isn't in the project itself, less known caches;
+ * - ignored files, including those in caches and installed packages;
  * - work in another worktree or repository inside it, where the project's .gitignore covers that, or
  *   the project has files of its own in the same folder.
  * What can't be checked counts as work, as do more than `maxFolders` ignored folders to look through.
@@ -57,7 +57,9 @@ async function hiddenWork(root: string, maxFolders: number): Promise<string | nu
     const why = await repositoryRisk(root, own, folder).catch(unchecked);
     if (why) return within(folder, why);
   }
-  return null;
+  // Prefer the specific warnings above, but even a clean nested checkout or cache may
+  // contain files we'd lose. Don't rely on a folder name or ignore rule to say it's disposable.
+  return untrackedRemovalRisk(root);
 }
 
 /** The files a checkout tracks, each after a letter for its marks and a space. */

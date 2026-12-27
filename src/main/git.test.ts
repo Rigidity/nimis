@@ -162,7 +162,7 @@ describe("removeWorktree", () => {
     expect(existsSync(join(path, "new-file.txt"))).toBe(true);
   });
 
-  it("sees files hidden only by personal ignore rules as at risk, but not ones the project ignores", async () => {
+  it("protects project and personal ignores during removal without changing normal status", async () => {
     const dir = tempDir();
     const { clone, path } = await worktreeFromOrigin(dir, "test/ignores");
     writeFileSync(join(path, ".gitignore"), "node_modules/\n");
@@ -171,6 +171,9 @@ describe("removeWorktree", () => {
     mkdirSync(join(path, "node_modules"));
     writeFileSync(join(path, "node_modules", "dep.js"), "x\n");
     expect(await workAtRisk(path)).toBeNull();
+    await expect(removeWorktree(clone, path, "test/ignores")).rejects.toThrow(/ignored or untracked files/);
+    expect(readFileSync(join(path, "node_modules", "dep.js"), "utf8")).toBe("x\n");
+    rmSync(join(path, "node_modules", "dep.js"));
 
     // A global gitignore (the user's core.excludesFile)…
     const globalIgnore = join(dir, "global-ignore");
@@ -178,6 +181,7 @@ describe("removeWorktree", () => {
     sh(clone, "config", "core.excludesFile", globalIgnore);
     writeFileSync(join(path, "plan.notes"), "the agent's plan\n");
     expect(await workAtRisk(path)).toMatch(/untracked files/);
+    await expect(removeWorktree(clone, path, "test/ignores")).rejects.toThrow(/ignored or untracked files/);
     rmSync(join(path, "plan.notes"));
 
     // …and the repository's .git/info/exclude hide files from git status, but not from nimis.
@@ -210,8 +214,8 @@ describe("removeWorktree", () => {
     expect(await workAtRisk(path)).toMatch(/uncommitted changes/);
   });
 
-  it("doesn't count empty folders, or folders holding only ignored files, as at risk", async () => {
-    const { path } = await worktreeFromOrigin(tempDir(), "test/empty-dirs");
+  it("allows empty folders but guards ignored files inside otherwise untracked folders", async () => {
+    const { clone, path } = await worktreeFromOrigin(tempDir(), "test/empty-dirs");
     writeFileSync(join(path, ".gitignore"), "*.log\n");
     sh(path, "add", ".gitignore");
     sh(path, "commit", "-qm", "Ignore logs");
@@ -219,8 +223,13 @@ describe("removeWorktree", () => {
     mkdirSync(join(path, "logs"));
     writeFileSync(join(path, "logs", "run.log"), "log\n");
     expect(await workAtRisk(path)).toBeNull();
+    await expect(removeWorktree(clone, path, "test/empty-dirs")).rejects.toThrow(/ignored or untracked files/);
     writeFileSync(join(path, "logs", "notes.txt"), "real work\n");
     expect(await workAtRisk(path)).toMatch(/untracked files/);
+    rmSync(join(path, "logs", "notes.txt"));
+    rmSync(join(path, "logs", "run.log"));
+    await removeWorktree(clone, path, "test/empty-dirs");
+    expect(existsSync(path)).toBe(false);
   });
 
   it("sees nothing at risk in a clean worktree on its branch", async () => {

@@ -133,8 +133,28 @@ describe("worktree threads", () => {
     expect(buildItems(events).find((i) => i.kind === "setup")).toMatchObject({ failed: true });
   });
 
-  // Deleting while `git worktree add` itself runs takes a cleanup branch in setUpWorktree that a
-  // test can't time reliably; this covers deleting before the worktree exists.
+  it("keeps ignored files written by a checkout hook when deletion cancels worktree creation", async () => {
+    const t = await makeProject();
+    commit(t.repo, ".gitignore", ".env\n");
+    const ready = join(t.dir, "ready");
+    writeFileSync(join(t.repo, ".git/hooks/post-checkout"), `#!/bin/sh
+echo local > .env
+touch "${ready}"
+while test -e "${ready}"; do sleep 0.05; done
+`, { mode: 0o755 });
+    const { id } = await t.backend.createThread({ projectId: t.project.id, prompt: "hello", workspace: "worktree" });
+    await waitFor(() => existsSync(ready), "the checkout hook");
+    const deletion = t.backend.deleteThread(id, false);
+    rmSync(ready);
+    await expect(deletion).rejects.toThrow(/ignored or untracked files/);
+    const thread = t.thread(id)!;
+    expect(thread.status).toBe("error");
+    expect(existsSync(join(thread.worktreePath!, ".env"))).toBe(true);
+    expect(t.runnersCreated()).toBe(0);
+    await t.backend.deleteThread(id, false);
+    expect(existsSync(join(thread.worktreePath!, ".env"))).toBe(true);
+  });
+
   it("deleting a thread before its worktree exists leaves no worktree or branch behind", async () => {
     const t = await makeProject();
     const { repo, project } = t;
@@ -316,13 +336,10 @@ describe("worktree threads", () => {
     const thread = await t.backend.createThread({ projectId: t.project.id, prompt: "hello", workspace: "worktree" });
     await waitFor(() => t.statusOf(thread.id) === "idle", "the first turn");
     const path = t.thread(thread.id)!.worktreePath!;
-    // An ignored folder git can't delete: git forgets the worktree, then fails on the files.
-    writeFileSync(join(path, ".gitignore"), "out/\n");
-    sh(path, "add", ".gitignore");
-    sh(path, "commit", "-qm", "Ignore out");
+    // A tracked folder git can't delete: git forgets the worktree, then fails on the files.
     const locked = join(path, "out", "locked");
     mkdirSync(locked, { recursive: true });
-    writeFileSync(join(locked, "f"), "x\n");
+    commit(path, "out/locked/f", "x\n");
     chmodSync(locked, 0o555);
     try {
       await expect(t.backend.deleteThread(thread.id, true)).rejects.toThrow(/only partly removed/);

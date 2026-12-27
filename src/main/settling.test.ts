@@ -2,7 +2,7 @@ import { chmodSync, existsSync, mkdirSync, renameSync, rmSync, symlinkSync, writ
 import { dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { describe, expect, it, vi } from "vitest";
-import { holdNextTurn, makeBackend, makeProject, sh, tempDir, waitFor } from "../test/helpers";
+import { commit, holdNextTurn, makeBackend, makeProject, sh, tempDir, waitFor } from "../test/helpers";
 import { MIGRATIONS, Store } from "./db";
 
 describe("settling", () => {
@@ -327,13 +327,10 @@ describe("settling", () => {
   it("leaves a thread whose worktree cleanup only partly removed for the user", async () => {
     const t = await settlingProject();
     const thread = await worktreeThread(t);
-    // An ignored folder git can't delete: git forgets the worktree, then fails on the files.
-    writeFileSync(join(thread.worktreePath!, ".gitignore"), "out/\n");
-    sh(thread.worktreePath!, "add", ".gitignore");
-    sh(thread.worktreePath!, "commit", "-qm", "Ignore out");
+    // A tracked folder git can't delete: git forgets the worktree, then fails on the files.
     const locked = join(thread.worktreePath!, "out", "locked");
     mkdirSync(locked, { recursive: true });
-    writeFileSync(join(locked, "f"), "x\n");
+    commit(thread.worktreePath!, "out/locked/f", "x\n");
     chmodSync(locked, 0o555);
     try {
       await t.backend.settleThread(thread.id);

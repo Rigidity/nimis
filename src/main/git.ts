@@ -612,6 +612,17 @@ export function maybeAway(path: string): boolean {
 }
 
 /**
+ * With no excludes, even files hidden by project and personal ignores count. Collapse whole
+ * directories (such as node_modules) and keep the NUL so even a whitespace-only name counts.
+ * Git can warn about a directory it couldn't read and still exit successfully.
+ */
+export async function untrackedRemovalRisk(path: string): Promise<string | null> {
+  const { stdout, stderr } = await run(["ls-files", "--others", "--directory", "--no-empty-directory", "-z"], { cwd: path });
+  if (stderr) return "Git couldn't check every folder for untracked files";
+  return stdout ? "it has ignored or untracked files. Check git status --ignored -unormal in the worktree" : null;
+}
+
+/**
  * Removes a worktree (refusing if it has uncommitted changes) and then its branch, unless the
  * branch has commits that aren't merged anywhere or is checked out elsewhere. Resolves with whether the branch was kept.
  */
@@ -623,7 +634,14 @@ export async function removeWorktree(repo: string, path: string, branch: string 
 async function removeCheckout(repo: string, path: string): Promise<void> {
   // `git worktree remove` checks for untracked files the way `git status` lists them, so with
   // status.showUntrackedFiles=no in the user's config it would delete them. Override it.
-  await readingWorktrees(() => git(repo, "-c", "status.showUntrackedFiles=normal", "worktree", "remove", path));
+  await readingWorktrees(async () => {
+    // Check again on every attempt. Git itself silently deletes ignored files.
+    if (!nothingAt(path)) {
+      const risk = await untrackedRemovalRisk(path);
+      if (risk) throw new Error(`The worktree wasn't removed because ${risk}.`);
+    }
+    await git(repo, "-c", "status.showUntrackedFiles=normal", "worktree", "remove", path);
+  });
 }
 
 /** For a worktree whose folder is already gone: forgets it and deletes its branch as `removeWorktree` would. */

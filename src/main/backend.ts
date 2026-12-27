@@ -4843,7 +4843,7 @@ export class Backend {
   ): Promise<void> {
     try {
       const created = start.kind === "new" ? await this.createWorktree(thread, project, settings, start, signal, prompt.text) : start;
-      // Cancelled as the worktree was created, which was then removed: nothing is left to report on.
+      // Cancellation during creation was handled there.
       if (!created) return;
       const { worktreePath, branch } = created;
       if (start.kind === "rerun") {
@@ -4887,7 +4887,7 @@ export class Backend {
 
   /**
    * Fetches, then creates the thread's worktree and moves the thread on to "setting-up". Returns null
-   * if setup was cancelled as the worktree was created, having removed it again.
+   * if setup was cancelled as the worktree was created.
    */
   private async createWorktree(
     thread: Thread,
@@ -4925,8 +4925,15 @@ export class Backend {
       this.appendEvent(thread.id, { kind: "setup", stream: "info", text: `Creating worktree ${worktreePath} on ${branch} from ${base}` });
       await addWorktree(project.path, worktreePath, branch, base);
       if (signal.aborted) {
-        // Deleted while the worktree was being created: it's brand new and nothing has run in it.
-        await removeWorktree(project.path, worktreePath, branch, forkStart(thread, true)).catch(() => {});
+        // Even a brand new worktree can have files from a post-checkout hook.
+        try {
+          const risk = await removalRisk(worktreePath);
+          if (risk) throw new Error(`The worktree wasn't removed because ${risk}.`);
+          await removeWorktree(project.path, worktreePath, branch, forkStart(thread, true));
+        } catch (err) {
+          this.update(thread.id, { worktreePath, branch, cwd: worktreePath });
+          this.setupCutOff(thread.id, `Setup was cancelled. ${errorMessage(err)}`);
+        }
         return null;
       }
       // Thread.branch follows checkout changes. Remember the allocation separately
@@ -8365,8 +8372,11 @@ export class Backend {
     }
     this.turnReply.delete(threadId);
     // Stop setup first, so it can't create a worktree or write events after this returns.
+    const creating = this.mustThread(threadId).status === "creating";
     await this.cancelSetup(threadId);
     const thread = this.mustThread(threadId);
+    // The delete dialog couldn't offer to keep a worktree that didn't exist yet.
+    if (creating && thread.worktreePath && thread.error) throw new ThreadKeptError(thread.error);
     const project = this.store.getProject(thread.projectId);
     // A private thread's own worktree is protected only from others.
     if (removeWorktreeToo && thread.worktreePath) {

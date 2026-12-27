@@ -29,10 +29,9 @@ async function hidden(path: string): Promise<string | null> {
 }
 
 describe("removalRisk", () => {
-  it("sees nothing in an ordinary worktree, with packages, builds, caches and an .env", async () => {
+  it("protects ignored files even in packages and caches", async () => {
     const { path } = worktree();
-    write(join(path, ".env"));
-    write(join(path, "out/report.md"));
+    expect(await hidden(path)).toBeNull();
     // Installed from Git, so a repository of its own.
     makeRepo(join(path, "node_modules/from-git"));
     makeRepo(join(path, "app/node_modules/from-git"));
@@ -50,7 +49,7 @@ describe("removalRisk", () => {
       write(join(path, folder, ".gitignore"), "*\n");
     }
     write(join(path, "empty/.gitignore"), "*\n");
-    expect(await hidden(path)).toBeNull();
+    expect(await hidden(path)).toMatch(/ignored or untracked files/);
   });
 
   it.each(["--assume-unchanged", "--skip-worktree"])("sees an edit to a file marked %s", async (mark) => {
@@ -104,7 +103,7 @@ describe("removalRisk", () => {
     commit(path, ".gitignore", ".vscode/*\n");
     sh(repo, "config", "core.excludesFile", write(join(dir, ".gitignore"), ".vscode/\n"));
     write(join(path, ".vscode/settings.json"));
-    expect(await hidden(path)).toBeNull();
+    expect(await hidden(path)).toMatch(/ignored or untracked files/);
   });
 
   it("gives git's own explanation when it can't check", async () => {
@@ -146,18 +145,18 @@ describe("removalRisk", () => {
     const { path } = worktree();
     write(join(path, "node_modules/a/b/c"));
     write(join(path, "out/a/b"));
-    expect(await removalRisk(path, 2)).toBeNull();
+    expect(await removalRisk(path, 2)).toMatch(/ignored or untracked files/);
     write(join(path, "out/c/d"));
     expect(await removalRisk(path, 2)).toMatch(/too many ignored folders/);
   });
 
-  it("goes by a .gitignore of the project in a folder", async () => {
+  it("protects files even when a nested .gitignore is tracked", async () => {
     const { path } = worktree();
     write(join(path, "notes/plan.md"));
     write(join(path, "notes/.gitignore"), "*\n");
     sh(path, "add", "-f", "notes/.gitignore");
     sh(path, "-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-qm", "Ignore notes");
-    expect(await hidden(path)).toBeNull();
+    expect(await hidden(path)).toMatch(/ignored or untracked files/);
   });
 
   it.each(["data", "packages"])("sees a repository in %s, where the project has files too", async (folder) => {
@@ -185,23 +184,23 @@ describe("removalRisk", () => {
       return { path, lib };
     }
 
-    it("is fine while everything in it is pushed", async () => {
+    it("protects the ignored checkout even when everything in it is pushed", async () => {
       const { path, lib } = nested();
       // One on no branch, which looks the same as a tag that was fetched.
       sh(lib, "checkout", "-q", "--detach");
       commit(lib, "release.txt", "1\n");
       sh(lib, "tag", "v1");
       sh(lib, "switch", "-q", "main");
-      expect(await hidden(path)).toBeNull();
+      expect(await hidden(path)).toMatch(/ignored or untracked files/);
       // Also on a commit the remote has.
       sh(lib, "checkout", "-q", "--detach");
-      expect(await hidden(path)).toBeNull();
+      expect(await hidden(path)).toMatch(/ignored or untracked files/);
       // Swift's package manager sets this.
       sh(lib, "config", "core.fsmonitor", "false");
-      expect(await hidden(path)).toBeNull();
+      expect(await hidden(path)).toMatch(/ignored or untracked files/);
     });
 
-    it("is fine as a shallow clone of a tag on no branch, until it has a commit of its own", async () => {
+    it("distinguishes an ignored shallow clone of a tag from one with a commit of its own", async () => {
       const { dir, path } = worktree();
       const { clone, origin } = makeClone(join(dir, "library"));
       sh(clone, "checkout", "-q", "--detach");
@@ -210,7 +209,7 @@ describe("removalRisk", () => {
       sh(clone, "push", "-q", "origin", "v1");
       const lib = join(path, "out/lib");
       sh(dir, "clone", "-q", "--depth", "1", "--branch", "v1", `file://${origin}`, lib);
-      expect(await hidden(path)).toBeNull();
+      expect(await hidden(path)).toMatch(/ignored or untracked files/);
       sh(lib, "switch", "-q", "-c", "mine");
       commit(lib, "w.txt", "w\n");
       expect(await hidden(path)).toMatch(/on no branch of a remote/);
@@ -294,7 +293,7 @@ describe("removalRisk", () => {
       sh(lib, "commit", "-qm", "Add a submodule");
       sh(lib, "push", "-q", "origin", "main");
       if (marked) sh(lib, "update-index", "--assume-unchanged", "README.md");
-      expect(await hidden(path)).toBeNull();
+      expect(await hidden(path)).toMatch(/ignored or untracked files/);
       const ran = join(path, "out/ran");
       const script = write(join(path, "out/run.sh"), `#!/bin/sh\ntouch '${ran}'\ncat\n`);
       chmodSync(script, 0o755);
@@ -310,7 +309,7 @@ describe("removalRisk", () => {
       const { path } = worktree();
       write(join(path, "out/env/pyvenv.cfg"));
       makeRepo(join(path, "out/env/lib/made"));
-      expect(await hidden(path)).toBeNull();
+      expect(await hidden(path)).toMatch(/ignored or untracked files/);
       makeRepo(join(path, "out/env/src/lib"));
       expect(await hidden(path)).toMatch(/work in out\/env\/src\/lib inside it: .*on no branch of a remote/);
     });
@@ -335,7 +334,7 @@ describe("removalRisk", () => {
         sh(lib, "config", "--unset", name);
       }
       sh(lib, "config", "extensions.worktreeConfig", "true");
-      expect(await hidden(path)).toBeNull();
+      expect(await hidden(path)).toMatch(/ignored or untracked files/);
       sh(lib, "config", "--worktree", "core.fsmonitor", "/nowhere/run.sh");
       expect(await hidden(path)).toMatch(/configuration can run commands/);
     });
@@ -346,7 +345,7 @@ describe("removalRisk", () => {
       const inner = join(path, "out/inner");
       sh(other, "worktree", "add", "-q", "-b", "test/inner", inner);
       commit(inner, "w.txt", "w\n");
-      expect(await hidden(path)).toBeNull();
+      expect(await hidden(path)).toMatch(/ignored or untracked files/);
       write(join(inner, "new.txt"));
       expect(await hidden(path)).toMatch(/work in out\/inner inside it: .*untracked files/);
     });
@@ -377,7 +376,7 @@ describe("removalRisk", () => {
       expect(await hidden(path)).toMatch(/leads elsewhere/);
       // Only something called .git.
       rmSync(join(lib, ".git/objects"), { recursive: true });
-      expect(await hidden(path)).toBeNull();
+      expect(await hidden(path)).toMatch(/ignored or untracked files/);
     });
   });
 
@@ -389,11 +388,11 @@ describe("removalRisk", () => {
       return { repo, path, inner };
     }
 
-    it("is fine while clean, commits on its branch included", async () => {
+    it("protects even a clean ignored worktree until its folder is gone", async () => {
       const { path, inner } = nested();
-      expect(await hidden(path)).toBeNull();
+      expect(await hidden(path)).toMatch(/ignored or untracked files/);
       commit(inner, "w.txt", "w\n");
-      expect(await hidden(path)).toBeNull();
+      expect(await hidden(path)).toMatch(/ignored or untracked files/);
       // Its folder is gone, though git still lists it.
       rmSync(inner, { recursive: true });
       expect(await hidden(path)).toBeNull();
@@ -411,13 +410,13 @@ describe("removalRisk", () => {
     it("goes by the project's own settings, whatever they run", async () => {
       const { repo, path } = nested();
       sh(repo, "config", "filter.x.clean", "cat");
-      expect(await hidden(path)).toBeNull();
+      expect(await hidden(path)).toMatch(/ignored or untracked files/);
     });
 
     it("doesn't go by settings for that worktree alone, which something else may have made up", async () => {
       const { repo, path, inner } = nested();
       sh(repo, "config", "extensions.worktreeConfig", "true");
-      expect(await hidden(path)).toBeNull();
+      expect(await hidden(path)).toMatch(/ignored or untracked files/);
       sh(inner, "config", "--worktree", "core.fsmonitor", "/nowhere/run.sh");
       expect(await hidden(path)).toMatch(/configuration can run commands/);
     });
@@ -427,7 +426,7 @@ describe("removalRisk", () => {
       const library = makeRepo(join(tempDir(), "library"));
       sh(inner, "-c", "protocol.file.allow=always", "submodule", "--quiet", "add", library, "sub");
       sh(inner, "commit", "-qm", "Add a submodule");
-      expect(await hidden(path)).toBeNull();
+      expect(await hidden(path)).toMatch(/ignored or untracked files/);
       sh(join(inner, "sub"), "switch", "-q", "-c", "other");
       commit(join(inner, "sub"), "w.txt", "w\n");
       sh(join(inner, "sub"), "switch", "-q", "main");
@@ -455,15 +454,16 @@ describe("removalRisk", () => {
   });
 });
 
-it("keeps a thread whose worktree has work git doesn't show, for a delete, automatic cleanup and disk cleanup alike", async () => {
+it.each([true, false])("keeps hidden work through delete, automatic cleanup and disk cleanup (tracked ignore: %s)", async (tracked) => {
   let now = Date.now();
   const t = await makeProject({ backend: { sweepIntervalMs: 0, now: () => now } });
+  if (tracked) commit(t.repo, ".gitignore", ".env\n");
   const thread = await t.backend.createThread({ projectId: t.project.id, prompt: "hello", workspace: "worktree" });
   await waitFor(() => t.statusOf(thread.id) === "idle", "the first turn");
   const path = t.thread(thread.id)!.worktreePath!;
-  write(join(path, "notes/plan.md"));
-  write(join(path, "notes/.gitignore"), "*\n");
-  const why = /untracked notes\/\.gitignore/;
+  const file = write(join(path, tracked ? ".env" : "notes/plan.md"), "local\n");
+  if (!tracked) write(join(path, "notes/.gitignore"), "*\n");
+  const why = tracked ? /ignored or untracked files.*git status --ignored/ : /untracked notes\/\.gitignore/;
 
   await expect(t.backend.deleteThread(thread.id, true)).rejects.toThrow(why);
   await t.backend.settleThread(thread.id);
@@ -472,5 +472,6 @@ it("keeps a thread whose worktree has work git doesn't show, for a delete, autom
   now += 4 * 24 * 3_600_000;
   await t.backend.sweepSettled();
   expect(t.thread(thread.id)!.cleanupBlocked).toMatch(why);
-  expect(existsSync(join(path, "notes/plan.md"))).toBe(true);
+  expect(readFileSync(file, "utf8")).toBe("local\n");
+  expect(sh(path, "branch", "--show-current")).toBe(t.thread(thread.id)!.branch);
 });
