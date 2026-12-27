@@ -177,7 +177,7 @@ import { speakableText, speechContext } from "@shared/speakable";
 import { BRIEF_WAIT_MS, replyBrief, SPOKEN_BRIEF_PROMPT, spokenBriefInput } from "@shared/brief";
 import { parseReply } from "@shared/speakable";
 import { type DashboardLive, followUpVersion, type LatestReply } from "@shared/dashboardPage";
-import { dashboardAction, reviewTarget, type ReplyInput, type ReplySent } from "@shared/dashboardReview";
+import { currentConflict, dashboardAction, reviewTarget, type ReplyInput, type ReplySent } from "@shared/dashboardReview";
 import { dashboardActions, requeueAction } from "./dashboardActions";
 import { DashboardReviews } from "./dashboardReviews";
 import { ReadyMerges } from "./readyMerges";
@@ -5166,6 +5166,9 @@ export class Backend {
     const action = dashboardAction(threadId, { target, text });
     const requests = this.dashboardActions();
     if (action.ship) {
+      if (action.reviews.some(pr => requests.editedShips.has(pr.ref))) {
+        throw new Error("The earlier Ship request was edited. Check the thread before trying again.");
+      }
       const current = requests.tracked.find(a => a.ship && a.reviews.some(pr => action.reviews.some(p => p.ref === pr.ref))
         && ["queued", "paused", "sent", "unconfirmed"].includes(a.status));
       if (current) {
@@ -5230,7 +5233,8 @@ export class Backend {
     // "Retry" alone wouldn't say what. Its row says this. A thread can have written something before it failed.
     const wanted = target.conflict;
     const conflict = !said && thread.links.find(link => link.conflictGivenUp && link.pr?.conflicts && (!wanted || prIdentity(link.ref) === wanted.ref));
-    if (wanted && (!conflict || thread.status !== "idle" || wanted.threadId !== threadId || reviewTarget(threadId, conflict).revision !== wanted.revision)) {
+    if ((conflict && !currentConflict(conflict, this.store.pollThreads())) ||
+        (wanted && (!conflict || thread.status !== "idle" || wanted.threadId !== threadId || reviewTarget(threadId, conflict).revision !== wanted.revision))) {
       throw new Error("The conflict changed. Check the thread before sending.");
     }
     const text = thread.status === "error" ? thread.error && `This thread stopped on an error: ${thread.error}`
@@ -9712,8 +9716,11 @@ export class Backend {
         const item = this.store.getQueued(id);
         return item && { threadId: item.threadId, paused: this.queuePaused.has(item.threadId), answers: item.origin?.dashboard ?? [], touched: this.queueTouched(item) };
       },
-      // A command it left running, a server say, does nothing about its items.
-      working: (id, message) => this.resumes.has(id) || this.agentsWorking(id) || !!this.pending.get(id)?.some((m) => m.uuid === message),
+      // A change can span turns and wait for background builds or checks.
+      // An answer to a question still belongs to the turn that heard it.
+      working: (id, message, changing) => this.resumes.has(id) || this.agentsWorking(id)
+        || (changing && (this.inTurn(id) || (this.hasActiveTasks(id) && this.store.getThread(id)?.status === "idle")))
+        || !!this.pending.get(id)?.some(m => m.uuid === message || (!!message && m.recovered?.includes(message))),
       idle: (id) => !this.inTurn(id) && !isBusy(this.mustThread(id).status) && !isSettingUp(this.mustThread(id).status),
       turnMessage: (id) => this.pending.get(id)?.at(-1)?.uuid ?? null,
       note: (id, text, keep) => {

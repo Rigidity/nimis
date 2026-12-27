@@ -3,7 +3,7 @@ import type { CardItem } from "../cardAnswer";
 import { errorText, UNREACHABLE } from "../errors";
 
 // Keep a submission across navigation until a read *started after* delivery succeeds.
-type Submission = DashboardAction | { card: CardItem; status: "sending"; detail: string } | { start: string; status: "sending" | "sent" };
+type Submission = DashboardAction | { card: CardItem; status: "sending" | "sent"; detail: string } | { start: string; status: "sending" | "sent" };
 let local: Submission[] = [];
 const changes = new EventTarget();
 export const submissions = () => local;
@@ -42,13 +42,13 @@ export async function submit(threadId: string, input: ReplyInput) {
   }
 }
 
-export async function startSuggestion(start: string) {
-  if (local.some(a => "start" in a && a.start === start)) return;
-  const action = { start, status: "sending" as const };
+export async function startItem(start: string, card?: CardItem) {
+  if (local.some(a => "start" in a ? a.start === start : "card" in a && a.card.id === start)) return;
+  const action = card ? { card, detail: "Starting thread…", status: "sending" as const } : { start, status: "sending" as const };
   show([...local, action]);
   try {
     const thread = await window.nimis.startDashboardItem(start);
-    show(local.map(a => a === action ? { start, status: "sent" } : a));
+    show(local.map(a => a === action ? { ...action, status: "sent" } : a));
     return thread;
   } catch (error) {
     show(local.filter(a => a !== action));
@@ -57,9 +57,9 @@ export async function startSuggestion(start: string) {
 }
 
 // Answer calls return the updated card directly. Keep its draft until then.
-export async function sendAnswer(card: CardItem, send: () => Promise<boolean>, detail = "Sending answer…") {
+export async function sendAnswer(card: CardItem, send: () => Promise<boolean>) {
   if (local.some(a => "card" in a && a.card.id === card.id)) return false;
-  const action = { card, detail, status: "sending" as const };
+  const action = { card, detail: "Sending answer…", status: "sending" as const };
   show([...local, action]);
   try {
     return await send();

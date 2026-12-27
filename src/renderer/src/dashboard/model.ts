@@ -6,7 +6,7 @@
 
 import { isOpenPr, latestLink, prWorkers } from "@shared/readyMerges";
 import { prReady } from "@shared/dashboard";
-import { openReviews, type DashboardAction } from "@shared/dashboardReview";
+import { currentConflict, openReviews, type DashboardAction } from "@shared/dashboardReview";
 import { stackTitle } from "./notes";
 import type { DashboardLive } from "@shared/dashboardPage";
 import { isOrdinary } from "@shared/privacy";
@@ -247,7 +247,7 @@ export function needsYou({ threads, approvals }: { threads: readonly Thread[]; a
     }
     if (thread.attentionAt === null) continue;
     if (thread.status === "error") items.push({ kind: "failed", id: `failed:${thread.id}`, thread, since: recentActivity(thread) });
-    const link = thread.status === "idle" && !thread.assistant && thread.links.find((l) => isOpenPr(l) && l.pr?.conflicts && l.conflictGivenUp && !conflicts.has(prIdentity(l.ref)));
+    const link = thread.status === "idle" && !thread.assistant && thread.links.find((l) => isOpenPr(l) && l.pr?.conflicts && l.conflictGivenUp && !conflicts.has(prIdentity(l.ref)) && currentConflict(l, threads));
     if (!link) continue;
     conflicts.add(prIdentity(link.ref));
     items.push({ kind: "conflict", id: `conflict:${thread.id}`, thread, since: recentActivity(thread), link });
@@ -298,9 +298,14 @@ export function dashboard({ projects, threads, waiting, tasks, live, asking, not
   for (const card of answers) {
     const receiver = card.answer?.queuedOn ?? card.threadId;
     const thread = receiver && byId.get(receiver);
-    const question = thread && thread.id !== card.threadId ? { ...card, threadId: thread.id, threadTitle: thread.title } : card;
-    if (!thread || !isListed(thread) || !("answer" in question.state)) continue;
-    const { state } = question;
+    if (!thread || !isListed(thread) || !("answer" in card.state)) continue;
+    // A previous turn may have finished without confirming one or more
+    // changes. A resumed turn or a background check can still finish them.
+    const active = thread.status !== "error" && isBusy(thread, tasks);
+    const state = card.state.is === "changing" && card.state.unconfirmed && active && card.state.answer.delivery === "sent"
+      ? { ...card.state, unconfirmed: false } : card.state;
+    // Keep the original owner for image lookups. Only Open follows the queue.
+    const question = { ...card, state, threadTitle: thread.title };
     const id = "answer:" + question.id;
     if (state.answer.delivery === "saved" || state.answer.delivery === "unsent" || (state.is === "changing" && state.unconfirmed)) {
       stuck.push({ kind: "thread", id, thread, question, failed: false, unread: false, notes: [], prs: "" });
@@ -315,7 +320,7 @@ export function dashboard({ projects, threads, waiting, tasks, live, asking, not
   for (const action of [...actions].reverse()) {
     const { threadId, reviews, item, ship, status } = action;
     const thread = byId.get(threadId);
-    if (!thread || !isListed(thread)) continue;
+    if (!thread || !isOrdinary(thread) || (!isListed(thread) && !reviews.length)) continue;
     // A report also stands for its thread's PRs with no review row of their own.
     const report = !reviews.length && !item;
     const members = report
@@ -332,7 +337,8 @@ export function dashboard({ projects, threads, waiting, tasks, live, asking, not
     const prTitle = report ? undefined : members.length > 1 ? stackTitle(members.map(p => p.note)) ?? `Stack of ${members.length} PRs`
       : members[0]?.link.title ?? (item && itemTitles?.get(item));
     const prs = prList(members, id => repos.get(id) ?? null);
-    const problem = status === "paused" ? "Queue paused. Check the messages in the thread before you resume."
+    const problem = !isListed(thread) ? `Request on a ${thread.settledAt !== null ? "settled" : "snoozed"} thread. Open it to check the request.`
+      : status === "paused" ? "Queue paused. Check the messages in the thread before you resume."
       : status === "unknown" ? "Delivery uncertain. Check the thread before sending again."
       : status === "failed" ? "Request failed. Open the thread to retry."
       : status === "stopped" ? "Stopped before finishing. Open the thread to continue."

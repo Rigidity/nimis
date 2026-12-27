@@ -3,7 +3,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { expect, it, vi } from "vitest";
 import { notesByPr, type DashboardItem } from "@shared/dashboard";
 import type { DashboardAction } from "@shared/dashboardReview";
-import type { Project, Thread } from "@shared/types";
+import type { Project, TaskCounts, Thread } from "@shared/types";
 import { dashboardCards, type SavedCards } from "../dashboardItems";
 import { DashboardPage } from "./DashboardPage";
 import { dashboard } from "./model";
@@ -40,10 +40,10 @@ const item = (body: object, extra: object = {}) => ({ id: "i", state: "open", th
 const note = (body: object) => item({ kind: "ready", changed: "Shows tax.", tested: "Unit tests.", lookClosely: "rounding", notReady: null, ...body }, { pr: "acme/web#1" });
 const context: ReportContext = { jiraSite: "", loadRemoteImages: false, repoOf: () => "acme/web", onOpen: vi.fn() };
 const onOpen = vi.fn();
-const page = (written: DashboardItem[] | null, shown = threads, actions: DashboardAction[] = []) => {
+const page = (written: DashboardItem[] | null, shown = threads, actions: DashboardAction[] = [], tasks: Record<string, TaskCounts> = {}) => {
   const snapshot = written && { items: written, closed: [], actions };
   const saved: SavedCards = { snapshot, failed, retry: retry.saved, cards: snapshot && dashboardCards(snapshot, { client: "me", paired: false }, () => false) };
-  return renderToStaticMarkup(createElement(DashboardPage, { projects, threads: shown, waiting: [], saved, tasks: {}, settings: null, loadRemoteImages: false, loaded: true, linked: null, onOpen }));
+  return renderToStaticMarkup(createElement(DashboardPage, { projects, threads: shown, waiting: [], saved, tasks, settings: null, loadRemoteImages: false, loaded: true, linked: null, onOpen }));
 };
 
 it("puts notes, results and suggestions on the page", () => {
@@ -188,4 +188,20 @@ it("keeps queued answers and their controls in progress and offers recovery in S
   expect(forwarded).toMatch(/In progress.*Working.*Keep both.*Coordinator/s);
   buttons.get("Open thread: Keep both?")!();
   expect(onOpen).toHaveBeenLastCalledWith(lead.id);
+});
+
+it("keeps both changes in progress through background checks and a resumed turn, then offers recovery", () => {
+  const changes = ["Color?", "Size?"].map((question, i) => item({ kind: "question", question, context: "", options: [], decided: null },
+    { id: "q" + i, revision: 1, projectId: "web", state: "changing", unconfirmed: true,
+      answer: { id: "a" + i, itemId: "q" + i, revision: 1, delivery: "sent", kind: "change", choice: "New" } }));
+  const draw = (status: Thread["status"], otherTasks = 0) => page(changes, [{ ...threads[0], links: [], status }], [], { t: { subagents: 0, otherTasks } });
+  for (const html of [draw("idle", 2), draw("idle", 1), draw("running")]) {
+    expect(html).toMatch(/In progress.*Color.*Being changed.*Size.*Being changed/s);
+    expect(html).not.toMatch(/Waiting for you|Stuck|finished without saying|Answered questions/);
+    expect(html.match(/Being changed/g)).toHaveLength(2);
+  }
+  const done = draw("idle");
+  expect(done).toContain("Stuck");
+  expect(done.match(/finished without saying/g)).toHaveLength(2);
+  expect(done).not.toMatch(/In progress|Waiting for you/);
 });

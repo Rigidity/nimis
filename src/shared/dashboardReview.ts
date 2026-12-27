@@ -1,5 +1,5 @@
 import { isOrdinary } from "./privacy";
-import { implementations, mergeRevision } from "./readyMerges";
+import { implementations, latestLink, mergeRevision } from "./readyMerges";
 import type { Thread, ThreadLink } from "./types";
 import { prIdentity } from "./workDecision";
 
@@ -63,4 +63,12 @@ export function openReviews(threads: readonly Thread[]) {
     for (const link of t.links) if (link.kind === "github-pr" && link.state === "merged") links.delete(prIdentity(link.ref)!);
   }
   return links;
+}
+
+/** A worker can still have an old escalation after a different worker saw a merge or a new head. */
+export function currentConflict(link: ThreadLink, threads: readonly Thread[]) {
+  const linked = openReviews(threads).get(prIdentity(link.ref)!);
+  if (!linked) return false;
+  const latest = latestLink(linked);
+  return !!latest.pr?.conflicts && mergeRevision(latest) === mergeRevision(link);
 }

@@ -1156,6 +1156,30 @@ acme/harbor#1 is still open, so make the change on its branch.`);
     expect([choice, question].map(({ id }) => t.item(id).outdated)).toEqual([null, "Its PR was merged."]);
   });
 
+  it("waits for both background commands and a resumed turn before returning two unconfirmed changes", async () => {
+    const t = await setup();
+    const thread = await t.start();
+    vi.spyOn(t.hooks().nimis, "call").mockResolvedValue({ content: [{ type: "text", text: "Refused" }], isError: true });
+    const commands = (names: string[]) => t.backend["setTasks"](thread.id, new Map(names.map(description =>
+      [description, { type: "command", description, subagent: false, active: true, backgrounded: true, parent: null, directAt: null }])));
+    commands(["build", "CI"]);
+    const changes = ["Color?", "Size?"].map(question => t.add(thread, { ...decided, question }));
+    const flags = () => changes.map(c => t.item(c.id).unconfirmed);
+    for (const change of changes) t.answer(change.id);
+    await t.settled(thread.id);
+    expect(t.queued(thread.id)).toEqual([]);
+    expect(flags()).toEqual([false, false]);
+    commands(["CI"]);
+    expect(flags()).toEqual([false, false]);
+    const release = holdNextTurn(t.runners[0]);
+    t.backend.sendUserMessage(thread.id, "Continue both changes");
+    commands([]);
+    expect(flags()).toEqual([false, false]);
+    release();
+    await t.settled(thread.id);
+    expect(flags()).toEqual([true, true]);
+  });
+
   it("comes back to the user once the agents its thread left working are done", async () => {
     const t = await setup();
     const thread = await t.start();

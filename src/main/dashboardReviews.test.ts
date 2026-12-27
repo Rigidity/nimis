@@ -738,13 +738,26 @@ describe("dashboard requests on desktop and phone", () => {
     backend.sendUserMessage(id, "slow");
     expect(api.dashboardReply(id, { target, text: "Ship it" })).toBe("queued");
     backend.snoozeThread(id, 5);
-    store.saveLink({ ...links[2], id: "copy", threadId: other, dismissed: false });
     expect(backend.getDashboard().actions).toEqual([]);
+    store.saveLink({ ...links[2], id: "copy", threadId: other, dismissed: false });
+    expect(backend.getDashboard().actions).toMatchObject([{ threadId: id, status: "queued" }]);
     expect(() => api.dashboardReply(other, { target: { ...target, threadId: other }, text: "Ship it" })).toThrow(/Already asked/);
     events.length = 0;
     backend.unsnoozeThread(id);
     expect(events.some(e => e.type === "dashboard-changed")).toBe(true);
     expect(backend.getDashboard().actions).toMatchObject([{ threadId: id }]);
+  });
+
+  it("does not reinstate Ship over an edited queue entry", async () => {
+    const { api, backend, ids: [,,id], targets: [,,target] } = await setup();
+    backend.sendUserMessage(id, "slow");
+    const send = () => api.dashboardReply(id, { target, text: "Ship it" });
+    expect(send()).toBe("queued");
+    const [queued] = backend.getQueue(id).items;
+    backend.updateQueuedMessage(queued.id, { editor: "w", text: "Don't merge" });
+    expect(backend.getDashboard().actions).toMatchObject([{ ship: false, status: "queued" }]);
+    expect(send).toThrow(/edited/);
+    expect(backend.getQueue(id).items).toHaveLength(1);
   });
 
   it("refuses a stale preview after another worker sees the merge", async () => {
@@ -785,6 +798,9 @@ describe("dashboard requests on desktop and phone", () => {
     expect(store.escalateConflict(ref(3))).toBe(true);
     const version = followUpVersion(thread(id)!);
     expect(() => api.dashboardReply(id, { target: { version, conflict: other }, text: "Retry" })).toThrow(/conflict changed/);
+    store.saveLink({ ...links[2], id: "merged", threadId: other.threadId, state: "merged", dismissed: false });
+    expect(() => api.dashboardReply(id, { target: { version, conflict }, text: "Retry" })).toThrow(/conflict changed/);
+    store.saveLink({ ...links[2], id: "merged", threadId: other.threadId, state: "merged", dismissed: true });
     expect(api.dashboardReply(id, { target: { version, conflict }, text: "Retry" })).toBe("sent");
     expect(said(id).reply?.text).toContain(ref(3) + " still conflicts");
     expect(backend.getDashboard().actions).toMatchObject([{ reviews: [{ ref: ref(3) }], status: "sent" }]);

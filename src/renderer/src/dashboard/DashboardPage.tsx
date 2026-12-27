@@ -63,8 +63,9 @@ export function DashboardPage({ projects, threads, waiting, saved, tasks, settin
     return { questions: items.filter(isQuestion), notes: snapshot && notesByPr(items), shared: outcomes(available), suggested: suggestions(available), itemTitles };
   }, [snapshot, requests]);
   const starting = local.flatMap(a => {
+    if (a.status !== "sending") return [];
     if ("card" in a) return [{ id: a.card.id, title: a.card.body.question, detail: a.detail }];
-    if (!("start" in a) || a.status !== "sending") return [];
+    if (!("start" in a)) return [];
     return suggested.filter(i => i.id === a.start).map(i => ({ id: i.id, title: i.body.title, detail: "Starting thread…" }));
   });
   const answers = useMemo(() => cards ? [...cards.withAgent, ...cards.closed, ...cards.waiting]

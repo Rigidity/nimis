@@ -84,6 +84,8 @@ describe("waiting for you", () => {
     expect([ids(waiting), progress]).toEqual([["conflict:a"], []]);
     // Once for a PR two threads are linked to.
     expect(needsYou({ threads: [t, { ...t, id: "b" }], approvals: [] })).toHaveLength(1);
+    const merged = thread("merged", { links: [link("acme/web#1", { state: "merged" })] });
+    expect(needsYou({ threads: [t, merged], approvals: [] })).toEqual([]);
     // The last attempt has only just finished: GitHub hasn't said how it went.
     expect(needsYou({ threads: [{ ...t, attentionAt: null }, { ...t, status: "running" }, { ...t, links: [conflicting({})] }, { ...t, links: [conflicting(undefined, false)] }], approvals: [] })).toEqual([]);
   });
@@ -723,6 +725,14 @@ describe("submitted dashboard actions", () => {
     const page = show({ threads: [a, threads[1]], actions: [{ ...action, status }] });
     expect([page.waiting, page.ready, page.progress]).toEqual([[], [], []]);
     expect(page.stuck).toMatchObject([{ prs: "#1, #2", actionProblem: expect.stringMatching(/thread/) }]);
+  });
+
+  it("holds the visible copy of a review whose Ship worker is snoozed", () => {
+    const asleep = { ...threads[0], snoozedUntil: 100 };
+    const other = thread("next", { links: [links[0]] });
+    const view = show({ threads: [asleep, other], actions: [{ ...action, status: "queued" }] });
+    expect(view.ready).toEqual([]);
+    expect(view.stuck).toMatchObject([{ thread: { id: "a" }, prs: "#1", actionProblem: expect.stringContaining("snoozed") }]);
   });
 
   it("keeps separate running work when a queued review is paused", () => {

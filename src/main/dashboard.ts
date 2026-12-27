@@ -48,7 +48,7 @@ export interface DashboardHost {
   /** Where the message waits, the answers in it, and whether it's out of reach: edited by the user, being edited, or being sent. */
   queued(messageId: string): { threadId: string; paused: boolean; answers: DashboardReply[]; touched: boolean } | undefined;
   /** Whether the thread still has work running, or this message to answer. */
-  working(threadId: string, messageId: string | null): boolean;
+  working(threadId: string, messageId: string | null, changing: boolean): boolean;
   /** Whether the thread is in no turn, nor about to be in one. */
   idle(threadId: string): boolean;
   /** The last message the thread's turn got, or null if it began by itself. */
@@ -496,7 +496,7 @@ export class Dashboard {
     let any = false;
     for (const { id, state, answer } of dashboard.open({ threadId }).filter(onAgent)) {
       if (answer?.delivery !== "sent") continue;
-      if (this.host.working(threadId, answer.messageId)) continue;
+      if (this.host.working(threadId, answer.messageId, state === "changing")) continue;
       if (state === "changing") dashboard.setUnconfirmed(id);
       else {
         dashboard.returnToUser(id);

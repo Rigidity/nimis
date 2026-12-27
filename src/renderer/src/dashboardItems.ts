@@ -4,7 +4,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useSyncExtern
 import { toast } from "sonner";
 import { type DashboardItem, type DashboardResult, type DashboardSnapshot, isQuestion, type QuestionItem } from "@shared/dashboard";
 import { answerTitle, beingChanged, type CardItem, closedUnanswered, dropSent, isBeingChanged, type Started, startedBefore, toCard, type Viewer } from "./cardAnswer";
-import { isReply, sendAnswer, submissions, reconciled, subscribe as onSubmission } from "./dashboard/submissions";
+import { isReply, sendAnswer, startItem, submissions, reconciled, subscribe as onSubmission } from "./dashboard/submissions";
 import { outcomes, suggestions } from "./dashboard/notes";
 import { drafts, itemDraftKey } from "./drafts";
 import { errorText, showError } from "./errors";
@@ -287,13 +287,14 @@ export function cardActions(openThread?: (threadId: string) => void): CardAction
       if ("answer" in item.state) dashboardItems.apply(await window.nimis.resendDashboardAnswer(item.state.answer.id));
       return true;
     }),
-    start: item => sendAnswer(item, async () => {
-      const thread = await window.nimis.startDashboardItem(item.id);
+    start: async item => {
+      const thread = await startItem(item.id, item);
+      if (!thread) return false;
       // Its title is the question, which doesn't read well in a sentence. The question goes with it, so its card leaves the chat it was in.
       if (openThread) openThread(thread.id);
       else toast.success("Started a new thread with your answer.");
       return true;
-    }, "Starting thread…"),
+    },
     dismiss: ({ id }) => window.nimis.dismissDashboardItem(id),
     reopen: async ({ id }) => dashboardItems.apply(await window.nimis.reopenDashboardItem(id)),
     ...(openThread && { openThread }),

@@ -21,6 +21,7 @@ export function dashboardActions(store: Store, paused: (id: string) => boolean, 
   const saved = store.getValue<Request[]>(KEY) ?? [];
   const keep: Request[] = [];
   const tracked: DashboardAction[] = [];
+  const editedShips = new Set<string>();
   const threads = saved.length ? store.pollThreads() : [];
   const byId = new Map(threads.map(t => [t.id, t]));
   const links = openReviews(threads);
@@ -38,8 +39,10 @@ export function dashboardActions(store: Store, paused: (id: string) => boolean, 
     // Settling hides the thread but preserves its paused queue.
     if (!queued && thread.settledAt !== null) continue;
     const sent = !queued && store.userEvent(threadId, message);
-    // A replacement in the queue is no longer the action the user submitted.
-    if (queued?.origin?.editedAt || (!queued && (!sent || sent.editedAt))) continue;
+    if (!queued && !sent) continue;
+    // Keep an edit attached to the review until delivered. A delayed second
+    // tap must not send Ship after the user replaced it with a correction.
+    const edited = queued?.origin?.editedAt ?? (sent && sent.editedAt);
     let status: DashboardAction["status"];
     if (queued) status = paused(threadId) ? "paused" : "queued";
     else if (working(threadId, message)) status = "sent";
@@ -50,7 +53,7 @@ export function dashboardActions(store: Store, paused: (id: string) => boolean, 
       else if (latest && stopped(threadId)) status = "stopped";
       else if (latest && background(threadId)) status = "sent";
       // A follow-up about a different PR isn't confirmation of this merge.
-      else if (ship) status = "unconfirmed";
+      else if (ship && !edited) status = "unconfirmed";
       else continue;
       if (reviews.length && status !== "sent") {
         const open = reviews.filter(pr => links.has(pr.ref));
@@ -61,12 +64,16 @@ export function dashboardActions(store: Store, paused: (id: string) => boolean, 
       }
     }
     keep.push(request);
-    tracked.push({ threadId, reviews, item, ship, status });
+    if (ship && edited) for (const pr of reviews) editedShips.add(pr.ref);
+    tracked.push({ threadId, reviews, item, ship: ship && !edited, status });
   }
   if (saved.length !== keep.length) store.setSetting(KEY, keep);
   return {
-    tracked,
-    actions: tracked.filter(a => byId.get(a.threadId)?.snoozedUntil === null && byId.get(a.threadId)?.settledAt === null),
+    tracked, editedShips,
+    actions: tracked.filter(a => {
+      const shown = (id: string) => byId.get(id)?.snoozedUntil === null && byId.get(id)?.settledAt === null;
+      return shown(a.threadId) || a.reviews.some(pr => links.get(pr.ref)?.some(w => shown(w.thread.id)));
+    }),
     record({ threadId, reviews, item, ship }: DashboardAction, message: string) {
       // Retrying a failed request supersedes it, even if a later message
       // changes the thread status before the next dashboard read.

@@ -10,7 +10,7 @@ import type { Suggestion } from "./notes";
 import { Card, Row, Section } from "./parts";
 import { putAway } from "./ReadyNote";
 import { Reply } from "./Reply";
-import { startSuggestion } from "./submissions";
+import { startItem } from "./submissions";
 
 /** Suggested next: work agents came across and think is worth doing. None of it starts until the user says so. */
 export function Suggestions({ items, threads, nameOf, onOpen }: { items: readonly Suggestion[]; threads: readonly Thread[]; nameOf: NameOf; onOpen: (threadId: string) => void }) {
@@ -32,7 +32,7 @@ export function SuggestionRow({ item, thread, project, open, onToggle, onOpen }:
   const { title, why, prompt } = item.body;
   const start = async () => {
     try {
-      const thread = await startSuggestion(item.id);
+      const thread = await startItem(item.id);
       if (!thread) return;
       toast.success(`Started ${thread.title}`, { action: { label: "Open", onClick: () => onOpen(thread.id) } });
     } catch (err) {

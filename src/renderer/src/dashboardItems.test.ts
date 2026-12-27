@@ -6,7 +6,7 @@ import { toast } from "sonner";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { askedIn, cardActions, cardsNeeded, dashboardCards, DashboardItems, dashboardItems, leftInPlace, nothingOpen, useDashboardItems } from "./dashboardItems";
 import { readCardDraft, saveCardDraft, startedBefore, toCard } from "./cardAnswer";
-import { isReply, submit, submissions } from "./dashboard/submissions";
+import { isReply, reconciled, submit, submissions } from "./dashboard/submissions";
 import { DraftStore, itemDraftKey } from "./drafts";
 
 const errors = vi.hoisted(() => vi.fn());
@@ -445,7 +445,11 @@ describe("what a card's controls do", () => {
     expect(calls.dismissDashboardItem).toHaveBeenCalledWith("a");
     await cardActions(open).start(item);
     expect(open).toHaveBeenCalledWith("new");
+    expect(submissions()).toMatchObject([{ card: { id: "a" }, status: "sent" }]);
+    expect(await cardActions().start(item)).toBe(false);
+    reconciled(submissions());
     await cardActions().start(item);
     expect(toast.success).toHaveBeenCalledWith("Started a new thread with your answer.");
+    reconciled(submissions());
   });
 });
