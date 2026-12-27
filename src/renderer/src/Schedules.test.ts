@@ -74,9 +74,12 @@ it("allows a checked retry of a known skip but locks an uncertain delivery", () 
   expect(card("Skipped: hidden", { when: { kind: "cron", cron: "@daily" }, lastRunAt: Date.now(), nextRunAt: Date.now() + 60000 })).toContain("Last attempted");
   expect(runButton(skipped)).toBeDefined();
   expect(runButton(skipped)).not.toContain('disabled=""');
-  const uncertain = card("Delivery unconfirmed. Check the thread before scheduling again.");
-  expect(uncertain).toContain(">Unconfirmed<");
-  expect(runButton(uncertain)).toContain('disabled=""');
+  for (const paused of [true, false]) {
+    const uncertain = card("Delivery unconfirmed. Check the thread before scheduling again.", { paused, lastRunAt: Date.now() });
+    expect(uncertain).toContain(">Unconfirmed<");
+    expect(uncertain).toContain("Last attempted");
+    expect(runButton(uncertain)).toContain('disabled=""');
+  }
 });
 
 it("offers a direct send for timed attention prompts and explains the idle requirement after recovery", () => {

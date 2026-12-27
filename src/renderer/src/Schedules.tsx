@@ -236,7 +236,7 @@ export function ScheduleCard({
             <span className="truncate font-medium">{s.name}</span>
             {s.queuedThreadId && <Badge variant="secondary">Queued</Badge>}
             {s.paused && <Badge variant="secondary">Paused</Badge>}
-            {done && !s.queuedThreadId && <Badge variant="secondary">{s.launching ? "Starting worker" : unconfirmed ? "Unconfirmed" : s.lastError?.startsWith("Skipped") ? "Skipped" : s.lastError ? "Failed" : "Dispatched"}</Badge>}
+            {(unconfirmed || (done && !s.queuedThreadId)) && <Badge variant="secondary">{s.launching ? "Starting worker" : unconfirmed ? "Unconfirmed" : s.lastError?.startsWith("Skipped") ? "Skipped" : s.lastError ? "Failed" : "Dispatched"}</Badge>}
           </div>
           <p className="mt-0.5 text-xs text-muted-foreground">
             {whenText(s)} · {project?.name ?? "Unknown project"} ·{" "}
@@ -278,7 +278,7 @@ export function ScheduleCard({
         )}
         {!s.launching && s.lastRunAt !== null && (
           <span className="text-muted-foreground">
-            {s.lastError && (!checksReadiness || done || s.lastError.startsWith("Skipped:")) ? "Last attempted" : "Last dispatched"} {timeAgoPhrase(s.lastRunAt)}
+            {s.lastError && (!checksReadiness || done || unconfirmed || s.lastError.startsWith("Skipped:")) ? "Last attempted" : "Last dispatched"} {timeAgoPhrase(s.lastRunAt)}
             {lastThread && s.lastError === null && (
               <>
                 {" · "}
