@@ -275,6 +275,9 @@ importers:
       mermaid:
         specifier: 13.0.0
         version: 13.0.0
+      micromark:
+        specifier: 4.0.3
+        version: 4.0.3
       tailwindcss:
         specifier: 4.3.5
         version: 4.3.5

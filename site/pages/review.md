@@ -1,0 +1,23 @@
+# Review and finish work
+
+For GitHub features, install [GitHub CLI](https://cli.github.com/) and run `gh auth status` in your terminal. Sign in with `gh auth login` if needed. Confirm you have access to the repository.
+
+## Open a pull request
+
+Ask the thread to push its branch and open a pull request when you’re ready to share the work. Nimis can pick up the link from the agent’s GitHub activity. If it’s missing, ask the agent to link the PR as the one it’s implementing.
+
+Automatic conflict fixes are on by default and can use your plan or incur charges. Review **Settings → Pull requests → PR problems** or pause future attempts in the PR menu.
+
+## Find what’s ready
+
+- **In progress** shows ongoing work, including PRs waiting for checks.
+- **Waiting for you** includes questions, approvals and new failures. If a fix stalls, check **Stuck** and reply with what to do next.
+- **Ready to look at** includes finished reports as well as pull requests. A green check alone won’t list a PR. The agent needs to mark it ready after independent review and passing checks, with a summary and test results. Conflicts and unresolved reviews can hold it back.
+
+Open the PR row and check the diff, review feedback and checks on GitHub. To request a change, reply on the dashboard. For example, “Cover a failed payment followed by a retry.” Review the new commit before merging.
+
+## Finish the thread
+
+Merge on GitHub or explicitly ask the agent to merge. **Ship** previews what you’ll ask the agent to merge. Check every PR listed before sending, especially for a stack.
+
+Choose **Settle** to move a thread out of the active list. Nimis normally settles it after its PR merges. By default, cleanup can delete eligible settled threads, their branches and worktrees after 72 hours, including ignored files. Save anything important first or change **Clean up settled threads** in Settings.
