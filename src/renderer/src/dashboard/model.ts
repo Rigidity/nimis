@@ -315,7 +315,9 @@ export function dashboard({ projects, threads, waiting, tasks, live, asking, not
     const toRead = reports && (unread || reading === `report:${turn}`);
     const reported = [...new Set([...blocked, ...forgotten])];
     // Missing a ready note alone counts as stuck only after the report is closed.
-    const blockedReport = reports && cutOff !== true && reported.some(pr => pr.stuck && !prReady(pr.link));
+    // A review with a note can also turn red. Keep a partially ready stack together.
+    const blockedReport = finished && !heard && cutOff !== true && (reports || !thread.assistant)
+      && reported.some(pr => pr.stuck && !prReady(pr.link) && (reports || !inReady.has(`pr:${pr.key}`)));
     // An open review mustn't read the reply during the refresh that tells us how the turn ended.
     if (blockedReport) {
       const grouped = stuckReviews.flatMap(g => g.prs).find(p => p.thread.id === thread.id);
@@ -327,7 +329,7 @@ export function dashboard({ projects, threads, waiting, tasks, live, asking, not
         continue;
       }
     }
-    if (blockedReport && (unread || reading === `stuck:${turn}`)) {
+    if (blockedReport && reports && (unread || reading === `stuck:${turn}`)) {
       stuck.push({ kind: "thread", id: `stuck:${turn}`, thread, failed, unread, ...summary(reported), notes: notesOf(reported) });
     } else if (toRead && cutOff === false) {
       ready.push({ kind: "report", id: `report:${turn}`, thread, since: recentActivity(thread), unread, ...summary(reported) });

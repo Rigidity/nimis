@@ -337,6 +337,17 @@ it("only opens the stuck report in its own review and keeps other PR notes", () 
   state.report = {};
 });
 
+it("protects a stuck reply even when both PRs have notes", () => {
+  const threads = [idle("a", { attentionAt: 1, links: [link(1, "passing"), link(2, "failing")] })];
+  state.report = { reply: { at: 1, text: "The tests failed.", about: "acme/web#1 review" } };
+  for (const notReady of [null, "Check the fixture"]) {
+    const notes = [marked("acme/web#1"), { ...marked("acme/web#2"), body: { kind: "ready", notReady } } as DashboardItem];
+    expect(reviewsOpen(threads, "pr:acme/web#1", notes)).not.toContain("The tests failed.");
+    expect(reviewsOpen(threads, notReady ? "stuck:a:1" : "pr:acme/web#2", notes)).toMatch(/Stuck .*not read yet.*The tests failed\./s);
+  }
+  state.report = {};
+});
+
 it("opens an unread reply in its existing stuck stack and keeps it there once seen", () => {
   const base = idle("a", { attentionAt: 1, links: [link(1, "failing")] });
   const draw = (reading: string | null) => reviewsOpen([base, readyPr(2, 1)], reading, [marked("acme/web#2")]);
