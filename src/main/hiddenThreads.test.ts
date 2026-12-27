@@ -313,12 +313,13 @@ it("keeps the dashboard's calls and answers in visible threads out of linked des
   };
   const before = await shown();
   for (const part of ["Recorded heron", "A heron list", "Keep the heron", "Closed heron", "Keep the edited heron", "May the heron wait?", `Question: ${question}`, `${question} again`]) expect(before).toContain(part);
-  // Linked desktops have no dashboard, so they're never given the answers' parts.
-  expect(before).not.toContain("dashboardAnswers");
+  // Linked desktops have no dashboard, so they're never given the answers' parts, only that a message has some.
+  expect(before).toContain('"dashboardAnswers":[]');
+  expect(before).not.toMatch(/"dashboardAnswers":\[[^\]]|"answerId"/);
   const secret = await start("hello", TITLE, undefined, { hideFromComputers: true });
   await idle(secret);
   expect(await shown()).not.toContain("heron");
-  expect(await shown()).toContain("The text isn't shown on linked computers while a thread is hidden.");
+  expect(await shown()).toMatch(/The text isn't shown on linked computers while a thread is hidden\.[^}]*"dashboardAnswers":\[\]/);
   await b.backend.deleteThread(secret, false);
   expect(await shown()).not.toContain("heron");
 });

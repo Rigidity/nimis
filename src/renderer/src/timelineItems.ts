@@ -1,6 +1,7 @@
 // Turns a thread's stored events into the rows the timeline renders. Kept free of React so it
 // can be unit tested; Timeline.tsx renders the result.
 
+import { resendsIn, unreadMessages } from "@shared/unreadMessages";
 import {
   type ApprovalRequest,
   importedMessage,
@@ -10,6 +11,7 @@ import {
   type ReplyBlock,
   type Settings,
   type StoredEvent,
+  type ThreadQueue,
   type TaskEvent,
   type ThreadLink,
   type ToolImage,
@@ -45,13 +47,19 @@ export type ToolItem = {
   answeredBy?: string;
 };
 
+/** A queue's resendsIn, as one string that changes only when they do. */
+export const queuedResends = (queue: ThreadQueue | null | undefined): string => resendsIn(queue?.items ?? []).join();
+
+/** A message a Stop discarded before the agent read it, by the uuid it was sent with, and whether it has been sent again. */
+export type Unread = { uuid: string; resent: boolean };
+
 /**
  * A rendered row. Tool results are folded into the call they answer, and adjacent calls are grouped.
  * `at` is when the event it starts from happened, which buildTimeline sets on every row.
  */
 export type Item = { at?: number } & (
   /** `attachments` are what the user attached to it. `sentAt`: when it was first sent, for one delivered later from the queue. */
-  | ({ kind: "user"; key: string; text: string; sentAt?: number; watchUpdates?: import("@shared/watchUpdate").WatchDisplay[]; attachments?: MessageAttachment[] } & Omit<InputOrigin, "text">)
+  | ({ kind: "user"; key: string; text: string; sentAt?: number; unread?: Unread; watchUpdates?: import("@shared/watchUpdate").WatchDisplay[]; attachments?: MessageAttachment[] } & Omit<InputOrigin, "text">)
   | { kind: "reasoning"; key: string; text: string }
   | { kind: "assistant-text"; key: string; text: string; phase?: string; questionContext?: true; dashboardQuestionId?: string; optionalQuestions?: Extract<ReplyBlock, { type: "text" }>["optionalQuestions"] }
   | { kind: "tools"; key: string; tools: ToolItem[] }
@@ -232,6 +240,7 @@ export function buildTimeline(events: StoredEvent[], liveTasks?: ReadonlySet<str
    * self-started turn may be picking up, so it's more lenient than recovery's unansweredMessages: a
    * turn end that lists no answers settles everything, and a new session or handoff drops the rest. */
   const awaiting: { uuid: string; input: InputOrigin }[] = [];
+  const unread = unreadMessages(events);
   const settle = (uuids: string[]) => {
     const done = new Set(uuids);
     const left = awaiting.filter(m => !done.has(m.uuid));
@@ -261,7 +270,7 @@ export function buildTimeline(events: StoredEvent[], liveTasks?: ReadonlySet<str
           break;
         }
         const origin = { ...(event.delegatedBy && { delegatedBy: event.delegatedBy }), ...(event.fromUser && { fromUser: true as const }), ...(event.directEdit && { directEdit: true as const }), ...(event.scheduled && { scheduled: event.scheduled }), ...(event.fromNimis && { fromNimis: true as const }), ...(event.dashboardAnswers && { dashboardAnswers: event.dashboardAnswers }) };
-        items.push({ kind: "user", key, text: event.text, ...origin, ...(event.sentAt !== undefined && { sentAt: event.sentAt }), ...(restored.has(seq) && { restored: true as const }), ...(event.watchUpdates && { watchUpdates: event.watchUpdates }), ...(event.attachments?.length ? { attachments: event.attachments } : {}) });
+        items.push({ kind: "user", key, text: event.text, ...origin, ...(event.sentAt !== undefined && { sentAt: event.sentAt }), ...(restored.has(seq) && { restored: true as const }), ...(event.uuid && unread.has(event.uuid) && { unread: { uuid: event.uuid, resent: unread.get(event.uuid)!.resent } }), ...(event.watchUpdates && { watchUpdates: event.watchUpdates }), ...(event.attachments?.length ? { attachments: event.attachments } : {}) });
         if (event.uuid) awaiting.push({ uuid: event.uuid, input: { text: event.text, ...origin } });
         between = null;
         break;

@@ -51,13 +51,13 @@ export function StoppedRow({ item, project, onOpen, reviewing, review, working }
   const open = reviewing === key;
   const command = item.kind === "permission" && toolSummary(item.requests[0].input);
   const [title, note] = item.kind === "failed" ? [thread.title, thread.error && (explained(thread.error) ?? thread.error)]
-    : item.kind === "conflict" ? [thread.title, `${item.link.ref} still conflicts after three attempts.`]
+    : item.kind === "conflict" ? [item.link.title?.trim() || thread.title, `${item.link.ref} still conflicts after three attempts.`]
     : [visible(permissionTitle(item.requests[0])), command && <span className="font-mono">{visible(command)}</span>];
   return (
     <Row
       icon={item.kind === "permission" ? <ShieldAlert className="text-warning" /> : <CircleAlert className="text-destructive" />}
       title={title}
-      detail={[project, item.kind === "permission" && thread.title, item.kind === "permission" && item.requests.length > 1 && `${item.requests.length} requests`,
+      detail={[project, (item.kind === "permission" || title !== thread.title) && thread.title, item.kind === "permission" && item.requests.length > 1 && `${item.requests.length} requests`,
         `${item.kind === "permission" ? "asked" : item.kind === "failed" ? "stopped by an error" : "couldn't resolve a conflict"} ${timeAgoPhrase(since)}`].filter(Boolean).join(" · ")}
       note={!open && note}
       open={open}

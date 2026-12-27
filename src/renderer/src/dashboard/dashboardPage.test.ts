@@ -122,7 +122,7 @@ it("titles several questions asked at once by their labels, and still asks each"
 
 it("says which PR's conflicts are left to the user", () => {
   const page = waiting([{ kind: "conflict", id: "conflict:c", thread: thread("c"), since: 1, link: link(7, "passing") }]);
-  expect(page).toMatch(/>Title c<.*web · couldn&#x27;t resolve a conflict /s);
+  expect(page).toMatch(/>Change 7<.*web · Title c · couldn&#x27;t resolve a conflict /s);
   expect(page).toContain("acme/web#7 still conflicts");
 });
 
@@ -318,6 +318,50 @@ it("shows a finished thread whose PR was never marked as a report, rather than t
   expect(drawn).toContain("1 ready to look at");
   expect(drawn).toContain("not read yet · #1 not marked ready");
   expect(drawn).not.toMatch(/caught up|Nothing needs you/);
+});
+
+it("names PR work even after the thread is renamed, including the Open button", () => {
+  const draw = (checks: string, title: string | null, name = "Side question") =>
+    reviewsOpen([idle("a", { title: name, attentionAt: 1, links: [link(1, checks, { title }), link(2, "passing")] })], null, []);
+  for (const checks of ["passing", "failing"]) {
+    expect(draw(checks, "Import files")).toMatch(/>Import files<.*web · Side question.*#2 Change 2 · not marked ready.*aria-label="Open thread: Import files"/s);
+    expect(draw(checks, null)).toContain('aria-label="Open thread: Side question"');
+    expect(draw(checks, "Same", "Same")).not.toContain("web · Same");
+  }
+});
+
+it("only opens the stuck report in its own review and keeps other PR notes", () => {
+  const threads = [idle("a", { attentionAt: 1, links: [link(1, "passing"), link(2, "failing"), link(3, "failing"), link(4, "failing")] })];
+  const held = { ...marked("acme/web#4"), body: { kind: "ready", notReady: "Needs a fixture" } } as DashboardItem;
+  const draw = (n: number) => reviewsOpen(threads, `pr:acme/web#${n}`, [marked("acme/web#1"), marked("acme/web#2"), held]);
+  state.report = { reply: { at: 1, text: "Work stopped here.", about: "acme/web#1 review" } };
+  expect(draw(1)).not.toContain("Work stopped here.");
+  expect(draw(2)).toMatch(/Needs a fixture.*Work stopped here\./s);
+  state.report = {};
+});
+
+it("protects a stuck reply even when both PRs have notes", () => {
+  const threads = [idle("a", { attentionAt: 1, links: [link(1, "passing"), link(2, "failing")] })];
+  state.report = { reply: { at: 1, text: "The tests failed.", about: "acme/web#1 review" } };
+  for (const notReady of [null, "Check the fixture"]) {
+    const notes = [marked("acme/web#1"), { ...marked("acme/web#2"), body: { kind: "ready", notReady } } as DashboardItem];
+    expect(reviewsOpen(threads, "pr:acme/web#1", notes)).not.toContain("The tests failed.");
+    expect(reviewsOpen(threads, notReady ? "stuck:a:1" : "pr:acme/web#2", notes)).toMatch(/Stuck .*not read yet.*The tests failed\./s);
+  }
+  state.report = {};
+});
+
+it("opens an unread reply in its existing stuck stack and keeps it there once seen", () => {
+  const base = idle("a", { attentionAt: 1, links: [link(1, "failing")] });
+  const draw = (reading: string | null) => reviewsOpen([base, readyPr(2, 1)], reading, [marked("acme/web#2")]);
+  expect(draw(null)).not.toContain("Ready to look at");
+  expect(draw(null)).toMatch(/Stuck .*Stack .*not read yet/s);
+  state.report = { reply: { at: 1, text: "Work stopped here." } };
+  expect(draw(STACK)).toContain("Work stopped here.");
+  base.attentionAt = null;
+  expect(draw(STACK)).not.toContain("not read yet");
+  expect(draw(STACK)).toContain("Work stopped here.");
+  state.report = {};
 });
 
 it("lists saved questions after stopped threads, with one open among both", () => {

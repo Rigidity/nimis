@@ -2,7 +2,7 @@
 // words, so only what's quoted after "> ", and the choice they picked, is the user's.
 
 import type { DashboardAnswer, QuestionItem } from "@shared/dashboard";
-import { NIMIS_NOTE } from "@shared/watchNote";
+import { CHOSEN_STEP, isChosenStep, NIMIS_NOTE } from "@shared/watchNote";
 import type { dashboardAgentTools } from "./dashboardAgents";
 
 /** One answer as its message tells it. */
@@ -34,7 +34,6 @@ export const WAITS_ON_DASHBOARD = "It waits for the user's answer on the dashboa
 /** How each message about the dashboard starts, which is how linked desktops tell them (see DesktopView.messageText). */
 const STARTS = {
   // @prompt Dashboard message openings
-  nextStep: `${NIMIS_NOTE} the user chose this next step on the dashboard (agent’s wording)`,
   replied: `${NIMIS_NOTE} the user replied from the dashboard.`,
   passedOn: `${NIMIS_NOTE} another thread passed on the user's answer.`,
   reliedOn: `${NIMIS_NOTE} the user changed a choice that your work was said to rely on`,
@@ -46,14 +45,12 @@ export const DASHBOARD_TOOL_NAMES = Object.keys({ ask_user: true, list_dashboard
 const FROM_DASHBOARD = /"from":\s*"dashboard"/;
 /** Whether another tool's answer quotes what Nimis says about the dashboard, or an answer from it (see inputOrigin). */
 export const quotesDashboard = (text: string): boolean =>
-  [...Object.values(STARTS), WAITS_ON_DASHBOARD].some((said) => text.includes(said)) || FROM_DASHBOARD.test(text);
-export const isDashboardNote = (text: string): boolean => Object.values(STARTS).some((start) => text.startsWith(start));
-
-export const chosenStep = (choice: string) => `${STARTS.nextStep}: ${JSON.stringify(choice)}`;
+  [...Object.values(STARTS), CHOSEN_STEP, WAITS_ON_DASHBOARD].some((said) => text.includes(said)) || FROM_DASHBOARD.test(text);
+export const isDashboardNote = (text: string): boolean => isChosenStep(text) || Object.values(STARTS).some((start) => text.startsWith(start));
 
 /** What the turn on a chosen step is told it comes from, or undefined for any other note of Nimis's. */
 // @prompt Where a chosen step comes from
-export const chosenSource = (text: string) => (text.startsWith(STARTS.nextStep) ? "The user's choice from the dashboard." : undefined);
+export const chosenSource = (text: string) => (isChosenStep(text) ? "The user's choice from the dashboard." : undefined);
 // @endprompt
 
 /** What the turn on a message with these answers is told it comes from. */

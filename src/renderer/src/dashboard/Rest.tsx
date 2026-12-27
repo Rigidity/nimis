@@ -46,7 +46,7 @@ function ProjectRows({ label, children }: { label: string; children: ReactNode }
 }
 
 function ProgressRow({ item, project, tasks, open, onToggle, context }: { item: ProgressItem; project: string | null; tasks: TaskCounts | undefined; open: boolean; onToggle: () => void; context: ReportContext }) {
-  const { thread, tone, text, working, unread } = item;
+  const { thread, tone, text, working, unread, prTitle } = item;
   // Only how it stands is coloured.
   const prs = item.prs && ` · ${item.prs}`;
   // A report comes once it stops. A note can be read before that.
@@ -54,8 +54,8 @@ function ProgressRow({ item, project, tasks, open, onToggle, context }: { item: 
   return (
     <Row
       icon={<ThreadStatusIcon indicator={threadIndicator(thread.status, unread, tasks)} />}
-      title={thread.title}
-      detail={<>{project && `${project} · `}<span className={cn(tone && TONE[tone].text)}>{text.slice(0, text.length - prs.length)}</span>{prs}{unread && " · not read yet"}</>}
+      title={prTitle ?? thread.title}
+      detail={<>{project && `${project} · `}{prTitle && prTitle !== thread.title && `${thread.title} · `}<span className={cn(tone && TONE[tone].text)}>{text.slice(0, text.length - prs.length)}</span>{prs}{unread && " · not read yet"}</>}
       open={open && opens}
       onToggle={opens ? onToggle : undefined}
       onOpen={() => context.onOpen(thread.id)}
