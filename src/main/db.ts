@@ -13,6 +13,7 @@ import { existsSync, readdirSync, renameSync, rmSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { importedMessage, replyText as eventReplyText } from "@shared/types";
+import type { WatchDisplay } from "@shared/watchUpdate";
 import { DatabaseSync } from "node:sqlite";
 import { DEFAULT_PROVIDER, isProviderId, type ProviderId } from "@shared/providers";
 import { claudeRecord, taskType } from "./claude/events";
@@ -3742,7 +3743,7 @@ export class Store {
   }
 
   /** What matters of one: the user's own when `fromUser`, and from Nimis, but not news of other threads, when `note`. */
-  userMessage(threadId: string, uuid: string): { seq: number; sentAt: number; text: string; plainNames?: number[]; fromUser: boolean; welcome: boolean; note: boolean; watchUpdates?: import("@shared/watchUpdate").WatchDisplay[]; directEdit?: boolean; resends?: string; dashboardAnswers?: DashboardReply[] } | undefined {
+  userMessage(threadId: string, uuid: string): { seq: number; sentAt: number; text: string; plainNames?: number[]; fromUser: boolean; welcome: boolean; note: boolean; directEdit?: boolean; resends?: string; dashboardAnswers?: DashboardReply[]; watchUpdates?: WatchDisplay[] } | undefined {
     const event = this.userEvent(threadId, uuid);
     if (!event) return undefined;
     return { seq: event.seq, sentAt: eventSentAt({ at: event.at, event }), text: event.text, ...(event.plainNames && { plainNames: event.plainNames }), fromUser: event.fromUser === true, directEdit: event.directEdit, resends: event.resends, welcome: event.welcome === true, note: !!event.fromNimis && !event.watchUpdates, ...(event.fromNimis && event.watchUpdates && { watchUpdates: event.watchUpdates }), ...(event.dashboardAnswers && { dashboardAnswers: event.dashboardAnswers }) };

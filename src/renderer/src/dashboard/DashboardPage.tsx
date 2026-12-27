@@ -4,7 +4,7 @@ import { linkedPrs } from "./LinkedPrs";
 import { Coffee } from "lucide-react";
 import { type ReactNode, type RefObject, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { Project, Settings, TaskCounts, Thread } from "@shared/types";
-import { count, isWorking } from "../activity";
+import { count, isWorking, taskCount } from "../activity";
 import type { CardItem } from "../cardAnswer";
 import { cardActions, type SavedCards } from "../dashboardItems";
 import { githubState } from "../linkView";
@@ -55,7 +55,7 @@ export interface DashboardProps {
  * Each part is its own component, and shows nothing while it's empty.
  */
 export function DashboardPage({ projects, threads, waiting, saved, tasks, settings, loadRemoteImages, loaded, failure, linked, peers = [], peerError = false, onPeer, visit, onOpen }: DashboardProps) {
-  const { live, failed, retry } = useDashboardLive(useMemo(() => liveKey(threads), [threads]), loaded);
+  const { live, failed, retry } = useDashboardLive(useMemo(() => liveKey(threads, tasks), [threads, tasks]), loaded);
   const [reading, setReading] = useState<string | null>(null);
   const { cards, snapshot } = saved;
   const { notes, shared, suggested, questions } = useMemo(() => {
@@ -142,9 +142,13 @@ export function holdingFirst(cards: readonly CardItem[], threads: readonly Threa
   return [...cards].sort((a, b) => Number(known.has(b.id)) - Number(known.has(a.id)));
 }
 
-/** Changes when a thread stops or a PR merges: how it ended, who reports for it and when it merged are then read again. */
-export function liveKey(threads: readonly Thread[]): string {
-  return threads.flatMap((t) => [...(t.status === "idle" && t.settledAt === null ? [t.id] : []), ...t.links.filter((l) => l.kind === "github-pr" && githubState(l) === "merged").map((l) => l.ref)]).join();
+/** Refresh who handles watch reports even when one turn immediately follows another. */
+export function liveKey(threads: readonly Thread[], tasks: DashboardProps["tasks"] = {}): string {
+  return threads.flatMap(t => {
+    const active = taskCount(tasks[t.id]);
+    const turn = t.status === "idle" && !active ? t.id : [t.id, t.status, t.activityAt, active].join(":");
+    return [...(t.settledAt === null ? [turn] : []), ...t.links.filter(l => l.kind === "github-pr" && githubState(l) === "merged").map(l => l.ref)];
+  }).join();
 }
 
 /** The line under the title, with what needs the user: "4 waiting for you · 2 decided for now · 5 ready to look at · 1 stuck". */

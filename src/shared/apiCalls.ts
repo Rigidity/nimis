@@ -188,6 +188,8 @@ const methods = {
   revokeVoiceToken: true,
   createGlassesToken: true,
   revokeGlassesToken: true,
+  createHubToken: true,
+  revokeHubToken: true,
 } satisfies Record<keyof Calls, true>;
 
 /** Binds each call to `call` by its own name. NimisApi types each answer; the backend's handlers give it. */
