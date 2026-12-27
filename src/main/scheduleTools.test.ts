@@ -168,6 +168,24 @@ it("queues delegated work once for a busy target and rechecks permissions before
   expect(t.backend.getQueue(threadId).items).toHaveLength(1);
 });
 
+it("never authorizes a second queued copy by widening and restoring a ceiling", async () => {
+  const t = await fixture();
+  const threadId = await t.thread("plan");
+  const input = { ...t.input, threadId, permissionMode: "plan" as const };
+  const s = await t.call("create_schedule", { ...t.create, input });
+  t.backend.pauseForUser(threadId);
+  await t.backend.runScheduleNow(s.id);
+  t.backend.updateSchedule(s.id, { ...input, permissionMode: "auto" });
+  await expect(t.backend.runScheduleNow(s.id)).rejects.toThrow(/outdated/);
+  expect(t.backend.getQueue(threadId).items[0].staleSchedule).toBe(true);
+  t.backend.updateSchedule(s.id, input);
+  expect(t.store.listQueue(threadId)).toHaveLength(1);
+  expect(t.backend.getQueue(threadId).items[0].staleSchedule).toBeUndefined();
+  t.backend.resumeQueue(threadId);
+  expect(t.store.listQueue(threadId)).toHaveLength(0);
+  t.backend.shutdown();
+});
+
 it("holds a delegated message while the user has paused the idle target's queue", async () => {
   const t = await fixture();
   const threadId = await t.thread();

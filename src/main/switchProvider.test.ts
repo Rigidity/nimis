@@ -272,10 +272,10 @@ describe("continuing a thread on another provider", { timeout: 60_000 }, () => {
     expect(t.backend.previewProviderSwitch(id, "codex").model).not.toBe(CODEX);
   });
 
-  it("rechecks a delegated prompt after a failed provider switch puts it back", async () => {
+  it.each(["auto", "plan"] as const)("rechecks a delegated prompt after rollback with a %s limit", async mode => {
     const t = await setup();
     const creator = await t.start("owner", { permissionMode: "auto" });
-    const id = await t.start("target", { permissionMode: "auto" });
+    const id = await t.start("target", { permissionMode: mode });
     const s = t.backend.scheduleTools.createFor(creator, "rollback", {
       projectId: t.project.id, name: "check", prompt: "report", threadId: id, workspace: "local",
       model: CLAUDE, permissionMode: "auto", effort: "low", when: { kind: "cron", cron: "@daily" },
@@ -284,6 +284,7 @@ describe("continuing a thread on another provider", { timeout: 60_000 }, () => {
     await t.backend.switchProvider(id, { provider: "codex", model: CODEX });
     await t.backend.runScheduleNow(s.id);
     await waitFor(() => last(t.sent).provider === "codex", "new session");
+    if (mode === "plan") t.backend.updateSchedule(s.id, { ...s, permissionMode: mode });
     // A second occurrence queues while the first is still starting.
     await t.backend.runScheduleNow(s.id);
     expect(t.store.listQueue(id)).toHaveLength(1);
@@ -294,7 +295,8 @@ describe("continuing a thread on another provider", { timeout: 60_000 }, () => {
     t.backend.resumeQueue(id);
     expect(t.backend.getQueue(id).paused).toMatch(/permissions/);
     expect(t.store.listQueue(id)).toHaveLength(1);
-    t.store.updateThread(id, { permissionMode: "auto" });
+    expect(t.store.listQueue(id)[0].origin?.scheduled?.check?.mode).toBe(mode);
+    t.store.updateThread(id, { permissionMode: mode });
     t.backend.resumeQueue(id);
     await t.done(id, 2);
     expect(last(t.sent)).toMatchObject({ provider: "claude", text: expect.stringContaining("report") });

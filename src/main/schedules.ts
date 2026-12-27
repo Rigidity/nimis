@@ -877,7 +877,9 @@ export class Scheduler {
   }
 
   private queued(s: Schedule, recipient: string) {
-    return this.store.listQueue(recipient).some(item => matchesTask(s, item));
+    const waiting = this.store.pendingSchedule(recipient, scheduledMessage(s), s.prompt);
+    if (waiting && !matchesTask(s, waiting)) throw new Error("Remove the outdated scheduled prompt from the queue before running again.");
+    return !!waiting;
   }
 
   staleMessage(item: StoredQueuedMessage) {
@@ -894,6 +896,8 @@ export class Scheduler {
       " Remove the old message and resume the queue.");
     if (s.route) {
       const { owner, target } = this.assistantRoute(s, s, undefined, false, continuing);
+      if (target && s.route.condition === "attention" && !needsAttention(target))
+        throw new Error("Follow-up not ready. The watched thread no longer needs attention. Remove the prompt and resume the queue to send other messages.");
       if (!this.ready(owner, target, s, continuing, item.id)) throw new Error("Follow-up not ready. Check snooze, usage limits and the selected conditions before resuming.");
     } else {
       const d = this.store.scheduleDelegation(s.id)!;

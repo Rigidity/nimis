@@ -787,6 +787,22 @@ describe("schedules", () => {
     t.backend.shutdown();
   });
 
+  it("explains how to release the queue when opening the recipient cleared attention", async () => {
+    const t = await owned();
+    const { id } = await t.backend.createThread({ projectId: t.project.id, prompt: "first", workspace: "local", permissionMode: "auto" });
+    await waitFor(() => t.statusOf(id) === "idle", "recipient");
+    const s = t.backend.createSchedule({ ...t.task, threadId: id,
+      route: { ...t.route, targetMode: "auto", delivery: "thread", condition: "attention" } });
+    t.store.updateThread(id, { attentionAt: t.now() });
+    t.backend.pauseForUser(id);
+    await t.backend.runScheduleNow(s.id);
+    t.backend.markThreadSeen(id);
+    t.backend.resumeQueue(id);
+    expect(t.backend.getQueue(id).paused).toMatch(/no longer needs attention.*Remove the prompt and resume/);
+    expect(t.store.listQueue(id)).toHaveLength(1);
+    t.backend.shutdown();
+  });
+
   it("checks attention and browser authority for manual runs and again at queue dispatch", async () => {
     const t = await owned();
     const target = await t.backend.createThread({ projectId: t.project.id, prompt: "first", workspace: "local", permissionMode: "auto" });

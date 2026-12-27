@@ -289,7 +289,7 @@ describe("resuming after a restart", () => {
     const scheduled = { id: "removed", name: "Report", check: { task: "prior", mode: "auto", target: null } } as const;
     const { dir } = cutOffThreads([{ id: "t", provider, sessionId: "session",
       events: [{ kind: "user", uuid: "pending", text: "report", scheduled }] }]);
-    const t = await makeBackend(dir, { backend: { readTranscript: async () => ({ received: new Set<string>(), compactedAt: null }) } });
+    const t = await makeBackend(dir, { backend: { readTranscript: async () => ({ received: new Set(["earlier"]), compactedAt: null }) } });
     await t.backend.resumeInterrupted();
     expect(t.runnersCreated()).toBe(0);
     expect(t.backend.getQueue("t").items).toMatchObject([{ staleSchedule: true, origin: { scheduled } }]);

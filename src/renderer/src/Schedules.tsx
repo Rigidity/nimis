@@ -288,6 +288,7 @@ function ScheduleCard({
       {s.queued && s.lastThreadId && <p className="text-xs">
         <button type="button" className="underline" onClick={() => openThread(s.lastThreadId!)}>View queued prompt</button>
         {s.paused && ". Resuming this schedule only affects future runs."}
+        {s.route?.condition === "attention" && s.route.delivery === "thread" && " Opening this thread clears unread attention and may hold the prompt."}
       </p>}
       {s.reviewQueue && <p className="text-xs">
         An earlier prompt is still queued. <button type="button" className="underline" onClick={() => openThread(s.reviewQueue!)}>Open the conversation</button> to remove it and resume the queue.
@@ -310,6 +311,7 @@ function ScheduleCard({
             <AlertDialogTitle>Delete this schedule?</AlertDialogTitle>
             <AlertDialogDescription>"{s.name}" won't run again. Threads it already started are kept.
               {(s.reviewQueue || (s.queued && (s.route || s.creatorId))) && " Remove outdated prompts from the queue to let other messages through."}
+              {s.queued && !s.route && !s.creatorId && " The queued prompt will still run unless you remove it from the queue."}
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
