@@ -10,6 +10,11 @@ import { useKeptDraft } from "./keep";
 import { cannotReply } from "./model";
 import { JustOpened } from "./parts";
 
+export function replyFailure(err: unknown) {
+  const reason = errorText(err);
+  return reason === UNREACHABLE ? "It may not have been sent. Check the thread before trying again." : `Not sent. ${reason}`;
+}
+
 /**
  * Says anything about an item to its thread, at once, as the user's own message: the agent works out whether that's
  * a question, a change or a merge. `choices` are the answers an agent offers, sent with one tap. `viewing` is the PR of a stack that's open while they write. `leaves`: its row goes once the agent starts on it.
@@ -48,8 +53,7 @@ export function Reply({ thread, target, choices, viewing, leaves, placeholder }:
       write({ revision, text: "" });
     } catch (err) {
       // Without a connection, whether it was sent isn't known. Any other error is a refusal.
-      const reason = errorText(err);
-      setStatus({ text: reason === UNREACHABLE ? "It may not have been sent. Check the thread before trying again." : `Not sent. ${reason}`, failed: true });
+      setStatus({ text: replyFailure(err), failed: true });
     } finally {
       setBusy(false);
     }

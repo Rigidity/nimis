@@ -561,3 +561,22 @@ it("counts stuck work beside what linked computers wait for", () => {
   expect(html).toContain(">1 stuck · 3 on linked computers, in the sidebar<");
   expect(page(threads, true, store([marked("acme/web#2")]))).toContain(">1 stuck<");
 });
+
+
+it("offers one shortcut per complete review, including collapsed stacks, and holds it for open questions", () => {
+  const threads = [readyPr(1, null), readyPr(2, 1), readyPr(3, null)];
+  const notes = threads.map(t => marked(t.links[0].ref));
+  expect(readyPage(threads)).not.toContain('aria-label="Ship'); // unknown commits
+  for (const t of threads) t.links[0].pr!.head = t.id.repeat(40);
+  for (const reading of [null, STACK, "pr:acme/web#2"]) {
+    const drawn = reviewsOpen(threads, reading);
+    expect(drawn.match(/aria-label="Ship[^"]+"/g)).toEqual(['aria-label="Ship 2 PRs · acme/web#1 stack"', 'aria-label="Ship · acme/web#3"']);
+  }
+  const partial = reviewsOpen(threads, STACK, [notes[0], notes[2]]);
+  expect(partial).toContain("1 blocked · Ship waits for all PRs");
+  expect(partial).not.toMatch(/Ship 2 PRs|Ship the stack/);
+  expect(partial).toContain("<textarea");
+  const asked = page(threads, true, store([...notes, saved("q", { pr: "Acme/Web#2" }), saved("r", { threadId: "3" })]));
+  expect(asked.match(/Question open/g)).toHaveLength(2);
+  expect(asked).not.toContain('aria-label="Ship');
+});

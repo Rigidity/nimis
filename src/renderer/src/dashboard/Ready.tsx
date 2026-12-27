@@ -1,6 +1,8 @@
-import { useLayoutEffect, useRef } from "react";
+import { type ReactNode, useLayoutEffect, useRef } from "react";
+import type { QuestionItem } from "@shared/dashboard";
 import { reviewTarget } from "@shared/dashboardReview";
 import { PrDescription } from "./Description";
+import { shipAction } from "./Ship";
 import { Reply } from "./Reply";
 import { CircleAlert, CircleCheck, CirclePause, GitPullRequest, Layers } from "lucide-react";
 import { mergeRepo } from "@shared/readyMerges";
@@ -22,7 +24,8 @@ import { Report, type ReportContext } from "./Report";
  * Ready to look at: PRs an agent marked ready, finished work that hasn't been read, and results agents shared.
  * Then Stuck: work left that nobody is doing.
  */
-export function Ready({ reviews, items, stuck, outcomes, threads, nameOf, reading, setReading, context }: {
+export function Ready({ questions = [], reviews, items, stuck, outcomes, threads, nameOf, reading, setReading, context }: {
+  questions?: readonly QuestionItem[];
   reviews: readonly ReviewGroup[];
   items: readonly ReadyItem[];
   stuck: readonly (ReviewGroup | StuckThread)[];
@@ -52,8 +55,8 @@ export function Ready({ reviews, items, stuck, outcomes, threads, nameOf, readin
     ...items.flatMap<Entry>(i => i.kind === "report" ? [i] : firstReady.get(i.id) ?? []),
     ...outcomes.map(outcome => ({ kind: "outcome" as const, id: `outcome:${outcome.id}`, outcome })),
   ];
-  const show = (item: ReviewPr | Extract<ReadyItem, { kind: "report" }>, stack: ReviewPr[] = [], stackId: string | null = null) => (
-    <ReadyRow key={item.id} stack={stack} conflicts={item.kind === "pr" ? conflictsOf(item.link) : []} item={item} project={nameOf(item.thread.projectId)} open={reading === item.id} onToggle={() => setReading(reading !== item.id ? item.id : stackId)} context={context} />
+  const show = (item: ReviewPr | Extract<ReadyItem, { kind: "report" }>, action?: ReactNode, stack: ReviewPr[] = [], stackId: string | null = null) => (
+    <ReadyRow action={action} key={item.id} stack={stack} conflicts={item.kind === "pr" ? conflictsOf(item.link) : []} item={item} project={nameOf(item.thread.projectId)} open={reading === item.id} onToggle={() => setReading(reading !== item.id ? item.id : stackId)} context={context} />
   );
   const prsOf = (entry: Entry) => "kind" in entry ? [] : entry.prs;
   const conflicted = (prs: readonly ReviewPr[]) => prs.some(p => conflictsOf(p.link).length > 0) && <Problem>Git conflict</Problem>;
@@ -66,18 +69,20 @@ export function Ready({ reviews, items, stuck, outcomes, threads, nameOf, readin
     }
     const { prs, id } = group;
     const first = prs[0];
-    if (prs.length === 1) return show(first);
+    const viewing = prs.find(p => p.id === reading)?.link.ref;
+    const action = shipAction(prs, questions, viewing);
+    if (prs.length === 1) return show(first, action);
     const issues = prs.filter(p => p.blocker).length;
-    const summary = dotted(issues > 0 && <Problem>{issues} blocked</Problem>, conflicted(prs), `${nameOf(first.thread.projectId)} ${prList(prs, context.repoOf)}`, ...stackDetail(prs), prAge(prs));
+    const summary = dotted(issues > 0 && <Problem>{issues} blocked{issues < prs.length && " · Ship waits for all PRs"}</Problem>, conflicted(prs), `${nameOf(first.thread.projectId)} ${prList(prs, context.repoOf)}`, ...stackDetail(prs), prAge(prs));
     const title = stackTitle(prs.map(p => p.note));
     // Opening anything else closes it, as it does a row.
     const open = reading === id || prs.some(p => p.id === reading);
-    return <Fold key={id} id={id} icon={<Layers className="text-info" />} title={title ?? "Stack"} count={`${title ? "stack " : ""}of ${prs.length}`}
+    return <Fold action={action} key={id} id={id} icon={<Layers className="text-info" />} title={title ?? "Stack"} count={`${title ? "stack " : ""}of ${prs.length}`}
       open={open} onToggle={() => setReading(open ? null : id)} summary={summary} onOpen={() => context.onOpen(first.thread.id)}>
-      {prs.map(pr => show(pr, prs, id))}
+      {prs.map(pr => show(pr, null, prs, id))}
       {[...new Map(prs.map(p => [p.thread.id, p.thread])).values()].map(thread => <Report key={thread.id} thread={thread} context={context} review={prs.map(p => prIdentity(p.link.ref)!)} />)}
       <div className="flex p-3">
-        <Reply key={first.thread.id} thread={first.thread} viewing={prs.find(p => p.id === reading)?.link.ref} placeholder={isReady(prs) ? "Ship the stack, or ask…" : FIX}
+        <Reply key={first.thread.id} thread={first.thread} viewing={viewing} placeholder={!issues ? "Ship the stack, or ask…" : FIX}
           leaves={!isReady(prs)} target={{ stack: prs.map(p => reviewTarget(p.thread.id, p.link)) }} />
       </div>
     </Fold>;
@@ -151,7 +156,7 @@ function StuckRow({ item: { thread, failed, prs, notes }, project, open, onToggl
 }
 
 /** `stack` is all of the stack it's listed in, if any. `conflicts` are the ready PRs outside it that it conflicts with. */
-function ReadyRow({ item, stack, conflicts, project, open, onToggle, context }: { item: Extract<ReadyItem, { kind: "report" }> | ReviewPr; stack: ReviewPr[]; conflicts: ThreadLink[]; project: string; open: boolean; onToggle: () => void; context: ReportContext }) {
+function ReadyRow({ item, stack, conflicts, project, open, onToggle, context, action }: { action?: ReactNode; item: Extract<ReadyItem, { kind: "report" }> | ReviewPr; stack: ReviewPr[]; conflicts: ThreadLink[]; project: string; open: boolean; onToggle: () => void; context: ReportContext }) {
   const { thread } = item;
   if (item.kind === "report") {
     return (
@@ -180,6 +185,7 @@ function ReadyRow({ item, stack, conflicts, project, open, onToggle, context }: 
   const detail = prDetail(item);
   return (
     <Row
+      action={action}
       icon={<GitPullRequest className="text-success" />}
       title={title}
       detail={<>

@@ -6,11 +6,13 @@ import type { PrStatus, Thread, ThreadLink } from "@shared/types";
 import { UNREACHABLE } from "../errors";
 import { PrDescription } from "./Description";
 import type { ReviewPr } from "./model";
+import { reviewTarget } from "@shared/dashboardReview";
+import { shipAction } from "./Ship";
 import { Reply } from "./Reply";
 
 // Static markup can't be clicked and runs no effects, so state lives here between renders and buttons are kept by label.
 const state = vi.hoisted(() => ({ slots: [] as unknown[], next: 0, kept: new Map<string, unknown>(), effects: [] as { run: () => unknown; deps: string }[] }));
-vi.mock("react", async original => ({ ...await original<object>(), useState: (initial: unknown) => {
+vi.mock("react", async original => ({ ...await original<object>(), useSyncExternalStore: (_subscribe: unknown, read: () => unknown) => read(), useState: (initial: unknown) => {
   const at = state.next++;
   if (!(at in state.slots)) state.slots[at] = typeof initial === "function" ? initial() : initial;
   return [state.slots[at], (value: unknown) => { state.slots[at] = typeof value === "function" ? value(state.slots[at]) : value; }];
@@ -28,6 +30,16 @@ vi.mock("@/components/ui/button", () => ({ Button: ({ children, onClick, disable
   if (onClick && !disabled) buttons.set(label, onClick);
   return createElement("button", { disabled }, label);
 } }));
+
+// Expose the portal contents and exercise the trigger separately from confirmation.
+vi.mock("@/components/ui/popover", () => ({
+  Popover: ({ children, open, onOpenChange }: { children: ReactNode[]; open: boolean; onOpenChange: (open: boolean) => void }) => {
+    buttons.set("preview", () => onOpenChange(true));
+    return open ? children : children[0];
+  },
+  PopoverTrigger: ({ children }: { children: ReactNode }) => children,
+  PopoverContent: ({ children }: { children: ReactNode }) => children,
+}));
 
 const fields: ((text: string) => void)[] = [];
 vi.mock("@/components/ui/textarea", () => ({ Textarea: ({ placeholder, onChange }: { placeholder: string; onChange: (e: object) => void }) => {
@@ -211,4 +223,54 @@ it("loads a description when opened, and keeps the saved copy while it checks or
   expect(show("Changed: it.")).not.toContain("Changed: it.");
   settle();
   await vi.waitFor(() => expect(show("Changed: it.")).toMatch(/Couldn’t load the description\..*Changed: it\./s));
+});
+
+it("previews every commit, cancels, then sends just one stack reply to the bottom worker without touching the draft", async () => {
+  const prs = [reviewPr(1), reviewPr(2)];
+  const stack = prs.map(p => reviewTarget(p.thread.id, p.link));
+  const show = () => draw(createElement("div", null, shipAction(prs, [], "acme/web#2"), createElement(Reply, { thread: prs[0].thread, target: { stack }, placeholder: "Ask" })));
+  show();
+  type("Wait for the report");
+  buttons.get("preview")!();
+  expect(show()).toMatch(/all 2 PRs, bottom first.*acme\/web#1.*111111111111.*acme\/web#2.*222222222222/s);
+  buttons.get("Cancel")!();
+  expect(show()).not.toContain("Send “Ship");
+  expect(api.dashboardReply).not.toHaveBeenCalled();
+  buttons.get("preview")!();
+  show();
+  const send = buttons.get("Send “Ship the stack”")!;
+  api.dashboardReply.mockResolvedValueOnce("paused");
+  send();
+  send();
+  expect(show()).toContain("Sending…");
+  await vi.waitFor(() => expect(show()).toMatch(/Request queued.*queue was paused/s));
+  expect(draft().text).toBe("Wait for the report");
+  state.slots = [];
+  expect(show()).toContain("Request queued");
+  buttons.get("preview")!();
+  expect(show()).not.toContain("Send “Ship");
+  expect(api.dashboardReply.mock.calls).toEqual([["t1", { target: { stack }, text: "Ship the stack", viewing: "acme/web#2" }]]);
+});
+
+it("allows retry on a refusal, distinguishes lost connections, and ties receipts to the commit", async () => {
+  const pr = reviewPr(1);
+  const show = () => draw(shipAction([pr], []));
+  const send = () => {
+    show();
+    buttons.get("preview")!();
+    show();
+    buttons.get("Send “Ship it”")!();
+  };
+  api.dashboardReply.mockRejectedValueOnce(new Error("Review changed."));
+  send();
+  await vi.waitFor(() => expect(show()).toContain("Not sent. Review changed."));
+  api.dashboardReply.mockResolvedValueOnce("sent");
+  send();
+  await vi.waitFor(() => expect(show()).toContain("Request sent"));
+  expect(api.dashboardReply).toHaveBeenLastCalledWith("t1", { target: reviewTarget("t1", pr.link), text: "Ship it" });
+  pr.link.pr!.head = sha(3);
+  api.dashboardReply.mockRejectedValueOnce(new Error(UNREACHABLE));
+  send();
+  await vi.waitFor(() => expect(show()).toContain("Delivery uncertain"));
+  expect(show()).not.toContain("Ship ·");
 });
