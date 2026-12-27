@@ -231,6 +231,7 @@ export function QueuePanel({ threadId, load: { queue, missing }, codex, busy, wa
             ) : (
               <>
                 <div className="min-w-0 flex-1 py-0.5">
+                  {m.staleSchedule && <p className="text-xs text-warning">Outdated scheduled prompt. Remove it before resuming.</p>}
                   <QueuedText text={m.origin?.dashboard && !m.directEdit ? answersNotice(m.origin.dashboard).rows.join("\n") : m.text} />
                   <AttachmentList threadId={threadId} attachments={m.attachments} className={cn(m.text && "mt-1")} />
                   {m.sending && <Shimmer className="text-xs">Stopping the turn to send this…</Shimmer>}

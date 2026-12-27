@@ -979,6 +979,14 @@ it.each(["ordinary", "assistant"] as const)("rechecks visibility and paired %s a
   await b.backend.runScheduleNow(id);
   const [message] = b.store.listQueue(threadId);
   b.backend.setSchedulePaused(id, true);
+  vi.spyOn(host, "scheduleCreator").mockImplementationOnce(async (...args) => {
+    const status = await lookup(...args);
+    b.backend.pauseForUser(threadId);
+    return status;
+  });
+  await expect(b.backend.sendQueuedMessage(message.id, "now")).rejects.toThrow(/Queue or conversation changed/);
+  expect(b.store.getQueued(message.id)).toEqual(message);
+  b.backend.resumeQueue(threadId);
   const owner = b.store.scheduleDelegation(id)!.owner;
   expect(b.backend.scheduleTools.pairedOwners(owner.slice(0, -lead.length)).active).toContain(lead);
   a.store.updateThread(lead, { permissionMode: "plan" });

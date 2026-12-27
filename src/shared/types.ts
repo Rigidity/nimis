@@ -954,6 +954,8 @@ export interface ApprovalRequest {
  * the running turn or sends it now.
  */
 export interface QueuedMessage {
+  /** The saved schedule changed or was removed before this message could go. */
+  staleSchedule?: true;
   fromUser?: boolean;
   /** The user edited it, so its text is theirs. */
   directEdit?: boolean;

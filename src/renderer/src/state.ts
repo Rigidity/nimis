@@ -539,7 +539,7 @@ export function useQueueLoad(threadId: string, report = false): { queue: ThreadQ
     });
     first.load = load;
     const off = window.nimis.onEvent((e) => {
-      if (e.type === "resync") return load();
+      if (e.type === "resync" || e.type === "schedules-changed") return load();
       if (e.type === "thread-deleted" && e.threadId === threadId) sync.change(() => null);
       if (e.type === "queue-updated" && e.queue.threadId === threadId) {
         sync.change(() => e.queue);

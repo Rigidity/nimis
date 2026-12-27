@@ -775,6 +775,7 @@ describe("schedules", () => {
     await t.backend.runDueSchedules();
     const queue = t.store.listQueue(id);
     expect(queue).toHaveLength(3);
+    expect(t.backend.getQueue(id).items.map(m => m.staleSchedule)).toEqual([true, undefined, undefined]);
     expect(queue[2]).toMatchObject({ text: queue[1].text, origin: { scheduled: { id: s.id } } });
     t.backend.resumeQueue(id);
     expect(t.backend.getQueue(id).paused).toMatch(/Schedule changed/);

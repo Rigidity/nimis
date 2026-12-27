@@ -285,6 +285,10 @@ function ScheduleCard({
           </span>
         )}
       </div>
+      {s.queued && s.lastThreadId && <p className="text-xs">
+        <button type="button" className="underline" onClick={() => openThread(s.lastThreadId!)}>View queued prompt</button>
+        {s.paused && ". Resuming this schedule only affects future runs."}
+      </p>}
       {s.reviewQueue && <p className="text-xs">
         An earlier prompt is still queued. <button type="button" className="underline" onClick={() => openThread(s.reviewQueue!)}>Open the conversation</button> to remove it and resume the queue.
       </p>}
@@ -304,7 +308,9 @@ function ScheduleCard({
         <AlertDialogContent>
           <AlertDialogHeader>
             <AlertDialogTitle>Delete this schedule?</AlertDialogTitle>
-            <AlertDialogDescription>"{s.name}" won't run again. Threads it already started are kept.</AlertDialogDescription>
+            <AlertDialogDescription>"{s.name}" won't run again. Threads it already started are kept.
+              {(s.reviewQueue || (s.queued && (s.route || s.creatorId))) && " Remove outdated prompts from the queue to let other messages through."}
+            </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
             <AlertDialogCancel>Cancel</AlertDialogCancel>
@@ -391,7 +397,7 @@ function ScheduleEditor({
       </SettingRow>
       {(route || (!scheduleId && assistants.length > 0)) && (
         <SettingRow id="schedule-owner" title="Owner" description={owner
-          ? `Uses ${providerLabel(owner.provider)} with ${permissionModeLabel(owner.permissionMode)}. Follows provider changes. Higher permissions or a different browser profile pause delivery. ${idle ? "Waits for idle conversations with empty queues." : "Messages queue once if the recipient is busy."}`
+          ? `Uses ${providerLabel(owner.provider)} with ${permissionModeLabel(owner.permissionMode)}. Follows provider changes. Higher permissions or a different browser profile pause delivery. ${idle ? "Waits for idle conversations with empty queues." : worker ? "Each run can start a worker while the assistant is busy." : "Messages queue once if the recipient is busy."}`
           : fixedOwner ? "The original assistant is unavailable. Restore it or create a new schedule." : "Choose an assistant to own this follow-up."}>
           <OptionSelect id="schedule-owner" label="Owner" disabled={fixedOwner} value={route?.primaryId ?? "none"}
             options={[...(!scheduleId ? [{ value: "none", label: "No assistant" }] : []),

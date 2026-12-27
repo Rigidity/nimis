@@ -42,7 +42,7 @@ export function FollowUpEditor({ preview, draft, setDraft, busy, save, cancel }:
       <p>Wait for the assistant{watched && " and watched thread"} to be ready{route.condition === "attention" && " and the watched thread to need attention"}.
         {" "}{role ? "Start a new worker each time." : route.delivery === "thread" ? "Send to the watched thread." : "Send to the assistant conversation."}
         {" "}No phone delivery.</p>
-      <p>{when.kind === "idle" ? "Both conversations must be idle and awake with empty queues." : "Timed messages queue once if the recipient is busy."}
+      <p>{when.kind === "idle" ? "Both conversations must be idle and awake with empty queues." : role ? "A timed run can start a worker while the assistant is busy." : "Timed messages queue once if the recipient is busy."}
         After a stopped or failed turn, continue the conversation manually and resume the follow-up in Schedules.</p>
       {role && <>
         <p>Role · {role.name} · {role.id} · {preview.worktreeRoot ? "New worktree under " + preview.worktreeRoot : "Local folder"}

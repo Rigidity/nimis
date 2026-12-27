@@ -2029,7 +2029,7 @@ export class Backend {
     // A turn Claude Code started by itself answers none of the user's messages, so it shows only in
     // its output; a busy thread with neither (one whose session crashed, say) has nothing to pick up.
     const ownTurn = !!plan && inOwnTurn(events);
-    if (codex && plan && unanswered && plan.resend.length) {
+    if (plan && unanswered && plan.resend.length) {
       // Display-only watch updates lack the live routing metadata needed to revalidate delivery.
       // A conflict's instructions would start an attempt that isn't counted if they were sent from the queue.
       const restored = this.restoreInputs(events, plan.resend).filter(m => !(m.origin?.fromNimis && this.conflicts.isInstructions(threadId, m.text)));
@@ -2041,7 +2041,10 @@ export class Backend {
       // A continuation could act before a missed correction, and Stop cannot pause a
       // second message inside Codex. Keep this batch in the visible queue for review.
       const needsReview = inputs.some(m => legacyPrReport(m.text, m.direct, m.attachments));
-      if (needsReview || skippedReports || uncertain || plan.resend.length > 1 || plan.covers.length || lost || ownTurn) {
+      // A checked input committed before provider receipt still needs live authorization.
+      // On either provider, restore it to the queue so normal delivery checks run again.
+      const checked = inputs.some(m => m.origin?.scheduled?.check);
+      if (checked || (codex && (needsReview || skippedReports || uncertain || plan.resend.length > 1 || plan.covers.length || lost || ownTurn))) {
         const text = uncertain
           ? "Nimis couldn't verify delivery before restart. Remove any duplicates before resuming the queue."
           : "Review the queued messages before continuing the interrupted work.";
@@ -5444,7 +5447,7 @@ export class Backend {
     const halfway = reason === QUEUE_PAUSED.user && this.queueWaiting(threadId) && this.rollbacks.stuck(threadId);
     return {
       threadId,
-      items: this.store.listQueue(threadId).map((m) => ({ ...m, editor: this.queueEditing.get(m.id) ?? null, sending: m.id === forcing })),
+      items: this.store.listQueue(threadId).map((m) => ({ ...m, ...(m.origin?.scheduled?.check && !m.directEdit && this.scheduler?.staleMessage(m) && { staleSchedule: true as const }), editor: this.queueEditing.get(m.id) ?? null, sending: m.id === forcing })),
       paused: this.rollbacks.pauseReason(threadId, halfway ? HALF_ROLLED_BACK : reason),
       ...(reason && lifts(reason) && { lifts: true as const }),
       ...(this.queuePaused.has(threadId) && this.hasWaitingUpdates(threadId) && { heldUpdates: true }),
@@ -5958,9 +5961,21 @@ export class Backend {
    * interrupts the turn (and whatever tool it's running) and sends it as soon as the turn has stopped.
    */
   async sendQueuedMessage(id: string, how: QueueSend): Promise<void> {
-    const schedule = this.pairedQueuedSchedule(this.mustQueued(id));
-    if (schedule) return this.scheduler.withOwner(schedule, () => this.sendQueuedNow(id, how));
-    return this.sendQueuedNow(id, how);
+    const item = this.mustQueued(id);
+    const schedule = this.pairedQueuedSchedule(item);
+    if (!schedule) return this.sendQueuedNow(id, how);
+    return this.withQueuedOwner(schedule, item.threadId, () => this.sendQueuedNow(id, how));
+  }
+
+  /** Send now applies to the selected queue and turn, even across a paired lookup. */
+  private withQueuedOwner<T>(schedule: string, threadId: string, send: () => T) {
+    const revision = this.queueRevisions.get(threadId);
+    const input = this.store.lastInputSequence(threadId);
+    return this.scheduler.withOwner(schedule, () => {
+      if (revision !== this.queueRevisions.get(threadId) || input !== this.store.lastInputSequence(threadId))
+        throw new Error("Queue or conversation changed. Review the queue before sending.");
+      return send();
+    });
   }
 
   private pairedQueuedSchedule(item: StoredQueuedMessage) {
@@ -7091,7 +7106,7 @@ export class Backend {
       const item = this.store.getQueued(forcing.id);
       const schedule = item && this.pairedQueuedSchedule(item);
       if (!schedule) return send();
-      void this.scheduler.withOwner(schedule, send).catch(err => {
+      void this.withQueuedOwner(schedule, threadId, send).catch(err => {
         if (this.forcing.get(threadId) !== forcing) return;
         this.forcing.delete(threadId);
         this.pauseQueue(threadId, errorMessage(err));

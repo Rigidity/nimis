@@ -285,6 +285,20 @@ describe("resuming after a restart", () => {
     expect(second.eventKinds(thread.id).filter((k) => k === "user")).toHaveLength(2);
   });
 
+  it.each(["claude", "codex"] as const)("holds unreceived scheduled input for live checks on %s after restart", async provider => {
+    const scheduled = { id: "removed", name: "Report", check: { task: "prior", mode: "auto", target: null } } as const;
+    const { dir } = cutOffThreads([{ id: "t", provider, sessionId: "session",
+      events: [{ kind: "user", uuid: "pending", text: "report", scheduled }] }]);
+    const t = await makeBackend(dir, { backend: { readTranscript: async () => ({ received: new Set<string>(), compactedAt: null }) } });
+    await t.backend.resumeInterrupted();
+    expect(t.runnersCreated()).toBe(0);
+    expect(t.backend.getQueue("t").items).toMatchObject([{ staleSchedule: true, origin: { scheduled } }]);
+    t.backend.resumeQueue("t");
+    expect(t.backend.getQueue("t").paused).toMatch(/Schedule deleted/);
+    expect(t.runnersCreated()).toBe(0);
+    t.backend.shutdown();
+  });
+
   it("sends the first message again when the session never started", async () => {
     const { dir } = cutOffThreads([{ id: "t", sessionId: null }]);
     const t = await makeBackend(dir);

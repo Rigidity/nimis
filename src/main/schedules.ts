@@ -259,7 +259,7 @@ export class Scheduler {
   private unique(input: ScheduleInput, except?: string, creator?: string): void {
     if (this.list().some(s => {
       if (s.id === except || s.projectId !== input.projectId || s.threadId !== input.threadId ||
-          s.prompt !== input.prompt || (!s.paused && !s.launching && s.nextRunAt === null)) return false;
+          s.prompt !== input.prompt || (!s.paused && !s.launching && !s.queued && s.nextRunAt === null)) return false;
       if (!input.route) return !s.route;
       return s.creatorId === creator && !this.store.scheduleDelegation(s.id)?.edited &&
         s.route?.primaryId === input.route.primaryId && s.route.delivery === input.route.delivery && s.route.roleId === input.route.roleId;
@@ -880,6 +880,11 @@ export class Scheduler {
     return this.store.listQueue(recipient).some(item => matchesTask(s, item));
   }
 
+  staleMessage(item: StoredQueuedMessage) {
+    const s = this.store.getSchedule(item.origin!.scheduled!.id);
+    return !s || !matchesTask(s, item);
+  }
+
   /** Recheck authority synchronously before interrupting work or consuming the message. */
   checkQueued(item: StoredQueuedMessage, continuing?: string) {
     const scheduled = item.origin?.scheduled;
@@ -957,7 +962,7 @@ function scheduledMessage(s: Schedule): ScheduledInput {
   const r = s.route;
   if (!r && !s.creatorId) return scheduledInput(s);
   const task = createHash("sha256").update(JSON.stringify([s.creatorId, s.projectId, s.threadId, s.prompt,
-    r?.assistantId, r?.primaryId, r?.delivery, r?.condition, r?.accessRevision])).digest("hex");
+    r?.assistantId, r?.primaryId, r?.delivery, r?.condition, r && browserRevision(r.accessRevision)])).digest("hex");
   return { ...scheduledInput(s), check: { task, mode: s.permissionMode, target: r?.targetMode ?? null } };
 }
 

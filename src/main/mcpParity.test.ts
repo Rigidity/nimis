@@ -2941,6 +2941,26 @@ it("settles a saved browser change even if the previous page cannot close", asyn
 });
 
 for (const path of ["server", "direct"] as const) {
+  it.each(["ordinary", "assistant"] as const)(`${path} preserves the checks on a real queued schedule from a %s creator`, async caller => {
+    const t = await fixture();
+    const mcp = t.session(t[caller]);
+    const invoke = (name: NimisToolName, args: Record<string, unknown>) => path === "direct"
+      ? mcp.call(name, args) : mcp.server().tools.find(tool => tool.name === name)!.run(args);
+    const threadId = await t.start(t.project.id);
+    const input = { projectId: t.project.id, name: "Check", prompt: "report", threadId, workspace: "local",
+      permissionMode: "auto", model: "claude-haiku-5-5", effort: "low", when: { kind: "cron", cron: "@daily" } };
+    expect((await invoke("create_schedule", { requestId: "scheduled", input })).isError).toBeFalsy();
+    const [s] = t.backend.listSchedules();
+    expect((await invoke("run_schedule_now", { id: s.id, expectedUpdatedAt: s.updatedAt })).isError).toBeFalsy();
+    const [item] = t.store.listQueue(threadId);
+    expect(item.origin?.scheduled?.check).toBeDefined();
+    const revision = t.backend.inspectQueue(threadId, 1, 0).revision;
+    const denied = await invoke("edit_queued", { threadId, messageId: item.id, revision, text: "replace" });
+    expect(denied.isError).toBe(true);
+    expect(denied.content[0]).toMatchObject({ text: expect.stringMatching(/own untouched/) });
+    expect(t.store.getQueued(item.id)).toEqual(item);
+  });
+
   it.each(["ordinary", "assistant"] as const)(`${path} schedules requested assistant and role deliveries for %s without another prompt`, async caller => {
     let now = Date.now();
     const t = await fixture(() => now);

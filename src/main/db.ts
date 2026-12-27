@@ -3514,7 +3514,8 @@ export class Store {
       const scheduled = m.origin?.scheduled;
       if (scheduled && !m.directEdit) {
         const waiting = this.listQueue(threadId).find(q => !q.directEdit && q.origin?.scheduled?.id === scheduled.id &&
-          q.text === m.text && q.origin.scheduled.check?.task === scheduled.check?.task);
+          q.text === m.text && q.origin.scheduled.check?.task === scheduled.check?.task &&
+          q.origin.scheduled.check?.mode === scheduled.check?.mode && q.origin.scheduled.check?.target === scheduled.check?.target);
         if (waiting) return [{ ...m, id: waiting.id }];
       }
       const id = randomUUID();
