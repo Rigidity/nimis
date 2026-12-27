@@ -2,7 +2,7 @@ import { expect, it } from "vitest";
 import { type ThreadEvent } from "@shared/types";
 import { viewedImageSource, VIEWED_IMAGE } from "@shared/localLink";
 import { fromSdk } from "../../test/sdkEvents";
-import { captureLabel, galleryIndex, pageStart, provenance, replyImages } from "./gallery";
+import { captureLabel, capturePosition, galleryIndex, pageStart, provenance, replyImages } from "./gallery";
 import { buildTimeline } from "./timelineItems";
 
 const timeline = (events: ThreadEvent[]) => buildTimeline(events.map((event, i) => ({ seq: i + 1, threadId: "t", at: i + 1, event })));
@@ -134,4 +134,26 @@ it("keeps the grid on a valid page when a live update removes the last capture",
   expect(pageStart(60, 61)).toBe(60);
   expect(pageStart(60, 60)).toBe(0);
   expect(pageStart(120, 0)).toBe(0);
+});
+
+it("keeps background child captures between turns out of the next prompt", () => {
+  const runs = galleryIndex()(timeline([
+    { kind: "user", text: "Start" },
+    { kind: "reply", blocks: [{ type: "tool", id: "child", name: "Agent", input: { run_in_background: true } }] },
+    end, message("![late](same.png)", "child"),
+    { kind: "user", text: "Next" }, message("![new](same.png)"),
+  ]), "t", true);
+  expect(runs.map(r => [r.prompt, r.live, r.images.map(c => c.title)])).toEqual([
+    ["Next", true, ["new"]], ["", false, ["late"]],
+  ]);
+});
+
+it("keeps the selected capture when a slower duplicate becomes its first source", () => {
+  const events = [call("first", "x.png"), call("second", "y.png"), view("second", "same.png")];
+  const index = galleryIndex();
+  const selected = index(timeline(events), "t", true)[0].images[0].id;
+  const [run] = index(timeline([...events, view("first", "same.png")]), "t", true);
+  expect(run.images).toHaveLength(1);
+  expect(run.images[0].id).not.toBe(selected);
+  expect(capturePosition(run.images, selected)).toBe(0);
 });

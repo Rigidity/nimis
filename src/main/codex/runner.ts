@@ -579,7 +579,7 @@ export class CodexRunner implements AgentRunner {
   }
 
   private imageReads = new Set<Promise<void>>();
-  private imageRecords: AgentEvent[] = [];
+  private imageRecords: Extract<AgentEvent, { type: "record" }>[] = [];
 
   /** Never let an image result overtake the final reply. A forced end keeps the
    * original path-only records, even if a volume hasn't answered. */
@@ -593,13 +593,13 @@ export class CodexRunner implements AgentRunner {
       // A queued reply would clear the next partial. Numbered screenshots and
       // requests must see the preceding history immediately, even on slow disks.
       if (this.imageReads.size && (event.type === "turn-start" ||
-          (event.type === "stream-start" && event.text && this.imageRecords.some(e => e.type === "record" && e.event.kind === "reply")) ||
+          (event.type === "stream-start" && event.text && this.imageRecords.some(e => e.event.kind === "reply")) ||
           (event.type === "record" && (event.event.kind === "turn-end" ||
             (event.event.kind === "tool-results" && event.event.results.some(r => r.images?.length)) || this.imageRecords.length >= 64)))) this.flushImageRecords();
       if (event.type === "record") {
         // Bound completed copies too, while waiting for a slower read.
         if (event.viewedImage && event.event.kind === "tool-results" &&
-            this.imageRecords.filter(e => e.type === "record" && e.viewedImage).length < 4) {
+            this.imageRecords.filter(e => e.viewedImage).length < 4) {
           const read = this.hooks.readViewedImage?.(event.viewedImage);
           if (read) {
             const result = event.event.results[0];

@@ -624,6 +624,9 @@ export const Timeline = memo(function Timeline({
   // (from search) reaches back to its row, so ScrollToMessage can find it.
   const [pinnedFrom, setPinnedFrom] = useState<number | null>(null);
   const [imageFocus, setImageFocus] = useState<{ search?: MessageFocus; focus: MessageFocus }>();
+  // Closing a child panel consumes its jump. Reopening it should follow live activity.
+  const child = imageFocus?.focus.source?.agent;
+  if (child && child !== openAgent) setImageFocus(undefined);
   const target = imageFocus && imageFocus.search === search ? imageFocus.focus : search;
   const focus = target?.source?.agent ? undefined : target;
   const focusRow = useMemo(() => {

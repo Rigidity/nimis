@@ -178,3 +178,37 @@ it("never holds a numbered screenshot, tool dispatch or new text stream behind a
   await new Promise<void>(resolve => setImmediate(resolve));
   expect(backend.desktopStream(backend.getThread(id)!).partial).toBe("new");
 });
+
+it("stores concurrent copies in view order and lets a stalled read time out", async () => {
+  const server = new FakeCodexServer();
+  const done = new Map<string, () => void>();
+  const t = await makeProject({
+    backend: { findAgent: () => "/opt/codex" },
+    runner: (th, hooks) => new CodexRunner(th, { ...hooks,
+      readViewedImage: path => new Promise(resolve => done.set(path, () =>
+        resolve({ mediaType: "image/png", data: Buffer.from(path).toString("base64") }))),
+    }, () => server, async () => []),
+  });
+  const { backend, project } = t;
+  await backend.updateSettings({ providers: ["claude", "codex"] });
+  backend.updateProject(project.id, { saveCodexImages: true });
+  const { id } = await backend.createThread({ projectId: project.id, prompt: "run", workspace: "local", provider: "codex" });
+  await waitFor(() => !!server.last("turn/start"), "start");
+  const threadId = "codex-thread", turnId = "run";
+  server.notify("turn/started", { threadId, turn: { id: turnId } });
+  server.notify("item/started", { threadId, turnId, item: { type: "userMessage", clientId: server.last("turn/start")!.clientUserMessageId } });
+  for (const path of ["a.png", "b.png", "missing.png"]) {
+    server.notify("item/completed", { threadId, turnId, item: { id: path, type: "imageView", path } });
+  }
+  server.notify("turn/completed", { threadId, turn: { id: turnId, status: "completed" } });
+  done.get("b.png")!();
+  done.get("a.png")!();
+  await waitFor(() => t.results(id).length === 1, "timeout and release");
+  done.get("missing.png")!();
+  await new Promise<void>(resolve => setImmediate(resolve));
+  const files = backend.getEvents(id).flatMap(({ event }) => event.kind === "tool-results" ? event.results : []);
+  expect(files.map(r => r.toolId)).toEqual(["a.png", "b.png", "missing.png"]);
+  expect(files.map(r => r.images?.[0]?.file && backend.toolImage(id, r.images[0].file))).toEqual([
+    "data:image/png;base64,YS5wbmc=", "data:image/png;base64,Yi5wbmc=", undefined,
+  ]);
+});

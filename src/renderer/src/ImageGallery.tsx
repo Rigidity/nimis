@@ -3,7 +3,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import type { CardItem } from "./cardAnswer";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog";
-import { type Capture, captureLabel, galleryIndex, PAGE, pageStart, provenance, type Source } from "./gallery";
+import { type Capture, captureLabel, capturePosition, galleryIndex, PAGE, pageStart, provenance, type Source } from "./gallery";
 import { type LocalImage, watchLocalImage, watchSavedImage } from "./localImages";
 import { LoadFailure } from "./LoadFailure";
 import { timeOfDay, timeOnDay } from "./time";
@@ -18,6 +18,7 @@ function Preview({ capture, threadId, large = false }: { capture: Capture; threa
   const [attempt, setAttempt] = useState(0);
   const [zoom, setZoom] = useState<number>();
   const img = useRef<HTMLImageElement>(null);
+  const pan = useRef<HTMLDivElement>(null);
   const revision = capture.sources.at(-1)?.key;
   const local = image.kind === "local" ? image.path : undefined;
   const file = image.kind === "file" ? image.name : undefined;
@@ -52,10 +53,12 @@ function Preview({ capture, threadId, large = false }: { capture: Capture; threa
   const toggle = () => {
     const el = img.current;
     if (el) setZoom(zoom ? undefined : Math.max(el.naturalWidth, el.clientWidth * 2));
+    if (!zoom) requestAnimationFrame(() => pan.current?.focus({ preventScroll: true }));
   };
   const label = zoom ? "Fit image" : "Zoom in";
   return <div className="relative size-full">
-    <div className="flex size-full overflow-auto overscroll-contain">
+    <div ref={pan} tabIndex={zoom ? 0 : -1} className="flex size-full overflow-auto overscroll-contain"
+      onKeyDown={e => { if (zoom && e.key.startsWith("Arrow")) e.stopPropagation(); }}>
       <button type="button" tabIndex={-1} aria-label={label + " · " + title} onClick={toggle}
         className={zoom ? "m-auto shrink-0 cursor-zoom-out" : "m-auto flex size-full cursor-zoom-in items-center justify-center"}>
         {picture}
@@ -114,7 +117,7 @@ export function ImageGallery({ threadId, timeline, running, shown, problem, retr
   const [selected, select] = useState<string>();
   const [offset, setStart] = useState(0);
   const start = pageStart(offset, all.length);
-  const position = all.findIndex(c => c.id === selected);
+  const position = capturePosition(all, selected);
   const current = all[position];
   const heading = current && (runs.find(run => run.images.includes(current))?.prompt || "Continued work");
   const grid = useRef<HTMLDivElement>(null);
@@ -125,7 +128,7 @@ export function ImageGallery({ threadId, timeline, running, shown, problem, retr
   function showGrid() {
     setStart(pageStart(position, all.length));
     select(undefined);
-    requestAnimationFrame(() => grid.current?.querySelector<HTMLButtonElement>(`[data-capture="${selected}"]`)?.focus());
+    requestAnimationFrame(() => grid.current?.querySelector<HTMLButtonElement>(`[data-capture="${current.id}"]`)?.focus());
   }
   const groups = useMemo(() => {
     const page = new Set(all.slice(start, start + PAGE));
@@ -154,7 +157,7 @@ export function ImageGallery({ threadId, timeline, running, shown, problem, retr
         </div>
         {current && <>
           <div className="flex min-h-0 flex-1 items-center justify-center bg-muted/40 p-2 text-muted-foreground">
-            <Preview key={current.id} capture={current} threadId={threadId} large />
+            <Preview key={selected} capture={current} threadId={threadId} large />
           </div>
           <div className="flex items-center justify-between gap-2 px-3 py-2 text-xs">
             <span className="min-w-0 text-muted-foreground">{provenance(current)}{current.image.kind === "local" && " · May have changed"}</span>

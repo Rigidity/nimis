@@ -12,7 +12,7 @@ import { disclosureId, endsTurn, onDashboard, type Item, type Timeline, type Too
 import { inputSummary } from "./turnTrigger";
 
 type ImageRef = ToolImage | { kind: "local"; path: string } | { kind: "remote"; url: string };
-export type Source = { key: string; row: string; agent?: string; reveal?: string; label: string; at?: number; savedView?: boolean };
+export type Source = { occurrence: string; key: string; row: string; agent?: string; reveal?: string; label: string; at?: number; savedView?: boolean };
 export type Capture = { id: string; image: ImageRef; title: string; ordinal?: number; sources: Source[] };
 export type Run = { key: string; prompt: string; at?: number; images: Capture[]; live: boolean };
 
@@ -89,16 +89,21 @@ export function galleryIndex() {
         ? a.item.key.localeCompare(b.item.key, undefined, { numeric: true }) : 0));
     const runs: Run[] = [];
     let run: Run | undefined;
+    let continued = false;
     const seen = new Map<string, Capture>();
     for (const { item, row, agent } of entries) {
       const tool = "id" in item;
-      if (!agent && !tool && (endsTurn(item) || (item.kind === "user" && item.imported))) {
+      // Background child activity between turns predates the next user prompt.
+      if (!agent && !tool && (endsTurn(item) || (item.kind === "user" && (item.imported || continued)))) {
         if (run) run.live = false;
         run = undefined;
         seen.clear();
         if (item.kind !== "user") continue;
       }
-      if (!run) run = { key: item.key, prompt: "", images: [], live: running };
+      if (!run) {
+        continued = !!agent;
+        run = { key: item.key, prompt: "", images: [], live: running };
+      }
       let pictures: Picture[];
       let label: string;
       if (tool) {
@@ -131,15 +136,16 @@ export function galleryIndex() {
       }
       const reveal = tool || item.kind === "assistant-text" ? disclosureId(item) : undefined;
       const savedView = tool && item.name === "Read" && item.result?.text === VIEWED_IMAGE && !!item.result.images.length;
-      const source = { savedView, row, agent, key: item.key, reveal, at: item.at, label: agent ? `Subagent · ${label}` : label };
       for (const [i, { title, image }] of pictures.entries()) {
+        const occurrence = `${item.key}:${i}`;
+        const source = { occurrence, savedView, row, agent, key: item.key, reveal, at: item.at, label: agent ? `Subagent · ${label}` : label };
         const key = identity(image);
         const previous = seen.get(key);
         if (previous) {
           if (previous.sources.at(-1)?.key !== item.key) previous.sources.push(source);
         }
         else {
-          const capture = { id: `${item.key}:${i}`, image, title, sources: [source] };
+          const capture = { id: occurrence, image, title, sources: [source] };
           seen.set(key, capture);
           run.images.push(capture);
         }
@@ -152,6 +158,11 @@ export function galleryIndex() {
     }
     return runs.reverse();
   };
+}
+
+// A slower, earlier tool can become the first source of a photo already open.
+export function capturePosition(images: Capture[], selected?: string) {
+  return selected ? images.findIndex(c => c.sources.some(s => s.occurrence === selected)) : -1;
 }
 
 export const PAGE = 60;
