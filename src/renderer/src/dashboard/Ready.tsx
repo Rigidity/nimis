@@ -1,10 +1,12 @@
-import { useLayoutEffect, useRef } from "react";
+import { type ReactNode, useLayoutEffect, useRef } from "react";
+import type { QuestionItem } from "@shared/dashboard";
 import { reviewTarget } from "@shared/dashboardReview";
 import { PrDescription } from "./Description";
+import { shipAction } from "./Ship";
 import { Reply } from "./Reply";
 import { CircleAlert, CircleCheck, CirclePause, GitPullRequest, Layers } from "lucide-react";
 import { mergeRepo } from "@shared/readyMerges";
-import type { Thread, ThreadLink } from "@shared/types";
+import type { Thread } from "@shared/types";
 import { CHECKS_LABEL, REVIEW_LABEL } from "@shared/links";
 import { prIdentity } from "@shared/workDecision";
 import { shortRef } from "../linkView";
@@ -22,7 +24,8 @@ import { Report, type ReportContext } from "./Report";
  * Ready to look at: PRs an agent marked ready, finished work that hasn't been read, and results agents shared.
  * Then Stuck: work left that nobody is doing.
  */
-export function Ready({ reviews, items, stuck, outcomes, threads, nameOf, reading, setReading, context }: {
+export function Ready({ questions = [], reviews, items, stuck, outcomes, threads, nameOf, reading, setReading, context }: {
+  questions?: readonly QuestionItem[];
   reviews: readonly ReviewGroup[];
   items: readonly ReadyItem[];
   stuck: readonly (ReviewGroup | StuckThread)[];
@@ -34,7 +37,7 @@ export function Ready({ reviews, items, stuck, outcomes, threads, nameOf, readin
   setReading: (id: string | null) => void;
   context: ReportContext;
 }) {
-  // A stack's upper PRs merge into the one below, so only its bottom one can conflict with others.
+  // The background comparison covers PRs targeting the same base, so only stack roots take part.
   const conflictsOf = useConflicts(items.flatMap(i => i.kind === "pr" && !i.basedOn && mergeRepo(i.link) ? [i.link] : []));
   const groups = [...reviews, ...stuck.filter((s): s is ReviewGroup => !("kind" in s))];
   const opened = groups.find(g => (g.prs.length > 1 && g.id === reading) || g.prs.some(p => p.id === reading));
@@ -54,11 +57,10 @@ export function Ready({ reviews, items, stuck, outcomes, threads, nameOf, readin
     ...items.flatMap<Entry>(i => i.kind === "report" ? [i] : firstReady.get(i.id) ?? []),
     ...outcomes.map(outcome => ({ kind: "outcome" as const, id: `outcome:${outcome.id}`, outcome })),
   ];
-  const show = (item: ReviewPr | Extract<ReadyItem, { kind: "report" }>, stack: ReviewPr[] = [], stackId: string | null = null) => (
-    <ReadyRow key={item.id} stack={stack} conflicts={item.kind === "pr" ? conflictsOf(item.link) : []} item={item} project={nameOf(item.thread.projectId)} open={reading === item.id} onToggle={() => setReading(reading !== item.id ? item.id : stackId)} context={context} />
+  const show = (item: ReviewPr | Extract<ReadyItem, { kind: "report" }>, action?: ReactNode, stack: ReviewPr[] = [], stackId: string | null = null) => (
+    <ReadyRow action={action} key={item.id} stack={stack} item={item} project={nameOf(item.thread.projectId)} open={reading === item.id} onToggle={() => setReading(reading !== item.id ? item.id : stackId)} context={context} />
   );
   const prsOf = (entry: Entry) => "kind" in entry ? [] : entry.prs;
-  const conflicted = (prs: readonly ReviewPr[]) => prs.some(p => conflictsOf(p.link).length > 0) && <Problem>Git conflict</Problem>;
   const entry = (group: Entry) => {
     if ("kind" in group) {
       if (group.kind === "report") return show(group);
@@ -68,19 +70,22 @@ export function Ready({ reviews, items, stuck, outcomes, threads, nameOf, readin
     }
     const { prs, id } = group;
     const first = prs[0];
-    if (prs.length === 1) return show(first);
+    const viewing = prs.find(p => p.id === reading)?.link.ref;
+    const conflicts = conflictsOf(first.link).map(l => shortRef(l.ref, context.repoOf(first.thread.projectId)));
+    const action = shipAction(prs, questions, context.onOpen, viewing, conflicts);
+    if (prs.length === 1) return show(first, action);
     const issues = prs.filter(p => p.blocker).length;
-    const summary = dotted(issues > 0 && <Problem>{issues} blocked</Problem>, conflicted(prs), `${nameOf(first.thread.projectId)} ${prList(prs, context.repoOf)}`, ...stackDetail(prs), prAge(prs), prs.some(p => p.report?.unread) && "not read yet");
+    const summary = dotted(issues > 0 && <Problem>{issues} blocked{issues < prs.length && " · Ship waits for all PRs"}</Problem>, `${nameOf(first.thread.projectId)} ${prList(prs, context.repoOf)}`, ...stackDetail(prs), prAge(prs), prs.some(p => p.report?.unread) && "not read yet");
     const title = stackTitle(prs.map(p => p.note));
     // Opening anything else closes it, as it does a row.
     const open = reading === id || prs.some(p => p.id === reading);
-    return <Fold key={id} id={id} icon={<Layers className="text-info" />} title={title ?? "Stack"} count={`${title ? "stack " : ""}of ${prs.length}`}
+    return <Fold action={action} threadTitle={first.thread.title} key={id} id={id} icon={<Layers className="text-info" />} title={title ?? "Stack"} count={`${title ? "stack " : ""}of ${prs.length}`}
       open={open} onToggle={() => setReading(open ? null : id)} summary={summary} onOpen={() => context.onOpen(first.thread.id)}>
-      {prs.map(pr => show(pr, prs, id))}
+      {prs.map(pr => show(pr, null, prs, id))}
       {prs.map((pr, i) => prs.findIndex(p => p.thread.id === pr.thread.id) === i &&
         <ReviewReport key={pr.thread.id} item={pr} context={context} refs={prs.map(p => prIdentity(p.link.ref)!)} />)}
       <div className="flex p-3">
-        <Reply key={first.thread.id} thread={first.thread} viewing={prs.find(p => p.id === reading)?.link.ref} placeholder={isReady(prs) ? "Ship the stack, or ask…" : FIX}
+        <Reply key={first.thread.id} thread={first.thread} viewing={viewing} placeholder={!issues && !first.basedOn ? "Ship the stack, or ask…" : FIX}
           leaves={!isReady(prs)} target={{ stack: prs.map(p => reviewTarget(p.thread.id, p.link)) }} />
       </div>
     </Fold>;
@@ -90,7 +95,7 @@ export function Ready({ reviews, items, stuck, outcomes, threads, nameOf, readin
     const { listed, rest } = shorten(entries);
     return (
       <Section title={title} count={entries.length}>
-        <Items id={id} listed={listed} rest={rest} open={entries.find(e => prsOf(e).some(p => p.id === reading))?.id ?? reading} summary={conflicted(rest.flatMap(prsOf))}>{entry}</Items>
+        <Items id={id} listed={listed} rest={rest} open={entries.find(e => prsOf(e).some(p => p.id === reading))?.id ?? reading}>{entry}</Items>
       </Section>
     );
   };
@@ -153,8 +158,8 @@ function StuckRow({ item: { thread, failed, unread, prTitle, prs, notes }, proje
   );
 }
 
-/** `stack` is all of the stack it's listed in, if any. `conflicts` are the ready PRs outside it that it conflicts with. */
-function ReadyRow({ item, stack, conflicts, project, open, onToggle, context }: { item: Extract<ReadyItem, { kind: "report" }> | ReviewPr; stack: ReviewPr[]; conflicts: ThreadLink[]; project: string; open: boolean; onToggle: () => void; context: ReportContext }) {
+/** `stack` is all of the stack it's listed in, if any. */
+function ReadyRow({ item, stack, project, open, onToggle, context, action }: { action?: ReactNode; item: Extract<ReadyItem, { kind: "report" }> | ReviewPr; stack: ReviewPr[]; project: string; open: boolean; onToggle: () => void; context: ReportContext }) {
   const { thread } = item;
   if (item.kind === "report") {
     return (
@@ -176,6 +181,7 @@ function ReadyRow({ item, stack, conflicts, project, open, onToggle, context }: 
   const ref = shortRef(link.ref, repo);
   const title = link.title ?? thread.title;
   const branch = link.pr?.target;
+  const compact = !open && action && !link.pr?.into;
   // Its place already says what merges first.
   const above = stack[stack.indexOf(item) - 1];
   const afterAbove = !!basedOn && above?.id === `pr:${basedOn}`;
@@ -183,17 +189,20 @@ function ReadyRow({ item, stack, conflicts, project, open, onToggle, context }: 
   const detail = prDetail(item);
   return (
     <Row
+      action={action}
+      threadTitle={thread.title}
       icon={<GitPullRequest className="text-success" />}
       title={title}
       detail={<>
         <span className="block">
-          {project} {ref}{branch && <> · <span className="font-mono"><bdi>{branch.branch}</bdi>{!afterAbove && <> → <bdi>{branch.base}</bdi></>}</span></>}{detail && ` · ${detail}`}{(!item.blocker || !stack.length || !isReady(stack)) && ` · ${prAge([item])}`}
+          {project} {ref}
+          {branch && <span className={compact ? "@max-md/ready:hidden" : undefined}> · <span className="font-mono"><bdi>{branch.branch}</bdi>{!afterAbove && <> → <bdi>{branch.base}</bdi></>}</span></span>}
+          {detail && ` · ${detail}`}{(!item.blocker || !stack.length || !isReady(stack)) && ` · ${prAge([item])}`}
           {item.report?.unread && " · not read yet"}
         </span>
         {item.report?.prs && <span className="block">{item.report.prs}</span>}
         {after && !item.blocker?.includes(after) && <span className="block text-info">Merge after {after}</span>}
         {item.blocker && <span className="block"><Problem>{item.blocker[0].toUpperCase() + item.blocker.slice(1)}</Problem></span>}
-        {conflicts.length > 0 && <span className="block"><Problem>Git conflict with {conflicts.map(l => shortRef(l.ref, repo)).join(", ")}</Problem></span>}
       </>}
       open={open}
       onToggle={onToggle}
@@ -221,7 +230,7 @@ function Review({ item, inStack, context }: { item: ReviewPr; inStack: boolean; 
     <PrDescription key={JSON.stringify(target)} target={target} auto={context.loadRemoteImages} empty={note && !note.body.notReady && <NoteLines note={note} />} />
     {!inStack && <>
       <ReviewReport key={thread.id} item={item} context={context} refs={[target.ref]} />
-      <div className="flex p-3"><Reply key={thread.id} target={target} thread={thread} leaves={!!item.blocker} placeholder={item.blocker ? FIX : "Ship it, or ask anything…"} /></div>
+      <div className="flex p-3"><Reply key={thread.id} target={target} thread={thread} leaves={!!item.blocker} placeholder={item.blocker || item.basedOn ? FIX : "Ship it, or ask anything…"} /></div>
     </>}
   </>;
 }
