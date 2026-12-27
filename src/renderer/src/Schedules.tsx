@@ -50,7 +50,7 @@ function useSchedules(): { schedules: Schedule[] | null; error: string | null; r
     };
     load();
     const off = window.nimis.onEvent((e) => {
-      if (e.type === "resync") return load();
+      if (e.type === "resync" || e.type === "queue-updated") return load();
       if (e.type !== "schedules-changed") return;
       latest++;
       setError(null);
@@ -227,10 +227,11 @@ function ScheduleCard({
     <Card className="gap-1.5 px-4.5 py-4">
       <div className="flex items-start gap-3">
         <div className="min-w-0 flex-1">
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             <span className="truncate font-medium">{s.name}</span>
+            {s.queued && <Badge variant="secondary">Queued</Badge>}
             {s.paused && <Badge variant="secondary">Paused</Badge>}
-            {done && <Badge variant="secondary">{s.launching ? "Starting worker" : checksReadiness && s.lastError ? "Unconfirmed" : s.lastError?.startsWith("Skipped") ? "Skipped" : s.lastError ? "Failed" : "Done"}</Badge>}
+            {done && !s.queued && <Badge variant="secondary">{s.launching ? "Starting worker" : checksReadiness && s.lastError ? "Unconfirmed" : s.lastError?.startsWith("Skipped") ? "Skipped" : s.lastError ? "Failed" : "Dispatched"}</Badge>}
           </div>
           <p className="mt-0.5 text-xs text-muted-foreground">
             {whenText(s)} · {project?.name ?? "Unknown project"} ·{" "}
@@ -272,7 +273,7 @@ function ScheduleCard({
         )}
         {!s.launching && s.lastRunAt !== null && (
           <span className="text-muted-foreground">
-            {s.lastError && (!checksReadiness || done) ? "Last attempted" : "Last ran"} {timeAgoPhrase(s.lastRunAt)}
+            {s.lastError && (!checksReadiness || done) ? "Last attempted" : "Last dispatched"} {timeAgoPhrase(s.lastRunAt)}
             {lastThread && s.lastError === null && (
               <>
                 {" · "}

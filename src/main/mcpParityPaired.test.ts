@@ -955,6 +955,50 @@ it.each(["ordinary", "assistant"] as const)("rechecks a paired %s creator before
   expect(b.backend.getEvents(threadId).filter(({ event }) => event.kind === "user" && event.scheduled?.id === id)).toHaveLength(1);
 });
 
+it.each(["ordinary", "assistant"] as const)("rechecks visibility and paired %s authority across an interrupted turn", async role => {
+  const { a, b, call, sides, lead } = await pairedFixture(role, "server");
+  const assistant = await b.backend.createAssistant({ permissionMode: "auto" });
+  const threadId = sides[1].worker;
+  await sides[1].sync();
+  const device = a.backend.desktops.pairedThreads().find(t => t.thread.id === threadId)!.device;
+  const input = { projectId: b.project.id, name: "once", prompt: "check", threadId, primaryId: assistant.id,
+    delivery: "thread", condition: "ready", workspace: "local", when: { kind: "once", at: Date.now() + 60000 } };
+  const created = await call("create_schedule", { device, input, requestId: "once" });
+  expect(created.error, created.text).toBe(false);
+  const { id } = JSON.parse(created.text);
+  const host = b.backend.scheduleTools["host"];
+  const lookup = host.scheduleCreator!;
+  vi.spyOn(host, "scheduleCreator").mockImplementationOnce(async (...args) => {
+    const status = await lookup(...args);
+    b.backend.setHideFromComputers(threadId, true);
+    return status;
+  });
+  await expect(b.backend.runScheduleNow(id)).rejects.toThrow(/hidden/);
+  expect(b.store.listQueue(threadId)).toHaveLength(0);
+  b.backend.setHideFromComputers(threadId, false);
+  await b.backend.runScheduleNow(id);
+  const [message] = b.store.listQueue(threadId);
+  b.backend.setSchedulePaused(id, true);
+  const owner = b.store.scheduleDelegation(id)!.owner;
+  expect(b.backend.scheduleTools.pairedOwners(owner.slice(0, -lead.length)).active).toContain(lead);
+  a.store.updateThread(lead, { permissionMode: "plan" });
+  await expect(b.backend.sendQueuedMessage(message.id, "now")).rejects.toThrow(/permissions/);
+  expect(b.backend.getQueue(threadId).items[0].sending).toBe(false);
+  a.store.updateThread(lead, { permissionMode: "auto" });
+  await b.backend.sendQueuedMessage(message.id, "now");
+  if (role === "assistant") a.store.updateThread(lead, { permissionMode: "plan" });
+  feedSdk(b.backend, threadId, { type: "result", subtype: "error_during_execution", is_error: true });
+  await waitFor(() => !b.backend.getQueue(threadId).items[0]?.sending, "paired dispatch");
+  if (role === "assistant") {
+    expect(b.backend.getQueue(threadId).paused).toMatch(/permissions/);
+    expect(b.store.listQueue(threadId)).toHaveLength(1);
+    return;
+  }
+  expect(b.backend.getQueue(threadId).paused).toBeFalsy();
+  expect(b.store.listQueue(threadId)).toHaveLength(0);
+  expect(b.backend.getEvents(threadId).filter(({ event }) => event.kind === "user" && event.scheduled?.id === id)).toHaveLength(1);
+});
+
 it("requires schedule support and rechecks assistant follow-ups on the destination", async () => {
   const { a, b, call, sides, lead } = await pairedFixture("assistant", "server");
   const assistant = await b.backend.createAssistant({ permissionMode: "auto" });

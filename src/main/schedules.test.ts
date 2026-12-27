@@ -737,6 +737,31 @@ describe("schedules", () => {
     next.backend.shutdown();
   });
 
+  it("keeps edited one-offs distinct from stale scheduled work and identical user input", async () => {
+    const t = await owned();
+    const id = t.owner.id;
+    const s = t.backend.createSchedule(t.task);
+    t.backend.pauseForUser(id);
+    await t.backend.runScheduleNow(s.id);
+    const [old] = t.store.listQueue(id);
+    const prompt = "changed";
+    t.store.enqueue({ ...old, id: "ordinary", text: old.text.replace(s.prompt, prompt), origin: undefined, fromUser: true });
+    t.backend.updateSchedule(s.id, { ...t.task, prompt });
+    t.advance(MINUTE);
+    await t.backend.runDueSchedules();
+    const queue = t.store.listQueue(id);
+    expect(queue).toHaveLength(3);
+    expect(queue[2]).toMatchObject({ text: queue[1].text, origin: { scheduled: { id: s.id } } });
+    t.backend.resumeQueue(id);
+    expect(t.backend.getQueue(id).paused).toMatch(/Schedule changed/);
+    t.backend.removeQueuedMessage(old.id);
+    t.backend.removeQueuedMessage("ordinary");
+    t.backend.resumeQueue(id);
+    await waitFor(() => t.results(id).length === 1, "updated delivery");
+    expect(t.store.listQueue(id)).toHaveLength(0);
+    t.backend.shutdown();
+  });
+
   it("checks attention and browser authority for manual runs and again at queue dispatch", async () => {
     const t = await owned();
     const target = await t.backend.createThread({ projectId: t.project.id, prompt: "first", workspace: "local", permissionMode: "auto" });
@@ -749,6 +774,10 @@ describe("schedules", () => {
     t.store.updateThread(target.id, { attentionAt: t.now() });
     t.backend.pauseForUser(t.owner.id);
     await t.backend.runScheduleNow(s.id);
+    t.store.updateThread(target.id, { attentionAt: null });
+    t.backend.resumeQueue(t.owner.id);
+    expect(t.backend.getQueue(t.owner.id).paused).toMatch(/not ready/);
+    t.store.updateThread(target.id, { attentionAt: t.now() });
     await t.backend.setAssistantBrowserProfile(t.owner.projectId, t.owner.id, 0, "off");
     t.backend.resumeQueue(t.owner.id);
     expect(t.backend.getQueue(t.owner.id).paused).toMatch(/access changed/);

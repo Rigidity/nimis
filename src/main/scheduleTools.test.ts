@@ -330,6 +330,27 @@ it("runs a managed follow-up for its busy creator once per revision, preserving 
   t.backend.shutdown();
 });
 
+it("keeps a queued one-off's creator active until the user removes it, even across a downgrade", async () => {
+  const t = await followUpFixture();
+  const { roleId, ...base } = t.input;
+  const input = { ...base, delivery: "assistant", when: { kind: "once", at: Date.now() + 60000 } };
+  const s = await t.call("create_schedule", { requestId: "once", input });
+  t.backend.pauseForUser(t.primary.id);
+  await t.due(s.nextRunAt);
+  const [message] = t.store.listQueue(t.primary.id);
+  expect(t.backend.listSchedules()[0]).toMatchObject({ nextRunAt: null, queued: true });
+  expect(t.backend.scheduleTools.hasActiveDelegation(t.owner)).toBe(true);
+  expect(t.backend.scheduleTools.needsThread(t.owner)).toBe(true);
+  await expect(t.call("settle_thread", {})).rejects.toThrow(/Pending work/);
+  expect(() => t.store["db"].prepare("DELETE FROM queued_messages WHERE id = ? AND thread_id = ? RETURNING id")
+    .get(message.id, t.primary.id)).toThrow(/Update Nimis/);
+  t.backend.removeQueuedMessage(message.id);
+  expect(t.backend.scheduleTools.hasActiveDelegation(t.owner)).toBe(false);
+  expect(t.backend.scheduleTools.needsThread(t.owner)).toBe(false);
+  expect(t.backend.listSchedules()[0].queued).toBeUndefined();
+  t.backend.shutdown();
+});
+
 it("keeps delegated checks dormant on older builds and rechecks creator permissions on startup", async () => {
   const t = await followUpFixture();
   const s = await t.schedule();

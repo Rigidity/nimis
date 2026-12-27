@@ -1206,6 +1206,12 @@ export const MIGRATIONS = [
   BRIEFINGS_GONE,
   SNIPPETS_GONE,
   SETTINGS_TRIMMED,
+  // An older build must not consume scheduled work without rechecking authority.
+  // Allow thread deletion to cascade. Current builds clear origin inside the claim.
+  `CREATE TRIGGER checked_schedule BEFORE DELETE ON queued_messages
+   WHEN OLD.direct_edit = 0 AND json_valid(OLD.origin) AND json_extract(OLD.origin, '$.scheduled.check') IS NOT NULL
+     AND EXISTS (SELECT 1 FROM threads WHERE id = OLD.thread_id)
+   BEGIN SELECT RAISE(ABORT, 'Update Nimis to send this scheduled message.'); END;`,
 ];
 
 /**
@@ -1429,8 +1435,6 @@ export interface QueuedOrigin {
   waitForWake?: boolean;
   targetPr?: string;
   scheduled?: ScheduledInput;
-  /** Pins a scheduled message to the task and permission ceilings checked at enqueue. */
-  scheduleCheck?: string;
   /** See the "user" event. */
   resends?: string;
   fromNimis?: true;
@@ -3072,6 +3076,7 @@ export class Store {
   beginQueuedTurn(threadId: string, message: Extract<ThreadEvent, { kind: "user" }> & { uuid: string }): StoredEvent {
     const event = { ...message };
     return this.beginTurn(threadId, event, () => {
+      if (message.scheduled?.check) this.setQueuedOrigin(message.uuid, null);
       const removed = this.db.prepare("DELETE FROM queued_messages WHERE id = ? AND thread_id = ? RETURNING id").get(message.uuid, threadId);
       if (!removed) throw new Error("This message is no longer queued.");
     });
@@ -3539,7 +3544,16 @@ export class Store {
   }
 
   dequeue(id: string): void {
-    this.db.prepare("DELETE FROM queued_messages WHERE id = ?").run(id);
+    this.db.exec("SAVEPOINT dequeue");
+    try {
+      if (this.getQueued(id)?.origin?.scheduled?.check) this.setQueuedOrigin(id, null);
+      this.db.prepare("DELETE FROM queued_messages WHERE id = ?").run(id);
+    } catch (err) {
+      this.db.exec("ROLLBACK TO dequeue");
+      throw err;
+    } finally {
+      this.db.exec("RELEASE dequeue");
+    }
   }
 
   /** Puts these queued messages of one thread in this order. Its messages not listed keep their place after them. */
@@ -3582,10 +3596,17 @@ export class Store {
     if (!result.changes) throw new Error("Schedule request already used. Check list_schedules before retrying.");
   }
 
+  queuedSchedules(): Set<string> {
+    return new Set(this.db.prepare(`SELECT DISTINCT json_extract(origin, '$.scheduled.id') AS id FROM queued_messages
+      WHERE direct_edit = 0 AND json_valid(origin) AND json_extract(origin, '$.scheduled.id') IS NOT NULL`).all().map(row => row.id as string));
+  }
+
   hasActiveDelegatedSchedule(id: string): boolean {
     return !!this.db.prepare(`SELECT 1 FROM schedules s JOIN schedule_delegations d ON s.id = d.schedule_id
-      WHERE (d.owner = ? OR s.thread_id = ?) AND NOT s.paused
-      AND COALESCE(NULLIF(s.delegated_check_at, -1), s.delegated_next_run_at, s.next_run_at) IS NOT NULL LIMIT 1`).get(id, id);
+      WHERE (d.owner = ? OR s.thread_id = ?) AND (
+        (NOT s.paused AND COALESCE(NULLIF(s.delegated_check_at, -1), s.delegated_next_run_at, s.next_run_at) IS NOT NULL)
+        OR EXISTS (SELECT 1 FROM queued_messages WHERE direct_edit = 0 AND json_valid(origin) AND json_extract(origin, '$.scheduled.id') = s.id)
+      ) LIMIT 1`).get(id, id);
   }
 
   scheduleDelegation(id: string) {

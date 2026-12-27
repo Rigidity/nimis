@@ -157,7 +157,7 @@ An agent can schedule work in any project. It sees every schedule in the project
 
 - **Limits:** a run never gets more permissions than the thread that made the schedule, and is skipped once that thread is settled or deleted. Recurring runs can spend usage while you're away.
 - **Times** follow the computer's time zone, which can differ from your phone's. `preview_schedule` shows the exact local time first.
-- **Where it runs:** a new thread each time, or an existing one. Timed messages queue once when busy and respect queue pauses. Nimis checks access again before sending queued work.
+- **Where it runs:** a new thread each time, or an existing one. Timed messages queue once when busy and respect queue pauses. Nimis checks access again before sending queued work. Editing the task or deleting the schedule can hold a queued message for review. Remove the old message and resume the queue.
 - **Missed runs:** if Nimis was closed at the time, a schedule runs once when it's back, not once per missed time.
 - **Run now** works for schedules the thread manages, including paused schedules and assistant follow-ups. It checks the same conditions, can queue a message, and leaves the next time and pause state unchanged.
 
