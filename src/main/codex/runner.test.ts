@@ -1288,6 +1288,27 @@ describe("CodexRunner", () => {
     await runner.stop();
   });
 
+  it.each(["auto", "bypassPermissions"] as const)("keeps question images in the main turn in %s", async permissionMode => {
+    const { server, runner, tools } = setup({ thread: { permissionMode } });
+    const action = tool("ask_user", { shape: { image: z.unknown().optional(), options: z.array(z.unknown()).optional() } });
+    tools.push(action);
+    server.handle("turn/start", () => ({ turn: { id: "current" } }));
+    runner.send({ text: "work", images: [] }, "msg");
+    await tick();
+    const call = (args: object, patch = {}) => server.request("item/tool/call", {
+      threadId: "codex-thread", turnId: "current", callId: "ask", namespace: "nimis", tool: "ask_user", arguments: args, ...patch,
+    }).answer;
+    const image = { source: "tool", number: 1, alt: "Ship" };
+    for (const illustrated of [{ image }, { options: [{}, { image }] }]) {
+      for (const patch of [{ threadId: "child" }, { turnId: "old" }])
+        expect(await call(illustrated, patch)).toMatchObject({ result: { success: false } });
+      expect(await call(illustrated)).toMatchObject({ result: { success: true } });
+    }
+    expect(await call({ options: [{}] }, { threadId: "child" })).toMatchObject({ result: { success: true } });
+    expect(action.run).toHaveBeenCalledTimes(3);
+    await runner.stop();
+  });
+
   it.each(["notify_user", "complete_worker", "watch_thread", "add_project"])("binds requested %s to the main turn", async name => {
     const { server, runner, tools } = setup({ thread: { permissionMode: "bypassPermissions" } });
     const action = tool(name, { shape: { userRequested: z.boolean().optional(), followPr: z.string().optional(), repo: z.string().optional() } });
@@ -2285,6 +2306,50 @@ describe("a Codex thread in the backend", () => {
     const steer = () => nimisMcp(t.backend, caller.id).call("send_message", { threadId: id, text: "correction", delivery: "steer" });
     return { ...t, id, steer, caller };
   }
+
+  it("keeps a retried steer’s previews out of an intervening provider turn and excludes late results", async () => {
+    const server = new FakeCodexServer();
+    const threadId = "codex-thread";
+    server.handle("turn/start", () => ({ turn: { id: "first" } }));
+    server.handle("turn/steer", () => { throw new Error("No active turn."); });
+    const { backend, id } = await steeringPeers(server);
+    const data = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGO4c+cOAAWAAr+nwcFpAAAAAElFTkSuQmCC";
+    const screenshot = (turnId: string) => server.notify("item/completed", { threadId, turnId, item: {
+      type: "mcpToolCall", id: "shot-" + turnId, result: { content: [{ type: "image", mimeType: "image/png", data }] },
+    } });
+    server.notify("turn/started", { threadId, turn: { id: "first" } });
+    server.notify("item/started", { threadId, item: { type: "userMessage", id: "u", clientId: server.last("turn/start")!.clientUserMessageId } });
+    backend.sendUserMessage(id, "Compare", [{ kind: "upload", name: "original.png", mediaType: "image/png", data }]);
+    await backend.sendQueuedMessage(backend.getQueue(id).items[0].id, "steer");
+    await waitFor(() => server.count("turn/steer") === 1, "steer");
+    let release!: () => void;
+    server.handle("thread/backgroundTerminals/list", () => new Promise(resolve => {
+      release = () => resolve({ data: [], nextCursor: null });
+    }));
+    server.notify("turn/completed", { threadId, turn: { id: "first", status: "completed" } });
+    await tick();
+    server.notify("turn/started", { threadId, turn: { id: "own" } });
+    screenshot("own");
+    server.handle("thread/backgroundTerminals/list", () => ({ data: [], nextCursor: null }));
+    release();
+    await tick();
+    expect(() => backend.questionImage(id, "attachment", 1)).toThrow(/active turn/);
+    server.handle("turn/start", () => ({ turn: { id: "retry" } }));
+    server.notify("turn/completed", { threadId, turn: { id: "own", status: "completed" } });
+    await waitFor(() => server.count("turn/start") === 2, "retried steer");
+    // Requests are counted synchronously. Previews wait for the matching server response.
+    await tick();
+    server.notify("turn/started", { threadId, turn: { id: "retry" } });
+    expect(backend.toolImage(id, backend.questionImage(id, "attachment", 1))).toBe("data:image/png;base64," + data);
+    screenshot("first");
+    expect(() => backend.questionImage(id, "tool", 1)).toThrow(/No saved image/);
+    screenshot("retry");
+    expect(backend.questionImage(id, "tool", 1)).toBe(backend.questionImage(id, "attachment", 1));
+    server.notify("turn/started", { threadId, turn: { id: "replacement" } });
+    for (const source of ["attachment", "tool"] as const)
+      expect(() => backend.questionImage(id, source, 1)).toThrow(/active turn/);
+    backend.shutdown();
+  });
 
   it("doesn't pass on a watching thread's denial reason as the user's message", async () => {
     const server = new FakeCodexServer();

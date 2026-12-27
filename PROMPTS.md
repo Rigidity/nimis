@@ -1897,8 +1897,16 @@ Answer all questions from a needs-input watch, on this or a paired desktop, usin
 
 Ask the user something on their dashboard without stopping, or with decidedForNow, record a choice you made for now. Returns at once, and their answer arrives as a message. Only for what they'd care about: decide names, code style and other details yourself. Hold only the work that depends on it. Unanswered is never a yes, and an answer can't approve a tool or permission request.
 
+- `image` — Show an existing image from this thread. Use only images safe for the dashboard. Keep the text understandable alone. On update, omit to remove.
+- `image.source` — Main agent only. Images attached to the message that started this turn, or images saved from your own tool results since then (such as browser screenshots).
+- `image.number` — Which image from that source, starting at 1 in conversation order.
+- `image.alt` — Describe the relevant visual difference for someone who can't see it. Leave out secrets.
 - `question` — One plain question about what the user will notice, ending in "?". Like "Should guests still see a booking after they cancel it?"
 - `context` — Why it came up, for someone who hasn't seen this conversation. No jargon, ids or commit hashes.
+- `options.items.image` — Show an existing image from this thread. Use only images safe for the dashboard. Keep the text understandable alone. On update, omit to remove.
+- `options.items.image.source` — Main agent only. Images attached to the message that started this turn, or images saved from your own tool results since then (such as browser screenshots).
+- `options.items.image.number` — Which image from that source, starting at 1 in conversation order.
+- `options.items.image.alt` — Describe the relevant visual difference for someone who can't see it. Leave out secrets.
 - `options.items.consequence` — What picking it means for the user, not how it's built.
 - `options` — The choices that really differ. Not "Other": the user can always write their own.
 - `recommended` — The label of the choice you recommend. With decidedForNow, the one you made.

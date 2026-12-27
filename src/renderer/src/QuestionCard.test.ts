@@ -1,10 +1,11 @@
 import type { DashboardAnswer, DecidedForNow, QuestionBody } from "@shared/dashboard";
 import { createElement, type FunctionComponent } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { afterEach, expect, it } from "vitest";
+import { afterEach, expect, it, vi } from "vitest";
 import { type CardItem, type CardState, toCard } from "./cardAnswer";
 import { drafts, itemDraftKey } from "./drafts";
 import { SavedQuestion } from "./dashboard/Questions";
+import * as toolImages from "./ToolImages";
 import { type CardActions, ItemCard } from "./QuestionCard";
 
 const body: QuestionBody = {
@@ -41,6 +42,31 @@ it("shows a waiting question with what each choice means, the recommendation, an
   // Nothing is picked for the user, and nothing can be sent yet.
   expect(card({ is: "open" })).not.toContain('aria-checked="true"');
   expect(card({ is: "open" })).toMatch(/<button[^>]*aria-label="Send"[^>]*disabled=""/);
+});
+
+it("keeps image previews separate from answer controls and describes unavailable images", () => {
+  const illustrated = { ...item, images: [
+    { file: "question.png", option: null, alt: "Current booking" },
+    { file: "keep.png", option: "Keep it", alt: "Booking marked cancelled" },
+  ] };
+  const markup = card({ is: "open" }, illustrated);
+  expect(text(markup)).toContain("Loading image. Current booking");
+  expect(markup).toMatch(/Keep it.*?<\/label>.*?Loading image. .*?Booking marked cancelled.*?Hide it/);
+  expect(markup).not.toContain('aria-checked="true"');
+  expect(markup).not.toContain(".png");
+  const url = vi.spyOn(toolImages, "useImageUrl").mockReturnValue("data:image/png;base64,AAAA");
+  const ready = card({ is: "open" }, illustrated);
+  expect(ready).toMatch(/<div(?=[^>]*role="radiogroup")(?=[^>]*tabindex="-1")/i);
+  expect(ready).toMatch(/<button(?=[^>]*role="radio")(?=[^>]*tabindex="0")(?=[^>]*value="Keep it")/i);
+  expect(ready).toMatch(/<button[^>]*type="button"[^>]*aria-label="Enlarge question image: Current booking"/);
+  expect(ready).toMatch(/<\/label><button[^>]*type="button"[^>]*aria-label="Enlarge Keep it image: Booking marked cancelled"/);
+  expect(ready).toContain('alt="Booking marked cancelled"');
+  url.mockReturnValue(null);
+  expect(text(card({ is: "open" }, illustrated))).toContain("Image unavailable. Current booking");
+  url.mockRestore();
+  const gone = text(card({ is: "open" }, { ...illustrated, threadId: null }));
+  expect(gone).toContain("Image unavailable. Current booking");
+  expect(gone).toContain("Image unavailable. Booking marked cancelled");
 });
 
 it("marks a choice made for now without picking it, and says how its cost grows", () => {
