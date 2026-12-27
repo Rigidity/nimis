@@ -21,6 +21,7 @@ import { useNearby } from "./useNearby";
 import { scrollToStart } from "./scrollToStart";
 import { useAppearance } from "./appearance";
 import { codeColors } from "./codeColors";
+import { ReviewImages } from "./ReviewImages";
 import { ReviewDiff, type Display } from "./ReviewDiff";
 import { generated } from "./reviewModel";
 import { useMemo, useSyncExternalStore } from "react";
@@ -465,6 +466,7 @@ function FileRow({
     let live = true,
       active = false,
       again = false;
+    let previous: Snapshot | undefined;
     async function load() {
       if (active) {
         again = true;
@@ -472,9 +474,14 @@ function FileRow({
       }
       active = true;
       try {
-        const r = await window.nimis.reviewFile(id, request);
+        const r = await window.nimis.reviewFile(id, { ...request, knownBinary: previous?.binaryVersion });
         if (live) {
           fail("");
+          if (previous?.binaryVersion && previous.binaryVersion === r.binaryVersion) {
+            r.before = previous.before;
+            r.after = previous.after;
+          }
+          previous = r;
           set((d) =>
             d &&
             d.before === r.before &&
@@ -508,7 +515,7 @@ function FileRow({
     refresh.current?.();
   }, [version, enabled, key, marked]);
   const changed = data && data.viewed !== null && (data.binary || data.after !== data.viewed || data.mode !== data.viewedMode);
-  const oldMode = since && data?.viewedMode ? data.viewedMode : data?.oldMode;
+  const oldMode = since && !data?.binary && data?.viewedMode ? data.viewedMode : data?.oldMode;
   const same = !!data && data.viewed !== null && !error && !changed;
   useEffect(() => comparison(key, same), [key, same, comparison]);
   const status = STATUS[file.status];
@@ -538,7 +545,7 @@ function FileRow({
           </span>
           {file.added !== null && <ChangeCounts totals={{ added: file.added, removed: file.removed ?? 0 }} />}
         </button>
-        {data?.binary && <span>Binary</span>}
+        {data?.binary && !open && <span>Binary</span>}
         {changed && !data.binary && (
           <button disabled={saving || !!error} className="text-info" onClick={() => void update(true)}>
             Mark new viewed
@@ -554,7 +561,7 @@ function FileRow({
           Viewed
         </label>
       </div>
-      {open && oldMode && data?.mode && oldMode !== data.mode && (
+      {open && oldMode && data?.mode && oldMode !== data.mode && (!data.binary || (oldMode !== "000000" && data.mode !== "000000")) && (
         <p className="px-3 pt-2 font-mono">
           Mode {oldMode} → {data.mode}
         </p>
@@ -567,7 +574,9 @@ function FileRow({
         !(only && same) &&
         (!visible ? (
           <p className="p-2">Loading…</p>
-        ) : visible.binary ? null : (
+        ) : visible.binary ? (
+          <ReviewImages before={visible.before} after={visible.after} path={file.path} oldPath={file.oldPath} />
+        ) : (
           <ReviewDiff input={visible} path={file.path} previousPath={file.oldPath} display={display} select={select} />
         ))
       )}

@@ -77,7 +77,7 @@ export async function readTextPreview(path: string, check?: (info: Stats) => voi
   }
 }
 
-async function readPreview(path: string, lengthFor: (info: Stats) => number, check?: (info: Stats) => void) {
+export async function readPreview(path: string, lengthFor: (info: Stats) => number, check?: (info: Stats) => void) {
   // Non-blocking, so a pipe or device fails the check rather than hanging the read.
   const handle = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK).catch((e: NodeJS.ErrnoException) => {
     throw new Error(e.code === "ELOOP" ? BLOCKED : MISSING);

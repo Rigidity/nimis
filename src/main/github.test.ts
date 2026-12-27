@@ -341,6 +341,25 @@ esac`);
     await expect(review.read(review.files[2])).rejects.toThrow("complete file");
   });
 
+  it("gets binary PR sides only by the pinned GitHub blob IDs and keeps the available side", async () => {
+    const { gh, dir } = fakeGh("", 0);
+    const oid = "a".repeat(40);
+    const bytes = Buffer.from("RIFF\0\0\0\0WEBP");
+    writeFileSync(join(dir, "gh"), `#!/bin/sh
+case "$*" in
+ *repos/a/b/pulls/7) echo '{"head":{"sha":"tip"},"base":{"sha":"main"},"changed_files":1}' ;;
+ *repos/a/b/compare/main...tip?per_page=1) echo '{"merge_base_commit":{"sha":"fork"},"files":[{"filename":"new","previous_filename":"old","status":"renamed"}]}' ;;
+ *expression=fork:old) echo '{"data":{"repository":{"tree":{"entries":[{"name":"old","mode":33188}]},"object":{"isBinary":true,"oid":"${oid}","byteSize":12}}}}' ;;
+ *expression=tip:new) echo '{"data":{"repository":{"tree":{"entries":[{"name":"new","mode":33188}]},"object":{"isBinary":true,"oid":"${"b".repeat(40)}","byteSize":9000000}}}}' ;;
+ *repos/a/b/git/blobs/${oid}) echo '{"encoding":"base64","sha":"${oid}","content":"${bytes.toString("base64")}"}' ;;
+ *) exit 1 ;;
+esac`);
+    const review = await gh.review("a/b", 7);
+    expect(await review.read(review.files[0])).toMatchObject({
+      binary: true, before: "data:image/webp;base64," + bytes.toString("base64"), after: expect.stringContaining("5 MiB"),
+    });
+  });
+
   it("finds a branch's open PR from the pushed owner's repository, not another fork's", async () => {
     const prs = [
       { number: 3, url: "https://github.com/up/demo/pull/3", title: "Theirs", headRepositoryOwner: { login: "bob" } },

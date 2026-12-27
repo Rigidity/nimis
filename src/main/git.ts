@@ -1,5 +1,5 @@
 import { type ChildProcess, execFile, spawn } from "node:child_process";
-import { constants, existsSync, lstatSync, realpathSync } from "node:fs";
+import { existsSync, lstatSync, realpathSync } from "node:fs";
 import { copyFile, lstat, mkdir, mkdtemp, open, readFile, readlink, realpath, rm, stat, utimes } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
@@ -7,6 +7,8 @@ import { setTimeout as delay } from "node:timers/promises";
 import { promisify } from "node:util";
 import type { ChangeSection, ChangeTotals, FileChange, FileChangeStatus } from "@shared/types";
 import { command, forgetCommand, gitForReading } from "./commands";
+import { readPreview } from "./localLink";
+import { reviewContent, reviewPair, type ReviewSide } from "./reviewContent";
 import { foldPath } from "./insideFolder";
 
 const execFileAsync = promisify(execFile);
@@ -948,50 +950,44 @@ export async function reviewEntries(cwd: string, from: string, to?: string): Pro
 }
 
 export async function readReview(cwd: string, file: ReviewEntry) {
-  const blob = async (mode: string, id: string) => {
-    if (mode === "000000") return "";
-    if (mode === "160000") return "Subproject commit " + id + "\n";
-    return gitOutput(cwd, ["cat-file", "blob", id]);
+  const blob = async (mode: string, id: string): Promise<ReviewSide> => {
+    if (mode === "000000") return { mode, text: "" };
+    if (mode === "160000") return { mode, text: "Subproject commit " + id + "\n" };
+    const { stdout } = await execFileAsync(await gitForReading(), ["cat-file", "blob", id], {
+      cwd, encoding: "buffer", maxBuffer: 64 * 1024 * 1024,
+    });
+    return reviewContent(mode, stdout);
   };
   const before = await blob(file.oldMode, file.oldId);
-  let after = "";
   let mode = file.mode;
-  if (mode !== "000000") {
-    if (file.id && !/^0+$/.test(file.id)) after = await blob(mode, file.id);
-    else {
-      const full = join(realpathSync(cwd), file.path);
-      if (realpathSync(dirname(full)) !== dirname(full)) throw Error("The file's folder changed.");
-      const info = await lstat(full);
-      if (info.isSymbolicLink()) {
-        mode = "120000";
-        after = await readlink(full);
-      } else if (mode === "160000" && info.isDirectory()) {
-        const head = await headCommit(full);
-        if (!head || realpathSync(await checkoutRoot(full)) !== full) throw Error("Submodule not checked out.");
-        after = await blob(mode, head);
-      } else {
-        if (!info.isFile() || info.size > 64 * 1024 * 1024) throw Error("Not a regular file under 64 MiB.");
-        if (file.untracked && info.mode & 0o100) mode = "100755";
-        const handle = await open(full, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
-        try {
-          if (!(await handle.stat()).isFile()) throw Error("Not a regular file.");
-          after = await handle.readFile("utf8");
-        } finally {
-          await handle.close();
-        }
-        // Compare in repository line endings for text checkouts converted by Git.
-        if (after.includes("\r\n")) {
-          const eol = await gitOutput(cwd, ["--literal-pathspecs", "ls-files", "--eol", "--cached", "--others", "--exclude-standard", "--", file.path]);
-          const attr = eol.split("\t")[0].split("attr/")[1]?.trim();
-          if (
-            attr?.startsWith("text") ||
-            (!attr && /^(true|input)$/.test((await gitOutput(cwd, ["config", "--get", "core.autocrlf"], { ok: [1] })).trim()))
-          )
-            after = after.replace(/\r\n/g, "\n");
-        }
-      }
-    }
+  if (mode === "000000" || (file.id && !/^0+$/.test(file.id))) return reviewPair(before, await blob(mode, file.id));
+
+  // A zero object ID means Git compared the working copy, not the staged blob.
+  const full = join(realpathSync(cwd), file.path);
+  if (realpathSync(dirname(full)) !== dirname(full)) throw Error("The file's folder changed.");
+  const info = await lstat(full);
+  if (info.isSymbolicLink()) return reviewPair(before, { mode: "120000", text: await readlink(full) });
+  if (mode === "160000" && info.isDirectory()) {
+    const head = await headCommit(full);
+    if (!head || realpathSync(await checkoutRoot(full)) !== full) throw Error("Submodule not checked out.");
+    return reviewPair(before, await blob(mode, head));
   }
-  if (before.includes("\0") || after.includes("\0")) return { before: "", after: "", binary: true };
-  return { before, after, mode, oldMode: file.oldMode };
+  if (!info.isFile() || info.size > 64 * 1024 * 1024) throw Error("Not a regular file under 64 MiB.");
+  if (file.untracked && info.mode & 0o100) mode = "100755";
+  const bytes = await readPreview(full, () => info.size, (opened) => {
+    if (!opened.isFile() || opened.dev !== info.dev || opened.ino !== info.ino || realpathSync(full) !== full)
+      throw Error("The file changed while opening it.");
+  });
+  const after = reviewContent(mode, bytes);
+  // Compare in repository line endings for text checkouts converted by Git.
+  if (after.text.includes("\r\n")) {
+    const eol = await gitOutput(cwd, ["--literal-pathspecs", "ls-files", "--eol", "--cached", "--others", "--exclude-standard", "--", file.path]);
+    const attr = eol.split("\t")[0].split("attr/")[1]?.trim();
+    if (
+      attr?.startsWith("text") ||
+      (!attr && /^(true|input)$/.test((await gitOutput(cwd, ["config", "--get", "core.autocrlf"], { ok: [1] })).trim()))
+    )
+      after.text = after.text.replace(/\r\n/g, "\n");
+  }
+  return reviewPair(before, after);
 }

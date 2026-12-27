@@ -5,6 +5,7 @@ import { describe, expect, it } from "vitest";
 import { reviewKey, type ChangeTotals } from "@shared/types";
 import { commit, makeBackend, makeClone, makeProject, makeRepo, sh, tempDir, waitFor } from "../test/helpers";
 import type { BackendEvent, Thread } from "@shared/types";
+import { MAX_REVIEW_IMAGE } from "./reviewContent";
 import { ChangeTracker } from "./changes";
 import { addWorktree, changesBase, countChanges, fileDiff, findChange, listChanges, MAX_UNTRACKED, resolveBaseRef } from "./git";
 
@@ -384,6 +385,64 @@ describe("fileDiff", () => {
 });
 
 describe("Backend changes", () => {
+  it("previews the exact two Git versions for working, staged, historical and renamed images", async () => {
+    const t = await makeProject();
+    const { id } = await t.backend.createThread({ projectId: t.project.id, prompt: "hello", workspace: "worktree" });
+    await waitFor(() => t.statusOf(id) === "idle", "first turn");
+    const cwd = t.thread(id)!.worktreePath!;
+    const path = "art #1.png";
+    const write = (value: number) => {
+      const bytes = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10, 0, value]);
+      writeFileSync(join(cwd, path), bytes);
+      return "data:image/png;base64," + bytes.toString("base64");
+    };
+    const read = (source = "uncommitted", untracked = false) => t.backend.reviewFile(id, { path, source, untracked });
+    const first = write(1);
+    expect(await read("uncommitted", true)).toMatchObject({ binary: true, before: "", after: first });
+    sh(cwd, "add", path);
+    sh(cwd, "commit", "-qm", "Add image");
+    const second = write(2);
+    sh(cwd, "add", path);
+    const staged = await read();
+    expect(staged).toMatchObject({ before: first, after: second });
+    const poll = { source: "uncommitted", path, knownBinary: staged.binaryVersion };
+    expect(await t.backend.reviewFile(id, poll)).toMatchObject({ binary: true, before: "", after: "" });
+    const third = write(3);
+    expect(await t.backend.reviewFile(id, poll)).toMatchObject({ before: first, after: third });
+    sh(cwd, "commit", "-qm", "Replace image");
+    expect(await read()).toMatchObject({ before: second, after: third });
+    expect(await read("committed")).toMatchObject({ before: "", after: second });
+    const revision = sh(cwd, "rev-parse", "HEAD");
+    sh(cwd, "rm", "--cached", "-q", path);
+    expect(await read()).toMatchObject({ before: second, after: "" });
+    expect(await read("uncommitted", true)).toMatchObject({ before: "", after: third });
+    write(2);
+    sh(cwd, "add", path);
+    sh(cwd, "mv", path, "renamed");
+    expect(await t.backend.reviewFile(id, { source: "uncommitted", path: "renamed" })).toMatchObject({ before: second, after: second });
+    expect(await read(revision)).toMatchObject({ before: first, after: second });
+  });
+
+  it("only previews supported, bounded image bytes from eligible files without following links", async () => {
+    const t = await makeProject();
+    const { id } = await t.backend.createThread({ projectId: t.project.id, prompt: "hello", workspace: "local" });
+    await waitFor(() => t.statusOf(id) === "idle", "first turn");
+    const read = (path: string) => t.backend.reviewFile(id, { source: "uncommitted", untracked: true, path });
+    const outside = join(tempDir(), "outside.png");
+    const bytes = Buffer.from("GIF89a\0outside");
+    writeFileSync(outside, bytes);
+    symlinkSync(outside, join(t.repo, "link.png"));
+    expect(await read("link.png")).toMatchObject({ mode: "120000", after: outside });
+    await expect(read(outside)).rejects.toThrow("no longer in changes");
+    const svg = '<svg><image href="https://example.org/track"/></svg>';
+    writeFileSync(join(t.repo, "fake.png"), svg);
+    expect(await read("fake.png")).toMatchObject({ before: "", after: svg, mode: "100644" });
+    writeFileSync(join(t.repo, "unknown.png"), "bad\0data");
+    expect(await read("unknown.png")).toMatchObject({ binary: true, after: "Unsupported binary file." });
+    writeFileSync(join(t.repo, "large.gif"), Buffer.concat([bytes, Buffer.alloc(MAX_REVIEW_IMAGE)]));
+    expect(await read("large.gif")).toMatchObject({ binary: true, after: expect.stringContaining("5 MiB") });
+  });
+
   it("reports HEAD even when an external commit leaves totals unchanged", async () => {
     const t = await makeProject();
     const thread = await t.backend.createThread({ projectId: t.project.id, prompt: "hello", workspace: "worktree" });
