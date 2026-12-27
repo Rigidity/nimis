@@ -619,7 +619,7 @@ it("offers one shortcut per complete review, including collapsed stacks, and hol
   for (const t of threads) t.links[0].pr!.head = t.id.repeat(40);
   for (const reading of [null, STACK, "pr:acme/web#2"]) {
     const drawn = reviewsOpen(threads, reading);
-    expect(drawn.match(/<span role="status">Ship<\/span>/g)).toHaveLength(2);
+    expect(drawn.match(/>Ship<\/button>/g)).toHaveLength(2);
     expect(drawn.match(/aria-label="Ship[^"]+"/g)).toEqual(['aria-label="Ship, stack of 2 PRs · acme/web#1"', 'aria-label="Ship · acme/web#3"']);
     expect(drawn).toMatch(/aria-label="View #3 on GitHub".*aria-label="Ship · acme\/web#3".*aria-label="Open thread: Change 3"/s);
   }
