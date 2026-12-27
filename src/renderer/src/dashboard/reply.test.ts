@@ -229,6 +229,19 @@ it("loads a description when opened, and keeps the saved copy while it checks or
   await vi.waitFor(() => expect(show("Changed: it.")).toMatch(/Couldn’t load the description\..*Changed: it\./s));
 });
 
+it("sends the corrected review from a fresh stack preview", async () => {
+  const prs = [reviewPr(1), reviewPr(2)].map(pr => ({ ...pr, afterEdit: "correction" }));
+  const show = () => draw(createElement("div", null, shipAction(prs, [], "acme/web#2")));
+  show();
+  buttons.get("preview")!();
+  show();
+  api.dashboardReply.mockResolvedValueOnce("sent");
+  buttons.get("Send “Ship the stack”")!();
+  await vi.waitFor(() => expect(api.dashboardReply).toHaveBeenCalledWith(prs[0].thread.id, {
+    target: { stack: prs.map(p => reviewTarget(p.thread.id, p.link, "correction")) }, text: "Ship the stack", viewing: "acme/web#2",
+  }));
+});
+
 it("previews every commit, cancels, then sends just one stack reply to the bottom worker without touching the draft", async () => {
   const prs = [reviewPr(1), reviewPr(2)];
   const stack = prs.map(p => reviewTarget(p.thread.id, p.link));

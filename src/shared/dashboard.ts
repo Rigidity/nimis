@@ -236,6 +236,8 @@ export const isQuestion = (item: DashboardItem): item is QuestionItem => item.bo
 
 export interface DashboardSnapshot {
   actions?: import("./dashboardReview").DashboardAction[];
+  /** Last delivered Ship correction by PR, to invalidate older previews. */
+  edits?: Record<string, string>;
   /** Everything not closed, oldest first. */
   items: DashboardItem[];
   /** Closed ones, newest first, up to MAX_CLOSED_SHOWN and any older ones whose answer their thread hasn't got. */

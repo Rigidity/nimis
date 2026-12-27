@@ -90,7 +90,7 @@ export function Ready({ actions, questions = [], reviews, items, stuck, outcomes
         <ReviewReport key={pr.thread.id} item={pr} context={context} refs={prs.map(p => prIdentity(p.link.ref)!)} />)}
       <div className="flex p-3">
         <Reply key={first.thread.id} thread={first.thread} viewing={viewing} placeholder={!issues && !first.basedOn ? "Ship the stack, or ask…" : FIX}
-          target={{ stack: prs.map(p => reviewTarget(p.thread.id, p.link)) }} />
+          target={{ stack: prs.map(p => reviewTarget(p.thread.id, p.link, p.afterEdit)) }} />
       </div>
     </Fold>;
   };
@@ -228,7 +228,7 @@ function ReviewReport({ item: { thread, report }, context, refs }: { item: Revie
 /** An open PR's description, and what can be done about it. In a stack, replies and answers are under the whole stack. */
 function Review({ item, inStack, context }: { item: ReviewPr; inStack: boolean; context: ReportContext }) {
   const { thread, link, note } = item;
-  const target = reviewTarget(thread.id, link);
+  const target = reviewTarget(thread.id, link, item.afterEdit);
   return <>
     <PrDescription key={JSON.stringify(target)} target={target} auto={context.loadRemoteImages} empty={note && !note.body.notReady && <NoteLines note={note} />} />
     {!inStack && <>

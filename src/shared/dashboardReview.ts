@@ -7,10 +7,11 @@ export interface ReviewTarget {
   threadId: string;
   ref: string;
   revision: string;
+  afterEdit?: string;
 }
 
-export function reviewTarget(threadId: string, link: ThreadLink): ReviewTarget {
-  return { threadId, ref: prIdentity(link.ref)!, revision: mergeRevision(link) };
+export function reviewTarget(threadId: string, link: ThreadLink, afterEdit?: string): ReviewTarget {
+  return { threadId, ref: prIdentity(link.ref)!, revision: mergeRevision(link), ...(afterEdit && { afterEdit }) };
 }
 
 /**

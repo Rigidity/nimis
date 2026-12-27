@@ -5166,7 +5166,8 @@ export class Backend {
     const action = dashboardAction(threadId, { target, text });
     const requests = this.dashboardActions();
     if (action.ship) {
-      if (action.reviews.some(pr => requests.editedShips.has(pr.ref))) {
+      const targets = "stack" in target ? target.stack : "ref" in target ? [target] : [];
+      if (targets.some(pr => requests.editedShips.has(pr.ref) || requests.edits[pr.ref] !== pr.afterEdit)) {
         throw new Error("The earlier Ship request was edited. Check the thread before trying again.");
       }
       const current = requests.tracked.find(a => a.ship && a.reviews.some(pr => action.reviews.some(p => p.ref === pr.ref))
@@ -5180,7 +5181,7 @@ export class Backend {
     }
     // After an edit or stop the active receipt may already be gone. Keep
     // the double-tap guard until the review is explicitly marked again.
-    const key = JSON.stringify([target, viewing, text, action.ship && action.reviews.map(requests.mark)]);
+    const key = JSON.stringify(action.ship ? [action.reviews, action.reviews.map(requests.mark), action.reviews.map(p => requests.edits[p.ref])] : [target, viewing, text]);
     const last = this.repliedFrom.get(threadId);
     const said = choice ?? text;
     const hold = holdsPrWork(said);
@@ -10086,7 +10087,8 @@ export class Backend {
 
   getDashboard() {
     const snapshot = this.dashboard.snapshot();
-    return { ...snapshot, actions: this.dashboardActions().actions };
+    const { actions, edits } = this.dashboardActions();
+    return { ...snapshot, actions, edits };
   }
 
   /** See NimisApi.dashboardLive. */

@@ -764,10 +764,31 @@ describe("dashboard requests on desktop and phone", () => {
     await idle(id);
     expect(backend.getDashboard().actions).toEqual([]);
     const before = store.lastEventSequence(id);
-    expect(send).toThrow(/Already asked/);
+    expect(send).toThrow(/edited/);
     expect(store.lastEventSequence(id)).toBe(before);
     await backend.notes.markReady(id, { pr: ref(3), changed: "Updated", tested: "Tests" });
     expect(send()).toBe("sent");
+  });
+
+  it("protects a delivered stack correction from a second preview even after restart", async () => {
+    const { api, backend, idle, dir, github, ids: [id], targets: [bottom, top] } = await setup();
+    const input = { target: { stack: [bottom, top] }, text: "Ship the stack" };
+    backend.sendUserMessage(id, "slow");
+    expect(api.dashboardReply(id, input)).toBe("queued");
+    backend.updateQueuedMessage(backend.getQueue(id).items[0].id, { editor: "w", text: "Don't merge" });
+    await idle(id);
+    expect(backend.getDashboard().actions).toEqual([]);
+    await backend.shutdown();
+    const again = await makeBackend(dir, { github });
+    const phone = createHandlers(again.backend, {} as never);
+    const send = () => phone.dashboardReply(id, { ...input, viewing: top.ref });
+    const before = again.store.lastEventSequence(id);
+    expect(send).toThrow(/edited/);
+    expect(again.store.lastEventSequence(id)).toBe(before);
+    expect(again.backend.getQueue(id).items).toEqual([]);
+    const { edits } = again.backend.getDashboard();
+    const stack = input.target.stack.map(pr => ({ ...pr, afterEdit: edits[pr.ref] }));
+    expect(phone.dashboardReply(id, { ...input, target: { stack } })).toBe("sent");
   });
 
   it("refuses a stale preview after another worker sees the merge", async () => {

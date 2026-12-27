@@ -24,6 +24,8 @@ export function dashboardActions(store: Store, paused: (id: string) => boolean, 
   const keep: Request[] = [];
   const tracked: DashboardAction[] = [];
   const editedShips = new Set<string>();
+  const finishedEdits: Request[] = [];
+  const edits: Record<string, string> = {};
   const threads = saved.length ? store.pollThreads() : [];
   const byId = new Map(threads.map(t => [t.id, t]));
   const links = openReviews(threads);
@@ -45,7 +47,7 @@ export function dashboardActions(store: Store, paused: (id: string) => boolean, 
     // Keep an edit attached to the review until delivered. A delayed second
     // tap must not send Ship after the user replaced it with a correction.
     const edited = request.edited || queued?.origin?.editedAt || (sent && sent.editedAt);
-    let status: DashboardAction["status"];
+    let status: DashboardAction["status"] | "edited";
     if (queued) status = paused(threadId) ? "paused" : "queued";
     else if (working(threadId, message)) status = "sent";
     else {
@@ -55,7 +57,7 @@ export function dashboardActions(store: Store, paused: (id: string) => boolean, 
       else if (latest && stopped(threadId)) status = "stopped";
       else if (latest && background(threadId)) status = "sent";
       // A follow-up about a different PR isn't confirmation of this merge.
-      else if (ship && !edited) status = "unconfirmed";
+      else if (ship) status = edited ? "edited" : "unconfirmed";
       else continue;
       if (reviews.length && status !== "sent") {
         const open = reviews.filter(pr => links.has(pr.ref));
@@ -65,13 +67,21 @@ export function dashboardActions(store: Store, paused: (id: string) => boolean, 
         })) continue;
       }
     }
+    // A delivered correction retires the row and invalidates any previews
+    // left open on other devices. A new preview sees this message ID. The
+    // revision/mark check above retires it when the review changes.
+    if (status === "edited") {
+      finishedEdits.push(request);
+      for (const pr of reviews) edits[pr.ref] = message;
+      continue;
+    }
     keep.push(request);
     if (ship && edited) for (const pr of reviews) editedShips.add(pr.ref);
     tracked.push({ threadId, reviews, item, ship: ship && !edited, status });
   }
-  if (saved.length !== keep.length) store.setSetting(KEY, keep);
+  if (saved.length !== keep.length + finishedEdits.length) store.setSetting(KEY, [...finishedEdits, ...keep]);
   return {
-    tracked, editedShips, mark,
+    tracked, editedShips, mark, edits,
     actions: tracked.filter(a => {
       const shown = (id: string) => byId.get(id)?.snoozedUntil === null && byId.get(id)?.settledAt === null;
       return shown(a.threadId) || a.reviews.some(pr => links.get(pr.ref)?.some(w => shown(w.thread.id)));
@@ -84,7 +94,7 @@ export function dashboardActions(store: Store, paused: (id: string) => boolean, 
         return reviews.length ? !request.reviews.some(p => reviews.some(r => r.ref === p.ref))
           : request.threadId !== threadId || request.item !== item || request.reviews.length > 0;
       });
-      store.setSetting(KEY, [...prior, { threadId, reviews, item, ship, message, marks: reviews.map(mark) }]);
+      store.setSetting(KEY, [...finishedEdits, ...prior, { threadId, reviews, item, ship, message, marks: reviews.map(mark) }]);
     },
   };
 }

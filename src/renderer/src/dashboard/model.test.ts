@@ -741,6 +741,14 @@ describe("submitted dashboard actions", () => {
     expect(view.progress).toMatchObject([{ text: expect.stringContaining("Working · Ship request · Follow-up " + status) }]);
   });
 
+  it("keeps both queued instructions visible and refreshes the next Ship preview after an edit", () => {
+    const queued = { ...action, status: "queued" as const };
+    const view = show({ threads, actions: [queued, { ...queued, ship: false }] });
+    expect(view.progress).toMatchObject([{ text: expect.stringContaining("Queued · Ship request · Follow-up queued") }]);
+    const edits = { "acme/web#1": "correction", "acme/web#2": "correction" };
+    expect(show({ threads, edits }).reviews[0].prs.map(p => p.afterEdit)).toEqual(["correction", "correction"]);
+  });
+
   it("keeps separate running work when a queued review is paused", () => {
     const view = show({ threads: [{ ...threads[0], status: "running" }, threads[1]], actions: [{ ...action, status: "paused" }] });
     expect(view.stuck).toMatchObject([{ prs: "#1, #2" }]);

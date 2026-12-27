@@ -19,7 +19,7 @@ export function shipAction(prs: ReviewPr[], questions: readonly QuestionItem[], 
   if (prs.some(p => questions.some(q => !q.body.decided && (q.pr ? prIdentity(q.pr) === prIdentity(p.link.ref) : q.threadId === p.thread.id))))
     return <span className="mr-2 text-xs text-warning @max-md/ready:max-w-16">Question open</span>;
   if (prs.some(p => !/^[a-f0-9]{40}$/.test(p.link.pr?.head ?? "")) || prs.length > 50) return null;
-  const targets = prs.map(p => reviewTarget(p.thread.id, p.link));
+  const targets = prs.map(p => reviewTarget(p.thread.id, p.link, p.afterEdit));
   const target = prs.length === 1 ? targets[0] : { stack: targets };
   return <Ship conflicts={conflicts} prs={prs} target={target} viewing={prs.length > 1 ? viewing : undefined} />;
 }

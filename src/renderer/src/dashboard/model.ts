@@ -96,6 +96,7 @@ export type DoneItem =
 
 export type ReviewPr = Omit<Extract<ReadyItem, { kind: "pr" }>, "note"> & {
   note?: ReadyNote;
+  afterEdit?: string;
   blocker?: string | null;
   stuck?: boolean;
   /** A full report belongs in just one row. Other reviews mustn't mark it read. */
@@ -133,6 +134,7 @@ export interface DashboardInput {
   /** What agents wrote about PRs, by prIdentity (see notesByPr). Without a note that it's ready, a PR isn't listed as ready. Null when they couldn't be loaded. */
   notes: ReadonlyMap<string, ReadyNote> | null;
   actions?: readonly DashboardAction[];
+  edits?: Record<string, string>;
   answers?: readonly CardItem[];
   itemTitles?: ReadonlyMap<string, string>;
   /** The item whose report is open on the page, which stays listed though it's been read. */
@@ -269,7 +271,7 @@ export function remainingWaiting(waiting: readonly WaitingItem[], actions: reado
       : action.reviews.some(p => p.ref === prIdentity(w.link.ref))));
 }
 
-export function dashboard({ projects, threads, waiting, tasks, live, asking, notes, reading, actions = [], answers = [], itemTitles }: DashboardInput): DashboardModel {
+export function dashboard({ projects, threads, waiting, tasks, live, asking, notes, reading, actions = [], edits, answers = [], itemTitles }: DashboardInput): DashboardModel {
   const byId = new Map(threads.map((t) => [t.id, t]));
   /** The threads that tell the user what this one found, unless that's no longer so. Two that watch each other report to nobody. */
   const leadsOf = (id: string) => {
@@ -290,7 +292,7 @@ export function dashboard({ projects, threads, waiting, tasks, live, asking, not
   const stuck: DashboardModel["stuck"] = [];
   // Group first. Removing one member must never turn the rest into a smaller
   // review with a Ship shortcut or a reply addressed to just part of the stack.
-  const complete = reviewGroups(listed);
+  const complete = reviewGroups(listed, edits);
   const grouped = new Set(complete.flatMap(g => g.prs.map(p => p.id)));
   const covered = new Set<string>();
   const represented = new Set<string>();
@@ -318,9 +320,10 @@ export function dashboard({ projects, threads, waiting, tasks, live, asking, not
     const { threadId, reviews, item, ship } = action;
     // A second device can queue a correction before seeing the active Ship.
     // Keep both statuses on the review until the agent reads the correction.
-    const followUp = !ship && (action.status === "queued" || action.status === "paused") &&
-      actions.some(a => a.threadId === threadId && a.ship && a.status === "sent" && reviews.some(r => a.reviews.some(p => p.ref === r.ref)));
-    const status = followUp ? "sent" : action.status;
+    const earlierShip = !ship && (action.status === "queued" || action.status === "paused")
+      ? actions.find(a => a.threadId === threadId && a.ship && ["queued", "paused", "sent"].includes(a.status)
+        && reviews.some(r => a.reviews.some(p => p.ref === r.ref))) : undefined;
+    const status = earlierShip?.status ?? action.status;
     const thread = byId.get(threadId);
     if (!thread || !isOrdinary(thread) || (!isListed(thread) && !reviews.length)) continue;
     // A report also stands for its thread's PRs with no review row of their own.
@@ -348,15 +351,15 @@ export function dashboard({ projects, threads, waiting, tasks, live, asking, not
     if (problem) {
       const blockers = members.flatMap(p => p.blocker ? [p.blocker] : []);
       stuck.push({ kind: "thread", id, thread, failed: status === "failed", unread: thread.attentionAt !== null,
-        prTitle, prs, notes: [], actionProblem: [problem, ...new Set(blockers)].join(" · ") });
+        prTitle, prs, notes: [], actionProblem: [problem, earlierShip && "Ship request and follow-up paused.", ...new Set(blockers)].filter(Boolean).join(" · ") });
       continue;
     }
     const approval = thread.status === "awaiting-approval" || stopped.has(threadId);
     const label = status === "sending" ? "Sending…" : status === "queued" ? "Queued"
       : approval ? waiting.some(w => w.thread.id === threadId && w.kind === "question") ? "Waiting for your answer" : "Waiting for approval"
       : "Working";
-    const extra = followUp && (action.status === "paused" ? "Follow-up paused. Open the thread to resume." : "Follow-up queued");
-    const text = [label, (ship || followUp) && "Ship request", extra, prs].filter(Boolean).join(" · ");
+    const extra = earlierShip && (action.status === "paused" ? "Follow-up paused. Open the thread to resume." : "Follow-up queued");
+    const text = [label, (ship || earlierShip) && "Ship request", extra, prs].filter(Boolean).join(" · ");
     progress.push({ id, thread, text, prs, prTitle, action: true, tone: approval || action.status === "paused" ? "warning" : "info",
       working: isWorking(thread, tasks[threadId]), unread: false, notes: [] });
   }
@@ -478,7 +481,7 @@ export const stoppedAt = (threads: readonly Thread[]): number => Math.max(...thr
 
 /** Follow direct GitHub edges only. A missing base still groups its siblings. Manual
  * dependencies never become part of the scope of a stack. Keep blocked members visible. */
-function reviewGroups(prs: readonly OpenPr[]): ReviewGroup[] {
+function reviewGroups(prs: readonly OpenPr[], edits?: Record<string, string>): ReviewGroup[] {
   const byKey = new Map(prs.map(p => [p.key, p]));
   const groups = new Map<string, ReviewGroup>();
   const above = new Map<string, OpenPr[]>();
@@ -495,7 +498,7 @@ function reviewGroups(prs: readonly OpenPr[]): ReviewGroup[] {
     const children = (above.get(p.key) ?? []).sort((a, b) =>
       (above.get(b.key)?.length ?? 0) - (above.get(a.key)?.length ?? 0) || a.link.createdAt - b.link.createdAt);
     group.prs.push({ kind: "pr", id: "pr:" + p.key, thread: p.thread, link: p.link, since: p.link.createdAt,
-      holdsUp: children.length, basedOn: p.below, note: p.note, blocker: p.blocker, stuck: p.stuck });
+      holdsUp: children.length, afterEdit: edits?.[p.key], basedOn: p.below, note: p.note, blocker: p.blocker, stuck: p.stuck });
     groups.set(root, group);
     for (const child of children) add(child, root);
   }
