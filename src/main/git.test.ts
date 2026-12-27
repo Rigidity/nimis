@@ -193,6 +193,21 @@ describe("removeWorktree", () => {
     expect(await workAtRisk(path)).toMatch(/untracked files/); // …but not from nimis
   });
 
+  it("keeps local files inside a gitlink even without an initialized submodule", async () => {
+    const { clone, path } = await worktreeFromOrigin(tempDir(), "test/gitlink");
+    sh(path, "update-index", "--add", "--cacheinfo", `160000,${sh(path, "rev-parse", "HEAD")},sub`);
+    commit(path, ".gitignore", ".env\n");
+    mkdirSync(join(path, "sub"));
+    const file = join(path, "sub/.env");
+    writeFileSync(file, "local");
+    expect(sh(path, "status", "--porcelain", "--ignored")).toBe("");
+    await expect(removeWorktree(clone, path, "test/gitlink")).rejects.toThrow(/submodule folder/);
+    expect(readFileSync(file, "utf8")).toBe("local");
+    rmSync(file);
+    await removeWorktree(clone, path, "test/gitlink");
+    expect(existsSync(path)).toBe(false);
+  });
+
   it.skipIf(process.getuid?.() === 0)("keeps an unreadable ignored directory even when git only warns", async () => {
     const { clone, path } = await worktreeFromOrigin(tempDir(), "test/unreadable");
     commit(path, ".gitignore", "node_modules/\n");

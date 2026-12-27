@@ -1,6 +1,6 @@
 import { type ChildProcess, execFile, spawn } from "node:child_process";
 import { constants, existsSync, lstatSync, realpathSync } from "node:fs";
-import { copyFile, lstat, mkdir, mkdtemp, open, readFile, readlink, realpath, rm, stat, utimes } from "node:fs/promises";
+import { copyFile, lstat, mkdir, mkdtemp, open, readdir, readFile, readlink, realpath, rm, stat, utimes } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
@@ -619,7 +619,19 @@ export function maybeAway(path: string): boolean {
 export async function untrackedRemovalRisk(path: string): Promise<string | null> {
   const { stdout, stderr } = await run(["ls-files", "--others", "--directory", "--no-empty-directory", "-z"], { cwd: path });
   if (stderr) return "Git couldn't check every folder for untracked files";
-  return stdout ? "it has ignored or untracked files. Check git status --ignored -unormal in the worktree" : null;
+  if (stdout) return "it has ignored or untracked files. Check git status --ignored -unormal in the worktree";
+  // Git skips gitlinks even when there's no submodule checkout, just local files in
+  // its place. An empty directory is normal after checkout without --recurse-submodules.
+  const index = await gitOutput(path, ["ls-files", "--stage", "-z"]);
+  for (const entry of index.split("\0")) {
+    if (!entry.startsWith("160000 ")) continue;
+    const name = entry.slice(entry.indexOf("\t") + 1);
+    if (name.includes("\uFFFD")) return "Nimis couldn't read a submodule path";
+    const folder = join(path, name);
+    const info = lstatSync(folder, { throwIfNoEntry: false });
+    if (info && (!info.isDirectory() || (await readdir(folder)).length)) return "a submodule folder may contain local files. Inspect it before retrying";
+  }
+  return null;
 }
 
 /**
