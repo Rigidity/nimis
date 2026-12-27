@@ -5,7 +5,8 @@ import { isOrdinary, localEvent } from "@shared/privacy";
 //
 // - It listens on 127.0.0.1 (reach it from elsewhere through `tailscale serve`, which adds HTTPS) or
 //   on the Mac's Tailscale address, never on every interface.
-// - Nothing but the pairing page answers without a paired device's cookie, not even the page's files.
+// - The paired UI requires a device cookie. The pairing page and the self-contained G2
+//   client are public to this network. Neither includes credentials or user data.
 // - The voice shortcut (Siri's, on a phone) sends dictation to the assistant at POST /voice with a
 //   token of its own (Authorization: Bearer), made in Settings, that can do nothing else.
 // - Even Realities G2 glasses ("Hey Even", Even AI's Custom agent) ask the same assistant through an
@@ -26,7 +27,7 @@ import { extname, join, resolve, sep } from "node:path";
 import { pipeline } from "node:stream";
 import { createGzip } from "node:zlib";
 import { packPartial } from "@shared/partialDelta";
-import type { BackendEvent, NimisApi, RemoteAccessPatch, RemoteAccessState, RemoteBind, RemoteDevice } from "@shared/types";
+import type { BackendEvent, NimisApi, RemoteAccessPatch, RemoteAccessState, RemoteBind, RemoteDevice, SpeechState } from "@shared/types";
 import { glassesReply, UNFINISHED_NOTE } from "./assistant";
 import { serveDesktop } from "./desktopLan";
 import { acceptsGzip, BodyTooLarge, eventData, openEventStream, readBody, readBytes, sendJson, serveCall } from "./httpApi";
@@ -1006,7 +1007,12 @@ export class RemoteAccess {
       clearTimeout(timer);
       if (!valid()) return fail(401, "Connection turned off.");
       // Empty POST checks the connection while the mic is still off.
-      if (!pcm.length) return sendJson(res, 200, { ready: true });
+      if (!pcm.length) {
+        const speech = await this.calls.speechState?.() as SpeechState | undefined;
+        if (!valid()) return fail(401, "Connection turned off.");
+        if (speech?.status === "unavailable") return fail(503, "Install whisper.cpp on the computer and try Dictation in Settings → Voice.");
+        return sendJson(res, 200, { ready: true });
+      }
       if (pcm.length < 6400 || pcm.length % 2) return fail(400, "Invalid audio.");
       timer = setTimeout(expire, 30_000);
       const transcript = await transcribe(pcm.toString("base64")) as string;

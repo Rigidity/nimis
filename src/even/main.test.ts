@@ -80,3 +80,25 @@ it.each([true, false])("stores QR credentials only at the HTTPS origin (saved: %
   expect(host.getLocalStorage).not.toHaveBeenCalled();
   expect(host.setLocalStorage).not.toHaveBeenCalled();
 });
+
+it("can forget a different computer's token without sending it", async () => {
+  const { control, post } = page();
+  host.getLocalStorage.mockResolvedValueOnce("").mockResolvedValueOnce(JSON.stringify({ address: "https://old.example", key: "a".repeat(43) }));
+  host.setLocalStorage.mockResolvedValue(true);
+  await import("./main");
+  await vi.waitFor(() => expect(control("#forget").hidden).toBe(false));
+  expect(post).not.toHaveBeenCalled();
+  await control("#forget").onclick!();
+  expect(host.setLocalStorage).toHaveBeenCalledWith("nimis.connection", "");
+});
+
+it("explains how to retry the saved token after a network error", async () => {
+  const { control, origin, post } = page();
+  host.getLocalStorage.mockResolvedValueOnce("").mockResolvedValueOnce(JSON.stringify({ address: origin, key: "c".repeat(43) }));
+  post.mockRejectedValueOnce(new Error("offline"));
+  await import("./main");
+  await vi.waitFor(() => expect(control("output").textContent).toContain("retry the saved token"));
+  control("input").value = "";
+  await control("button").onclick!();
+  expect(control("#teach").hidden).toBe(false);
+});

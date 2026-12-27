@@ -89,7 +89,7 @@ export async function connect(bridge: Bridge, ask: Ask, show: (text: string) => 
     else if (latest !== content) void flush();
   }
 
-  const startPrompt = "Off  /  Tap to start";
+  const startPrompt = "Off  /  Tap temple to start";
   function showOff(reason = "") {
     if (closed) draw("Off  /  Check phone");
     else if (!online) draw("Off  /  Disconnected\nReconnect G2");

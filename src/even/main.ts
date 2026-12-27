@@ -45,7 +45,7 @@ async function start() {
   let unreadable = false;
   const patterns = await loadPatterns(storage).catch(() => { unreadable = true; return undefined; });
   const saved = await savedKey(storage, HUB_ORIGIN).catch(() => { unreadable = true; return ""; });
-  clear.hidden = !saved && !patterns && !unreadable;
+  clear.hidden = saved === undefined && !patterns && !unreadable;
   clear.onclick = () => reset(false);
   teach.onclick = () => reset(true);
   async function reset(keepToken: boolean) {
@@ -72,16 +72,19 @@ async function start() {
     const check = await post(key, new Float32Array(), false, new AbortController().signal);
     if (!("ready" in check)) {
       button.disabled = clear.disabled = false;
-      return show("error" in check ? check.error : "Check the Nimis address.");
+      const error = "error" in check ? check.error : "Check the Nimis address.";
+      return show(saved && key === saved && !error.includes("Paste new") ? error + "\nLeave the field empty and tap Connect to retry the saved token." : error);
     }
     if (key !== saved && !await saveKey(storage, HUB_ORIGIN, key).catch(() => false)) warn("Could not save token for next time.");
     token.value = "";
     document.querySelector("section")!.hidden = true;
     clear.hidden = false;
     clear.disabled = false;
+    teach.textContent = patterns ? "Teach again" : "Restart teaching";
     show("Connecting to G2. If this stalls, reconnect glasses and reopen in Even Hub.");
     try {
       close = await connect(host, questions(key), show, window, patterns, learned => {
+        teach.textContent = "Teach again";
         saving = savePatterns(storage, learned).catch(() => false);
         void saving.then(ok => { if (!ok) warn("Could not save phrases for next time."); });
       }, lifetime.signal, level);
@@ -92,7 +95,7 @@ async function start() {
   }
   document.querySelector("section")!.hidden = false;
   button.disabled = false;
-  button.onclick = () => open(token.value.trim() || saved);
+  button.onclick = () => open(token.value.trim() || saved || "");
   if (saved) await open(saved);
   else show("Paste your token and tap Connect.");
 }

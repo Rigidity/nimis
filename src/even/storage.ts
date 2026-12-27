@@ -9,7 +9,8 @@ const patterns = "nimis.patterns";
 // Never automatically hand a credential to a different computer after a rebuild.
 export async function savedKey(host: Storage, origin: string) {
   const saved = await host.getLocalStorage(connection);
-  if (!saved) return "";
+  // An unusable record still needs a Forget button. Only undefined means absent.
+  if (!saved) return undefined;
   const { address, key } = JSON.parse(saved);
   return address === origin && typeof key === "string" && /^[\w-]{43}$/.test(key) ? key : "";
 }

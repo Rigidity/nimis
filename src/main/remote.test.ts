@@ -996,6 +996,16 @@ describe("RemoteAccess", () => {
       expect(env.serveApp).not.toHaveBeenCalled();
     });
 
+    it("warns before teaching if Dictation is enabled but Whisper is missing", async () => {
+      const env = await hub();
+      Object.assign(env.calls, { speechState: async () => ({ status: "unavailable", error: "internal detail" }) });
+      const response = await env.post(Buffer.alloc(0));
+      expect(response.status).toBe(503);
+      expect(await response.json()).toEqual({ error: "Install whisper.cpp on the computer and try Dictation in Settings → Voice." });
+      expect(env.transcribe).not.toHaveBeenCalled();
+      expect(env.voice).not.toHaveBeenCalled();
+    });
+
     it("allows same-host HTTPS QR audio only with its own bearer and no CORS grant", async () => {
       const env = await hub();
       const origin = env.base.replace("http:", "https:");

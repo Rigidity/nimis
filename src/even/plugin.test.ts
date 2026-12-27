@@ -80,7 +80,7 @@ it.each(["failed", "stalled"])("shows recovery while the first Off prompt is %s"
   expect(g.audioControl).not.toHaveBeenCalled();
   expect(g.screen()).toContain("reconnect glasses");
   await vi.advanceTimersByTimeAsync(5500);
-  expect(g.screen()).toContain("Tap to start");
+  expect(g.screen()).toContain("Tap temple to start");
   expect(g.audioControl).not.toHaveBeenCalled();
   await g.tap();
   expect(g.screen()).toMatch(/^Waiting/);
@@ -184,7 +184,7 @@ it("ignores an extra stop tap until the glasses acknowledge the Off prompt", asy
   expect(g.audioControl.mock.calls.map(c => c[0])).toEqual([true, false]);
   deliver(true);
   await g.settle();
-  expect(g.display.mock.calls.at(-1)![0].content).toContain("Tap to start");
+  expect(g.display.mock.calls.at(-1)![0].content).toContain("Tap temple to start");
   await g.tap();
   expect(g.screen()).toMatch(/^Waiting/);
 });
@@ -250,7 +250,7 @@ it.each(["case", "removed", "background"])("stops on %s and requires a fresh tap
   status({ isWearing: true });
   g.event({ sysEvent: { eventType: OsEventTypeList.FOREGROUND_ENTER_EVENT } });
   await g.settle();
-  expect(g.screen()).toContain("Tap to start");
+  expect(g.screen()).toContain("Tap temple to start");
   await g.tap();
   expect(g.screen()).toMatch(/^Waiting/);
   expect(g.ask).toHaveBeenCalledTimes(1);
@@ -277,7 +277,7 @@ it("allows a fresh tap out of the case on hosts that never report wear", async (
   g.status(DeviceStatus.fromJson({ connectType: "disconnected" }));
   g.status(DeviceStatus.fromJson({ connectType: "connected", isInCase: false }));
   await g.settle();
-  expect(g.screen()).toContain("Tap to start");
+  expect(g.screen()).toContain("Tap temple to start");
   await g.tap();
   expect(g.screen()).toMatch(/^Waiting/);
 });
@@ -299,7 +299,7 @@ it("handles foreground changes delivered through the captured text container", a
   expect(g.audioControl).toHaveBeenCalledTimes(2);
   text(OsEventTypeList.FOREGROUND_ENTER_EVENT);
   await g.settle();
-  expect(g.screen()).toContain("Tap to start");
+  expect(g.screen()).toContain("Tap temple to start");
   await g.tap();
   expect(g.screen()).toMatch(/^Waiting/);
 });
@@ -313,7 +313,7 @@ it("offers recovery on disconnect and avoids a dead tap prompt after closing", a
   expect(g.screen()).toContain("Reconnect G2 or exit");
   g.status({ connectType: "connected" });
   await g.settle();
-  expect(g.screen()).toContain("Tap to start");
+  expect(g.screen()).toContain("Tap temple to start");
   expect(await g.close()).toBe(true);
   expect(g.screen()).toBe("Off  /  Check phone");
 });
