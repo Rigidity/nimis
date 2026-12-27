@@ -1,6 +1,6 @@
 // The dashboard's building blocks: a part with its heading and count, cards of rows, and folds.
 
-import { ChevronRight, ExternalLink } from "lucide-react";
+import { ArrowRight, ChevronRight, ExternalLink } from "lucide-react";
 import { Fragment, type ReactNode, useId, useLayoutEffect, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
@@ -26,11 +26,11 @@ const Chevron = ({ open, className }: { open?: boolean; className?: string }) =>
 
 const Icon = ({ children }: { children: ReactNode }) => <span aria-hidden className="shrink-0 [&_svg]:size-4">{children}</span>;
 
-// Give the title the full first line when the actions would crowd it.
-const actionLine = "flex-wrap justify-end @max-md:pb-2 @max-md:[&>:first-child]:basis-full";
+// Only stack the actions if there is no room for a readable title.
+const actionLine = "flex-wrap justify-end @max-[16rem]/ready:pb-2 @max-[16rem]/ready:[&>:first-child]:basis-full";
 
 const OpenThread = ({ title, onOpen }: { title: ReactNode; onOpen: () => void }) => (
-  <Button size="sm" variant="ghost" className="mr-2 shrink-0 text-muted-foreground" aria-label={typeof title === "string" ? `Open thread: ${title}` : "Open thread"} onClick={onOpen}>Open</Button>
+  <Button size="sm" variant="ghost" className="mr-2 shrink-0 text-muted-foreground @max-md/ready:hidden" aria-label={typeof title === "string" ? `Open thread: ${title}` : "Open thread"} onClick={onOpen}>Open</Button>
 );
 
 /** What's in the way, or gets there soon. Only the words that say so, never a whole line, look the same wherever they are. */
@@ -40,7 +40,20 @@ export const Problem = ({ children }: { children: ReactNode }) => <span classNam
 export const dotted = (...parts: ReactNode[]): ReactNode => parts.filter(Boolean).map((part, i) => <Fragment key={i}>{i > 0 && " · "}{part}</Fragment>);
 
 /** What's in an open row or fold. The line runs down from its chevron, so it's clear where it ends, or beside that on a phone. */
-const Opened = ({ id, children }: { id: string; children: ReactNode }) => <div id={id} className="border-t"><div className="ml-2 divide-y border-l md:ml-5.5">{children}</div></div>;
+const Opened = ({ id, threadTitle, onOpen, children }: { id: string; threadTitle?: string; onOpen?: () => void; children: ReactNode }) => (
+  <div id={id} className="border-t">
+    <div className="ml-2 divide-y border-l md:ml-5.5">
+      {threadTitle !== undefined && onOpen && (
+        <button type="button" className="hidden min-h-11 w-full items-center gap-2 px-3.5 text-left text-sm hover:bg-accent @max-md/ready:flex" onClick={onOpen}>
+          <span className="shrink-0 font-medium">Open thread</span>
+          <span className="min-w-0 flex-1 truncate text-muted-foreground">{threadTitle}</span>
+          <ArrowRight className="size-4 shrink-0 text-muted-foreground" aria-hidden />
+        </button>
+      )}
+      {children}
+    </div>
+  </div>
+);
 
 /** Rows in one box, with a line between them. */
 export function Card({ children }: { children: ReactNode }) {
@@ -52,7 +65,7 @@ export function Card({ children }: { children: ReactNode }) {
  * there's none, after a link to `web` where it has a page of its own. With `onToggle`, its text is a button that shows or hides `children` under it, without moving the row
  * (see keepPlace), with a chevron like a fold's. What else can be done with it goes in `children`.
  */
-export function Row({ icon, title, detail, note, open, onToggle, onOpen, web, action, children }: {
+export function Row({ icon, title, detail, note, open, onToggle, onOpen, web, action, threadTitle, children }: {
   icon: ReactNode;
   title: ReactNode;
   detail: ReactNode;
@@ -62,6 +75,8 @@ export function Row({ icon, title, detail, note, open, onToggle, onOpen, web, ac
   onToggle?: () => void;
   onOpen?: () => void;
   action?: ReactNode;
+  /** On narrow reviews Open moves into the expanded card with the thread name. */
+  threadTitle?: string;
   web?: { url: string; label: string };
   children?: ReactNode;
 }) {
@@ -79,17 +94,17 @@ export function Row({ icon, title, detail, note, open, onToggle, onOpen, web, ac
       </span>
     </>
   );
-  const line = "flex min-h-14 min-w-0 flex-1 items-center gap-3 px-3.5 py-2.5";
+  const line = "flex min-h-14 min-w-0 flex-1 items-center gap-3 px-3.5 py-2.5 @max-md/ready:gap-1.5 @max-md/ready:pl-2 @max-md/ready:pr-1";
   return (
-    <div ref={row} className={action ? "@container" : undefined}>
+    <div ref={row} className={threadTitle !== undefined ? "@container/ready" : undefined}>
       <div className={cn("flex items-center has-[>:first-child:is(button):hover]:bg-accent", action && actionLine)}>
         {toggle ? <button type="button" aria-expanded={!!open} aria-controls={open ? panel : undefined} onClick={toggle} className={cn(line, "text-left")}>{text}</button>
           : <div className={line}>{text}</div>}
-        {web && <Button asChild size="icon-sm" variant="ghost" className="shrink-0 text-muted-foreground"><a href={web.url} target="_blank" rel="noreferrer" aria-label={web.label} title={web.label}><ExternalLink /></a></Button>}
+        {web && <Button asChild size="icon-sm" variant="ghost" className="shrink-0 text-muted-foreground @max-md/ready:size-10"><a href={web.url} target="_blank" rel="noreferrer" aria-label={web.label} title={web.label}><ExternalLink /></a></Button>}
         {action}
         {onOpen && <OpenThread title={title} onOpen={onOpen} />}
       </div>
-      {open && <Opened id={panel}>{children}</Opened>}
+      {open && <Opened id={panel} threadTitle={threadTitle} onOpen={onOpen}>{children}</Opened>}
     </div>
   );
 }
@@ -106,7 +121,7 @@ function useKeptOpen(id: string, startOpen: boolean) {
 }
 
 /** A line that opens to show more. Whether it's open is kept by `id` while the page is away. With `onToggle`, whoever shows it keeps that instead, as `open`. With `onOpen`, it stands for an item, with a header like a row's. */
-export function Fold({ id, icon, title, count, summary, heading = "h3", open: shown = false, onToggle, onOpen, action, children }: {
+export function Fold({ id, icon, title, count, summary, heading = "h3", open: shown = false, onToggle, onOpen, action, threadTitle, children }: {
   id: string;
   icon: ReactNode;
   title: string;
@@ -117,6 +132,8 @@ export function Fold({ id, icon, title, count, summary, heading = "h3", open: sh
   onToggle?: () => void;
   onOpen?: () => void;
   action?: ReactNode;
+  /** On narrow reviews Open moves into the expanded card with the thread name. */
+  threadTitle?: string;
   children: ReactNode;
 }) {
   const [kept, setOpen] = useKept(`fold:${id}`, false);
@@ -125,11 +142,11 @@ export function Fold({ id, icon, title, count, summary, heading = "h3", open: sh
   const fold = useRef<HTMLDivElement>(null);
   const Heading = heading;
   return (
-    <div ref={fold} className={action ? "@container" : undefined}>
+    <div ref={fold} className={threadTitle !== undefined ? "@container/ready" : undefined}>
       <div className={cn("flex items-center has-[>:first-child:hover]:bg-accent", action && actionLine)}>
       <Heading className="min-w-0 flex-1">
         <button type="button" aria-expanded={open} aria-controls={open ? panel : undefined} onClick={() => onToggle ? keepPlace(fold.current, onToggle) : setOpen(!open)}
-          className="flex min-h-11 w-full items-center gap-3 px-3.5 py-2.5 text-left">
+          className="flex min-h-11 w-full items-center gap-3 px-3.5 py-2.5 @max-md/ready:gap-1.5 @max-md/ready:pl-2 @max-md/ready:pr-1 text-left">
           <Chevron open={open} />
           <Icon>{icon}</Icon>
           <span className="flex min-w-0 flex-1 flex-col gap-0.5">
@@ -141,7 +158,7 @@ export function Fold({ id, icon, title, count, summary, heading = "h3", open: sh
       {action}
       {onOpen && <OpenThread title={title} onOpen={onOpen} />}
       </div>
-      {open && <Opened id={panel}>{children}</Opened>}
+      {open && <Opened id={panel} threadTitle={threadTitle} onOpen={onOpen}>{children}</Opened>}
     </div>
   );
 }

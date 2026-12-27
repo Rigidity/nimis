@@ -276,6 +276,15 @@ it("opens a stack or one other item, never both", () => {
   state.report = {};
 });
 
+it("names the right thread inside expanded reviews on narrow screens", () => {
+  const threads = [readyPr(1, null), readyPr(2, 1), readyPr(5, null)];
+  const names = (reading: string | null) => [...reviewsOpen(threads, reading).matchAll(/>Open thread<\/span><span[^>]*>([^<]+)</g)].map(([, title]) => title);
+  expect(names(null)).toEqual([]);
+  expect(names(STACK)).toEqual(["Title 1"]);
+  expect(names("pr:acme/web#2")).toEqual(["Title 1", "Title 2"]);
+  expect(names("pr:acme/web#5")).toEqual(["Title 5"]);
+});
+
 it("names a stacked PR's base only when it isn't the row above", () => {
   const drawn = reviewsOpen([readyPr(3, 2), readyPr(4, 1), readyPr(1, null), readyPr(2, 1), readyPr(5, null)], STACK);
   const rows = [...drawn.matchAll(/<button[^>]*aria-expanded[^>]*>(.*?)<\/button>/gs)].map(([, row]) => row.replace(/<[^>]*>/g, " ").replace(/\s+/g, " ").replace(/ · ready on \S+ \S+/, "").trim());
@@ -299,7 +308,7 @@ it("titles a stack with what agents last called it", () => {
     // The first note was written last, but still has the older title.
     return { ...item, updatedAt: 9 - i, body: { ...item.body, ...(i < 2 && { stack: { title: ["Imports", "CSV import"][i], at: i + 1 } }) } } as DashboardItem;
   });
-  expect(reviewsOpen(threads, STACK, items).replace(/<[^>]*>/g, " ").replace(/\s+/g, " ")).toMatch(/CSV import stack of 3 web #1, #2, #3 · ready on \S+ \S+ Open Change 1/);
+  expect(reviewsOpen(threads, STACK, items).replace(/<[^>]*>/g, " ").replace(/\s+/g, " ")).toMatch(/CSV import stack of 3 web #1, #2, #3 · ready on \S+ \S+ Open .*Change 1/);
 });
 
 it("shortens a long summary", () => {

@@ -25,9 +25,9 @@ const labels = { sending: "Sending…", sent: "Request sent", queued: "Request q
 export function shipAction(prs: ReviewPr[], questions: readonly QuestionItem[], onOpen: (threadId: string) => void, viewing?: string, conflicts: string[] = []) {
   if (prs.some(p => p.blocker) || cannotReply(prs[0].thread)) return null;
   // A snoozed thread still counts for readiness but is missing from the quote.
-  if (prs[0].basedOn) return <span className="mr-2 text-xs text-warning">Lower PR missing</span>;
+  if (prs[0].basedOn) return <span className="mr-2 text-xs text-warning @max-md/ready:max-w-16">Lower PR missing</span>;
   if (prs.some(p => questions.some(q => !q.body.decided && (q.pr ? prIdentity(q.pr) === prIdentity(p.link.ref) : q.threadId === p.thread.id))))
-    return <span className="mr-2 text-xs text-warning">Question open</span>;
+    return <span className="mr-2 text-xs text-warning @max-md/ready:max-w-16">Question open</span>;
   if (prs.some(p => !/^[a-f0-9]{40}$/.test(p.link.pr?.head ?? "")) || prs.length > 50) return null;
   const targets = prs.map(p => reviewTarget(p.thread.id, p.link));
   const target = prs.length === 1 ? targets[0] : { stack: targets };
@@ -85,7 +85,9 @@ function Request({ conflicts, review, onOpen, prs, target, viewing, changed }: S
   return <>
     <Popover open={preview !== null} onOpenChange={next => setPreview(next && !receipt ? conflicts : null)}>
       <PopoverTrigger asChild>
-        <Button ref={trigger} size="sm" variant={receipt ? "ghost" : "outline"} className="mr-2 aria-disabled:pointer-events-none aria-disabled:text-muted-foreground pointer-coarse:h-10"
+        <Button ref={trigger} size="sm" variant={receipt ? "ghost" : "outline"}
+          className={cn("mr-2 aria-disabled:pointer-events-none aria-disabled:text-muted-foreground pointer-coarse:h-10 @max-md/ready:h-10",
+            receipt ? "@max-md/ready:w-16 @max-md/ready:whitespace-normal @max-md/ready:px-0 @max-md/ready:text-xs" : "@max-md/ready:px-2.5")}
           aria-label={receipt ? `${labels[receipt]} · ${first.link.ref}${stack ? " stack" : ""}` : label} aria-disabled={!!receipt}>
           <span role="status">{receipt ? labels[receipt] : "Ship"}</span>
         </Button>

@@ -79,7 +79,7 @@ export function Ready({ questions = [], reviews, items, stuck, outcomes, threads
     const title = stackTitle(prs.map(p => p.note));
     // Opening anything else closes it, as it does a row.
     const open = reading === id || prs.some(p => p.id === reading);
-    return <Fold action={action} key={id} id={id} icon={<Layers className="text-info" />} title={title ?? "Stack"} count={`${title ? "stack " : ""}of ${prs.length}`}
+    return <Fold action={action} threadTitle={first.thread.title} key={id} id={id} icon={<Layers className="text-info" />} title={title ?? "Stack"} count={`${title ? "stack " : ""}of ${prs.length}`}
       open={open} onToggle={() => setReading(open ? null : id)} summary={summary} onOpen={() => context.onOpen(first.thread.id)}>
       {prs.map(pr => show(pr, null, prs, id))}
       {prs.map((pr, i) => prs.findIndex(p => p.thread.id === pr.thread.id) === i &&
@@ -181,6 +181,7 @@ function ReadyRow({ item, stack, project, open, onToggle, context, action }: { a
   const ref = shortRef(link.ref, repo);
   const title = link.title ?? thread.title;
   const branch = link.pr?.target;
+  const compact = !open && action && !link.pr?.into;
   // Its place already says what merges first.
   const above = stack[stack.indexOf(item) - 1];
   const afterAbove = !!basedOn && above?.id === `pr:${basedOn}`;
@@ -189,11 +190,14 @@ function ReadyRow({ item, stack, project, open, onToggle, context, action }: { a
   return (
     <Row
       action={action}
+      threadTitle={thread.title}
       icon={<GitPullRequest className="text-success" />}
       title={title}
       detail={<>
         <span className="block">
-          {project} {ref}{branch && <> · <span className="font-mono"><bdi>{branch.branch}</bdi>{!afterAbove && <> → <bdi>{branch.base}</bdi></>}</span></>}{detail && ` · ${detail}`}{(!item.blocker || !stack.length || !isReady(stack)) && ` · ${prAge([item])}`}
+          {project} {ref}
+          {branch && <span className={compact ? "@max-md/ready:hidden" : undefined}> · <span className="font-mono"><bdi>{branch.branch}</bdi>{!afterAbove && <> → <bdi>{branch.base}</bdi></>}</span></span>}
+          {detail && ` · ${detail}`}{(!item.blocker || !stack.length || !isReady(stack)) && ` · ${prAge([item])}`}
           {item.report?.unread && " · not read yet"}
         </span>
         {item.report?.prs && <span className="block">{item.report.prs}</span>}
