@@ -2337,6 +2337,8 @@ describe("a Codex thread in the backend", () => {
     server.handle("turn/start", () => ({ turn: { id: "retry" } }));
     server.notify("turn/completed", { threadId, turn: { id: "own", status: "completed" } });
     await waitFor(() => server.count("turn/start") === 2, "retried steer");
+    // Requests are counted synchronously. Previews wait for the matching server response.
+    await tick();
     server.notify("turn/started", { threadId, turn: { id: "retry" } });
     expect(backend.toolImage(id, backend.questionImage(id, "attachment", 1))).toBe("data:image/png;base64," + data);
     screenshot("first");
