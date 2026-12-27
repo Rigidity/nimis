@@ -798,6 +798,55 @@ describe("dashboard requests on desktop and phone", () => {
     }
   });
 
+  it.each(["reviewing", "unlinked", "settled"])("keeps unconfirmed Ship when an older worker takes over while the latest is %s", async absence => {
+    const { api, backend, store, idle, dir, github, links, ids: [other,,id], targets: [,,target] } = await setup();
+    const current = { ...links[2], dismissed: false, updatedAt: 20 };
+    const older = { ...current, id: "older", threadId: other, updatedAt: 10, pr: { ...current.pr!, head: sha(2) } };
+    store.saveLink(older);
+    store.saveLink(current);
+    const input = { target, text: "Ship it" };
+    expect(api.dashboardReply(id, input)).toBe("sent");
+    await idle(id);
+    const receipt = [{ threadId: id, status: "unconfirmed", reviews: [{ revision: target.revision }] }];
+    expect(backend.getDashboard().actions).toMatchObject(receipt);
+
+    if (absence === "reviewing") backend.setLinkRole(id, current.id, "reviewing");
+    else if (absence === "unlinked") backend.removeLink(id, current.id);
+    else await backend.settleThread(id);
+    expect(backend.getDashboard().actions).toMatchObject(receipt);
+    // Changing a role updates the timestamp even without a new GitHub observation.
+    backend.setLinkRole(other, older.id, "reviewing");
+    backend.setLinkRole(other, older.id, "implementing");
+    expect(backend.getDashboard().actions).toMatchObject(receipt);
+    const atOther = store.lastEventSequence(other);
+    expect(() => api.dashboardReply(other, { ...input, target: reviewTarget(other, older) })).toThrow(/Already asked/);
+    expect(store.lastEventSequence(other)).toBe(atOther);
+    await backend.shutdown();
+
+    const again = await makeBackend(dir, { github });
+    const phone = createHandlers(again.backend, {} as never);
+    expect(again.backend.getDashboard().actions).toMatchObject(receipt);
+    if (absence === "settled") again.backend.unsettleThread(id);
+    again.store.saveLink({ ...current, updatedAt: Date.now() + 1 });
+    const before = again.store.lastEventSequence(id);
+    const clock = vi.spyOn(Date, "now").mockReturnValue(Date.now() + 31_000);
+    try {
+      expect(() => phone.dashboardReply(id, input)).toThrow(/Already asked/);
+    } finally {
+      clock.mockRestore();
+    }
+    expect(again.store.lastEventSequence(id)).toBe(before);
+    expect(again.backend.getQueue(id).items).toEqual([]);
+    expect(again.backend.getDashboard().actions).toMatchObject(receipt);
+
+    // A genuinely new commit on the other worker still supersedes the request.
+    const changed = { ...older, updatedAt: Date.now() + 2, pr: { ...older.pr, head: sha(9) } };
+    again.store.saveLink(changed);
+    expect(again.backend.getDashboard().actions).toEqual([]);
+    expect(() => phone.dashboardReply(id, input)).toThrow(/review changed/);
+    expect(phone.dashboardReply(other, { ...input, target: reviewTarget(other, changed) })).toBe("sent");
+  });
+
   it("keeps a snoozed worker's request out of view but rejects a duplicate on another worker", async () => {
     const { api, backend, store, links, events, ids: [,other,id], targets: [,,target] } = await setup();
     backend.sendUserMessage(id, "slow");

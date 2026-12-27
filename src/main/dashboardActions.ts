@@ -1,11 +1,36 @@
 import { notesByPr } from "@shared/dashboard";
 import { openReviews, type DashboardAction } from "@shared/dashboardReview";
+import { isOrdinary } from "@shared/privacy";
 import { latestLink, mergeRevision } from "@shared/readyMerges";
+import { prIdentity } from "@shared/workDecision";
 import type { Store } from "./db";
 
 const KEY = "dashboardRequests";
 const WITHDRAWALS = "dashboardShipWithdrawals";
-type Request = Omit<DashboardAction, "status"> & { message: string; edited?: boolean; marks: (string | null)[] };
+type Request = Omit<DashboardAction, "status"> & {
+  message: string;
+  edited?: boolean;
+  marks: (string | null)[];
+  olderCopies?: Record<string, string>;
+};
+
+/** Other workers may still have an earlier revision when Ship is sent. A role
+ * change alone advances updatedAt, so compare the revision of each copy. */
+function olderCopies(store: Store, reviews: DashboardAction["reviews"]) {
+  const submitted = new Map(reviews.map(pr => [pr.ref, pr.revision]));
+  const copies: Record<string, string> = {};
+  for (const thread of store.pollThreads()) {
+    if (!isOrdinary(thread)) continue;
+    for (const link of thread.links) {
+      if (link.kind !== "github-pr" || !link.pr?.head) continue;
+      const original = submitted.get(prIdentity(link.ref)!);
+      if (!original) continue;
+      const revision = mergeRevision(link);
+      if (revision !== original) copies[link.id] = revision;
+    }
+  }
+  return Object.keys(copies).length ? copies : undefined;
+}
 
 /** Recovery and Send again give a message a new UUID. */
 export function requeueAction(store: Store, threadId: string, previous: string, message: string) {
@@ -81,9 +106,12 @@ export function dashboardActions(store: Store, paused: (id: string) => boolean, 
       if (resolved || reviews.some((pr, i) => {
         const linked = links.get(pr.ref);
         if (!linked || (unconfirmed && store.prs.wasMerged(pr.ref))) return false;
+        if (mark(pr) !== marks[i]) return true;
         const link = latestLink(linked);
         // A restored link has no PR details until the next GitHub read.
-        return mark(pr) !== marks[i] || ((!unconfirmed || link.pr?.head) && mergeRevision(link) !== pr.revision);
+        if (unconfirmed && !link.pr?.head) return false;
+        const revision = mergeRevision(link);
+        return revision !== pr.revision && (!unconfirmed || revision !== request.olderCopies?.[link.id]);
       })) {
         if (!ship || !edited) continue;
         status = "edited";
@@ -122,7 +150,10 @@ export function dashboardActions(store: Store, paused: (id: string) => boolean, 
         return reviews.length ? !request.reviews.some(p => reviews.some(r => r.ref === p.ref))
           : request.threadId !== threadId || request.item !== item || request.reviews.length > 0;
       });
-      store.setSetting(KEY, [...prior, { threadId, reviews, item, ship, message, marks: reviews.map(mark) }]);
+      store.setSetting(KEY, [...prior, {
+        threadId, reviews, item, ship, message, marks: reviews.map(mark),
+        olderCopies: ship ? olderCopies(store, reviews) : undefined,
+      }]);
     },
   };
 }
