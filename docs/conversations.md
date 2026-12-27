@@ -94,7 +94,7 @@ After a turn, Claude Code can suggest what you might say next, such as an answer
 Choose **Settings → General → Suggest replies**. Each suggestion is an extra request that counts toward plan usage or API credits, even if you never accept it.
 
 - **Off** (default) starts sessions without requesting suggestions.
-- **Interactive threads** enables suggestions in Claude Code threads you start. It excludes threads started by agents and skips scheduled work, even when a schedule uses your thread. Sessions started by automatic recovery notes also skip suggestions because they can include scheduled work.
+- **Interactive threads** enables suggestions in Claude Code threads you start. It excludes threads started by agents and skips scheduled work, even when a schedule uses your thread. Sessions started by automatic recovery notes also skip suggestions because they can include scheduled work. Older threads without a recorded user start are excluded.
 - **All threads** also enables suggestions for Claude Code workers started by agents and for scheduled work.
 
 New sessions use your choice. Turning suggestions off hides them immediately and leaves your drafts alone. Nimis keeps live sessions running so it won’t interrupt your work. A session that already has suggestions enabled may keep generating them and using credits until it ends, including when a schedule reuses it. Nimis hides those scheduled suggestions in Interactive threads mode.

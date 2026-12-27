@@ -3823,7 +3823,7 @@ export class Backend {
     const uuid = randomUUID();
     const paired = reservedId && this.desktops.inbound(id);
     const delegatedBy = paired ? "paired desktop" : recheckSchedule ? undefined : lead;
-    this.appendEvent(id, { kind: "user", text: prompt, uuid, ...(roleNames?.length && { plainNames: roleNames }), ...(request?.scheduled && { scheduled: request.scheduled }), ...(delegatedBy && { delegatedBy }), ...(input.fromUser && !fromThread && { fromUser: true as const }), ...(request?.dashboard && { dashboardAnswers: request.dashboard }), ...withAttachments(attachments) });
+    this.appendEvent(id, { kind: "user", text: prompt, uuid, ...(roleNames?.length && { plainNames: roleNames }), ...(request?.scheduled && { scheduled: request.scheduled }), ...(delegatedBy && { delegatedBy }), ...(input.fromUser && !fromThread && { fromUser: true as const }), ...(request?.dashboard && { dashboardAnswers: request.dashboard }), ...(request?.suggestion && { startedFromSuggestion: true as const }), ...withAttachments(attachments) });
     if (request?.dashboard) this.dashboard.delivered(request.dashboard, uuid, id);
     if (fromThread) this.delegated(fromThread);
     if (request?.pairedDevice) this.store.setSetting("pairedLead:" + id, { device: request.pairedDevice, owner: lead });
@@ -7369,7 +7369,7 @@ export class Backend {
       // id. Treat an ambiguous group as direct until a new origin is known.
       const prior = this.pendingReports.get(threadId);
       const directAt = Math.max(ended.directAt ?? 0, prior?.expired ? 0 : prior?.directAt ?? 0) || null;
-      // A combined report is interactive only if all its tasks were.
+      // Even a timed-out report can still arrive together with this one. Only suggest if both were interactive.
       const interactive = !!ended.interactive && (!prior || prior.interactive);
       const watchTargets = [...new Set([...(prior?.expired ? [] : prior?.watchTargets ?? []), ...(ended.watchTargets ?? [])])];
       this.pendingReports.set(threadId, { directAt, interactive, watchTargets });

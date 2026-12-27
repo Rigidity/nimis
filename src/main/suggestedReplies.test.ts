@@ -6,8 +6,8 @@ import { setup as rollbackSetup } from "../test/rollbackSetup";
 const SUGGESTION = "Use the first option, and add a test for it";
 const late = { type: "prompt-suggestion", text: "Late" } as const;
 
-async function fixture(suggestReplies?: SuggestedReplies, backgroundRuns?: () => Promise<void>, reportsBackground?: () => boolean) {
-  const t = await makeProject({ fake: { backgroundRuns, reportsBackground }, backend: { scheduleTimer: false, findAgent: () => "/fake/agent" } });
+async function fixture(suggestReplies?: SuggestedReplies, backgroundRuns?: () => Promise<void>, reportsBackground?: () => boolean, ownTurnWaitMs?: number) {
+  const t = await makeProject({ fake: { backgroundRuns, reportsBackground }, backend: { ownTurnWaitMs, scheduleTimer: false, findAgent: () => "/fake/agent" } });
   if (suggestReplies) await t.backend.updateSettings({ suggestReplies });
   const idle = async (id: string, turns = 1) => {
     await waitFor(() => t.statusOf(id) === "idle" && t.results(id).length === turns, "the turn");
@@ -155,7 +155,15 @@ it.each(["interactive", "all"] as const)("applies %s to workers, schedules and p
   expect(t.hooks(worker).suggestReplies).toBe(false);
 });
 
-it("recognizes legacy scheduled and orphaned workers from their first input", async () => {
+it("counts a dashboard start without treating the suggested prompt as the user's own text", async () => {
+  const t = await fixture("interactive");
+  const { id } = await t.backend.createThread({ projectId: t.project.id, workspace: "local", prompt: "whatnext" },
+    undefined, [], undefined, undefined, { suggestion: true });
+  await t.suggested(id);
+  expect(t.backend.getEvents(id)[0].event).not.toHaveProperty("fromUser");
+});
+
+it.each([false, true])("excludes older schedules and orphaned workers (missing input markers: %s)", async missing => {
   const t = await fixture("interactive");
   const lead = await t.start("lead");
   const worker = await t.start("work", lead);
@@ -165,6 +173,7 @@ it("recognizes legacy scheduled and orphaned workers from their first input", as
     await t.backend["stopRunner"](id);
     // Simulate rows that predate the dashboard's origin flag and have no surviving parent.
     t.store["db"].prepare("UPDATE threads SET started_by_agent = 0 WHERE id = ?").run(id);
+    if (missing) t.store["db"].prepare("UPDATE events SET json = json_remove(json, '$.scheduled', '$.delegatedBy') WHERE thread_id = ?").run(id);
     expect(t.thread(id)).toMatchObject({ parentId: null, startedByAgent: false });
     t.backend.sendUserMessage(id, "whatnext");
     await t.idle(id, 2);
@@ -232,16 +241,18 @@ it.each([true, false])("keeps a background report’s original scope after anoth
   expect(t.shown(id)).toBe(scheduled ? undefined : late.text);
 });
 
-it("keeps a later interactive report eligible after an earlier report timed out", async () => {
+it.each([false, true])("allows a later report only if the timed-out one was also interactive (scheduled: %s)", async scheduled => {
   let reports = 0;
-  const t = await makeProject({ backend: { ownTurnWaitMs: 100 }, fake: { reportsBackground: () => ++reports > 1 } });
-  await t.backend.updateSettings({ suggestReplies: "interactive" });
-  const { id } = await t.backend.createThread({ projectId: t.project.id, prompt: "background", workspace: "local", fromUser: true, permissionMode: "bypassPermissions" });
+  const t = await fixture("interactive", undefined, () => ++reports > 1, 100);
+  const { id } = await t.backend.createThread({ projectId: t.project.id, prompt: "hello", workspace: "local", fromUser: true, permissionMode: "bypassPermissions" });
+  await t.idle(id);
+  if (scheduled) await t.backend.runScheduleNow(t.schedule(id, "background"));
+  else t.backend.sendUserMessage(id, "background");
   await waitFor(() => !!t.backend["pendingReports"].get(id)?.expired, "first report expired");
   t.backend.sendUserMessage(id, "background");
-  await waitFor(() => t.results(id).length === 3 && t.statusOf(id) === "idle", "second report");
-  t.runners[0]["hooks"].onEvent(late);
-  expect(t.backend.getThread(id)?.suggestedReply).toBe(late.text);
+  await t.idle(id, 4);
+  t.say(id);
+  expect(t.shown(id)).toBe(scheduled ? undefined : late.text);
 });
 
 it("keeps a scheduled steer excluded when a background report is about to start", async () => {

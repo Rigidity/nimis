@@ -3735,11 +3735,13 @@ export class Store {
     return lostAt || null;
   }
 
-  /** Older schedules and workers orphaned before thread_leads can lack startedByAgent.
-   * Check the original input, even if the thread has since switched providers or rolled back. */
+  /** Old schedules and orphaned workers can lack every agent marker. Require a known
+   * user start, even after a provider switch or rollback. Imports begin with wrapped history. */
   startedManually(threadId: string): boolean {
-    const row = this.db.prepare(`SELECT json_extract(json, '$.scheduled') IS NULL AND json_extract(json, '$.delegatedBy') IS NULL AS manual
-      FROM events WHERE thread_id = ? AND json_extract(json, '$.kind') = 'user' ORDER BY seq LIMIT 1`).get(threadId);
+    const row = this.db.prepare(`SELECT json_extract(json, '$.kind') = 'import-end'
+      OR json_extract(json, '$.fromUser') = 1 OR json_extract(json, '$.startedFromSuggestion') = 1
+      OR json_extract(json, '$.dashboardAnswers') IS NOT NULL AS manual
+      FROM events WHERE thread_id = ? AND json_extract(json, '$.kind') IN ('user', 'import-end') ORDER BY seq LIMIT 1`).get(threadId);
     return row?.manual === 1;
   }
 
