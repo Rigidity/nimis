@@ -84,7 +84,7 @@ import { touchScreen, useNoRoomBeside } from "./narrow";
 import { RoleReviewProviders } from "./Templates";
 import { timeAgoPhrase, useMinuteTick } from "./time";
 import { type MessageFocus, Timeline } from "./Timeline";
-import { listenForStop } from "./stopShortcut";
+import { listenForEscape } from "./stopShortcut";
 import { focusAtEnd, holdsKeys, shouldFocusComposer, SIDE_CHAT, typingSideChat } from "./typeToFocus";
 import { ReadAloudBar } from "./ReadAloud";
 import { UsageStopBanner } from "./UsageMeter";
@@ -360,6 +360,7 @@ export const ThreadView = memo(function ThreadView({
     drafts.set(replyDraftKey(thread.id), replyBlock(ref));
     composer.current?.focus();
   }, [thread.id]);
+  const removeReply = useRef<(() => boolean) | null>(null);
   const chat = useRef<HTMLDivElement>(null);
   useEffect(() => {
     if (canCompose && composer.current && !touchScreen() && !holdsKeys(document.activeElement)) focusAtEnd(composer.current);
@@ -369,11 +370,14 @@ export const ThreadView = memo(function ThreadView({
   const lastMessage = events.findLast(({ event }) => !("agent" in event && event.agent) &&
     TURN_BOUNDARY_KINDS.includes(event.kind))?.seq ?? 0;
   useEffect(() => {
-    if (!busy || panels.shown !== "chat" || !chat.current || !composer.current) return;
-    return listenForStop(chat.current, composer.current, () => {
-      const id = toast("Press Esc again to stop this turn", { position: "top-center" });
-      return () => toast.dismiss(id);
-    }, () => void interruptThread(thread.id, false, lastMessage));
+    if (panels.shown !== "chat" || !chat.current || !composer.current) return;
+    return listenForEscape(chat.current, composer.current, () => removeReply.current?.() ?? false, busy ? {
+      prompt: () => {
+        const id = toast("Press Esc again to stop this turn", { position: "top-center" });
+        return () => toast.dismiss(id);
+      },
+      stop: () => void interruptThread(thread.id, false, lastMessage),
+    } : null);
   }, [busy, panels.shown, thread.id, lastMessage]);
 
   // Typing anywhere else in the thread goes to the composer, or in the side chat to its own box, so you don't have to click it first.
@@ -618,6 +622,7 @@ export const ThreadView = memo(function ThreadView({
               canSend={canCompose}
               placeholder={composerPlaceholder()}
               textareaRef={composer}
+              removeReplyRef={removeReply}
               assistant={thread.assistant}
               voice={!!settings && settings.voiceModel !== "off"}
               readAloud={!!settings?.readAloud}
