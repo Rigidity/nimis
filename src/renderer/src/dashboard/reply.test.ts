@@ -25,7 +25,8 @@ vi.mock("./parts", () => ({ JustOpened: ({ children }: { children: ReactNode }) 
 const { toast } = vi.hoisted(() => ({ toast: Object.assign(vi.fn(), { success: vi.fn(), error: vi.fn() }) }));
 vi.mock("sonner", () => ({ toast }));
 const buttons = new Map<string, () => void>();
-vi.mock("@/components/ui/button", () => ({ Button: ({ children, onClick, disabled, "aria-label": name }: { children: ReactNode; onClick?: () => void; disabled?: boolean; "aria-label"?: string }) => {
+vi.mock("@/components/ui/button", () => ({ Button: ({ ref, children, onClick, disabled, "aria-label": name }: { ref?: { current: unknown }; children: ReactNode; onClick?: () => void; disabled?: boolean; "aria-label"?: string }) => {
+  if (ref) ref.current = {};
   const label = name ?? [children].flat(9).join("");
   if (onClick && !disabled) buttons.set(label, onClick);
   return createElement("button", { disabled }, label);
@@ -227,11 +228,13 @@ it("loads a description when opened, and keeps the saved copy while it checks or
 
 it("previews every commit, cancels, then sends just one stack reply to the bottom worker without touching the draft", async () => {
   const prs = [reviewPr(1), reviewPr(2)];
+  const onOpen = vi.fn();
   const stack = prs.map(p => reviewTarget(p.thread.id, p.link));
-  const show = () => draw(createElement("div", null, shipAction(prs, [], "acme/web#2"), createElement(Reply, { thread: prs[0].thread, target: { stack }, placeholder: "Ask" })));
+  const show = () => draw(createElement("div", null, shipAction(prs, [], onOpen, "acme/web#2"), createElement(Reply, { thread: prs[0].thread, target: { stack }, placeholder: "Ask" })));
   show();
   type("Wait for the report");
   buttons.get("preview")!();
+  expect(show()).toContain('aria-label="Pull requests in merge order" tabindex="0"');
   expect(show()).toMatch(/all 2 PRs, bottom first.*acme\/web#1.*111111111111.*acme\/web#2.*222222222222/s);
   buttons.get("Cancel")!();
   expect(show()).not.toContain("Send “Ship");
@@ -249,12 +252,19 @@ it("previews every commit, cancels, then sends just one stack reply to the botto
   expect(show()).toContain("Request queued");
   buttons.get("preview")!();
   expect(show()).not.toContain("Send “Ship");
+  prs[0].thread.id = "other";
+  expect(show()).toContain("Open original thread");
+  buttons.get("Open original thread")!();
+  expect(onOpen).toHaveBeenCalledWith("t1");
+  expect(show()).not.toContain("Resume the queue");
+  prs[0].link.pr!.target!.base = "release";
+  expect(show()).toContain("Ship 2 PRs ·");
   expect(api.dashboardReply.mock.calls).toEqual([["t1", { target: { stack }, text: "Ship the stack", viewing: "acme/web#2" }]]);
 });
 
 it("allows retry on a refusal, distinguishes lost connections, and ties receipts to the commit", async () => {
   const pr = reviewPr(1);
-  const show = () => draw(shipAction([pr], []));
+  const show = () => draw(shipAction([pr], [], vi.fn()));
   const send = () => {
     show();
     buttons.get("preview")!();

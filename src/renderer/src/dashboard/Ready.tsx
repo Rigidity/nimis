@@ -70,7 +70,7 @@ export function Ready({ questions = [], reviews, items, stuck, outcomes, threads
     const { prs, id } = group;
     const first = prs[0];
     const viewing = prs.find(p => p.id === reading)?.link.ref;
-    const action = shipAction(prs, questions, viewing);
+    const action = shipAction(prs, questions, context.onOpen, viewing);
     if (prs.length === 1) return show(first, action);
     const issues = prs.filter(p => p.blocker).length;
     const summary = dotted(issues > 0 && <Problem>{issues} blocked{issues < prs.length && " · Ship waits for all PRs"}</Problem>, conflicted(prs), `${nameOf(first.thread.projectId)} ${prList(prs, context.repoOf)}`, ...stackDetail(prs), prAge(prs));
@@ -82,7 +82,7 @@ export function Ready({ questions = [], reviews, items, stuck, outcomes, threads
       {prs.map(pr => show(pr, null, prs, id))}
       {[...new Map(prs.map(p => [p.thread.id, p.thread])).values()].map(thread => <Report key={thread.id} thread={thread} context={context} review={prs.map(p => prIdentity(p.link.ref)!)} />)}
       <div className="flex p-3">
-        <Reply key={first.thread.id} thread={first.thread} viewing={viewing} placeholder={!issues ? "Ship the stack, or ask…" : FIX}
+        <Reply key={first.thread.id} thread={first.thread} viewing={viewing} placeholder={!issues && !first.basedOn ? "Ship the stack, or ask…" : FIX}
           leaves={!isReady(prs)} target={{ stack: prs.map(p => reviewTarget(p.thread.id, p.link)) }} />
       </div>
     </Fold>;
@@ -214,7 +214,7 @@ function Review({ item, inStack, context }: { item: ReviewPr; inStack: boolean; 
     <PrDescription key={JSON.stringify(target)} target={target} auto={context.loadRemoteImages} empty={note && !note.body.notReady && <NoteLines note={note} />} />
     {!inStack && <>
       <Report key={thread.id} thread={thread} context={context} review={[target.ref]} />
-      <div className="flex p-3"><Reply key={thread.id} target={target} thread={thread} leaves={!!item.blocker} placeholder={item.blocker ? FIX : "Ship it, or ask anything…"} /></div>
+      <div className="flex p-3"><Reply key={thread.id} target={target} thread={thread} leaves={!!item.blocker} placeholder={item.blocker || item.basedOn ? FIX : "Ship it, or ask anything…"} /></div>
     </>}
   </>;
 }

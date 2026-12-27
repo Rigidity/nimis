@@ -572,6 +572,13 @@ it("offers one shortcut per complete review, including collapsed stacks, and hol
     const drawn = reviewsOpen(threads, reading);
     expect(drawn.match(/aria-label="Ship[^"]+"/g)).toEqual(['aria-label="Ship 2 PRs · acme/web#1 stack"', 'aria-label="Ship · acme/web#3"']);
   }
+  const snoozed = { ...threads[0], snoozedUntil: 9e15 };
+  for (const rest of [[threads[1]], [threads[1], readyPr(4, 2)]]) {
+    rest.at(-1)!.links[0].pr!.head = "a".repeat(40);
+    const missing = readyPage([snoozed, ...rest]);
+    expect(missing).toContain("Lower PR missing");
+    expect(missing).not.toContain('aria-label="Ship');
+  }
   const partial = reviewsOpen(threads, STACK, [notes[0], notes[2]]);
   expect(partial).toContain("1 blocked · Ship waits for all PRs");
   expect(partial).not.toMatch(/Ship 2 PRs|Ship the stack/);
