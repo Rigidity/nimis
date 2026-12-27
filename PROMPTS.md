@@ -944,6 +944,17 @@ message: message || "The user denied this tool call.",
 const GOAL_WORKER_NOTE = `${NIMIS_NOTE} Assistant goals were removed. The old goal’s authority ended. Complete current direct and delegated requests.`;
 ~~~~
 
+### Message sent again
+
+[`src/main/backend.ts`](src/main/backend.ts)
+
+~~~~ts
+/** What tells an agent who wrote a message the user had sent again (see Backend.resendMessage). */
+const resentSource = ({ delegatedBy: author, fromNimis, text }: { delegatedBy?: string; fromNimis?: true; text: string }): string =>
+  (!author ? (fromNimis && chosenSource(text)) || "Non-user input." : author === "peer" || author === "paired desktop" ? "Message from the paired desktop lead." : `Message from thread ${author}.`)
+  + " A stop discarded it before you read it, and the user had Nimis send it again.";
+~~~~
+
 ### Message that quotes others
 
 [`src/main/backend.ts`](src/main/backend.ts)
@@ -1115,7 +1126,8 @@ return { status: "Steering requested",
 [`src/main/backend.ts`](src/main/backend.ts)
 
 ~~~~ts
-const source = author?.agentMessage ? `Queued message from thread ${author.sender}.` : reports ? "Automated input." : item.origin?.dashboard ? answersSource(item.origin.dashboard) : item.origin?.fromNimis ? chosenSource(text) : undefined;
+// One put back after a restart may have been read by now.
+const source = resent && item.origin?.sentAt === undefined ? resentSource(resent) : author?.agentMessage ? `Queued message from thread ${author.sender}.` : reports ? "Automated input." : item.origin?.dashboard ? answersSource(item.origin.dashboard) : item.origin?.fromNimis ? chosenSource(text) : undefined;
 ~~~~
 
 ### Unavailable assistant identity
@@ -1146,7 +1158,7 @@ if (origin) input.origin = NIMIS_NOTE + " " + origin;
 [`src/main/backend.ts`](src/main/backend.ts)
 
 ~~~~ts
-const said = later.flatMap(({ answer, denial, edited, text: own = "", ...m }) => {
+const line = ({ answer, denial, edited, text: own = "", ...m }: Said): string[] => {
   // What another thread passed on is its wording.
   if (answer) return answer.kind !== "chat" && answer.answer ? [`${quote(answer.answer)}, answering the question ${quote(answer.question)}`] : [];
   if (denial) return [`${quote(denial)}, denying a tool call`];
@@ -1155,7 +1167,10 @@ const said = later.flatMap(({ answer, denial, edited, text: own = "", ...m }) =>
   const words = ownRequest(own);
   const about = splitReply(own).reply?.text;
   return words ? [quote(words) + (about ? `, about ${about === splitReply(text).reply?.text ? "the same as above" : quote(about, 1000)}` : "")] : [];
-});
+};
+const all = later.flatMap((m) => line(m).map((said) => ({ ...m, said })));
+// What the agent read before this was sent again is no news, but it needs the order if there's something from then it hasn't read.
+const said = (all.some((m) => m.unheard && m.sentAt < sentAt) ? all : all.filter((m) => m.sentAt >= sentAt)).map((m) => m.said);
 return said.length ? `\n\n${NIMIS_NOTE} The message above waited, and the user has said more since, oldest first:\n${said.map((m) => `- ${m}`).join("\n")}\nBefore you do any of the message above, check whether they took it back or changed it there. If so, leave that out, as if they had never asked. Where these differ, the last one counts. What they said about something else, such as another PR, changes nothing here. Anything new comes as a message of its own.` : "";
 ~~~~
 
@@ -1174,7 +1189,7 @@ const divider = this.store.getThread(fork.threadId)
 [`src/main/backend.ts`](src/main/backend.ts)
 
 ~~~~ts
-this.store.noteAfterCompaction(id, seq, compactionSeed(history), carried);
+return history && compactionSeed(history);
 ~~~~
 
 ### Watched checks
@@ -1383,7 +1398,6 @@ return [
 [`src/main/dashboardText.ts`](src/main/dashboardText.ts)
 
 ~~~~ts
-nextStep: `${NIMIS_NOTE} the user chose this next step on the dashboard (agent’s wording)`,
 replied: `${NIMIS_NOTE} the user replied from the dashboard.`,
 passedOn: `${NIMIS_NOTE} another thread passed on the user's answer.`,
 reliedOn: `${NIMIS_NOTE} the user changed a choice that your work was said to rely on`,
@@ -1395,7 +1409,7 @@ notAnswered: `${NIMIS_NOTE} the user says they haven't answered this`,
 [`src/main/dashboardText.ts`](src/main/dashboardText.ts)
 
 ~~~~ts
-export const chosenSource = (text: string) => (text.startsWith(STARTS.nextStep) ? "The user's choice from the dashboard." : undefined);
+export const chosenSource = (text: string) => (isChosenStep(text) ? "The user's choice from the dashboard." : undefined);
 ~~~~
 
 ### Where dashboard answers come from
@@ -1719,6 +1733,18 @@ function speaker({ event }: StoredEvent): string | null {
 }
 ~~~~
 
+### Messages a stop discarded, left out of history
+
+[`src/main/rotation.ts`](src/main/rotation.ts)
+
+~~~~ts
+/** What stands in for them. One can have narrowed an earlier request that is quoted. */
+export function discardedNote(messages: Pick<StoredEvent, "at" | "event">[]): string {
+  const last = agentTime(Math.max(...messages.map(eventSentAt)));
+  return `${messages.length === 1 ? `A message sent ${last} isn't quoted, as a stop discarded it before you read it. It` : `${messages.length} messages, the last sent ${last}, aren't quoted, as a stop discarded them before you read them. They`} may have narrowed or withdrawn an earlier request. Unless a message sent after that settles it, ask before doing anything hard to undo.`;
+}
+~~~~
+
 ### Older assignment outside the history window
 
 [`src/main/rotation.ts`](src/main/rotation.ts)
@@ -1815,6 +1841,15 @@ return `${NIMIS_NOTE} Read-only re-review (previous -> current):\n${pushes.join(
 ~~~~ts
 export const WATCHER_ANSWER = "Answer from watching thread ";
 export const WATCHER_DENIAL = "Denied by the thread watching this one (";
+~~~~
+
+### Chosen next step
+
+[`src/shared/watchNote.ts`](src/shared/watchNote.ts)
+
+~~~~ts
+export const CHOSEN_STEP = `${NIMIS_NOTE} the user chose this next step on the dashboard (agent’s wording)`;
+export const chosenStep = (choice: string) => `${CHOSEN_STEP}: ${JSON.stringify(choice)}`;
 ~~~~
 
 ### Older watch footer (recognition only)

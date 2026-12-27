@@ -51,6 +51,20 @@ describe("rolling a thread back", { timeout: 90_000 }, () => {
     expect(t.sent.at(-1)).toBe("fourth");
   });
 
+  it("offers a message a stop left unread again once the turn it was sent again in is rolled back", async () => {
+    const t = await setup();
+    const id = await t.start();
+    t.store.appendEvent(id, { kind: "user", text: "use the dev build", uuid: "u", fromUser: true });
+    t.store.appendEvent(id, { kind: "turn-end", ok: false, durationMs: 0, turns: 1, sessionCostUsd: null, answers: ["u"], unread: ["u"] });
+    await t.turn(id, undefined, "second");
+    const { seq } = t.points(id).at(-1)!;
+    t.backend.resendMessage(id, "u");
+    await waitFor(() => t.backend.getEvents(id).at(-1)?.event.kind === "turn-end" && t.thread(id)!.status === "idle", "the answer");
+    expect(t.store.unreadMessages(id).get("u")?.resent).toBe(true);
+    await t.rollBack(id, t.points(id).find((p) => p.seq >= seq)!.seq);
+    expect(t.store.unreadMessages(id).get("u")?.resent).toBe(false);
+  });
+
   it("takes back what the agent read of the user's answers on the dashboard, and gives it back when undone", async () => {
     const t = await setup();
     const id = await t.start(write("a.txt", "one\n"));
