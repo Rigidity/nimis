@@ -570,7 +570,8 @@ it("offers one shortcut per complete review, including collapsed stacks, and hol
   for (const t of threads) t.links[0].pr!.head = t.id.repeat(40);
   for (const reading of [null, STACK, "pr:acme/web#2"]) {
     const drawn = reviewsOpen(threads, reading);
-    expect(drawn.match(/aria-label="Ship[^"]+"/g)).toEqual(['aria-label="Ship 2 PRs · acme/web#1 stack"', 'aria-label="Ship · acme/web#3"']);
+    expect(drawn.match(/<span role="status">Ship<\/span>/g)).toHaveLength(2);
+    expect(drawn.match(/aria-label="Ship[^"]+"/g)).toEqual(['aria-label="Ship, stack of 2 PRs · acme/web#1"', 'aria-label="Ship · acme/web#3"']);
   }
   const snoozed = { ...threads[0], snoozedUntil: 9e15 };
   for (const rest of [[threads[1]], [threads[1], readyPr(4, 2)]]) {
@@ -581,7 +582,7 @@ it("offers one shortcut per complete review, including collapsed stacks, and hol
   }
   const partial = reviewsOpen(threads, STACK, [notes[0], notes[2]]);
   expect(partial).toContain("1 blocked · Ship waits for all PRs");
-  expect(partial).not.toMatch(/Ship 2 PRs|Ship the stack/);
+  expect(partial).not.toMatch(/Ship, stack|Ship the stack/);
   expect(partial).toContain("<textarea");
   const asked = page(threads, true, store([...notes, saved("q", { pr: "Acme/Web#2" }), saved("r", { threadId: "3" })]));
   expect(asked.match(/Question open/g)).toHaveLength(2);

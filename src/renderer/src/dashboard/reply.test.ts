@@ -262,7 +262,7 @@ it("previews every commit, cancels, then sends just one stack reply to the botto
   expect(onOpen).toHaveBeenCalledWith("t1");
   expect(show()).not.toContain("queue was paused");
   prs[0].link.pr!.target!.base = "release";
-  expect(show()).toContain("Ship 2 PRs ·");
+  expect(show()).toContain("Ship, stack of 2 PRs ·");
   expect(api.dashboardReply.mock.calls).toEqual([["t1", { target: { stack }, text: "Ship the stack", viewing: "acme/web#2" }]]);
 });
 
