@@ -142,6 +142,7 @@ export class CodexRunner implements AgentRunner {
   /** The running turn's id, or "" between asking for a turn and Codex saying it started. */
   private turnId: string | null = null;
   private startingInput?: string;
+  private previewTurn?: string;
   private queue: Queued[] = [];
   private stopped = false;
   private exited = false;
@@ -303,7 +304,7 @@ export class CodexRunner implements AgentRunner {
   }
 
   get previewInput(): string | null {
-    return this.liveTurn && this.startingInput ? this.startingInput : null;
+    return this.liveTurn && this.turnId === this.previewTurn ? this.startingInput ?? null : null;
   }
 
   get canSteer(): boolean {
@@ -367,6 +368,7 @@ export class CodexRunner implements AgentRunner {
     if (!item) return;
     this.turnId = "";
     this.startingInput = item.uuid;
+    this.previewTurn = undefined;
     this.turnMode = this.mode;
     const threadId = this.threadId;
     const policy = codexPolicy(this.mode, this.writableRoots, this.planProfile ?? null);
@@ -400,7 +402,12 @@ export class CodexRunner implements AgentRunner {
           return conn.fail(err);
         }
         const turn = isObj(result) && isObj(result.turn) ? result.turn : null;
-        if (this.turnId === "" && turn && typeof turn.id === "string") this.turnStarted(turn.id);
+        // A provider turn can replace this one before its completion. Only the matching
+        // start response identifies which turn may use this message's images.
+        if (this.startingInput === item.uuid && turn && typeof turn.id === "string") {
+          this.previewTurn = turn.id;
+          if (this.turnId === "") this.turnStarted(turn.id);
+        }
       },
       (err) => {
         if (this.stopped) return;

@@ -216,13 +216,14 @@ function preview({ images, threadId }: CardItem, option: string | null) {
 function Preview({ image: { file, alt, option }, threadId }: { image: QuestionImage; threadId: string | null }) {
   const url = useImageUrl({ kind: "file", threadId: threadId ?? "", name: file });
   const [broken, setBroken] = useState(false);
+  const [zoom, setZoom] = useState<"fit" | "actual" | null>(null);
   const size = option ? "my-2 mr-2 w-[31%] self-center" : "max-w-[min(80%,36rem)] self-start";
   if (!threadId || url === null || broken) return (
     <span className={cn(size, "text-xs text-muted-foreground")}>Image unavailable. {alt}</span>
   );
   if (!url) return <span role="status" className={cn(size, "h-14 rounded-md bg-muted")}><span className="sr-only">Loading image. {alt}</span></span>;
   return (
-    <Dialog>
+    <Dialog onOpenChange={open => { if (!open) setZoom(null); }}>
       <DialogTrigger asChild>
         <button type="button" aria-label={`Enlarge ${option ?? "question"} image: ${alt}`}
           className={cn(size, "relative min-h-11 min-w-11 cursor-zoom-in overflow-hidden rounded-md border bg-muted hover:border-ring focus-visible:ring-2 focus-visible:ring-ring")}>
@@ -233,12 +234,19 @@ function Preview({ image: { file, alt, option }, threadId }: { image: QuestionIm
       <DialogContent showCloseButton={false} aria-describedby={undefined} className="w-auto max-w-[94vw] gap-2 p-2 sm:max-w-[94vw]">
         <div className="flex items-center justify-between gap-3 pl-2">
           <DialogTitle className="text-sm wrap-anywhere">{option ?? "Question image"}</DialogTitle>
+          {zoom && <Button type="button" variant="outline" size="sm" className="ml-auto pointer-coarse:h-11"
+            onClick={() => setZoom(zoom === "fit" ? "actual" : "fit")}>{zoom === "fit" ? "Actual size" : "Fit"}</Button>}
           <DialogClose asChild><Button type="button" variant="outline" size="sm" className="pointer-coarse:h-11">Close</Button></DialogClose>
         </div>
-        <img src={url} alt={alt} onLoad={e => sizeChatImage(e.currentTarget, 512)} className={cn(
-          "mx-auto max-h-[70dvh] max-w-[88vw] rounded object-contain",
-          option ? "min-w-[min(20rem,88vw)]" : "min-w-[min(48rem,88vw)]",
-        )} />
+        <div className="max-h-[70dvh] max-w-[88vw] overflow-auto" tabIndex={zoom === "actual" ? 0 : undefined}>
+          <img src={url} alt={alt} onLoad={({ currentTarget: img }) => {
+            sizeChatImage(img, 512);
+            if (img.naturalWidth > img.clientWidth || img.naturalHeight > img.clientHeight) setZoom("fit");
+          }} className={cn(
+            "mx-auto rounded object-contain",
+            zoom === "actual" ? "max-w-none" : ["max-h-[70dvh] max-w-[88vw]", option ? "min-w-[min(20rem,88vw)]" : "min-w-[min(48rem,88vw)]"],
+          )} />
+        </div>
       </DialogContent>
     </Dialog>
   );

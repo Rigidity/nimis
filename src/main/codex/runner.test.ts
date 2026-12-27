@@ -2343,6 +2343,9 @@ describe("a Codex thread in the backend", () => {
     expect(() => backend.questionImage(id, "tool", 1)).toThrow(/No saved image/);
     screenshot("retry");
     expect(backend.questionImage(id, "tool", 1)).toBe(backend.questionImage(id, "attachment", 1));
+    server.notify("turn/started", { threadId, turn: { id: "replacement" } });
+    for (const source of ["attachment", "tool"] as const)
+      expect(() => backend.questionImage(id, source, 1)).toThrow(/active turn/);
     backend.shutdown();
   });
 
