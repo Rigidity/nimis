@@ -20,7 +20,7 @@ import type { ReportContext } from "./Report";
 import { Done, InProgress } from "./Rest";
 import { Suggestions } from "./Suggestions";
 import { useDashboardLive } from "./useDashboardLive";
-import { submissions, subscribe } from "./submissions";
+import { isReply, submissions, subscribe } from "./submissions";
 import { Waiting } from "./Waiting";
 
 export interface DashboardProps {
@@ -54,7 +54,7 @@ export function DashboardPage({ projects, threads, waiting, saved, tasks, settin
   const [reading, setReading] = useState<string | null>(null);
   const { cards, snapshot } = saved;
   const local = useSyncExternalStore(subscribe, submissions, submissions);
-  const requests = useMemo(() => [...snapshot?.actions ?? [], ...local.filter(a => !("start" in a))], [snapshot, local]);
+  const requests = useMemo(() => [...snapshot?.actions ?? [], ...local.filter(isReply)], [snapshot, local]);
   const { notes, shared, suggested, questions, itemTitles } = useMemo(() => {
     const items = snapshot?.items ?? [];
     const pending = new Set(requests.map(a => a.item));

@@ -6,6 +6,7 @@ type Submission = DashboardAction | { start: string; status: "sending" | "sent" 
 let local: Submission[] = [];
 const changes = new EventTarget();
 export const submissions = () => local;
+export const isReply = (a: Submission): a is DashboardAction => "reviews" in a;
 export function subscribe(refresh: () => void) {
   changes.addEventListener("change", refresh);
   return () => changes.removeEventListener("change", refresh);

@@ -6,7 +6,7 @@ import { toast } from "sonner";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { askedIn, cardActions, cardsNeeded, dashboardCards, DashboardItems, dashboardItems, leftInPlace, nothingOpen } from "./dashboardItems";
 import { readCardDraft, saveCardDraft, startedBefore, toCard } from "./cardAnswer";
-import { submit, submissions } from "./dashboard/submissions";
+import { isReply, submit, submissions } from "./dashboard/submissions";
 import { DraftStore, itemDraftKey } from "./drafts";
 
 const errors = vi.hoisted(() => vi.fn());
@@ -43,7 +43,7 @@ it("keeps an acknowledged reply over stale reads until a newer snapshot sees it"
   await submit("t", { target: { version: "v" }, text: "Continue" });
   expect(reads).toHaveLength(2);
   const local = submissions();
-  const actions = local.filter(a => !("start" in a));
+  const actions = local.filter(isReply);
   expect(actions).toMatchObject([{ status: "queued" }]);
   reads[0].done(snapshot());
   await settle();
