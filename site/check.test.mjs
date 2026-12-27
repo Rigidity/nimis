@@ -52,6 +52,9 @@ for (const base of ["/nimis/", "/"]) {
     }
     for (const [, url] of read("style.css").matchAll(/url\(([^)]+)\)/g)) checkLink("style.css", url, true);
     for (const page of pages) {
+      const html = read(page + "/index.html");
+      assert.ok(html.includes(`href="${base}${page}.md"`), page + " Markdown link");
+      assert.ok(html.includes(`href="${base}llms.txt"`), page + " guide index link");
       assert.ok(read("llms.txt").includes(`](${page}.md)`));
       assert.equal(read(page + ".md"), readFileSync(join(import.meta.dirname, "pages", page + ".md"), "utf8"));
     }
