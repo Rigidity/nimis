@@ -84,8 +84,15 @@ describe("the dashboard's reads", () => {
     await waitFor(() => t.notes(t.self).length === 2, "delivered report");
     expect(open()[worker].attendedBy).toBeUndefined();
     expect(open()[other].attendedBy).toMatchObject([{ id: t.self }]);
+    t.backend["trackTask"](t.self, { kind: "task", change: "started", taskId: "job", background: true });
     release();
     await waitFor(() => t.idle(t.self), "report handled");
+    expect(open()[other].attendedBy).toMatchObject([{ id: t.self }]);
+    t.backend["trackTask"](t.self, { kind: "task", change: "ended", taskId: "job", status: "completed" });
+    expect(open()[other].attendedBy).toMatchObject([{ id: t.self }]);
+    t.backend["onAgentEvent"](t.self, { type: "turn-start" });
+    expect(open()[other].attendedBy).toMatchObject([{ id: t.self }]);
+    t.backend["onAgentEvent"](t.self, { type: "record", event: { kind: "turn-end", ok: true, durationMs: 1, turns: 1, sessionCostUsd: null } });
     expect(open()[other].attendedBy).toBeUndefined();
   });
 

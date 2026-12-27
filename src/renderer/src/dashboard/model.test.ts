@@ -464,19 +464,27 @@ describe("finished work", () => {
     }
   });
 
-  it("keeps the other PR on the same worker stuck and ignores stale or direct-turn reports", () => {
-    const links = [1, 2].map(n => link(`acme/web#${n}`, { state: "draft" }));
-    const threads = [thread("lead", { status: "running", activityAt: 8 }), thread("worker", { links })];
-    const live = known(threads, { worker: ["lead"] });
-    const stuck = () => ids(show({ threads, live }).stuck);
-    const both = ["stack:acme/web#1", "stack:acme/web#2"];
-    expect(stuck()).toEqual(both);
-    live.open.worker.attendedBy = [{ id: "lead", activityAt: 7, pr: "acme/web#1" }];
-    expect(stuck()).toEqual(both);
-    live.open.worker.attendedBy = [{ id: "lead", activityAt: 8, pr: "acme/web#1" }];
-    expect(stuck()).toEqual(["stack:acme/web#2"]);
-    live.open.worker.heardBy = [];
-    expect(stuck()).toEqual(both);
+  it("keeps the other PR and unread reply separate from a coordinator's PR update", () => {
+    for (const order of [[1, 2], [2, 1]]) {
+      const links = order.map(n => link(`acme/web#${n}`, { state: "draft" }));
+      const threads = [thread("lead", { status: "running", activityAt: 8 }), thread("worker", { links, attentionAt: 5 })];
+      const live = known(threads, { worker: ["lead"] });
+      const stuck = () => ids(show({ threads, live }).stuck).sort();
+      const both = ["stack:acme/web#1", "stack:acme/web#2"];
+      expect(stuck()).toEqual(both);
+      live.open.worker.attendedBy = [{ id: "lead", activityAt: 7, pr: "acme/web#1" }];
+      expect(stuck()).toEqual(both);
+      live.open.worker.attendedBy = [{ id: "lead", activityAt: 8, pr: "acme/web#1" }];
+      for (const notes of [marked(threads), new Map()]) {
+        const page = show({ threads, live, notes });
+        expect(page.progress).toMatchObject([{ text: "Working" }, { text: "Coordinated by Title lead · #1 draft", unread: false }]);
+        expect(page.stuck).toMatchObject(notes.size
+          ? [{ id: "stack:acme/web#2", prs: [{ report: { unread: true, prs: "" } }] }]
+          : [{ id: "stuck:worker:0", unread: true, prs: "#2 draft" }]);
+      }
+      live.open.worker.heardBy = [];
+      expect(stuck()).toEqual(both);
+    }
   });
 
   it("leaves what a worker left undone to the thread that coordinates it, while that works", () => {

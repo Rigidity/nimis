@@ -176,7 +176,8 @@ import { ASSISTANT_TITLE, clip, defaultAssistantFolder, GLASSES_PUSH_TITLE, glas
 import { speakableText, speechContext } from "@shared/speakable";
 import { BRIEF_WAIT_MS, replyBrief, SPOKEN_BRIEF_PROMPT, spokenBriefInput } from "@shared/brief";
 import { parseReply } from "@shared/speakable";
-import { type AttendingLead, type DashboardLive, followUpVersion, type LatestReply } from "@shared/dashboardPage";
+import type { AttendingLead } from "@shared/dashboardPage";
+import { type DashboardLive, followUpVersion, type LatestReply } from "@shared/dashboardPage";
 import type { ReplyInput, ReplySent } from "@shared/dashboardReview";
 import { DashboardReviews } from "./dashboardReviews";
 import { ReadyMerges } from "./readyMerges";
@@ -634,6 +635,7 @@ interface Task {
 
 /** What's known of a thread's turn for its reports. Each turn has its own. */
 interface ReportOrigin {
+  watchTargets?: WatchTarget[];
   directAt: number | null;
   /** Its assistant was told. */
   announced?: true;
@@ -987,7 +989,7 @@ export class Backend {
   private tasks = new Map<string, Map<string, Task>>();
   /** A background report has no input of its own. The task can finish
    * during another turn and wait for that turn to finish before reporting. */
-  private pendingReports = new Map<string, { directAt: number | null; expired?: boolean }>();
+  private pendingReports = new Map<string, { directAt: number | null; expired?: boolean; watchTargets?: WatchTarget[] }>();
   private reportOrigins = new Map<string, ReportOrigin>();
   /** Finished threads whose watchers wait for a command it left running (see waitForCommand), with the turn they wait to hear of. */
   private commandWaits = new Map<string, { origin: ReportOrigin; timer: ReturnType<typeof setTimeout> }>();
@@ -6824,7 +6826,7 @@ export class Backend {
           // A steer can start the turn while the report is still due.
           const steered = this.pending.has(threadId) ? this.turnOrigin(threadId).directAt : null;
           const directAt = Math.max(steered ?? 0, origin.directAt ?? 0) || null;
-          this.reportOrigins.set(threadId, { directAt, after: this.store.lastEventSequence(threadId) });
+          this.reportOrigins.set(threadId, { directAt, after: this.store.lastEventSequence(threadId), watchTargets: report?.watchTargets });
           this.pendingReports.delete(threadId);
         }
         this.stopIfStoppedWait(threadId);
@@ -7280,7 +7282,7 @@ export class Backend {
       const parent = event.parentTaskId ? tasks.get(event.parentTaskId) : undefined;
       tasks.set(event.taskId, {
         directAt: (parent ?? this.turnOrigin(threadId)).directAt,
-        watchTargets: parent ? parent.watchTargets : this.pending.get(threadId)?.flatMap(m => m.watchTargets ?? []),
+        watchTargets: parent ? parent.watchTargets : this.turnWatchTargets(threadId),
         // A resumed assignment or missing owner cannot borrow the current
         // turn's delegation. Keep its approvals private from the assistant.
         unknownOrigin: event.codex && (event.codex.resumed || (event.parentTaskId !== undefined && (!parent || parent.unknownOrigin))),
@@ -7314,7 +7316,8 @@ export class Backend {
       // id. Treat an ambiguous group as direct until a new origin is known.
       const prior = this.pendingReports.get(threadId);
       const directAt = Math.max(ended.directAt ?? 0, prior?.expired ? 0 : prior?.directAt ?? 0) || null;
-      this.pendingReports.set(threadId, { directAt });
+      const watchTargets = [...(prior?.expired ? [] : prior?.watchTargets ?? []), ...(ended.watchTargets ?? [])];
+      this.pendingReports.set(threadId, { directAt, watchTargets });
     }
     this.setTasks(threadId, tasks, reported);
   }
@@ -10053,6 +10056,15 @@ export class Backend {
     return change;
   }
 
+  private turnWatchTargets(id: string): WatchTarget[] {
+    const targets = (this.pending.get(id) ?? []).flatMap(m => m.watchTargets ?? []);
+    if (this.ownTurns.has(id)) {
+      const report = this.ownTurnWaits.has(id) ? this.pendingReports.get(id) : this.reportOrigins.get(id);
+      if (report?.watchTargets) targets.push(...report.watchTargets);
+    }
+    return targets;
+  }
+
   /** See NimisApi.dashboardLive. */
   dashboardLive(looking: boolean): DashboardLive {
     const since = lastLook(this.store, looking, this.now());
@@ -10061,7 +10073,7 @@ export class Backend {
     const threads = this.store.pollThreads();
     const handling = new Map<string, AttendingLead[]>();
     for (const { id, activityAt } of threads) {
-      const current = (this.pending.get(id) ?? []).flatMap(m => m.watchTargets ?? []);
+      const current = this.turnWatchTargets(id);
       const background = [...(this.tasks.get(id)?.values() ?? [])].flatMap(t => t.active ? t.watchTargets ?? [] : []);
       for (const { worker, pr } of [...current, ...background]) {
         const leads = handling.get(worker) ?? [];
