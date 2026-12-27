@@ -315,8 +315,8 @@ export function dashboard({ projects, threads, waiting, tasks, live, asking, not
     const toRead = reports && (unread || reading === `report:${turn}`);
     const reported = [...new Set([...blocked, ...forgotten])];
     // Missing a ready note alone counts as stuck only after the report is closed.
-    const blockedReport = reports && cutOff === false && reported.some(pr => pr.stuck && !prReady(pr.link));
-    // Keep a stack's reply in its existing review even after opening it clears attention.
+    const blockedReport = reports && cutOff !== true && reported.some(pr => pr.stuck && !prReady(pr.link));
+    // An open review mustn't read the reply during the refresh that tells us how the turn ended.
     if (blockedReport) {
       const grouped = stuckReviews.flatMap(g => g.prs).find(p => p.thread.id === thread.id);
       for (const group of groups) {

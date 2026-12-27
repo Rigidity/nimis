@@ -187,8 +187,8 @@ function ReadyRow({ item, stack, conflicts, project, open, onToggle, context }: 
       detail={<>
         <span className="block">
           {project} {ref}{branch && <> · <span className="font-mono"><bdi>{branch.branch}</bdi>{!afterAbove && <> → <bdi>{branch.base}</bdi></>}</span></>}{detail && ` · ${detail}`}{(!item.blocker || !stack.length || !isReady(stack)) && ` · ${prAge([item])}`}
+          {item.report?.unread && " · not read yet"}
         </span>
-        {item.report?.unread && " · not read yet"}
         {item.report?.prs && <span className="block">{item.report.prs}</span>}
         {after && !item.blocker?.includes(after) && <span className="block text-info">Merge after {after}</span>}
         {item.blocker && <span className="block"><Problem>{item.blocker[0].toUpperCase() + item.blocker.slice(1)}</Problem></span>}

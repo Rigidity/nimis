@@ -314,8 +314,8 @@ describe("finished work", () => {
     expect(show({ threads: [read] }).ready).toEqual([]);
   });
 
-  it("keeps an unread conflicting draft in Stuck through opening and closing its reply", () => {
-    const links = [link("acme/web#1", { state: "draft", pr: pr({ conflicts: true }) })];
+  it.each([true, false])("keeps an unread draft in Stuck while reading (conflicts %s)", (conflicts) => {
+    const links = [link("acme/web#1", { state: "draft", pr: pr({ conflicts }) })];
     for (const [attentionAt, reading] of [[5, null], [null, "stuck:a:0"], [null, null]] as const) {
       const { ready, stuck, progress } = show({ threads: [thread("a", { attentionAt, links })], notes: new Map(), reading });
       expect([ready, progress]).toEqual([[], []]);
@@ -340,6 +340,15 @@ describe("finished work", () => {
   });
 
   const pull = (extra: Partial<PrStatus> = {}) => ({ attentionAt: 5, links: [link("acme/web#1", { pr: pr(extra) })] });
+
+  it("keeps another open review from reading the reply while the finish status refreshes", () => {
+    const threads = [thread("a", { attentionAt: 5, links: [link("acme/web#1"), link("acme/web#2", { pr: pr({ checks: "failing" }) })] })];
+    for (const live of [known([thread("a", { status: "running" })]), known(threads)]) {
+      const { reviews, stuck } = show({ threads, live, reading: "pr:acme/web#1", notes: new Map([["acme/web#1", note()]]) });
+      expect(reviews[0].prs[0].report).toBeNull();
+      expect(stuck).toMatchObject([{ id: "stuck:a:0", unread: true }]);
+    }
+  });
 
   it("keeps the whole report in Stuck when only one of two unmarked PRs needs work", () => {
     for (const extra of [{ conflicts: true }, { checks: "failing" }, { review: "changes-requested" }, { unresolved: 1 }] as const) {
