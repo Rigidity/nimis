@@ -80,18 +80,17 @@ export function dashboardActions(store: Store, paused: (id: string) => boolean, 
     if (ship && edited) for (const pr of reviews) editedShips.add(pr.ref);
     tracked.push({ threadId, reviews, item, ship: ship && !edited, status });
   }
-  // Closing or settling a review can be undone. Keep its latest withdrawal
-  // while linked, even though no dashboard row is currently visible.
-  const withdrawn = new Map<string, string>();
+  // Unlinking, changing roles, closing and settling can all be undone.
+  // Only a merge retires a PR's latest correction. Keep it in the snapshot
+  // even when a temporary role change takes the review off the dashboard.
   if (finishedEdits.length) {
-    const linked = new Set(threads.flatMap(t => t.links.flatMap(link =>
-      link.kind === "github-pr" && link.state !== "merged" ? [prIdentity(link.ref)] : [])));
+    const merged = new Set(threads.flatMap(t => t.links.flatMap(link =>
+      link.kind === "github-pr" && link.state === "merged" ? [prIdentity(link.ref)] : [])));
     for (const { reviews, message } of finishedEdits) for (const { ref } of reviews) {
-      if (linked.has(ref)) withdrawn.set(ref, message);
-      if (links.has(ref)) edits[ref] = message;
+      if (!merged.has(ref)) edits[ref] = message;
     }
   }
-  const latestEdits = finishedEdits.filter(r => r.reviews.some(pr => withdrawn.get(pr.ref) === r.message));
+  const latestEdits = finishedEdits.filter(r => r.reviews.some(pr => edits[pr.ref] === r.message));
   if (saved.length !== keep.length + latestEdits.length) store.setSetting(KEY, [...latestEdits, ...keep]);
   return {
     tracked, editedShips, mark, edits,

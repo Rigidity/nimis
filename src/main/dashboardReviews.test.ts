@@ -829,6 +829,31 @@ describe("dashboard requests on desktop and phone", () => {
     expect(backend.getQueue(id).items).toHaveLength(1);
   });
 
+  it("keeps withdrawn previews invalid through a temporary unlink and role changes on both stack workers", async () => {
+    const { api, backend, store, links, ids: [id], targets: [bottom, top] } = await setup();
+    const input = { target: { stack: [bottom, top] }, text: "Ship the stack" };
+    backend.sendUserMessage(id, "slow");
+    expect(api.dashboardReply(id, input)).toBe("queued");
+    backend.removeQueuedMessage(backend.getQueue(id).items[0].id);
+    await backend.interruptThread(id);
+    const { edits } = backend.getDashboard();
+    expect(edits[bottom.ref]).toBeTruthy();
+    expect(edits[top.ref]).toBe(edits[bottom.ref]);
+    for (const link of links.slice(0, 2)) {
+      store.saveLink({ ...link, dismissed: true });
+      expect(backend.getDashboard().actions).toEqual([]);
+      store.saveLink({ ...link, role: "reviewing", dismissed: false });
+      expect(backend.getDashboard().edits).toEqual(edits);
+      store.saveLink({ ...link, dismissed: false });
+    }
+    const before = store.lastEventSequence(id);
+    expect(() => api.dashboardReply(id, input)).toThrow(/removed/);
+    expect(store.lastEventSequence(id)).toBe(before);
+    expect(backend.getQueue(id).items).toEqual([]);
+    const stack = input.target.stack.map(pr => ({ ...pr, afterEdit: edits[pr.ref] }));
+    expect(api.dashboardReply(id, { ...input, target: { stack } })).toBe("sent");
+  });
+
   it("keeps a removed Ship withdrawn through settlement and reopening", async () => {
     const { api, backend, store, ids: [,,id], targets: [,,target] } = await setup();
     backend.sendUserMessage(id, "slow");
