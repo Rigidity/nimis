@@ -178,7 +178,6 @@ import { BRIEF_WAIT_MS, replyBrief, SPOKEN_BRIEF_PROMPT, spokenBriefInput } from
 import { parseReply } from "@shared/speakable";
 import { type DashboardLive, followUpVersion, type LatestReply } from "@shared/dashboardPage";
 import { currentConflict, dashboardAction, reviewTarget, type ReplyInput, type ReplySent } from "@shared/dashboardReview";
-import { implementations } from "@shared/readyMerges";
 import { dashboardActions, requeueAction } from "./dashboardActions";
 import { DashboardReviews } from "./dashboardReviews";
 import { ReadyMerges } from "./readyMerges";
@@ -10092,9 +10091,17 @@ export class Backend {
   getDashboard() {
     const snapshot = this.dashboard.snapshot();
     const { actions, edits } = this.dashboardActions();
-    // Keep stale copies suppressed even after the only worker that saw
-    // the merge is unlinked, including in the sidebar's conflict count.
-    const stale = [...implementations(this.store.pollThreads()).keys()].filter(ref => this.store.prs.wasMerged(ref));
+    // A reviewer can switch to implementing without a new dashboard read.
+    // Suppress stale copies in both roles even after the merged link is gone.
+    const open = new Set<string>();
+    for (const thread of this.store.pollThreads()) {
+      if (!isOrdinary(thread) || thread.settledAt !== null) continue;
+      for (const link of thread.links) {
+        if (link.kind !== "github-pr" || link.state === "merged" || link.state === "closed") continue;
+        open.add(prIdentity(link.ref)!);
+      }
+    }
+    const stale = [...open].filter(ref => this.store.prs.wasMerged(ref));
     return { ...snapshot, actions, edits, ...(stale.length && { stale }) };
   }
 

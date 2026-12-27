@@ -768,13 +768,16 @@ describe("submitted dashboard actions", () => {
     expect([view.stuck, view.progress, view.ready, view.reviews]).toEqual([[], [], [], []]);
   });
 
-  it("drops a stale conflict from the badge and dashboard while keeping approvals", () => {
+  it("keeps a stale conflict out of the badge and dashboard across a role change without hiding approvals", () => {
     const conflict = { ...links[0], conflictGivenUp: true as const, pr: pr({ conflicts: true }) };
     const input = { threads: [{ ...threads[0], attentionAt: 1, links: [conflict] }], approvals: [permit("p", "a", 1)] };
     expect(needsYou(input).map(w => w.kind)).toContain("conflict");
-    const updated = { ...input, stale: [reviews[0].ref] };
-    expect(ids(needsYou(updated))).toEqual(["permission:a"]);
-    expect(ids(show(updated).waiting)).toEqual(["permission:a"]);
+    const stale = [reviews[0].ref];
+    for (const role of ["reviewing", "implementing"] as const) {
+      const updated = { ...input, threads: [{ ...input.threads[0], links: [{ ...conflict, role }] }], stale };
+      expect(ids(needsYou(updated))).toEqual(["permission:a"]);
+      expect(ids(show(updated).waiting)).toEqual(["permission:a"]);
+    }
   });
 
   it("keeps a later running turn and its failure visible alongside an unconfirmed merge", () => {

@@ -894,6 +894,29 @@ describe("dashboard requests on desktop and phone", () => {
     expect(backend.getQueue(id).items).toEqual([]);
   });
 
+  it("keeps a merged conflict suppressed when a reviewer switches to implementing without reloading", async () => {
+    const { backend, store, links, thread, ids: [other,,id] } = await setup();
+    const link = links[2];
+    store.saveLink({ ...link, role: "reviewing", pr: { ...link.pr!, conflicts: true }, dismissed: false });
+    for (let i = 0; i < 3; i++) {
+      store.claimConflict(link.ref, id);
+      store.finishConflict(id, true);
+    }
+    expect(store.escalateConflict(link.ref)).toBe(true);
+    store.updateThread(id, { attentionAt: 1 });
+    const merged = { ...link, id: "merged", threadId: other, state: "merged" as const, dismissed: false };
+    store.saveLink(merged);
+    store.saveLink({ ...merged, dismissed: true });
+
+    // A role change updates the thread without reloading the dashboard snapshot.
+    const snapshot = backend.getDashboard();
+    expect(snapshot).toMatchObject({ actions: [], edits: {} });
+    backend.setLinkRole(id, link.id, "implementing");
+    const updated = thread(id)!.links[0];
+    expect(updated).toMatchObject({ role: "implementing", conflictGivenUp: true, pr: { conflicts: true } });
+    expect(snapshot.stale ?? []).toContain(reviewTarget(id, updated).ref);
+  });
+
   it("keeps a removed Ship withdrawn through settlement and reopening", async () => {
     const { api, backend, store, idle, ids: [,,id], targets: [,,target] } = await setup();
     backend.sendUserMessage(id, "slow");
