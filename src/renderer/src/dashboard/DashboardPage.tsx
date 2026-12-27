@@ -84,7 +84,7 @@ export function DashboardPage({ questions, projects, threads, waiting, saved, ta
   const clear = !counts.waiting && !counts.decided && !counts.ready && !counts.stuck;
   const nothing = clear && !model.progress.some((p) => p.unread);
   const answered = cards ? answeredCards(cards, live?.since ?? null) : [];
-  const unknown = failed !== null || saved.failed !== null;
+  const unknown = failed !== null || saved.failed !== null || (linked === null && !!questions?.unavailable);
   return (
     <div ref={page} {...{ [SCROLLER]: "" }} className="overflow-y-auto pointer-coarse:overscroll-none">
       <div className="mx-auto flex w-full max-w-190 flex-col gap-7 px-6 pt-13 pb-10 max-md:px-4 max-md:pt-4">

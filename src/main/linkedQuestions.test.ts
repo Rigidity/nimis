@@ -101,6 +101,9 @@ it("only accepts a currently visible question on the same controlling grant and 
   await expect(x.ui(answer)).rejects.toThrow(/Control/);
   peer.host = new PairedThreads(b.backend, b.store, true);
   await expect(x.ui(answer)).rejects.toThrow(/changed/);
+  // Bypass the sender's cached view-only check to exercise the renewed grant on the owner too.
+  await expect(x["send"](x["peers"].get(answer.device)!, "human", answer)).rejects.toThrow(/changed/);
+  expect(answers()).toEqual([]);
   await x.poll();
   expect(questions()![0].id).toBe(row.id);
   expect(questions()![0].receipt).not.toBe(row.receipt);

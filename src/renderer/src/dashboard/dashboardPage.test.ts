@@ -162,9 +162,17 @@ const link = (n: number, checks: string, extra: object = {}) => ({ kind: "github
   pr: { checks, review: null, unresolved: 0, conflicts: false, below: null }, ...extra }) as unknown as Thread["links"][number];
 const live = (threads: Thread[] = [], stopped: string[] = []): DashboardLive =>
   ({ since: 1, merged: {}, open: Object.fromEntries(threads.map((t) => [t.id, { stopped: t.status === "idle" ? stopped.includes(t.id) : null, coordinators: [], heardBy: [] }])) });
-const page = (threads: Thread[], loaded = true, from = store(), failure?: string, linked: number | null = null) => html(createElement(DashboardPage, {
-  projects: [{ id: "web", name: "web", githubRepo: "acme/web" } as never], threads, waiting: needsYou({ threads, approvals: [] }), saved: from, tasks: {}, settings: null, loadRemoteImages: false, loaded, failure, linked, onOpen: vi.fn(),
+const page = (threads: Thread[], loaded = true, from = store(), failure?: string, linked: number | null = null, questions?: ReturnType<typeof linkedQuestions>) => html(createElement(DashboardPage, {
+  projects: [{ id: "web", name: "web", githubRepo: "acme/web" } as never], threads, waiting: needsYou({ threads, approvals: [] }), saved: from, tasks: {}, settings: null, loadRemoteImages: false, loaded, failure, linked, questions, onOpen: vi.fn(),
 }));
+
+it("doesn’t announce an all-clear if the first linked question check failed", () => {
+  Object.assign(state, { live: live(), failed: null });
+  const questions = linkedQuestions([], true, vi.fn(), () => new DraftStore(() => undefined));
+  const failed = page([], true, store(), undefined, null, questions);
+  expect(failed).toContain("Can’t check questions on linked computers");
+  expect(failed).not.toMatch(/caught up|Nothing needs you/);
+});
 
 it("claims nothing before it knows, and records no look until then", () => {
   Object.assign(state, { live: live(), failed: null });
