@@ -2,6 +2,7 @@ import { insertAt } from "@shared/templates";
 import { touchScreen } from "./narrow";
 import { useEffect, useId, useLayoutEffect, useRef, useState, type RefObject } from "react";
 import { PromptInputTextarea } from "@/components/ai-elements/prompt-input";
+import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 import { capabilities, modelOptions, providerLabel, providerOfModel, type ProviderId } from "@shared/providers";
 import type { ProviderCommand } from "@shared/types";
@@ -25,10 +26,12 @@ interface Props {
   disabled?: boolean;
   readOnly: boolean;
   placeholder: string;
+  /** What the user might say next, shown dimmed in the empty box until it's used or they write something else. */
+  suggestion?: string;
 }
 
 export function CommandTextarea({ textareaRef, value, setValue, model, providers, onModel, threadId,
-  sessionId, canClear, quoted, disabled, readOnly, placeholder }: Props) {
+  sessionId, canClear, quoted, disabled, readOnly, placeholder, suggestion }: Props) {
   const id = useId();
   const codexModels = useCodexModels();
   const files = useHasAttachments();
@@ -107,6 +110,16 @@ export function CommandTextarea({ textareaRef, value, setValue, model, providers
     setValue(inserted.draft, replacement.startsWith("$") ? token.start : undefined, inserted.cursor);
   }
 
+  // With files or a quote, the message is already about something else.
+  const suggested = !value && standalone && !disabled && !readOnly && !rows.length ? suggestion : undefined;
+  function takeSuggestion() {
+    if (!suggested) return;
+    textareaRef.current?.focus({ preventScroll: true });
+    reset(null);
+    pendingCursor.current = suggested.length;
+    setValue(suggested, undefined, suggested.length);
+  }
+
   return <>
     {rows.length > 0 && <div id={id} role="listbox" aria-label={page === "model" ? "Models" : "Commands"}
       className="max-h-[min(30dvh,16rem)] w-full shrink-0 overflow-y-auto overscroll-contain border-b bg-popover p-1 text-popover-foreground">
@@ -123,7 +136,7 @@ export function CommandTextarea({ textareaRef, value, setValue, model, providers
       </button>)}
     </div>}
     <PromptInputTextarea ref={textareaRef} autoFocus={!threadId} className={threadId ? "min-h-13" : "min-h-30"}
-      value={value} disabled={disabled} readOnly={readOnly} placeholder={placeholder}
+      value={value} disabled={disabled} readOnly={readOnly} placeholder={suggested ?? placeholder}
       aria-autocomplete="list" aria-controls={rows.length ? id : undefined}
       aria-activedescendant={selected >= 0 ? id + selected : undefined}
       onFocus={e => {
@@ -153,6 +166,12 @@ export function CommandTextarea({ textareaRef, value, setValue, model, providers
             return;
           }
         }
+        if (suggested && (e.key === "Tab" || e.key === "ArrowRight") && !e.ctrlKey && !e.metaKey && !e.altKey) {
+          e.preventDefault();
+          e.stopPropagation();
+          takeSuggestion();
+          return;
+        }
         if (!rows.length || e.ctrlKey || e.metaKey || e.altKey) return;
         if (!["ArrowUp", "ArrowDown", "Enter", "Tab", "Escape"].includes(e.key)) return;
         e.preventDefault();
@@ -163,5 +182,12 @@ export function CommandTextarea({ textareaRef, value, setValue, model, providers
           setSelection(rows[next].model ?? next);
         } else if (!e.repeat && selected >= 0) pick(rows[selected]);
       }} />
+    {suggested && <div className="flex w-full px-2">
+      <Button type="button" variant="ghost" size="sm" className="touch-target relative h-7 gap-1.5 px-2 text-xs text-muted-foreground"
+        onMouseDown={e => e.preventDefault()} onClick={takeSuggestion}>
+        Use suggestion
+        <kbd className="rounded border px-1 font-sans text-[10px] pointer-coarse:hidden">Tab</kbd>
+      </Button>
+    </div>}
   </>;
 }

@@ -274,6 +274,8 @@ export interface Thread {
   listeningPorts?: number[];
   /** Why the thread hasn't been picked up yet since Nimis restarted, while it waits for that. Never persisted. */
   resumeWait?: ResumeWait;
+  /** What Claude Code suggests the user says next, until the conversation moves on. Never persisted. */
+  suggestedReply?: string;
   id: string;
   projectId: string;
   title: string;
@@ -1168,6 +1170,8 @@ export interface Settings {
   autoSettleMerged: boolean;
   /** What agents do with a question for the user: in the assistant and threads agents start, and in threads the user starts. A thread can override it (Thread.questionMode). */
   questionModes: import("./dashboard").QuestionModes;
+  /** Show Claude Code's suggested next message in the empty message box of an ordinary thread. */
+  suggestReplies: boolean;
   /** Hide threads from linked desktops, though not from phones connected to this one. A thread can override this (Thread.hideFromComputers). */
   hideFromComputers: boolean;
   /**

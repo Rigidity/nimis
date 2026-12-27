@@ -36,6 +36,7 @@ export const Composer = memo(function Composer({
   waiting,
   canSend,
   placeholder,
+  suggestion,
   textareaRef,
   voice,
   readAloud,
@@ -56,6 +57,7 @@ export const Composer = memo(function Composer({
   waiting: boolean;
   canSend: boolean;
   placeholder: string;
+  suggestion?: string;
   textareaRef: RefObject<HTMLTextAreaElement | null>;
   /** Whether voice input is on in Settings. */
   voice: boolean;
@@ -122,7 +124,7 @@ export const Composer = memo(function Composer({
           </div>
         )}
         <PromptInputBody>
-          <CommandTextarea textareaRef={textareaRef} placeholder={placeholder} value={draft} setValue={setDraft}
+          <CommandTextarea textareaRef={textareaRef} placeholder={placeholder} suggestion={suggestion} value={draft} setValue={setDraft}
             threadId={threadId} sessionId={sessionId} providers={[provider]} model={model} onModel={m => void setModel(threadId, m)}
             canClear={assistant && !busy} quoted={quotes.length > 0 || !!reply} disabled={!canSend} readOnly={guard.sending} />
         </PromptInputBody>

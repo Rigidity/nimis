@@ -225,6 +225,13 @@ describe("interrupting Claude Code", () => {
 });
 
 describe("ClaudeRunner", () => {
+  it.each([true, false])("asks for suggested replies only when told to (%s)", async suggestReplies => {
+    const nimis: NimisMcp = { server: () => ({ name: "nimis", instructions: "", tools: [] }), call: async () => ({ content: [] }) };
+    const runner = new ClaudeRunner(thread, { onEvent: () => {}, requestApproval: vi.fn(), onExit: () => {}, nimis, suggestReplies });
+    expect(session.options!.promptSuggestions).toBe(suggestReplies);
+    await runner.stop();
+  });
+
   it.each(["auto", "bypassPermissions"] as const)("blocks sub-agents from turn-bound changes before approval in %s", async permissionMode => {
     const nimis: NimisMcp = { server: () => ({ name: "nimis", instructions: "", tools: [] }), call: async () => ({ content: [] }) };
     const requestApproval = vi.fn();

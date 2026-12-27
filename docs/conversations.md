@@ -87,6 +87,16 @@ The agent gets who wrote the message, when, the quoted text (up to 2,000 charact
 
 This works in threads on this computer and from a paired phone. Messages in a [linked desktop's](linked-devices.md) threads don't offer Reply or Copy reference yet. A reference pasted there is sent as text, and one to a [hidden thread](linked-devices.md#hide-threads-from-other-computers) in a visible thread is left out of what linked desktops see. A quoted assistant message is part of the message quoting it, so linked desktops see it there.
 
+## Suggested replies
+
+After a turn, Claude Code can suggest what you might say next, such as an answer to its question. It shows dimmed in the empty message box. Press Tab or → to put it there, or tap **Use suggestion**, then edit and send it as usual. Nothing is sent until you do. Typing something else replaces it, and it goes away once the conversation moves on or Nimis restarts.
+
+Not every turn gets one. Claude Code skips a session's first turn, turns in Plan and failed ones, and stops suggesting near your plan's usage limit. Suggestions reuse the conversation Claude Code has cached, so they use little of your plan or API credit.
+
+Turn them off in **Settings → General → Suggest replies**. Turning them on applies once a thread's session next starts. If `promptSuggestionEnabled` is off in Claude Code's own settings, none appear.
+
+This works in Claude Code threads on this computer and from a paired phone. The assistant, Codex threads and [linked desktops'](linked-devices.md) threads don't have it.
+
 ## Side chats
 
 **Show side chat** in a thread's header opens a panel for questions about the thread. You can ask while its turn is running: the answer comes from the conversation so far, and the thread never sees it. **Send to thread** puts an answer in the thread's message box, as plain text, for you to edit and send.

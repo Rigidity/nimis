@@ -314,6 +314,18 @@ export function SettingsView({
             </Card>
             <Heading>Questions</Heading>
             <QuestionSettings value={draft.questionModes} onChange={(v) => set("questionModes", v)} />
+            <Heading>Message box</Heading>
+            <Card className="gap-0 py-0">
+              <SettingRow
+                id="suggest-replies"
+                title="Suggest replies"
+                description="Show what you might say next in a Claude Code thread’s empty message box. Tab puts it there to edit."
+                details="Claude Code writes suggestions after a turn, reusing the conversation it has cached, so they use little of your plan or API credit. It skips some turns, such as a thread’s first and those in Plan. Turning this on applies once a thread’s session next starts. Turning it off hides suggestions right away. If they’re off in Claude Code’s own settings, none appear here. The assistant and Codex threads have none."
+                compact
+              >
+                <Checkbox id="suggest-replies" checked={draft.suggestReplies} onCheckedChange={(v) => set("suggestReplies", v === true)} />
+              </SettingRow>
+            </Card>
             <Heading>Apps and startup</Heading>
             <Card className="gap-0 py-0">
               <OpenAppSetting target="editor" draft={draft} set={set} />

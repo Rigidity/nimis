@@ -621,6 +621,8 @@ export const ThreadView = memo(function ThreadView({
               waiting={thread.status === "awaiting-approval"}
               canSend={canCompose}
               placeholder={composerPlaceholder()}
+              // Not where the placeholder says a message would bring the thread back.
+              suggestion={busy || thread.settledAt !== null || thread.snoozedUntil !== null ? undefined : thread.suggestedReply}
               textareaRef={composer}
               assistant={thread.assistant}
               voice={!!settings && settings.voiceModel !== "off"}

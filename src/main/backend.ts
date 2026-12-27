@@ -591,6 +591,7 @@ export const DEFAULT_SETTINGS: Settings = {
   autoLink: true,
   autoSettleMerged: DEFAULT_SETTLE_MERGED,
   questionModes: DEFAULT_QUESTION_MODES,
+  suggestReplies: true,
   hideFromComputers: false,
   notifyPrActivity: false,
   resolveConflicts: true,
@@ -974,6 +975,8 @@ export class Backend {
   private setups = new Map<string, Setup>();
   /** Text of the content block each thread is currently streaming, and how much of it the UI was sent. */
   private partials = new Map<string, { text: string; sent: string }>();
+  /** What Claude Code suggests the user says next, by thread, until its conversation moves on (not persisted). */
+  private suggestedReplies = new Map<string, string>();
   /** Threads whose session is compacting its conversation right now (not persisted). */
   private compacting = new Set<string>();
   /** Threads that sent streaming text recently, until PARTIAL_INTERVAL_MS is up and they may send again. */
@@ -2572,7 +2575,7 @@ export class Backend {
 
   async updateSettings(patch: Partial<Settings>, base?: Partial<Settings>): Promise<Settings> {
     if (patch.defaultPermissionMode !== undefined) patch = { ...patch, defaultPermissionMode: parsePermissionMode(patch.defaultPermissionMode) };
-    for (const key of ["resolveConflicts", "notifyPrActivity", "assistantHandoff", "hideFromComputers"] as const) {
+    for (const key of ["resolveConflicts", "notifyPrActivity", "assistantHandoff", "hideFromComputers", "suggestReplies"] as const) {
       if (patch[key] !== undefined && typeof patch[key] !== "boolean") throw new Error("Choose on or off.");
     }
     if (patch.commitInstructions !== undefined && !(typeof patch.commitInstructions === "string" && patch.commitInstructions.length <= MAX_COMMIT_INSTRUCTIONS)) {
@@ -2680,6 +2683,7 @@ export class Backend {
     }
     if (patch.routineUpdates || patch.alertPreview !== undefined ||
         patch.phoneQuietHours || patch.ntfyTopic !== undefined || patch.ntfyToken !== undefined) this.phoneDigest.refresh(patch.ntfyTopic);
+    if (patch.suggestReplies === false) for (const id of [...this.suggestedReplies.keys()]) this.dropSuggestedReply(id);
     if (patch.assistantHandoff !== undefined || patch.providers) {
       this.rotation?.controller.abort();
       // A due handoff checks again against the new setting, and lets news it held go if it's off.
@@ -3502,7 +3506,9 @@ export class Backend {
     const idle = !isBusy(thread.status) && !isSettingUp(thread.status);
     // A settled or snoozed thread's queue waits for more than its turn.
     const resumeWait = this.resumePace && !(idle && (thread.settledAt !== null || thread.snoozedUntil !== null)) && this.awaitsResume(thread.id) ? this.resumePace.why : undefined;
-    const live = ports || resumeWait ? { ...thread, ...(ports && { listeningPorts: [...ports] }), ...(resumeWait && { resumeWait }) } : thread;
+    const suggestedReply = this.suggestedReplies?.get(thread.id);
+    const live = ports || resumeWait || suggestedReply
+      ? { ...thread, ...(ports && { listeningPorts: [...ports] }), ...(resumeWait && { resumeWait }), ...(suggestedReply && { suggestedReply }) } : thread;
     const runner = this.runners.get(thread.id);
     const permissionChange = this.changingPermissions.get(thread.id)?.pending;
     if (runner && permissionChange) return { ...live, permissionChange };
@@ -6399,6 +6405,7 @@ export class Backend {
           if (returned) this.slotRuns.returned(threadId, returned);
           return [this.commandMemory.takeNote(threadId, agentId, returned), this.slotRuns.takeNote(threadId, agentId)].filter(Boolean).join("\n\n") || undefined;
         },
+        suggestReplies: !thread.assistant && this.getSettings().suggestReplies,
         lookupModel: thread.assistant ? this.lookupModel() : undefined,
         env: buildJobsEnv(thread.cwd, this.getSettings().buildSlots),
         elicit: async (form, signal) => {
@@ -6799,6 +6806,7 @@ export class Backend {
         this.emitThread(threadId);
         return;
       case "turn-start":
+        this.dropSuggestedReply(threadId);
         if (this.rotation?.id === threadId) this.rotation.controller.abort();
         // A turn can emit several message starts. Consume one origin only.
         const first = !this.ownTurns.has(threadId) || this.ownTurnWaits.has(threadId);
@@ -6841,6 +6849,9 @@ export class Backend {
         return;
       case "compacting":
         this.setCompacting(threadId, event.active);
+        return;
+      case "prompt-suggestion":
+        this.suggestReply(threadId, event.text);
         return;
       case "record":
         if (event.unreadInput) this.dashboard.unread([event.unreadInput], this.pendingStops.has(threadId) ? "stopped" : "cut off");
@@ -7494,6 +7505,18 @@ export class Backend {
       this.pokeRotation(threadId);
     }
     if (this.store.hasThread(threadId)) this.emit({ type: "thread-compacting", threadId, compacting });
+  }
+
+  /** It comes a little after its turn, so another may have begun, or the setting been turned off, by then. */
+  private suggestReply(threadId: string, text: string): void {
+    const thread = this.store.getThread(threadId);
+    if (!thread || thread.assistant || isBusy(thread.status) || this.inTurn(threadId) || !this.getSettings().suggestReplies) return;
+    this.suggestedReplies.set(threadId, text);
+    this.emitThread(threadId);
+  }
+
+  private dropSuggestedReply(threadId: string): void {
+    if (this.suggestedReplies.delete(threadId)) this.emitThread(threadId);
   }
 
   /** Threads whose session is compacting its conversation right now. */
@@ -10459,6 +10482,8 @@ export class Backend {
     this.workerReviews.noticed(stored);
     this.autoResumed.noticed(stored);
     this.emit({ type: "thread-event", event: stored });
+    // The user, a rollback or a new session moved the conversation on. What still comes in after a turn didn't.
+    if (!["task", "usage", "linked"].includes(stored.event.kind) && !("agent" in stored.event && stored.event.agent)) this.dropSuggestedReply(stored.threadId);
     for (const follow of this.eventFollowers) follow(stored.threadId, stored.event);
   }
 }
