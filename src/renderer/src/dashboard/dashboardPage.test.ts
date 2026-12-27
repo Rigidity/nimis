@@ -277,6 +277,15 @@ it("opens a stack or one other item, never both", () => {
   state.report = {};
 });
 
+it("names the right thread inside expanded reviews on narrow screens", () => {
+  const threads = [readyPr(1, null), readyPr(2, 1), readyPr(5, null)];
+  const names = (reading: string | null) => [...reviewsOpen(threads, reading).matchAll(/>Open thread<\/span><span[^>]*>([^<]+)</g)].map(([, title]) => title);
+  expect(names(null)).toEqual([]);
+  expect(names(STACK)).toEqual(["Title 1"]);
+  expect(names("pr:acme/web#2")).toEqual(["Title 1", "Title 2"]);
+  expect(names("pr:acme/web#5")).toEqual(["Title 5"]);
+});
+
 it("names a stacked PR's base only when it isn't the row above", () => {
   const drawn = reviewsOpen([readyPr(3, 2), readyPr(4, 1), readyPr(1, null), readyPr(2, 1), readyPr(5, null)], STACK);
   const rows = [...drawn.matchAll(/<button[^>]*aria-expanded[^>]*>(.*?)<\/button>/gs)].map(([, row]) => row.replace(/<[^>]*>/g, " ").replace(/\s+/g, " ").replace(/ · ready on \S+ \S+/, "").trim());
@@ -300,7 +309,7 @@ it("titles a stack with what agents last called it", () => {
     // The first note was written last, but still has the older title.
     return { ...item, updatedAt: 9 - i, body: { ...item.body, ...(i < 2 && { stack: { title: ["Imports", "CSV import"][i], at: i + 1 } }) } } as DashboardItem;
   });
-  expect(reviewsOpen(threads, STACK, items).replace(/<[^>]*>/g, " ").replace(/\s+/g, " ")).toMatch(/CSV import stack of 3 web #1, #2, #3 · ready on \S+ \S+ Open Change 1/);
+  expect(reviewsOpen(threads, STACK, items).replace(/<[^>]*>/g, " ").replace(/\s+/g, " ")).toMatch(/CSV import stack of 3 web #1, #2, #3 · ready on \S+ \S+ Open .*Change 1/);
 });
 
 it("shortens a long summary", () => {
@@ -524,26 +533,22 @@ it("says what's unusual about a closed stack's checks and reviews", () => {
   expect(drawn).toContain("Stack of 2 web #1, #2 · ready ");
 });
 
-it("names the ready PRs one conflicts with, also on a closed stack", () => {
-  const threads = [readyPr(1, null), readyPr(2, 1), readyPr(3, null)];
-  const [a, , c] = threads.map(t => t.links[0]);
-  state.conflicts = [pairRevision(a, c)];
-  expect(reviewsOpen(threads, null)).toMatch(/>Stack .*text-warning">Git conflict<\/span> · web #1, #2.*Git conflict with #1</s);
-  expect(reviewsOpen(threads, STACK)).toMatch(/Git conflict with #3<.*Git conflict with #1</s);
-  // The stack says so, and which PR in it does.
-  expect(reviewsOpen(threads, STACK).match(/Git conflict/g)).toHaveLength(3);
+it("keeps conflicts between ready PRs off rows, stacks and Show more, but flags base conflicts", () => {
+  const threads = [readyPr(1, null), readyPr(2, 1), ...Array.from({ length: 12 }, (_, i) => readyPr(i + 3, null))];
+  for (const t of threads) t.links[0].pr!.head = "a".repeat(40);
+  const links = threads.map(t => t.links[0]);
+  state.conflicts = [pairRevision(links[0], links[2]), pairRevision(links[12], links[13])];
+  for (const reading of [null, STACK]) {
+    const drawn = reviewsOpen(threads, reading);
+    expect(drawn).toContain("Ship, stack of 2 PRs");
+    expect(drawn).toContain(">Show 3 more<");
+    expect(drawn).not.toMatch(/conflict/i);
+  }
   state.conflicts = [];
-  expect(reviewsOpen(threads, STACK)).not.toContain("Git conflict");
-});
-
-it("says when a pull request that isn't shown yet has a Git conflict", () => {
-  const threads = Array.from({ length: 13 }, (_, i) => readyPr(i + 1, null));
-  expect(reviewsOpen(threads, null)).toMatch(/>Show 3 more</);
-  state.conflicts = [pairRevision(threads[11].links[0], threads[12].links[0])];
-  const drawn = reviewsOpen(threads, null);
-  state.conflicts = [];
-  expect(drawn).toMatch(/>Show 3 more · <span class="text-warning">Git conflict<\/span></);
-  expect(drawn.match(/Git conflict/g)).toHaveLength(1);
+  links[2].pr!.conflicts = true;
+  const blocked = reviewsOpen(threads, null);
+  expect(blocked).toContain("Conflicts with the base branch");
+  expect(blocked).not.toContain("Ship · acme/web#3");
 });
 
 it("shows stuck reviews once per stack with missing predecessors and keeps unrelated PRs separate", () => {
@@ -609,6 +614,7 @@ it("counts stuck work beside what linked computers wait for", () => {
 
 it("counts a stack across computers once and addresses replies only to its selected member", () => {
   const threads = [readyPr(1, null), readyPr(3, 2)];
+  for (const t of threads) t.links[0].pr!.head = t.id.repeat(40);
   const items = threads.map(t => marked(t.links[0].ref, t.id));
   const peer = { trustId: "trust", device: "12345678", name: "Studio", online: true,
     directory: { control: true, threads: [idle("linked")] },
@@ -618,11 +624,13 @@ it("counts a stack across computers once and addresses replies only to its selec
   expect(stuck).toEqual([]);
   expect(groups.map(g => g.prs.map(p => p.id))).toEqual([["pr:acme/web#1", "pr:acme/web#2", "pr:acme/web#3"]]);
   for (const [ref, worker] of [["1", "1"], ["2", "linked"], ["3", "3"]]) {
-    const drawn = reviewsOpen(threads, "pr:acme/web#" + ref, items, { reviews: groups, stuck, paired: true });
+    const drawn = reviewsOpen(threads, "pr:acme/web#" + ref, items, { reviews: groups, stuck, paired: true, onPeer: vi.fn() });
     expect(drawn).toMatch(/Ready to look at <span[^>]*>1<.*Stack.*This computer.*Studio/s);
     expect(drawn.match(/<textarea/g)).toHaveLength(1);
     expect(drawn).toContain(`Reply to Title ${worker}`);
     expect(drawn).not.toContain("Ship the stack");
+    expect(drawn).not.toContain('aria-label="Ship');
+    expect([...drawn.matchAll(/>Open thread<\/span><span[^>]*>([^<]+)</g)].map(([, title]) => title)).toEqual([`Title ${worker}`]);
   }
 });
 
@@ -663,4 +671,32 @@ it("doesn't turn a dismissed PR into forgotten work and shows it again after a n
   expect(page(threads, true, saved)).not.toMatch(/Stuck|not marked ready|Title pr|Change 1/);
   saved.snapshot!.items.push(marked("acme/web#1"));
   expect(page(threads, true, saved)).toContain("Change 1");
+});
+
+
+it("offers one shortcut per complete review, including collapsed stacks, and holds it for open questions", () => {
+  const threads = [readyPr(1, null), readyPr(2, 1), readyPr(3, null)];
+  const notes = threads.map(t => marked(t.links[0].ref, t.id));
+  expect(readyPage(threads)).not.toContain('aria-label="Ship'); // unknown commits
+  for (const t of threads) t.links[0].pr!.head = t.id.repeat(40);
+  for (const reading of [null, STACK, "pr:acme/web#2"]) {
+    const drawn = reviewsOpen(threads, reading);
+    expect(drawn.match(/<span role="status">Ship<\/span>/g)).toHaveLength(2);
+    expect(drawn.match(/aria-label="Ship[^"]+"/g)).toEqual(['aria-label="Ship, stack of 2 PRs · acme/web#1"', 'aria-label="Ship · acme/web#3"']);
+    expect(drawn).toMatch(/aria-label="View #3 on GitHub".*aria-label="Ship · acme\/web#3".*aria-label="Open thread: Change 3"/s);
+  }
+  const snoozed = { ...threads[0], snoozedUntil: 9e15 };
+  for (const rest of [[threads[1]], [threads[1], readyPr(4, 2)]]) {
+    rest.at(-1)!.links[0].pr!.head = "a".repeat(40);
+    const missing = readyPage([snoozed, ...rest]);
+    expect(missing).toContain("Lower PR missing");
+    expect(missing).not.toContain('aria-label="Ship');
+  }
+  const partial = reviewsOpen(threads, STACK, [notes[0], notes[2]]);
+  expect(partial).toContain("1 blocked · Ship waits for all PRs");
+  expect(partial).not.toMatch(/Ship, stack|Ship the stack/);
+  expect(partial).toContain("<textarea");
+  const asked = page(threads, true, store([...notes, saved("q", { pr: "Acme/Web#2" }), saved("r", { threadId: "3" })]));
+  expect(asked.match(/Question open/g)).toHaveLength(2);
+  expect(asked).not.toContain('aria-label="Ship');
 });
