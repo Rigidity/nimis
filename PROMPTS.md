@@ -2590,6 +2590,12 @@ Restart after backend or sandbox edits. Stop only your server, close its tab and
 
 For visible changes show each safely reachable state at realistic size with captions. Pair existing UI with origin/main before shots and show both themes for style changes. Disclose nonvisual refactors and coverage gaps.
 
+Before publishing or updating PR screenshots, open the final image files and visually compare them side by side against the user's request.
+
+- Check that the images show the primary change at each applicable desktop and phone width. For a transition, show the same item before and after the action.
+- Check that each pair shows a relevant difference under comparable conditions and that each caption describes what you can see. Correct misleading captions and recapture or remove redundant or irrelevant pairs.
+- If you can't safely capture a state or transition, say in the PR and report exactly what's missing, at which widths and why.
+
 Publish safe images on the orphan branch `<branch>-screenshots`. Keep it after merge. Refresh changed shots and pin links to the image commit.
 
 ```md
