@@ -61,6 +61,7 @@ export interface StuckThread {
   id: string;
   thread: Thread;
   failed: boolean;
+  unread: boolean;
   prs: string;
   notes: ReadyNote[];
 }
@@ -84,7 +85,7 @@ export type DoneItem =
   | { kind: "merged"; id: string; thread: Thread; at: number; link: ThreadLink }
   | { kind: "settled"; id: string; thread: Thread; at: number };
 
-export type ReviewPr = Omit<Extract<ReadyItem, { kind: "pr" }>, "note"> & { note?: ReadyNote; blocker?: string | null; stuck?: boolean };
+export type ReviewPr = Omit<Extract<ReadyItem, { kind: "pr" }>, "note"> & { note?: ReadyNote; blocker?: string | null; stuck?: boolean; report?: { unread: boolean; prs: string } };
 export interface ReviewGroup {
   id: string;
   thread: Thread;
@@ -293,13 +294,23 @@ export function dashboard({ projects, threads, waiting, tasks, live, asking, not
     const heard = forgotten.length ? coordinated(thread) : leads.length > 0;
     const cutOff = live?.open[thread.id]?.stopped ?? null;
     const failed = thread.status === "error";
-    const toRead = finished && !heard && (forgotten.length > 0 || (!thread.assistant && !thread.links.some(isOpenPr))) && (unread || reading === `report:${turn}`);
-    if (toRead && cutOff === false) {
-      ready.push({ kind: "report", id: `report:${turn}`, thread, since: recentActivity(thread), unread, prs: refsOf([...new Set([...blocked, ...forgotten])]) });
+    const reports = finished && !heard && (forgotten.length > 0 || (!thread.assistant && !thread.links.some(isOpenPr)));
+    const toRead = reports && (unread || reading === `report:${turn}`);
+    const reported = [...new Set([...blocked, ...forgotten])];
+    // Missing a ready note alone counts as stuck only after the report is closed.
+    const blockedReport = reports && cutOff === false && reported.some(pr => pr.stuck && !prReady(pr.link));
+    // Keep a stack's reply in its existing review even after opening it clears attention.
+    const grouped = blockedReport && stuckReviews.flatMap(g => g.prs).find(p => p.thread === thread);
+    if (grouped) {
+      grouped.report = { unread, prs: refsOf(left) };
+    } else if (blockedReport && (unread || reading === `stuck:${turn}`)) {
+      stuck.push({ kind: "thread", id: `stuck:${turn}`, thread, failed, unread, prs: refsOf(reported), notes: notesOf(reported) });
+    } else if (toRead && cutOff === false) {
+      ready.push({ kind: "report", id: `report:${turn}`, thread, since: recentActivity(thread), unread, prs: refsOf(reported) });
     } else if (failed || (finished && cutOff) || left.some((pr) => pr.stuck)) {
       if (coordinated(thread)) list(left);
       // Its PR's row says why it stopped.
-      else if (left.length || !own.some((pr) => inStuck.has(`pr:${pr.key}`))) stuck.push({ kind: "thread", id: `stuck:${turn}`, thread, failed, prs: refsOf(left), notes: notesOf(left) });
+      else if (left.length || !own.some((pr) => inStuck.has(`pr:${pr.key}`))) stuck.push({ kind: "thread", id: `stuck:${turn}`, thread, failed, unread, prs: refsOf(left), notes: notesOf(left) });
     // Until it's known how it ended, it's in progress, so a failed refresh hides nothing.
     } else if (left.length || toRead || !finished) list(left);
     // The rest is done, and has been read or is reported by the thread that coordinates it.

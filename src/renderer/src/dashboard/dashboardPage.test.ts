@@ -317,6 +317,19 @@ it("shows a finished thread whose PR was never marked as a report, rather than t
   expect(drawn).not.toMatch(/caught up|Nothing needs you/);
 });
 
+it("opens an unread reply in its existing stuck stack and keeps it there once seen", () => {
+  const base = idle("a", { attentionAt: 1, links: [link(1, "failing")] });
+  const draw = (reading: string | null) => reviewsOpen([base, readyPr(2, 1)], reading, [marked("acme/web#2")]);
+  expect(draw(null)).not.toContain("Ready to look at");
+  expect(draw(null)).toMatch(/Stuck .*Stack .*not read yet/s);
+  state.report = { reply: { at: 1, text: "Work stopped here." } };
+  expect(draw(STACK)).toContain("Work stopped here.");
+  base.attentionAt = null;
+  expect(draw(STACK)).not.toContain("not read yet");
+  expect(draw(STACK)).toContain("Work stopped here.");
+  state.report = {};
+});
+
 it("lists saved questions after stopped threads, with one open among both", () => {
   const drawn = waiting([permission, question("one", 1)], [saved("a")]);
   expect(drawn).toMatch(/Waiting for you <span[^>]*>3<.*Title p · asked .*First one.*Keep a\?/s);

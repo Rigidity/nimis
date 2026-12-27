@@ -68,14 +68,14 @@ export function Ready({ reviews, items, stuck, outcomes, threads, nameOf, readin
     const first = prs[0];
     if (prs.length === 1) return show(first);
     const issues = prs.filter(p => p.blocker).length;
-    const summary = dotted(issues > 0 && <Problem>{issues} blocked</Problem>, conflicted(prs), `${nameOf(first.thread.projectId)} ${prList(prs, context.repoOf)}`, ...stackDetail(prs), prAge(prs));
+    const summary = dotted(issues > 0 && <Problem>{issues} blocked</Problem>, conflicted(prs), `${nameOf(first.thread.projectId)} ${prList(prs, context.repoOf)}`, ...stackDetail(prs), prAge(prs), prs.some(p => p.report?.unread) && "not read yet");
     const title = stackTitle(prs.map(p => p.note));
     // Opening anything else closes it, as it does a row.
     const open = reading === id || prs.some(p => p.id === reading);
     return <Fold key={id} id={id} icon={<Layers className="text-info" />} title={title ?? "Stack"} count={`${title ? "stack " : ""}of ${prs.length}`}
       open={open} onToggle={() => setReading(open ? null : id)} summary={summary} onOpen={() => context.onOpen(first.thread.id)}>
       {prs.map(pr => show(pr, prs, id))}
-      {[...new Map(prs.map(p => [p.thread.id, p.thread])).values()].map(thread => <Report key={thread.id} thread={thread} context={context} review={prs.map(p => prIdentity(p.link.ref)!)} />)}
+      {[...new Map(prs.map(p => [p.thread.id, p.thread])).values()].map(thread => <Report key={thread.id} thread={thread} context={context} review={prs.some(p => p.thread === thread && p.report) ? undefined : prs.map(p => prIdentity(p.link.ref)!)} />)}
       <div className="flex p-3">
         <Reply key={first.thread.id} thread={first.thread} viewing={prs.find(p => p.id === reading)?.link.ref} placeholder={isReady(prs) ? "Ship the stack, or ask…" : FIX}
           leaves={!isReady(prs)} target={{ stack: prs.map(p => reviewTarget(p.thread.id, p.link)) }} />
@@ -133,12 +133,12 @@ export function stackDetail(prs: readonly ReviewPr[]): string[] {
 }
 
 /** A thread that failed, was stopped, or left PRs no agent marked ready. */
-function StuckRow({ item: { thread, failed, prs, notes }, project, open, onToggle, context }: { item: StuckThread; project: string; open: boolean; onToggle: () => void; context: ReportContext }) {
+function StuckRow({ item: { thread, failed, unread, prs, notes }, project, open, onToggle, context }: { item: StuckThread; project: string; open: boolean; onToggle: () => void; context: ReportContext }) {
   return (
     <Row
       icon={failed ? <CircleAlert className="text-destructive" /> : <CirclePause className="text-warning" />}
       title={thread.title}
-      detail={<>{project} · {failed ? "stopped by an error" : prs ? "stopped" : "stopped before it finished"} {timeAgoPhrase(stoppedAt([thread]))}{prs && <span className="block"><Problem>{prs}</Problem></span>}</>}
+      detail={<>{project} · {failed ? "stopped by an error" : prs ? "stopped" : "stopped before it finished"} {timeAgoPhrase(stoppedAt([thread]))}{unread && ", not read yet"}{prs && <span className="block"><Problem>{prs}</Problem></span>}</>}
       note={!open && failed && thread.error && (explained(thread.error) ?? thread.error)}
       open={open}
       onToggle={onToggle}
@@ -186,6 +186,8 @@ function ReadyRow({ item, stack, conflicts, project, open, onToggle, context }: 
         <span className="block">
           {project} {ref}{branch && <> · <span className="font-mono"><bdi>{branch.branch}</bdi>{!afterAbove && <> → <bdi>{branch.base}</bdi></>}</span></>}{detail && ` · ${detail}`}{(!item.blocker || !stack.length || !isReady(stack)) && ` · ${prAge([item])}`}
         </span>
+        {item.report?.unread && " · not read yet"}
+        {item.report?.prs && <span className="block">{item.report.prs}</span>}
         {after && !item.blocker?.includes(after) && <span className="block text-info">Merge after {after}</span>}
         {item.blocker && <span className="block"><Problem>{item.blocker[0].toUpperCase() + item.blocker.slice(1)}</Problem></span>}
         {conflicts.length > 0 && <span className="block"><Problem>Git conflict with {conflicts.map(l => shortRef(l.ref, repo)).join(", ")}</Problem></span>}
@@ -207,7 +209,7 @@ function Review({ item, inStack, context }: { item: ReviewPr; inStack: boolean; 
   return <>
     <PrDescription key={JSON.stringify(target)} target={target} auto={context.loadRemoteImages} empty={note && !note.body.notReady && <NoteLines note={note} />} />
     {!inStack && <>
-      <Report key={thread.id} thread={thread} context={context} review={[target.ref]} />
+      <Report key={thread.id} thread={thread} context={context} review={item.report ? undefined : [target.ref]} />
       <div className="flex p-3"><Reply key={thread.id} target={target} thread={thread} leaves={!!item.blocker} placeholder={item.blocker ? FIX : "Ship it, or ask anything…"} /></div>
     </>}
   </>;

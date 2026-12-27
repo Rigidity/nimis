@@ -314,10 +314,19 @@ describe("finished work", () => {
     expect(show({ threads: [read] }).ready).toEqual([]);
   });
 
+  it("keeps an unread conflicting draft in Stuck through opening and closing its reply", () => {
+    const links = [link("acme/web#1", { state: "draft", pr: pr({ conflicts: true }) })];
+    for (const [attentionAt, reading] of [[5, null], [null, "stuck:a:0"], [null, null]] as const) {
+      const { ready, stuck, progress } = show({ threads: [thread("a", { attentionAt, links })], notes: new Map(), reading });
+      expect([ready, progress]).toEqual([[], []]);
+      expect(stuck).toMatchObject([{ id: "stuck:a:0", unread: attentionAt !== null, prs: "#1 draft" }]);
+    }
+  });
+
   it("lists it when no agent said whether its PR is ready, without calling the PR ready", () => {
-    const threads = [thread("a", { attentionAt: 5, links: [link("acme/web#1"), link("acme/web#2", { pr: pr({ checks: "failing" }) })] })];
+    const threads = [thread("a", { attentionAt: 5, links: [link("acme/web#1")] })];
     const { ready, progress } = show({ threads, notes: new Map() });
-    expect(ready).toMatchObject([{ id: "report:a:0", kind: "report", unread: true, prs: "#1 not marked ready, #2 checks failed" }]);
+    expect(ready).toMatchObject([{ id: "report:a:0", kind: "report", unread: true, prs: "#1 not marked ready" }]);
     expect(progress).toEqual([]);
     // Beside another PR of its that was marked.
     const two = [thread("a", { attentionAt: 5, links: [link("acme/web#1"), link("acme/web#3")] })];
@@ -326,11 +335,20 @@ describe("finished work", () => {
     // Closed once it's read, and gone from here as soon as it's marked.
     const read = [{ ...threads[0], attentionAt: null }];
     expect(ids(show({ threads: read, notes: new Map(), reading: "report:a:0" }).ready)).toEqual(["report:a:0"]);
-    expect(lines(show({ threads: read, notes: new Map() }).stuck)).toEqual(["Stopped #1 not marked ready, #2 checks failed"]);
+    expect(lines(show({ threads: read, notes: new Map() }).stuck)).toEqual(["Stopped #1 not marked ready"]);
     expect(ids(show({ threads: two }).ready)).toEqual(["pr:acme/web#1", "pr:acme/web#3"]);
   });
 
   const pull = (extra: Partial<PrStatus> = {}) => ({ attentionAt: 5, links: [link("acme/web#1", { pr: pr(extra) })] });
+
+  it("keeps the whole report in Stuck when only one of two unmarked PRs needs work", () => {
+    for (const extra of [{ conflicts: true }, { checks: "failing" }, { review: "changes-requested" }, { unresolved: 1 }] as const) {
+      const links = [...pull(extra).links, link("acme/web#2")];
+      const { ready, stuck, progress } = show({ threads: [thread("a", { attentionAt: 5, links })], notes: new Map() });
+      expect([ready, progress]).toEqual([[], []]);
+      expect(stuck).toMatchObject([{ unread: true, prs: expect.stringMatching(/^#1 .+, #2 not marked ready$/) }]);
+    }
+  });
 
   it("lists it whatever else holds that PR up, but in Stuck if it was cut off first", () => {
     const threads = [thread("a", pull({ checks: "pending" }))];
