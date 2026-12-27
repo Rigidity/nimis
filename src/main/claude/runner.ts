@@ -293,6 +293,7 @@ export class ClaudeRunner implements AgentRunner {
         tools: { type: "preset", preset: "claude_code" },
         // Stream text as it is written; the backend relays it without storing it.
         includePartialMessages: true,
+        promptSuggestions: !!hooks.suggestReplies,
         // nimis's tools, and the browser's when the host has one; calls to them go through canUseTool like any other tool's.
         mcpServers: Object.fromEntries(sessionServers(hooks).map((server) => [server.name, mcpServer(server)])),
         // The assistant's helper for quick read-only lookups, on the utility model.

@@ -31,6 +31,7 @@ describe("findSettings", () => {
     ["default model", "Model for new threads"],
     ["thinking", "Reasoning effort for new threads"],
     ["vscode", "Editor"],
+    ["suggestions", "Suggest replies"],
     ["restart", "Resume interrupted threads"],
     ["upgrade", "Run from a branch"],
     ["laptop", "Linked computers"],

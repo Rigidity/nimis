@@ -114,6 +114,7 @@ export interface FakeRunnerOptions {
  * - "browse"   drives the thread's browser with nimis's real browser tools: navigate to the demo
  *              page, snapshot it, click its About link and take a screenshot (each needs approval
  *              in Auto)
+ * - "whatnext" suggests a reply after the turn, as Claude Code can (Settings.suggestReplies)
  * - "quiet"    moves no usage limit by a whole point, so no usage report is sent (on a plan, every
  *              other completed turn moves the 5-hour limit 4 points and the weekly one 1 point)
  * - "burn"     moves the weekly limit 30 points instead of 1, to reach the usage at which nimis stops
@@ -593,6 +594,10 @@ export class FakeRunner implements AgentRunner {
         modelUsage: { [FAKE_MODEL]: { contextWindow: FAKE_CONTEXT_WINDOW } },
         ...fields,
       });
+      // Like Claude Code, a moment after the result.
+      if (this.hooks.suggestReplies && !this.codex && !fields.is_error && lower.includes("whatnext")) {
+        void delay(300 * this.timeScale).then(() => this.emit({ type: "prompt_suggestion", suggestion: "Use the first option, and add a test for it" }));
+      }
     };
 
     /**
