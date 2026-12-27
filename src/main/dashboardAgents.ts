@@ -33,7 +33,7 @@ const reliedOn = z.strictObject({
 });
 
 const image = z.strictObject({
-  source: z.enum(["attachment", "tool"]).describe("Images attached to the latest message, or saved images from your own tool results since that message (such as browser screenshots)."),
+  source: z.enum(["attachment", "tool"]).describe("Main agent only. Images attached to the message that started this turn, or images saved from your own tool results since then (such as browser screenshots)."),
   number: z.number().int().positive().describe("Which image from that source, starting at 1 in conversation order."),
   alt: line(MAX.consequence).describe("Describe the relevant visual difference for someone who can't see it. Leave out secrets."),
 }).optional().describe("Show an existing image from this thread. Use only images safe for the dashboard. Keep the text understandable alone. On update, omit to remove.");
@@ -186,19 +186,18 @@ export class DashboardAgents {
   /** Resolve positions once, before saving. Never read a caller-supplied path, URL or thread id. */
   private images(self: string, args: AskArgs): QuestionImage[] | undefined {
     if (!args.image && !args.options.some(o => o.image)) return;
-    const sources: Record<"attachment" | "tool", (string | undefined)[]> = { attachment: [], tool: [] };
-    for (const { event } of this.store.listEvents(self, this.store.lastInputSequence(self) - 1)) {
-      if (event.kind === "user") {
-        for (const a of event.attachments ?? []) if (a.kind === "image") sources.attachment.push(a.file);
-      } else if (event.kind === "tool-results" && !event.agent) {
-        for (const r of event.results) for (const i of r.images ?? []) sources.tool.push(i.file);
-      }
-    }
+    const start = this.backend.questionInput(self);
+    if (!start) throw new Error("Question images need an active turn started by a message. Omit the image.");
+    const attachments = start.attachments?.filter(a => a.kind === "image") ?? [];
+    const tools = () => this.store.listEvents(self, start.seq).flatMap(({ event }) =>
+      event.kind === "tool-results" && !event.agent ? event.results.flatMap(r => r.images ?? []) : []);
+    let results: ReturnType<typeof tools> | undefined;
     const result: QuestionImage[] = [];
     function add(input: AskArgs["image"], option: string | null) {
       if (!input) return;
-      const file = sources[input.source][input.number - 1];
-      if (!file) throw new Error("No saved image at that position since the latest message. Check the source and number or omit the image.");
+      const source = input.source === "attachment" ? attachments : (results ??= tools());
+      const file = source[input.number - 1]?.file;
+      if (!file) throw new Error("No saved image at that position in this turn. Check the source and number or omit the image.");
       result.push({ file, alt: flat(input.alt), option });
     }
     add(args.image, null);
@@ -262,8 +261,10 @@ export class DashboardAgents {
   private twin(self: string, { question, options }: QuestionBody, pr: string | null, images?: QuestionImage[]): QuestionItem | undefined {
     const { dashboard } = this.store;
     const labels = (all: QuestionBody["options"]) => JSON.stringify(all.map((o) => normal(o.label)).sort());
+    const visuals = (all?: QuestionImage[]) => JSON.stringify(all?.map(i => [normal(i.option ?? ""), i.file, i.alt])
+      .sort(([a], [b]) => a.localeCompare(b)));
     const same = (i: DashboardItem): i is QuestionItem => isQuestion(i) && normal(i.body.question) === normal(question)
-      && JSON.stringify(i.images) === JSON.stringify(images)
+      && visuals(i.images) === visuals(images)
       && labels(i.body.options) === labels(options) && (!pr || !i.pr || prIdentity(i.pr) === prIdentity(pr));
     return dashboard.open({ threadId: self }).find(same) ?? dashboard.closed(self).filter(same).find((i) =>
       ["answered", "kept", "changed", "chat"].includes(i.closed!.reason));

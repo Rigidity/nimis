@@ -3602,6 +3602,12 @@ export class Backend {
     return this.store.search(query);
   }
 
+  /** A follow-up can be persisted before the model reads it. Never let it renumber a question's images. */
+  questionInput(threadId: string) {
+    const first = this.pending.get(threadId)?.[0];
+    return first && !first.steered ? this.store.userEvent(threadId, first.uuid) : undefined;
+  }
+
   /** An image saved from one of a thread's tool results, as a data: URL; null if there's none. */
   toolImage(threadId: string, name: string): string | null {
     return this.images?.read(threadId, name) ?? null;

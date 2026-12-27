@@ -235,7 +235,7 @@ function Preview({ image: { file, alt, option }, threadId }: { image: QuestionIm
           <DialogTitle className="text-sm wrap-anywhere">{option ?? "Question image"}</DialogTitle>
           <DialogClose asChild><Button type="button" variant="outline" size="sm" className="pointer-coarse:h-11">Close</Button></DialogClose>
         </div>
-        <img src={url} alt={alt} onLoad={e => sizeChatImage(e.currentTarget, 512)} className="mx-auto max-h-[70dvh] max-w-[88vw] rounded object-contain" />
+        <img src={url} alt={alt} onLoad={e => sizeChatImage(e.currentTarget, 512)} className="mx-auto max-h-[70dvh] min-w-[min(20rem,88vw)] max-w-[88vw] rounded object-contain" />
       </DialogContent>
     </Dialog>
   );

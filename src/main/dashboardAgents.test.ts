@@ -46,55 +46,73 @@ describe("ask_user", () => {
     expect(t.backend.pendingApprovals()).toEqual([]);
   });
 
-  it("loads an attached image only in the asking thread and never reuses an answer for different visuals", async () => {
-    const t = await setup();
-    const data = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGO4c+cOAAWAAr+nwcFpAAAAAElFTkSuQmCC";
-    const { id } = await t.backend.createThread({ projectId: t.project.id, prompt: "Compare", workspace: "local",
-      attachments: [{ kind: "upload", name: "original.png", mediaType: "image/png", data }] });
-    await waitFor(() => t.statusOf(id) === "idle", "attachment saved");
-    const { itemId } = await t.call(id, "ask_user", { ...ask, image: { source: "attachment", number: 1, alt: "Booking" } });
-    const [item] = t.backend.dashboard.snapshot().items;
-    const file = item.images![0].file;
-    expect(t.backend.toolImage(id, file)).toBe("data:image/png;base64," + data);
-    expect(t.backend.toolImage(await t.start("Other"), file)).toBeNull();
-    expect(JSON.stringify(item)).not.toContain(data);
-    t.answer(itemId, "Hide it");
-    await waitFor(() => t.statusOf(id) === "idle", "answer delivered");
-    expect((await t.call(id, "ask_user", ask)).itemId).not.toBe(itemId);
-  });
+  const png = {
+    kind: "upload", name: "original.png", mediaType: "image/png",
+    data: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGO4c+cOAAWAAr+nwcFpAAAAAElFTkSuQmCC",
+  } as const;
 
-  it("pins question and choice images to this message and the thread's subsequent tool results", async () => {
+  it("keeps image numbers stable through a steer and never reuses an answer for different visuals", async () => {
     const t = await setup();
     const id = await t.start();
     const other = await t.start("Other");
+    const release = holdNextTurn(t.runners[0]);
+    t.backend.sendUserMessage(id, "Compare", [png]);
+    t.backend.sendUserMessage(id, "Next", [{ ...png, data: png.data + "AAAA" }]);
+    await t.backend.sendQueuedMessage(t.backend.getQueue(id).items[0].id, "steer");
+    const { itemId } = await t.call(id, "ask_user", { ...ask, image: { source: "attachment", number: 1, alt: "Booking" } });
+    const [item] = t.backend.dashboard.snapshot().items;
+    const file = item.images![0].file;
+    expect(t.backend.toolImage(id, file)).toBe("data:image/png;base64," + png.data);
+    expect(t.backend.toolImage(other, file)).toBeNull();
+    expect(JSON.stringify(item)).not.toContain(png.data);
+    release();
+    await waitFor(() => t.statusOf(id) === "idle", "both messages read");
+    t.answer(itemId, "Hide it");
+    await waitFor(() => t.statusOf(id) === "idle", "answer delivered");
+    const next = await t.call(id, "ask_user", ask);
+    expect(next.itemId).toEqual(expect.any(String));
+    expect(next.itemId).not.toBe(itemId);
+    expect(t.item(next.itemId).state).toBe("open");
+  });
+
+  it("pins question and choice images to this turn and the main agent's tool results", async () => {
+    const t = await setup();
+    const id = await t.start();
     const result = (file: string, agent?: string) => t.store.appendEvent(id, { kind: "tool-results", agent,
       results: [{ toolId: "read", text: "", isError: false, images: [{ mediaType: "image/png", file }] }] });
     result("old.png");
-    t.store.appendEvent(id, { kind: "user", text: "Compare", attachments: [{ kind: "image", name: "original.png", mediaType: "image/png", file: "original.png" }] });
+    const release = holdNextTurn(t.runners[0]);
+    t.backend.sendUserMessage(id, "Compare", [png]);
     result("agent.png", "helper");
     result("ship.png");
     result("rocket.png");
     const image = { source: "attachment", number: 1, alt: "Original toolbar" };
-    const illustrated = { ...ask, image, options: ask.options.map((o, i) => ({ ...o, image: { source: "tool", number: i + 1, alt: i ? "Rocket" : "Ship" } })) };
-    expect((await t.call(other, "ask_user", illustrated)).error).toMatch(/No saved image/);
+    const options = ask.options.map((o, i) => ({ ...o, image: { source: "tool", number: i + 1, alt: i ? "Rocket" : "Ship" } }));
+    const illustrated = { ...ask, image, options };
     const { itemId } = await t.call(id, "ask_user", illustrated);
     result("later.png");
     const saved = t.item(itemId);
     expect(saved.images).toEqual([
-      { file: "original.png", alt: image.alt, option: null },
+      { file: expect.stringMatching(/^[a-f0-9]{64}\.png$/), alt: image.alt, option: null },
       { file: "ship.png", alt: "Ship", option: ask.options[0].label },
       { file: "rocket.png", alt: "Rocket", option: ask.options[1].label },
     ]);
     expect(JSON.stringify(saved.body)).not.toContain(".png");
-    expect(JSON.stringify(await t.call(other, "list_dashboard", { scope: "all" }))).not.toContain(".png");
-    expect((await t.call(id, "ask_user", illustrated)).itemId).toBe(itemId);
-    for (const bad of [{ path: "/tmp/x.png" }, { url: "https://example.org" }, { threadId: other }, { alt: " " },
+    expect(JSON.stringify(await t.call(id, "list_dashboard", { scope: "all" }))).not.toContain(".png");
+    const reversed = options.toReversed().map(o => ({ ...o, label: o.label.toUpperCase() }));
+    expect((await t.call(id, "ask_user", { ...illustrated, options: reversed })).itemId).toBe(itemId);
+    const swapped = options.map((o, i) => ({ ...o, image: options[1-i].image }));
+    const another = await t.call(id, "ask_user", { ...illustrated, options: swapped });
+    expect(another.itemId).toEqual(expect.any(String));
+    expect(another.itemId).not.toBe(itemId);
+    for (const bad of [{ path: "/tmp/x.png" }, { url: "https://example.org" }, { threadId: id }, { alt: " " },
       { number: 0 }, { number: 2 }, { alt: "See ghp_abcdefghij0123456789" }]) {
       expect(await t.call(id, "ask_user", { ...illustrated, itemId, image: { ...image, ...bad } })).toHaveProperty("error");
     }
     expect(t.item(itemId)).toEqual(saved);
-    t.store.appendEvent(id, { kind: "user", text: "Again" });
-    expect((await t.call(id, "ask_user", { ...illustrated, itemId, image: undefined })).error).toMatch(/No saved image/);
+    release();
+    await waitFor(() => t.statusOf(id) === "idle", "the turn to end");
+    expect((await t.call(id, "ask_user", { ...illustrated, itemId })).error).toMatch(/active turn/);
     expect(await t.call(id, "ask_user", { ...ask, itemId })).toMatchObject({ itemId });
     expect(t.item(itemId).images).toBeUndefined();
     expect(t.item(itemId).revision).toBe(2);

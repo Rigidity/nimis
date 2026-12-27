@@ -1,10 +1,11 @@
 import type { DashboardAnswer, DecidedForNow, QuestionBody } from "@shared/dashboard";
 import { createElement, type FunctionComponent } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { afterEach, expect, it } from "vitest";
+import { afterEach, expect, it, vi } from "vitest";
 import { type CardItem, type CardState, toCard } from "./cardAnswer";
 import { drafts, itemDraftKey } from "./drafts";
 import { SavedQuestion } from "./dashboard/Questions";
+import * as toolImages from "./ToolImages";
 import { type CardActions, ItemCard } from "./QuestionCard";
 
 const body: QuestionBody = {
@@ -53,6 +54,14 @@ it("keeps image previews separate from answer controls and describes unavailable
   expect(markup).toMatch(/Keep it.*?<\/label>.*?Loading image. .*?Booking marked cancelled.*?Hide it/);
   expect(markup).not.toContain('aria-checked="true"');
   expect(markup).not.toContain(".png");
+  const url = vi.spyOn(toolImages, "useImageUrl").mockReturnValue("data:image/png;base64,AAAA");
+  const ready = card({ is: "open" }, illustrated);
+  expect(ready).toMatch(/<button[^>]*type="button"[^>]*aria-label="Enlarge question image: Current booking"/);
+  expect(ready).toMatch(/<\/label><button[^>]*type="button"[^>]*aria-label="Enlarge Keep it image: Booking marked cancelled"/);
+  expect(ready).toContain('alt="Booking marked cancelled"');
+  url.mockReturnValue(null);
+  expect(text(card({ is: "open" }, illustrated))).toContain("Image unavailable. Current booking");
+  url.mockRestore();
   const gone = text(card({ is: "open" }, { ...illustrated, threadId: null }));
   expect(gone).toContain("Image unavailable. Current booking");
   expect(gone).toContain("Image unavailable. Booking marked cancelled");
