@@ -1,4 +1,4 @@
-import { expect, it, onTestFinished, vi } from "vitest";
+import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { followUpVersion } from "@shared/dashboardPage";
 import type { DecidedForNow } from "@shared/dashboard";
 import { reviewTarget } from "@shared/dashboardReview";
@@ -6,7 +6,7 @@ import { DASHBOARD_AUTHOR, splitReply } from "@shared/messageRefs";
 import type { PrStatus } from "@shared/types";
 import { makeProject, waitFor } from "../test/helpers";
 import { createHandlers } from "./api";
-import { chosenStep } from "./dashboardText";
+import { chosenStep } from "@shared/watchNote";
 import { remoteCallAllowed } from "./remote";
 
 const repo = "octo/demo";
@@ -244,6 +244,156 @@ it("sends a double tap once, and queues another reply behind a working agent", a
   backend.removeQueuedMessage(queued.id);
   expect(api.dashboardReply(id, more)).toBe("queued");
   expect(backend.getQueue(id).items).toHaveLength(1);
+});
+
+it("sends the same words again if a stop discarded them unread", async () => {
+  const { api, backend, store, statusOf, ids: [id], targets: [target] } = await setup();
+  backend.sendUserMessage(id, "slow");
+  const reply = () => api.dashboardReply(id, { target, text: "Ship it" });
+  expect(reply()).toBe("queued");
+  await backend.sendQueuedMessage(backend.getQueue(id).items[0].id, "steer");
+  expect(reply()).toBe("sent");
+  await backend.interruptThread(id);
+  await waitFor(() => statusOf(id) === "idle", "the stop");
+  const count = () => store.listEvents(id).filter(({ event }) => event.kind === "user" && event.text.endsWith("Ship it")).length;
+  expect(count()).toBe(1);
+  expect(reply()).toBe("sent");
+  expect(count()).toBe(2);
+});
+
+describe("a reply sent again, with a takeback the agent never read", () => {
+  const TAKEBACK = "Don't merge it after all";
+  /** The user says to ship it and takes that back in `order`, with a stop before the agent reads either. The takeback waits in the paused queue if `queued`. */
+  async function takenBack({ order = ["ship", "takeback"], queued = false, edited = false } = {}) {
+    const t = await setup();
+    const { api, backend, store, runners, ids: [id], targets: [target] } = t;
+    backend.sendUserMessage(id, "slow");
+    api.dashboardReply(id, { target, text: "Ship it" });
+    await new Promise((r) => setTimeout(r, 2));
+    backend.sendUserMessage(id, TAKEBACK);
+    const [ship, takeback] = backend.getQueue(id).items.map((m) => m.id);
+    if (edited) {
+      await new Promise((r) => setTimeout(r, 2));
+      const item = backend.getQueue(id).items[0];
+      backend.updateQueuedMessage(ship, { editor: "w", text: item.text.replace("Ship it", "Ship it please") });
+    }
+    for (const which of order) if (which === "ship" || !queued) await backend.sendQueuedMessage(which === "ship" ? ship : takeback, "steer");
+    if (queued) backend.pauseForUser(id);
+    await backend.interruptThread(id);
+    await waitFor(() => t.statusOf(id) === "idle", "the stop");
+    const send = vi.spyOn(runners[0], "send");
+    /** Sends one again. Returns what the agent got, and the new message's uuid. */
+    const again = (uuid: string) => {
+      backend.resendMessage(id, uuid);
+      const [input, copy] = send.mock.calls.at(-1)!;
+      return { input, copy };
+    };
+    /** As if a stop had left it unread too. */
+    const leaveUnread = (uuid: string) => store.appendEvent(id, { kind: "turn-end", ok: false, durationMs: 0, turns: 1, sessionCostUsd: null, answers: [uuid], unread: [uuid] });
+    return { ...t, id, ship, takeback, again, leaveUnread, send };
+  }
+
+  it.each([["both were stopped", {}], ["the takeback was steered in first", { order: ["takeback", "ship"] }], ["the takeback still waits in the queue", { queued: true }]])("passes on the takeback when %s", async (_, how) => {
+    const { again, ship } = await takenBack(how);
+    const { input } = again(ship);
+    expect(input.text).toContain(`- "${TAKEBACK}"`);
+    expect(input.sent).toContain("Merge a quoted PR only if they ask for it");
+  });
+
+  it("does so again when the copy was stopped as well", async () => {
+    const { again, ship, idle, id, leaveUnread } = await takenBack();
+    const { copy } = again(ship);
+    await idle(id);
+    leaveUnread(copy);
+    expect(again(copy).input.text).toContain(`- "${TAKEBACK}"`);
+  });
+
+  it("does so from the queue too", async () => {
+    const { backend, ship, idle, id, send } = await takenBack();
+    backend.sendUserMessage(id, "slow");
+    backend.resendMessage(id, ship);
+    expect(backend.getQueue(id).items).toHaveLength(1);
+    await idle(id);
+    expect(send.mock.calls.at(-1)![0].text).toContain(`- "${TAKEBACK}"`);
+  });
+
+  it("lists what the agent read in between too, so that an older instruction doesn't pass for the latest", async () => {
+    const { backend, idle, id, ship, again } = await takenBack();
+    backend.sendUserMessage(id, "Ship it after all, but squash it");
+    await idle(id);
+    expect(again(ship).input.text).toContain(`- "${TAKEBACK}"\n- "Ship it after all, but squash it"\nBefore`);
+  });
+
+  it("doesn't miss it when they edited the reply in the queue after it", async () => {
+    const { again, ship } = await takenBack({ edited: true });
+    const { input } = again(ship);
+    expect(input.text).toContain("Ship it please");
+    expect(input.text).toContain(`oldest first:\n- "${TAKEBACK}"\nBefore`);
+  });
+
+  it("lists an edit of the reply as their latest word, on its first send or again", async () => {
+    const t = await setup();
+    const { api, backend, idle, runners, ids: [id], targets: [target] } = t;
+    const pause = () => new Promise((r) => setTimeout(r, 2));
+    const edit = async (from: string, to: string) => {
+      await pause();
+      const item = backend.getQueue(id).items.find((m) => m.text.endsWith(from))!;
+      backend.updateQueuedMessage(item.id, { editor: "w", text: item.text.replace(from, to) });
+    };
+    const first = vi.spyOn(runners[0], "send");
+    backend.sendUserMessage(id, "slow");
+    api.dashboardReply(id, { target, text: "Ship it" });
+    await pause();
+    backend.sendUserMessage(id, "Hold off for now");
+    await edit("Ship it", "Ship it now");
+    await idle(id);
+    expect(first.mock.calls.map(([{ text }]) => text).find((text) => text.includes("Ship it now"))).toContain('- "Hold off for now"\n- "Ship it now", about the same as above\nBefore');
+
+    const again = await takenBack();
+    again.backend.sendUserMessage(again.id, "slow");
+    again.backend.resendMessage(again.id, again.ship);
+    await pause();
+    const [item] = again.backend.getQueue(again.id).items;
+    again.backend.updateQueuedMessage(item.id, { editor: "w", text: item.text.replace("Ship it", "Ship it now") });
+    await again.idle(again.id);
+    expect(again.send.mock.calls.at(-1)![0].text).toContain(`- "${TAKEBACK}"\n- "slow"\n- "Ship it now", about the same as above\nBefore`);
+  });
+
+  it("doesn't take a copy whose session couldn't start for a newer request", async () => {
+    const { backend, store, id, ship, again } = await takenBack();
+    const failed = vi.spyOn(backend as unknown as { startTurn(): void }, "startTurn").mockImplementationOnce(() => { throw new Error("No session"); });
+    expect(() => backend.resendMessage(id, ship)).toThrow("No session");
+    failed.mockRestore();
+    expect(store.listEvents(id).filter(({ event }) => event.kind === "user" && event.resends === ship)).toHaveLength(1);
+    expect(again(ship).input.text).toContain(`oldest first:\n- "${TAKEBACK}"\nBefore`);
+  });
+
+  it("passes on an unread takeback given as an answer on the dashboard", async () => {
+    const { backend, store, id, ship, takeback, again, leaveUnread } = await takenBack();
+    // Only the answer takes it back.
+    store.rollBack(id, { to: store.userEvent(id, takeback)!.seq - 1, prompt: null }, null);
+    const { id: itemId, revision } = store.dashboard.add({ body: { kind: "question", question: "Merge it?", context: "", options: [], recommended: null, why: null, held: null, carryingOn: null, decided: null },
+      ...backend.dashboard.about(store.getThread(id)!) }, Date.now());
+    backend.sendUserMessage(id, "slow");
+    backend.dashboard.answer({ id: itemId, revision, choice: null, note: "No, leave it" });
+    const { uuid } = store.listEvents(id).flatMap(({ event }) => event.kind === "user" && event.dashboardAnswers ? [event] : [])[0];
+    await backend.interruptThread(id);
+    await waitFor(() => store.getThread(id)!.status === "idle", "the stop");
+    if (!store.unreadMessages(id).has(uuid!)) leaveUnread(uuid!);
+    expect(again(ship).input.text).toContain('- "No, leave it", answering the question "Merge it?"');
+  });
+
+  it("leaves out one the agent has read since, or that was rolled back", async () => {
+    const read = await takenBack();
+    read.again(read.takeback);
+    await read.idle(read.id);
+    expect(read.again(read.ship).input.text).not.toContain(TAKEBACK);
+
+    const undone = await takenBack();
+    const { seq } = undone.store.userEvent(undone.id, undone.takeback)!;
+    undone.store.rollBack(undone.id, { to: seq - 1, prompt: null }, null);
+    expect(undone.again(undone.ship).input.text).not.toContain(TAKEBACK);
+  });
 });
 
 it("doesn't take the same words about another PR of the stack for a double tap", async () => {

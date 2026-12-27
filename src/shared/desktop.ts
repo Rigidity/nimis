@@ -211,6 +211,8 @@ export type DesktopRequest =
       | { kind: "create"; text: string; workspace: "worktree" | "local" }
       | { kind: "replyReady"; mark: string; text: string }
       | { kind: "send" | "queue" | "steer"; text: string; plainNames?: number[] }
+      /** Only a computer that marks messages as unread is asked to. */
+      | { kind: "resend"; uuid: string }
       /** `pause` answers with the queue as it is then (see NimisApi.pauseQueue). */
       | { kind: "interrupt" | "stopTurn" | "pause" | "resume" }
     ));

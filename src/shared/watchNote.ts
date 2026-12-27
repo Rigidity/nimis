@@ -3,6 +3,15 @@ import { parseWatchLine, type WorkerUpdate } from "./watchUpdate";
 /** How nimis's own messages to a thread start, so it's clear the user didn't write them. */
 export const NIMIS_NOTE = "From Nimis:";
 
+// @prompt Chosen next step
+export const CHOSEN_STEP = `${NIMIS_NOTE} the user chose this next step on the dashboard (agent’s wording)`;
+export const chosenStep = (choice: string) => `${CHOSEN_STEP}: ${JSON.stringify(choice)}`;
+// @endprompt
+/** Whether one of Nimis's own notes only passes on a next step the user chose, in its agent's wording. */
+export const isChosenStep = (text: string): boolean => text.startsWith(CHOSEN_STEP);
+/** The step itself, as chosenStep was given it. */
+export const chosenWords = (text: string): string => JSON.parse(text.slice(CHOSEN_STEP.length + 2)) as string;
+
 // Older conversations and queued messages retain their original casing.
 const LEGACY_NOTE = "From nimis:";
 export function isNimisNote(text: string): boolean {
