@@ -225,6 +225,13 @@ describe("interrupting Claude Code", () => {
 });
 
 describe("ClaudeRunner", () => {
+  it.each([true, false])("asks for suggested replies only when told to (%s)", async suggestReplies => {
+    const nimis: NimisMcp = { server: () => ({ name: "nimis", instructions: "", tools: [] }), call: async () => ({ content: [] }) };
+    const runner = new ClaudeRunner(thread, { onEvent: () => {}, requestApproval: vi.fn(), onExit: () => {}, nimis, suggestReplies });
+    expect(session.options!.promptSuggestions).toBe(suggestReplies);
+    await runner.stop();
+  });
+
   it.each(["auto", "bypassPermissions"] as const)("blocks sub-agents from turn-bound changes before approval in %s", async permissionMode => {
     const nimis: NimisMcp = { server: () => ({ name: "nimis", instructions: "", tools: [] }), call: async () => ({ content: [] }) };
     const requestApproval = vi.fn();
@@ -253,6 +260,7 @@ describe("ClaudeRunner", () => {
     for (const agent_id of [undefined, "child"]) {
       const settings = (tool_input: object) => guard.hooks[0]({ ...parent, agent_id, tool_name: "mcp__nimis__change_settings", tool_input });
       expect(await settings({ usageStopPercent: 50, userRequested: true })).toMatchObject({ hookSpecificOutput: { permissionDecision: "deny" } });
+      expect(await settings({ suggestReplies: "all", userRequested: true })).toMatchObject({ hookSpecificOutput: { permissionDecision: "deny" } });
       expect(await settings({ wakeAlarms: true, userRequested: true })).toEqual({});
     }
     // And so is change_theme, which holds nothing but the colors, name and image it lists.

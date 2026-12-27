@@ -1659,7 +1659,7 @@ interface CodexTools {
 const SESSION_COLUMNS = ["provider", "model", "effort", "session_id", "cost_usd", "assistant_continuity", "switched_from", "codex_tools", "session_instructions", "headline"];
 
 // A thread's provider changes only with its session (see switchProvider), so it isn't one of the columns an update can change.
-const THREAD_COLUMNS: Record<keyof Omit<Thread, "privacy" | "id" | "projectId" | "workspace" | "provider" | "position" | "createdAt" | "links" | "forkedFrom" | "parentId" | "assistant" | "assistantId" | "activeSettings" | "permissionChange" | "listeningPorts" | "resumeWait" | "watchedThreadIds" | "assistantDisabled" | "headline" | "startedByAgent">, string> = {
+const THREAD_COLUMNS: Record<keyof Omit<Thread, "privacy" | "id" | "projectId" | "workspace" | "provider" | "position" | "createdAt" | "links" | "forkedFrom" | "parentId" | "assistant" | "assistantId" | "suggestedReply" | "activeSettings" | "permissionChange" | "listeningPorts" | "resumeWait" | "watchedThreadIds" | "assistantDisabled" | "headline" | "startedByAgent">, string> = {
   title: "title",
   titleSource: "title_source",
   titledAtTurn: "titled_at_turn",
@@ -3744,6 +3744,16 @@ export class Store {
     return lostAt || null;
   }
 
+  /** Old schedules and orphaned workers can lack every agent marker. Require a known
+   * user start, even after a provider switch or rollback. Imports begin with wrapped history. */
+  startedManually(threadId: string): boolean {
+    const row = this.db.prepare(`SELECT json_extract(json, '$.kind') = 'import-end'
+      OR json_extract(json, '$.fromUser') = 1 OR json_extract(json, '$.startedFromSuggestion') = 1
+      OR json_extract(json, '$.dashboardAnswers') IS NOT NULL AS manual
+      FROM events WHERE thread_id = ? AND json_extract(json, '$.kind') IN ('user', 'import-end') ORDER BY seq LIMIT 1`).get(threadId);
+    return row?.manual === 1;
+  }
+
   /** A message in the thread's log by its uuid, as stored. */
   userEvent(threadId: string, uuid: string): (Extract<ThreadEvent, { kind: "user" }> & { seq: number; at: number }) | undefined {
     const row = this.db.prepare(`SELECT seq, at, json FROM events WHERE thread_id = ? AND json_extract(json, '$.kind') = 'user'
@@ -3752,10 +3762,10 @@ export class Store {
   }
 
   /** What matters of one: the user's own when `fromUser`, and from Nimis, but not news of other threads, when `note`. */
-  userMessage(threadId: string, uuid: string): { seq: number; sentAt: number; text: string; plainNames?: number[]; fromUser: boolean; welcome: boolean; note: boolean; directEdit?: boolean; resends?: string; dashboardAnswers?: DashboardReply[]; watchUpdates?: WatchDisplay[] } | undefined {
+  userMessage(threadId: string, uuid: string): { seq: number; sentAt: number; text: string; plainNames?: number[]; fromUser: boolean; welcome: boolean; note: boolean; scheduled?: true; directEdit?: boolean; resends?: string; dashboardAnswers?: DashboardReply[]; watchUpdates?: WatchDisplay[] } | undefined {
     const event = this.userEvent(threadId, uuid);
     if (!event) return undefined;
-    return { seq: event.seq, sentAt: eventSentAt({ at: event.at, event }), text: event.text, ...(event.plainNames && { plainNames: event.plainNames }), fromUser: event.fromUser === true, directEdit: event.directEdit, resends: event.resends, welcome: event.welcome === true, note: !!event.fromNimis && !event.watchUpdates, ...(event.watchUpdates && { watchUpdates: event.watchUpdates }), ...(event.dashboardAnswers && { dashboardAnswers: event.dashboardAnswers }) };
+    return { seq: event.seq, sentAt: eventSentAt({ at: event.at, event }), text: event.text, ...(event.plainNames && { plainNames: event.plainNames }), fromUser: event.fromUser === true, directEdit: event.directEdit, resends: event.resends, welcome: event.welcome === true, note: !!event.fromNimis && !event.watchUpdates, ...(event.scheduled && { scheduled: true }), ...(event.watchUpdates && { watchUpdates: event.watchUpdates }), ...(event.dashboardAnswers && { dashboardAnswers: event.dashboardAnswers }) };
   }
 
   /** The turns' ends from event `from` on that name messages left unread. */
