@@ -92,7 +92,7 @@ figure a {
 }
 figure img { width: 100%; height: auto; display: block; border-radius: .6rem }
 figcaption { margin-top: 1rem; color: var(--muted); font-size: .82rem }
-figcaption span { color: var(--accent); margin: 0 .4rem }
+figcaption .narrow { display: none }
 .workflow, .launch { padding-block: clamp(3.2rem, 7vw, 6rem) }
 .workflow h2 { max-width: 20em }
 .steps { display: grid; grid-template-columns: repeat(3, 1fr); gap: 2rem; margin-top: 3rem; counter-reset: step }
@@ -147,7 +147,8 @@ pre code { color: var(--aqua); background: transparent; padding: 0 }
   .actions a { font-size: .9rem; padding: .65rem .82rem; gap: .35rem }
   figure { margin-top: 2.25rem; max-width: 400px }
   figure a { padding: .25rem; border-radius: .7rem }
-  figcaption { font-size: .75rem }
+  figcaption .wide { display: none }
+  figcaption .narrow { display: inline }
 }
 @media (forced-colors: active) {
   .sky h1 span { -webkit-text-fill-color: currentColor }

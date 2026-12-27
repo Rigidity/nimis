@@ -13,9 +13,9 @@ You can also run both with one provider. Give each development server a differen
 
 ## Pick the permission mode
 
-- **Plan** is for investigation. It can still use the network, message threads and start more planning work.
+- **Plan** is for investigation. It can still use the network, message or stop other threads, settle work and schedule more planning. These actions can spend usage.
 - **Auto** is the default. Claude Code uses its classifier. Codex can write in the workspace and use the network, asking for approval to go beyond its sandbox.
-- **Bypass** allows much broader access. Review your safety settings before using it. Worktrees don’t isolate commands from your computer.
+- **Bypass** allows much broader access. Depending on settings, another thread in Bypass can even approve safety checks while watching yours. Review [who can approve what](https://github.com/Rigidity/nimis/blob/main/docs/agent-tools.md#who-can-approve-what) first. Worktrees don’t isolate commands from your computer.
 
 ## Check the result
 

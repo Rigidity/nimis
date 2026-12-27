@@ -11,7 +11,8 @@ Set up [Claude Code](https://code.claude.com/docs/en/quickstart) or the [Codex C
 Review the source before installing. The install runs code on your computer.
 
 ```sh
-git clone https://github.com/Rigidity/nimis.git
+git clone \
+  https://github.com/Rigidity/nimis.git
 cd nimis
 pnpm install --frozen-lockfile
 pnpm run dev
@@ -26,6 +27,6 @@ For a regular desktop installation, follow the [Mac signing and install steps](h
 1. Choose **Add project** and pick a Git repository with a remote default branch.
 2. Select **+** beside the project. Choose **Worktree** to keep your current checkout free. Pick a model and **Plan** for a first look.
 3. Try “Find where this project handles sign-in. Explain how I’d test it. Don’t edit anything or start other threads.”
-4. Open **Dashboard** to find questions and the finished reply. Review any permission request in full before allowing it.
+4. Read the reply in the thread. **Dashboard** collects pending questions and unread results across projects. Review any permission request in full before allowing it.
 
 Ready to make changes? [Run two tasks side by side](parallel.md).
