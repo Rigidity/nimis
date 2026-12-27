@@ -57,7 +57,7 @@ async function start() {
     const cleared = await forget(storage, keepToken).catch(() => false);
     const stopped = await stopping;
     if (!cleared) {
-      warn(keepToken ? "Could not clear phrases. Tap Teach again to retry." : "Could not forget. Revoke in Nimis and try again.");
+      warn(keepToken ? `Could not clear phrases. Tap ${teach.textContent} to retry.` : "Could not forget. Revoke in Nimis and try again.");
       if (keepToken) teach.disabled = false;
       clear.disabled = false;
     } else if (stopped === false) {

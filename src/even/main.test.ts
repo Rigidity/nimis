@@ -33,7 +33,8 @@ it("lets the wearer retry Teach again without clearing the token if storage fail
   await vi.waitFor(() => expect(teach.hidden).toBe(false));
   await teach.onclick!();
   expect(teach.disabled).toBe(false);
-  expect(control("aside").textContent).toContain("Tap Teach again");
+  expect(teach.textContent).toBe("Restart teaching");
+  expect(control("aside").textContent).toContain("Tap Restart teaching");
   expect(reload).not.toHaveBeenCalled();
   await teach.onclick!();
   expect(host.setLocalStorage.mock.calls).toEqual([["nimis.patterns", ""], ["nimis.patterns", ""]]);
