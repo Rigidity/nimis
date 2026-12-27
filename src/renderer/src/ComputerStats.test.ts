@@ -25,8 +25,13 @@ it("shows a warning once and remembers a dismissal in a reopened window until th
   expect(toast.warning).not.toHaveBeenCalled();
   showMemoryWarning("first", storage);
   const [title, options] = vi.mocked(toast.warning).mock.calls[0];
-  expect(title).toBe("Your Mac is low on memory");
+  expect(title).toBe("Your Mac reported low memory");
   expect(options).toMatchObject({ duration: Infinity, cancel: { label: "Dismiss" } });
+  const cancel = options!.cancel;
+  if (!cancel || typeof cancel !== "object" || !("onClick" in cancel)) throw new Error("Missing Dismiss button");
+  cancel.onClick({} as never);
+  expect(storage.setItem).toHaveBeenCalledWith("nimis.dismissedMemoryWarning", "first");
+  storage.setItem.mockClear();
   options!.onDismiss!({ id: 1 } as never);
   expect(storage.setItem).toHaveBeenCalledWith("nimis.dismissedMemoryWarning", "first");
   showMemoryWarning("first", storage);

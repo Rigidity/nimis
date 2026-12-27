@@ -33,7 +33,7 @@ export function showMemoryWarning(warning: string | null, storage?: Pick<Storage
       (storage ?? localStorage).setItem(key, warning);
     } catch { /* Still dismissed in this window. */ }
   };
-  toast.warning("Your Mac is low on memory", {
+  toast.warning("Your Mac reported low memory", {
     id,
     duration: Infinity,
     description: "Nimis will leave your commands running. Check Memory in Activity Monitor and quit apps you no longer need.",
