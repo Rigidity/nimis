@@ -789,9 +789,8 @@ const agentsIn = (tasks: ReadonlyMap<string, Task> | null | undefined): boolean 
   [...(tasks?.values() ?? [])].some((t) => t.subagent || (t.active && t.type !== "command"));
 
 type PendingMessage = Pick<Unanswered, "uuid" | "userMessages"> & {
-  /** Don't resolve image numbers across a gap between the model's images and the saved ones. */
-  missingAttachment?: true;
-  missingToolImage?: true;
+  /** Saved file names since dispatch. A gap (null) makes numbering that source unsafe. */
+  images?: { attachment: string[] | null; tool: string[] | null };
   memory?: MemoryReceipt;
   workNotice?: string | null;
   /** The answers that kept a choice the thread made for now, told along with it (see Dashboard.context). Heard once a turn has read it. */
@@ -3605,13 +3604,15 @@ export class Backend {
     return this.store.search(query);
   }
 
-  /** A follow-up can be persisted before the model reads it. Never let it renumber a question's images. */
-  questionInput(threadId: string, source: "attachment" | "tool") {
-    const first = this.pending.get(threadId)?.[0];
-    if (!first || first.steered) return;
-    if (source === "attachment" ? first.missingAttachment : first.missingToolImage)
-      throw new Error("Some images from this source are missing, so their numbers are uncertain. Omit the image.");
-    return this.store.userEvent(threadId, first.uuid);
+  /** A steer can be saved before the model reads it, even across a restart. Count only live results since dispatch. */
+  questionImage(threadId: string, source: "attachment" | "tool", number: number): string {
+    const images = this.pending.get(threadId)?.[0]?.images;
+    if (!images) throw new Error("Question images need an active turn started by a message. Omit the image.");
+    const files = images[source];
+    if (!files) throw new Error("Some images from this source are missing, so their numbers are uncertain. Omit the image.");
+    const file = files[number - 1];
+    if (!file) throw new Error("No saved image at that position in this turn. Check the source and number or omit the image.");
+    return file;
   }
 
   /** An image saved from one of a thread's tool results, as a data: URL; null if there's none. */
@@ -6542,7 +6543,10 @@ export class Backend {
     this.update(threadId, { status: this.hasPendingApproval(threadId) ? "awaiting-approval" : "running", error: null, attentionAt: null });
     // Apply only at dispatch, after authorization checks and outside persisted user messages.
     const input = agentInput(text, attachments, this.images, threadId);
-    if (attachments && attachments.filter(a => a.kind === "image").length !== input.images.length) pending.missingAttachment = true;
+    if (!running) {
+      const files = attachments?.flatMap(a => a.kind === "image" ? [a.file] : []) ?? [];
+      pending.images = { attachment: files.length === input.images.length ? files : null, tool: [] };
+    }
     // Only what the user typed themselves. A schedule's prompt can be a thread's, and so can part of a
     // queued message the user edited.
     if (stored?.fromUser) input.fromUser = true;
@@ -7111,6 +7115,7 @@ export class Backend {
   private withSavedImages(threadId: string, record: AgentRecord): AgentRecord {
     if (record.kind !== "tool-results" || !record.results.some((r) => r.images?.some((i) => i.data))) return record;
     const images = this.store.hasThread(threadId) ? this.images : null;
+    const previews = !record.agent && this.pending.get(threadId)?.[0]?.images;
     return {
       ...record,
       results: record.results.map((r) => {
@@ -7118,11 +7123,13 @@ export class Backend {
         const kept = r.images.flatMap((image) => {
           if (!image.data) return [image];
           const file = images?.save(threadId, image.mediaType, image.data);
+          if (previews) {
+            if (file) previews.tool?.push(file);
+            else previews.tool = null;
+          }
           return file ? [{ mediaType: image.mediaType, file }] : [];
         });
         const lost = r.images.length - kept.length;
-        const first = this.pending.get(threadId)?.[0];
-        if (lost && !record.agent && first) first.missingToolImage = true;
         // An image that couldn't be kept still says there was one.
         const text = lost ? [r.text, ...Array.from({ length: lost }, () => "[image]")].filter(Boolean).join("\n") : r.text;
         const { images: _, ...rest } = r;

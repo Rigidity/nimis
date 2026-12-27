@@ -186,22 +186,12 @@ export class DashboardAgents {
   /** Resolve positions once, before saving. Never read a caller-supplied path, URL or thread id. */
   private images(self: string, args: AskArgs): QuestionImage[] | undefined {
     if (!args.image && !args.options.some(o => o.image)) return;
-    const files = (source: "attachment" | "tool") => {
-      const start = this.backend.questionInput(self, source);
-      if (!start) throw new Error("Question images need an active turn started by a message. Omit the image.");
-      if (source === "attachment") return start.attachments?.filter(a => a.kind === "image") ?? [];
-      return this.store.listEvents(self, start.seq).flatMap(({ event }) =>
-        event.kind === "tool-results" && !event.agent ? event.results.flatMap(r => r.images ?? []) : []);
-    };
-    const sources: Partial<Record<"attachment" | "tool", ReturnType<typeof files>>> = {};
     const result: QuestionImage[] = [];
-    function add(input: AskArgs["image"], option: string | null) {
+    const add = (input: AskArgs["image"], option: string | null) => {
       if (!input) return;
-      const source = sources[input.source] ??= files(input.source);
-      const file = source[input.number - 1]?.file;
-      if (!file) throw new Error("No saved image at that position in this turn. Check the source and number or omit the image.");
+      const file = this.backend.questionImage(self, input.source, input.number);
       result.push({ file, alt: flat(input.alt), option });
-    }
+    };
     add(args.image, null);
     for (const o of args.options) add(o.image, flat(o.label));
     return result;

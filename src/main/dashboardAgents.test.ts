@@ -97,31 +97,51 @@ describe("ask_user", () => {
     release();
   });
 
+  it("excludes screenshots between a saved follow-up and its redispatch on recovery", async () => {
+    const t = await setup();
+    const id = await t.start();
+    t.store.appendEvent(id, { kind: "user", text: "Compare", uuid: "followup" });
+    t.store.appendEvent(id, { kind: "tool-results", results: [
+      { toolId: "old", text: "", isError: false, images: [{ mediaType: "image/png", file: "old.png" }] },
+    ] });
+    const release = holdNextTurn(t.runners[0]);
+    t.backend["startTurn"](id, "Compare", "followup");
+    const illustrated = { ...ask, image: { source: "tool", number: 1, alt: "Current toolbar" } };
+    expect((await t.call(id, "ask_user", illustrated)).error).toMatch(/No saved image/);
+    feedSdk(t.backend, id, { type: "user", parent_tool_use_id: null, message: { role: "user", content: [
+      { type: "tool_result", tool_use_id: "new", content: [{ type: "image", mimeType: "image/png", data: png.data }] },
+    ] } });
+    const { itemId } = await t.call(id, "ask_user", illustrated);
+    expect(t.backend.toolImage(id, t.item(itemId).images![0].file)).toBe("data:image/png;base64," + png.data);
+    release();
+  });
+
   it("pins question and choice images to this turn and the main agent's tool results", async () => {
     const t = await setup();
     const id = await t.start();
-    const result = (file: string, agent?: string) => t.store.appendEvent(id, { kind: "tool-results", agent,
-      results: [{ toolId: "read", text: "", isError: false, images: [{ mediaType: "image/png", file }] }] });
-    result("old.png");
+    const result = (suffix: string, agent?: string) => feedSdk(t.backend, id, {
+      type: "user", parent_tool_use_id: agent ?? null, message: { role: "user", content: [
+        { type: "tool_result", tool_use_id: "read", content: [{ type: "image", mimeType: "image/png", data: png.data + suffix }] },
+      ] },
+    });
     const release = holdNextTurn(t.runners[0]);
     t.backend.sendUserMessage(id, "Compare", [png]);
-    result("agent.png", "helper");
-    feedSdk(t.backend, id, { type: "user", parent_tool_use_id: null, message: { role: "user", content: [
-      { type: "tool_result", tool_use_id: "read", content: [{ type: "image", mimeType: "image/png", data: png.data + "AAAA" }] },
-    ] } });
-    result("rocket.png");
+    result("CCCC", "helper");
+    result("AAAA");
+    result("BBBB");
     const image = { source: "attachment", number: 1, alt: "Original toolbar" };
     const options = ask.options.map((o, i) => ({ ...o, image: { source: "tool", number: i + 1, alt: i ? "Rocket" : "Ship" } }));
     const illustrated = { ...ask, image, options };
     const { itemId } = await t.call(id, "ask_user", illustrated);
-    result("later.png");
+    result("DDDD");
     const saved = t.item(itemId);
     expect(saved.images).toEqual([
       { file: expect.stringMatching(/^[a-f0-9]{64}\.png$/), alt: image.alt, option: null },
       { file: expect.stringMatching(/^[a-f0-9]{64}\.png$/), alt: "Ship", option: ask.options[0].label },
-      { file: "rocket.png", alt: "Rocket", option: ask.options[1].label },
+      { file: expect.stringMatching(/^[a-f0-9]{64}\.png$/), alt: "Rocket", option: ask.options[1].label },
     ]);
     expect(t.backend.toolImage(id, saved.images![1].file)).toBe("data:image/png;base64," + png.data + "AAAA");
+    expect(t.backend.toolImage(id, saved.images![2].file)).toBe("data:image/png;base64," + png.data + "BBBB");
     expect(JSON.stringify(saved.body)).not.toMatch(/\.png|Original toolbar|Ship|Rocket/);
     expect(JSON.stringify(await t.call(id, "list_dashboard", { scope: "all" }))).not.toMatch(/\.png|Original toolbar|Ship|Rocket/);
     const reversed = options.toReversed().map(o => ({ ...o, label: o.label.toUpperCase() }));

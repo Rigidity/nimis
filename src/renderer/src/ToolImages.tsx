@@ -12,7 +12,11 @@ function load(threadId: string, name: string): Promise<string | null> {
   const key = `${threadId}/${name}`;
   let image = loaded.get(key);
   if (!image) {
-    image = window.nimis.toolImage(threadId, name).catch(() => null);
+    image = window.nimis.toolImage(threadId, name).catch(() => {
+      // A paired phone may have gone offline. Let reopening the preview retry.
+      if (loaded.get(key) === image) loaded.delete(key);
+      return null;
+    });
     loaded.set(key, image);
     if (loaded.size > KEEP_LOADED) loaded.delete(loaded.keys().next().value!);
   }
