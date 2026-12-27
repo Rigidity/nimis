@@ -163,14 +163,16 @@ it("reads again when a thread finishes, without counting that as a look", async 
   expect(api.dashboardLive.mock.calls).toEqual([[false]]);
 });
 
-it("reads again when the connection comes back", async () => {
+it("reads again on reconnect and when a watch report joins a turn", async () => {
   run(() => useDashboardLive("", true));
   await vi.advanceTimersByTimeAsync(400);
   api.dashboardLive.mockClear();
   api.onEvent.mock.calls[0][0]({ type: "threads" });
   expect(api.dashboardLive).not.toHaveBeenCalled();
   api.onEvent.mock.calls[0][0]({ type: "resync" });
-  expect(api.dashboardLive.mock.calls).toEqual([[false]]);
+  const steered = { type: "thread-event", event: { event: { kind: "user", watchUpdates: [{ id: "worker" }] } } };
+  api.onEvent.mock.calls[0][0](steered);
+  expect(api.dashboardLive.mock.calls).toEqual([[false], [false]]);
 });
 
 it("ignores the failure of a read that a newer one replaced", async () => {

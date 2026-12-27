@@ -7,6 +7,8 @@ export const isGithubUpdate = (line: string) => /^GitHub(?: [\w.-]+\/[\w.-]+)?: 
 // The queue and timeline must agree on which rows are generated reports.
 export interface WorkerUpdate {
   id: string;
+  /** Scope of a delivered report. Null for the whole worker, absent in older history. */
+  targetPr?: string | null;
   warning?: boolean;
   /** Eligible for exact repeat suppression while queued. */
   routine?: boolean;
