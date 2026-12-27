@@ -24,7 +24,7 @@ import { basename, dirname, join, relative } from "node:path";
 import { setImmediate as othersTurn, setTimeout as sleep } from "node:timers/promises";
 import { promisify } from "node:util";
 import type { BuildOutputThread, Thread, WorktreeSize } from "@shared/types";
-import { compiledFile, HASHED, SESSION, taggedByCargo } from "./cargoArtifacts";
+import { BUILD_SCRIPT, compiledFile, HASHED, SESSION, taggedByCargo } from "./cargoArtifacts";
 import { duSizes, runDu } from "./disk";
 import { git, realPath } from "./git";
 import { foldPath, insideFolder } from "./insideFolder";
@@ -437,7 +437,7 @@ async function findPieces(profile: string): Promise<Pick<Profile, "pieces" | "ot
     ...(await pick(join(profile, "build"), (entry, path) => {
       if (!entry.isDirectory()) return false;
       // Before Cargo 1.100, a build script and its run had a folder each.
-      if (HASHED.test(entry.name)) return pick(path, ({ name }) => /^build[-_]script[-_]/.test(name));
+      if (HASHED.test(entry.name)) return pick(path, (file) => file.isFile() && BUILD_SCRIPT.test(file.name));
       return pick(path, (e, hash) => e.isDirectory() && /^[0-9a-f]{16}$/.test(e.name) && unit(hash));
     })),
     ...(await pick(join(profile, "deps"), compiled)),

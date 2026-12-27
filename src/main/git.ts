@@ -7,7 +7,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { promisify } from "node:util";
 import type { ChangeSection, ChangeTotals, FileChange, FileChangeStatus } from "@shared/types";
 import { command, forgetCommand, gitForReading } from "./commands";
-import { generatedOnly } from "./generatedFiles";
+import { firstLocalFile } from "./generatedFiles";
 import { foldPath } from "./insideFolder";
 
 const execFileAsync = promisify(execFile);
@@ -627,13 +627,16 @@ export async function untrackedRemovalRisk(path: string, maxChars = 1024 * 1024)
     const info = lstatSync(folder, { throwIfNoEntry: false });
     if (info && (!info.isDirectory() || (await readdir(folder)).length)) return `the submodule folder ${JSON.stringify(name)} may contain local files. Inspect it before retrying`;
   }
-  const risk = "it has ignored or untracked files. Check git status --ignored -uall in the worktree";
+  const inspect = "Check git status --ignored -uall in the worktree";
   // Git can warn about a directory it couldn't read and still exit successfully.
   const result = await gitBounded(path, OTHER_FILES, { timeoutMs: 30_000, maxChars });
-  if (result.cut) return risk;
+  if (result.cut) return "the file listing was too long to check. " + inspect;
   if (result.stderr || result.code !== 0) return "Git couldn't check every folder for untracked files";
   if (!result.stdout) return null;
-  return (await generatedOnly(path, result.stdout.split("\0").filter(Boolean))) ? null : risk;
+  const file = await firstLocalFile(path, result.stdout.split("\0").filter(Boolean));
+  if (!file) return null;
+  const name = JSON.stringify(file.length > 160 ? file.slice(0, 159) + "…" : file);
+  return `it has ignored or untracked files. Inspect ${name}. ${inspect}`;
 }
 
 /**

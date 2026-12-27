@@ -52,6 +52,7 @@ describe("removalRisk", () => {
   it.each([
     ".env", "out/report.md", "node_modules/notes.txt", "out/data.db", "out/notes/.env.local", "out/config.json",
     "out/report/index.html", "out/local.js", "out/.gradle/signing.jks", "out/.gradle/gradle.properties", "empty/.gitignore",
+    "out/renderer/assets/theme-original.css", "out/renderer/assets/local-20261227.js", "out/main/chunks/local-20261227.js", "out/notes/main/index.js",
     "out/renderer/assets/shot-20261227.png", "out/renderer/assets/diagram-original.svg", "out/main/local.js",
   ])("keeps %s even alongside generated output", async (file) => {
     const { path } = worktree();
@@ -59,6 +60,7 @@ describe("removalRisk", () => {
     write(join(path, "out/renderer/index.html"));
     write(join(path, "out/renderer/assets/icon-BUjx60nz.png"));
     write(join(path, "out/renderer/assets/index-D7IRt6Pp.js"));
+    write(join(path, "out/renderer/assets/code-CLvhMVsD.js"));
     write(join(path, "out/preload/index.cjs"));
     write(join(path, "out/main/index.js"));
     write(join(path, "out/main/backend.js"));
@@ -68,7 +70,7 @@ describe("removalRisk", () => {
     write(join(path, "out/.gradle/8.11/fileHashes/fileHashes.bin"));
     expect(await hidden(path)).toBeNull();
     write(join(path, file), "*\n");
-    expect(await hidden(path)).toMatch(/ignored or untracked files/);
+    expect(await hidden(path)).toContain(JSON.stringify(file));
   });
 
   it("keeps scripts in an untracked folder hidden only by a file pattern", async () => {

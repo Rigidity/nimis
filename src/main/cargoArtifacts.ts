@@ -14,6 +14,8 @@ export async function taggedByCargo(target: string): Promise<boolean> {
   return text.startsWith(CACHE_TAG) && text.includes(CARGO_TAG);
 }
 
+/** A legacy build script executable or its dependency list. A prefix also matches local notes. */
+export const BUILD_SCRIPT = /^build[-_]script[-_]build(-[0-9a-f]{16})?(\.d)?$/;
 export const HASHED = /.-[0-9a-f]{16}$/;
 /** A session of incremental compilation, or its lock file: s-<time>-<random>-<hash>, s-<time>-<random>.lock. */
 export const SESSION = /^s-[0-9a-z]{8,13}-[0-9a-z]{4,8}(-[0-9a-z]+|\.lock)$/;

@@ -1293,6 +1293,21 @@ describe("the backend's threads", () => {
     expect(built(t.debug)).toHaveLength(4);
   });
 
+  it("keeps local notes beside a build script through both scheduled sweeps", async () => {
+    const t = await project();
+    const folder = join(t.debug, "build/app-12b27c39abacb709");
+    const notes = write(join(folder, "build-script-notes.md"), "local");
+    chmodSync(join(t.debug, "app"), 0o755);
+    write(join(t.debug, "app.d"));
+    await t.backend.settleThread(t.id);
+    t.advance(4 * 24 * HOUR);
+    await t.backend.buildOutput.sweep();
+    expect(existsSync(join(folder, "build-script-build"))).toBe(false);
+    await t.backend.sweepSettled();
+    expect(t.thread(t.id)?.cleanupBlocked).toContain("build-script-notes.md");
+    expect(readFileSync(notes, "utf8")).toBe("local");
+  });
+
   it("checks local files among Cargo products before automatic cleanup, then removes generated output", async () => {
     const t = await project();
     chmodSync(join(t.debug, "app"), 0o755);

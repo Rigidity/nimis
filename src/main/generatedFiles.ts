@@ -1,6 +1,6 @@
 import { lstat, readdir } from "node:fs/promises";
 import { basename, join, relative } from "node:path";
-import { compiledFile, HASHED, SESSION, taggedByCargo } from "./cargoArtifacts";
+import { BUILD_SCRIPT, compiledFile, HASHED, SESSION, taggedByCargo } from "./cargoArtifacts";
 
 /** Dedicated tool directories. Installed packages can contain entire repositories and symlinks. */
 const CACHES = new Set(["node_modules", "__pycache__", ".hypothesis", "htmlcov", ".pixi", ".ruby-lsp", ".elixir_ls"]);
@@ -10,16 +10,20 @@ const BUILD_CACHES = new Set([".next", ".turbo", ".pytest_cache", ".ruff_cache",
 const metadata = (name: string) => name === ".DS_Store" || (!name.startsWith(".") && name.endsWith(".tsbuildinfo"));
 
 /** An output folder alone isn't enough evidence for a script or HTML report. */
-function buildProduct(path: string, names: Set<string>, electron: boolean, assets: boolean): boolean {
+function buildProduct(path: string, names: Set<string>, electronPath: string | undefined, assets: boolean): boolean {
   const name = basename(path);
   if (metadata(name)) return true;
   if (!/(^|\/)(out|dist|build|target)\//.test(path) || name.startsWith(".")) return false;
   if (/\.(wasm|class|jar|o|rlib|rmeta|so|dylib|dll|exe)$/.test(name)) return true;
-  if (electron && /\/(main\/(index|backend)\.js|preload\/index\.cjs|main\/chunks\/[^/]+-[\w-]{8}\.js)$/.test(path)) return true;
-  if (assets && /\/assets\/[^/]+-[\w-]{8}\.([cm]?js|css)$/.test(path)) return true;
-  // A date or ordinary word after a dash is common in screenshots and original artwork.
-  const hash = /\/assets\/[^/]+-([\w-]{8})\.(png|svg|woff2?)$/.exec(path)?.[1];
-  if (assets && hash && /[A-Z]/.test(hash) && /[a-z]/.test(hash) && /\d/.test(hash)) return true;
+  if (electronPath && /^(main\/(index|backend)\.js|preload\/index\.cjs)$/.test(electronPath)) return true;
+  // Dates and ordinary words are common suffixes of local files. Require a bundler
+  // layout as well as a hash, and stronger evidence for images and fonts.
+  const hash = /-([\w-]{8})\.[^.]+$/.exec(name)?.[1];
+  if (hash && !/^([a-z]+|[A-Z]+|\d+)$/.test(hash)) {
+    if (electronPath && /^main\/chunks\/[^/]+\.js$/.test(electronPath)) return true;
+    if (assets && /\/assets\/[^/]+\.(css|[cm]?js)$/.test(path)) return true;
+    if (assets && /\/assets\/[^/]+\.(png|svg|woff2?)$/.test(path) && /[A-Z]/.test(hash) && /[a-z]/.test(hash) && /\d/.test(hash)) return true;
+  }
   if (name === "index.html") return assets && /(^|\/)(out|dist|build|renderer)\/index\.html$/.test(path);
   if (name === "bundle.js") return true;
   if (/\.(d\.ts|[cm]?js|css)\.map$/.test(name)) return true;
@@ -36,38 +40,40 @@ async function cargoProduct(folder: string, name: string, names: Set<string>, pa
   if (/^(deps|examples|build\/[^/]+\/[0-9a-f]{16}\/out)$/.test(folder)) return compiledFile(name, names);
   if (/^incremental\/[^/]+-[0-9a-z]{10,13}$/.test(folder)) return SESSION.test(name);
   if (/^build\/[^/]+\/[0-9a-f]{16}\/run$/.test(folder)) return ["stdout", "stderr", "invoked.timestamp"].includes(name);
-  if (/^build\/[^/]+-[0-9a-f]{16}$/.test(folder)) return /^build[-_]script[-_]build(-[0-9a-f]{16})?(\.d)?$/.test(name) || ["output", "stderr", "root-output", "invoked.timestamp"].includes(name);
+  if (/^build\/[^/]+-[0-9a-f]{16}$/.test(folder)) return BUILD_SCRIPT.test(name) || ["output", "stderr", "root-output", "invoked.timestamp"].includes(name);
   return false;
 }
 
 /** Check Git's collapsed entries. Never follow links to decide what's generated. */
-export async function generatedOnly(root: string, paths: string[]): Promise<boolean> {
-  const folders: { folder: string; start: number; target?: string; profile?: string; electron?: boolean; assets?: boolean }[] = [];
+export async function firstLocalFile(root: string, paths: string[]): Promise<string | null> {
+  const folders: { folder: string; start: number; target?: string; profile?: string; electron?: string; assets?: boolean }[] = [];
   for (const entry of paths) {
     const path = entry.replace(/\/$/, "");
-    if (path.includes("\uFFFD")) return false;
+    if (path.includes("\uFFFD")) return path;
     const info = await lstat(join(root, path));
     // A tracked source directory can itself be called "build". Only count output
     // directories inside the untracked part of the path.
     if (info.isDirectory()) folders.push({ folder: path, start: path.lastIndexOf("/") + 1 });
-    else if (!info.isFile() || !metadata(basename(path))) return false;
+    else if (!info.isFile() || !metadata(basename(path))) return path;
   }
   let remaining = 100_000;
   while (folders.length) {
-    if (--remaining < 0) return false;
+    if (--remaining < 0) return folders.at(-1)!.folder;
     const item = folders.pop()!;
     const { folder, start } = item;
     const entries = await readdir(join(root, folder), { withFileTypes: true });
-    if (entries.some((e) => e.name === ".git" || /^\.env($|\.)/.test(e.name) || e.name.includes("\uFFFD"))) return false;
+    const local = entries.find((e) => e.name === ".git" || /^\.env($|\.)/.test(e.name) || e.name.includes("\uFFFD"));
+    if (local) return join(folder, local.name);
     // Packages and cache internals can be huge. Keep loose local files beside packages.
     if (basename(folder) === "node_modules") {
-      if (entries.some((e) => e.isFile() && !/^(\.package-lock\.json|\.modules\.yaml|\.pnpm-workspace-state-v1\.json|\.yarn-integrity|\.DS_Store|.+\.[cm]?js)$/.test(e.name))) return false;
+      const loose = entries.find((e) => e.isFile() && !/^(\.package-lock\.json|\.modules\.yaml|\.pnpm-workspace-state-v1\.json|\.yarn-integrity|\.DS_Store|.+\.[cm]?js)$/.test(e.name));
+      if (loose) return join(folder, loose.name);
       continue;
     }
     if (isCacheName(folder) || BUILD_CACHES.has(basename(folder))) continue;
     const names = new Set(entries.filter((e) => e.isFile()).map((e) => e.name));
     const directories = new Set(entries.filter((e) => e.isDirectory()).map((e) => e.name));
-    const electron = item.electron || (basename(folder) === "out" && ["main", "preload", "renderer"].every((d) => directories.has(d)));
+    const electron = basename(folder) === "out" && ["main", "preload", "renderer"].every((d) => directories.has(d)) ? folder : item.electron;
     const assets = names.has("index.html") && directories.has("assets");
     const environment = names.has("pyvenv.cfg");
     const target = basename(folder) === "target" && names.has("CACHEDIR.TAG") && (await taggedByCargo(join(root, folder))) ? folder : item.target;
@@ -82,7 +88,7 @@ export async function generatedOnly(root: string, paths: string[]): Promise<bool
           if (/^build\/[^/]+\/[0-9a-f]{16}$/.test(area) && name === "fingerprint") continue;
           if (/^incremental\/[^/]+-[0-9a-z]{10,13}$/.test(area) && SESSION.test(name)) continue;
           folders.push({ folder: path, start, target, profile });
-        } else if (!entry.isFile() || !(await cargoProduct(area, name, names, join(root, path)))) return false;
+        } else if (!entry.isFile() || !(await cargoProduct(area, name, names, join(root, path)))) return path;
         continue;
       }
       if (environment && [".gitignore", "pyvenv.cfg", "bin", "include", "lib", "lib64", "share", "Scripts", "Lib"].includes(name)) continue;
@@ -90,11 +96,11 @@ export async function generatedOnly(root: string, paths: string[]): Promise<bool
         if (basename(folder) === ".gradle" && /^(\d+(\.\d+)+|buildOutputCleanup|vcs-\d+)$/.test(name)) continue;
         folders.push({ folder: path, start, target, electron, assets: assets && name === "assets" });
       } else {
-        if (!entry.isFile()) return false;
+        if (!entry.isFile()) return path;
         if (target === folder && ["CACHEDIR.TAG", ".rustc_info.json"].includes(name)) continue;
-        if (!buildProduct(path.slice(start), names, electron, assets || !!item.assets)) return false;
+        if (!buildProduct(path.slice(start), names, electron && relative(electron, path), assets || !!item.assets)) return path;
       }
     }
   }
-  return true;
+  return null;
 }
