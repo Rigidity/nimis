@@ -355,6 +355,12 @@ export class Scheduler {
 
   list(): Schedule[] {
     const schedules = this.store.listSchedules();
+    // Older versions paused on provider changes. Leave the pause intact and retire the obsolete instructions.
+    for (const s of schedules) {
+      if (s.route && s.paused && s.lastError?.startsWith("Assistant provider changed.")) {
+        s.lastError = "Paused after a provider change. Follow-ups now use the current provider. Use Run now or resume for future runs.";
+      }
+    }
     const byId = new Map(schedules.map(s => [s.id, s]));
     for (const id of this.running) {
       const s = byId.get(id);

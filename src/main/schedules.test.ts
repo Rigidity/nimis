@@ -54,8 +54,8 @@ describe("schedules", () => {
     return { ...t, first, owner, profile, route, task: input };
   }
 
-  async function roleSchedule(provider: "claude" | "codex" = "codex") {
-    const t = await owned("plan", provider);
+  async function roleSchedule(provider: "claude" | "codex" = "codex", mode: "plan" | "auto" = "plan") {
+    const t = await owned(mode, provider);
     const role = t.backend.createTemplate({ kind: "role", name: "Review", projectId: t.project.id, text: "Read first",
       permissionMode: "auto", workspace: "worktree", model: PROVIDERS[provider === "codex" ? "claude" : "codex"].defaultModel, effort: "high" });
     const task = { ...t.task, route: { ...t.route, delivery: "worker", roleId: role.id } } as const;
@@ -197,6 +197,7 @@ describe("schedules", () => {
     t.backend.shutdown();
     t.advance(HOUR);
     const next = await makeBackend(t.dir, { backend: { scheduleTimer: false, sweepIntervalMs: 0, now: t.now } });
+    await expect(next.backend.runScheduleNow(s.id)).rejects.toThrow(/unconfirmed/);
     expect(next.backend.listThreads(t.project.id)).toHaveLength(1);
     expect(next.runnersCreated()).toBe(0);
     next.backend.shutdown();
@@ -367,6 +368,26 @@ describe("schedules", () => {
     expect(t.threads()).toHaveLength(0);
     if (reason === "delete") expect(t.store.getSchedule(s.id)).toBeUndefined();
     else expect(t.store.getSchedule(s.id)).toMatchObject({ paused: true, nextRunAt: null, lastError: expect.any(String) });
+    t.backend.shutdown();
+  });
+
+  it.each(["provider", "reduction"])("retries with current settings after a mid-launch change (%s)", async reason => {
+    const t = await roleSchedule("codex", "auto");
+    const s = t.backend.createSchedule(t.task);
+    t.advance(MINUTE);
+    const pending = t.backend.runDueSchedules();
+    const settings = reason === "provider" ? { provider: "claude", model: PROVIDERS.claude.defaultModel, effort: "low" } as const
+      : { permissionMode: "plan" } as const;
+    if ("provider" in settings && settings.provider) t.store.switchProvider(t.owner.id, settings, "Continue here");
+    else t.store.updateThread(t.owner.id, settings);
+    await pending;
+    expect(t.threads()).toHaveLength(0);
+    expect(t.store.getSchedule(s.id)).toMatchObject({ paused: false, nextRunAt: t.now() + MINUTE });
+    t.advance(MINUTE);
+    await t.backend.runDueSchedules();
+    await waitFor(() => t.threads()[0]?.status === "idle", "retried worker");
+    expect(t.threads()).toHaveLength(1);
+    expect(t.runnerThreads[0]).toMatchObject(settings);
     t.backend.shutdown();
   });
 
@@ -655,6 +676,18 @@ describe("schedules", () => {
     expect(reopened.backend.scheduleTools.listFor(t.first.id, t.project.id)).toEqual([expect.objectContaining({ id: s.id, paused: true, user: true })]);
     expect(reopened.runnersCreated()).toBe(0);
     reopened.backend.shutdown();
+  });
+
+  it("replaces old provider rebind advice in both lists without resuming saved schedules", async () => {
+    const t = await owned();
+    const s = t.backend.createSchedule(t.task);
+    const lastError = "Assistant provider changed. Ask an agent to rebind the follow-up, or create a new schedule.";
+    t.store.saveSchedule({ ...s, paused: true, nextRunAt: null, lastError });
+    const advice = { paused: true, lastError: expect.stringMatching(/current provider.*Run now/) };
+    expect(t.backend.listSchedules()[0]).toMatchObject(advice);
+    expect(t.backend.scheduleTools.listFor(t.first.id, t.project.id)[0]).toMatchObject(advice);
+    expect(t.store.getSchedule(s.id)).toMatchObject({ paused: true, lastError });
+    t.backend.shutdown();
   });
 
   for (const mode of ["auto", "plan"] as const) {
