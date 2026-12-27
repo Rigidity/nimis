@@ -6,8 +6,8 @@ import { setup as rollbackSetup } from "../test/rollbackSetup";
 const SUGGESTION = "Use the first option, and add a test for it";
 const late = { type: "prompt-suggestion", text: "Late" } as const;
 
-async function fixture(suggestReplies?: SuggestedReplies, backgroundRuns?: () => Promise<void>) {
-  const t = await makeProject({ fake: { backgroundRuns }, backend: { scheduleTimer: false, findAgent: () => "/fake/agent" } });
+async function fixture(suggestReplies?: SuggestedReplies, backgroundRuns?: () => Promise<void>, reportsBackground?: () => boolean) {
+  const t = await makeProject({ fake: { backgroundRuns, reportsBackground }, backend: { scheduleTimer: false, findAgent: () => "/fake/agent" } });
   if (suggestReplies) await t.backend.updateSettings({ suggestReplies });
   const idle = async (id: string, turns = 1) => {
     await waitFor(() => t.statusOf(id) === "idle" && t.results(id).length === turns, "the turn");
@@ -215,21 +215,35 @@ it.each([true, false])("keeps a background report’s original scope after anoth
   expect(t.shown(id)).toBe(scheduled ? undefined : late.text);
 });
 
-it.each(["slow", "slow background"])("does not enable suggestions on recovery of scheduled work (%s)", async prompt => {
+it("keeps a scheduled steer excluded when a background report is about to start", async () => {
+  const t = await fixture("interactive", undefined, () => false);
+  const { id } = await t.backend.createThread({ projectId: t.project.id, prompt: "background", workspace: "local", fromUser: true, permissionMode: "bypassPermissions" });
+  await waitFor(() => t.backend["onlyAwaitingOwnTurn"](id), "report wait");
+  await t.backend.runScheduleNow(t.schedule(id));
+  await t.backend.sendQueuedMessage(t.backend.getQueue(id).items[0].id, "steer");
+  await t.idle(id, 2);
+  t.say(id);
+  expect(t.shown(id)).toBeUndefined();
+});
+
+it.each(["interrupted", "background", "mixed"])("does not enable suggestions on recovery of scheduled work (%s)", async kind => {
+  const background = kind !== "interrupted";
+  const prompt = background ? "slow background" : "slow";
   const t = await fixture("interactive");
   const { id } = await t.backend.createThread({ projectId: t.project.id, prompt: "hello", workspace: "local", fromUser: true, permissionMode: "bypassPermissions" });
   await t.idle(id);
   await t.backend.runScheduleNow(t.schedule(id, prompt));
-  const background = prompt.includes("background");
   if (background) {
     await t.idle(id, 2);
     expect(t.backend.liveTasks()[id]).toMatchObject({ otherTasks: 1 });
   }
+  if (kind === "mixed") t.backend.sendUserMessage(id, "slow follow-up");
   await t.backend.shutdown();
   const next = await makeBackend(t.dir, { backend: { scheduleTimer: false } });
   await next.backend.resumeInterrupted();
   const resumed = next.backend.getEvents(id).find(e => e.event.kind === "resumed")?.event;
-  expect(resumed).toMatchObject({ covers: background ? [] : [expect.any(String)] });
+  expect(resumed).toMatchObject({ covers: kind === "background" ? [] : [expect.any(String)] });
+  if (background) expect(resumed).toMatchObject({ lostTasks: [expect.objectContaining({ type: "command" })] });
   expect(next.runners[0]["hooks"].suggestReplies).toBe(false);
 });
 

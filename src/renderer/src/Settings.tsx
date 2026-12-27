@@ -321,7 +321,7 @@ export function SettingsView({
                 id="suggest-replies"
                 title="Suggest replies"
                 description="Each Claude Code suggestion uses your plan or API credits. Choose Interactive threads for threads you start, or All threads to include agents and schedules."
-                details="Tab or → puts a suggestion in the empty message box to edit. Escape dismisses it. New sessions use your choice. Turning this off hides suggestions immediately, but enabled sessions can keep generating them and using credits until they end, even on scheduled turns. Assistants, Codex and linked desktops don’t show suggestions."
+                details="Tab or → puts a suggestion in the empty message box to edit. Escape dismisses it. New sessions use your choice. Interactive mode skips scheduled turns and sessions started by automatic recovery notes. Turning this off hides suggestions immediately, but enabled sessions can keep generating them and using credits until they end, even on scheduled turns. Assistants, Codex and linked desktops don’t show suggestions."
               >
                 <OptionSelect id="suggest-replies" label="Suggest replies" options={SUGGESTED_REPLIES} value={draft.suggestReplies} onChange={(v) => set("suggestReplies", v)} />
               </SettingRow>

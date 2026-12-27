@@ -6396,11 +6396,9 @@ export class Backend {
     // recovery sends again never reached the session, so it isn't interrupted work.
     const stored = this.store.userMessage(threadId, uuid);
     const interrupted = recovered !== undefined && !stored;
-    // A schedule can start a fresh session in a user thread, or reuse its live one.
-    const interactive = () => !currentThread.startedByAgent && !stored?.scheduled
-      // A recovery note for lost background tasks may cover no known user input.
-      && (!recovered || (recovered.length > 0 && !recovered.some(m => m.scheduled)))
-      && !this.ledElsewhere(threadId);
+    // A schedule can reuse a user thread. An automatic recovery note can also combine a user
+    // message with lost scheduled tasks, so only consider actual messages for Interactive.
+    const interactive = () => !!stored && !stored.scheduled && !currentThread.startedByAgent && !this.ledElsewhere(threadId);
     const compact = isCompactCommand(text);
     const preserveSession = () => interrupted || compact || pendingFork();
     // Refreshing closes the old session, including ambient dev servers.
@@ -6861,7 +6859,8 @@ export class Backend {
         if (first && this.ownTurns.has(threadId)) {
           const report = this.pendingReports.get(threadId);
           const session = this.suggestedReplies.get(threadId);
-          if (session) session.interactive = !!report?.interactive && !report.expired;
+          // A scheduled message can be steered in before the report's first output.
+          if (session) session.interactive = !!report?.interactive && !report.expired && (!this.pending.has(threadId) || session.interactive);
           const limits = this.deliveryLimits.get(threadId);
           if (limits) limits.reporting = limits.canReport && !!report && !report.expired;
           const origin = report ?? this.turnOrigin(threadId);
