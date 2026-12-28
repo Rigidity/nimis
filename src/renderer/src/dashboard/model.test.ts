@@ -838,6 +838,9 @@ describe("a stack that isn't ready yet", () => {
     const { held, ready, progress } = show({ threads: [thread("a", { links: links({ checks: "pending" }), attentionAt: 5 })] });
     expect([ready, progress]).toEqual([[], []]);
     expect(held[0].prs.map((p) => p.report?.unread)).toEqual([true, undefined, undefined]);
+    // Also once it's stuck on what an agent says is missing.
+    const { stuck } = show({ threads: [thread("a", { links: links({}), attentionAt: 5 })], notes: new Map([["acme/web#1", note("untested")], ["acme/web#2", note()], ["acme/web#3", note()]]) });
+    expect(stuck).toMatchObject([{ prs: [{ report: { unread: true } }, {}, {}] }]);
   });
 
   it("moves to Ready as a whole once the bottom one's checks pass", () => {

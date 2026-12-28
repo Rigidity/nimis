@@ -532,8 +532,8 @@ export function dashboard({ projects, threads, waiting, tasks, live, asking, not
     // Until it's known how it ended, it's in progress, so a failed refresh hides nothing.
     } else if (left.length || toRead || !finished) list(left);
     else {
-      const row = held.flatMap((g) => g.prs).find((p) => p.thread.id === thread.id);
-      if (row) row.report = { unread, prs: "", notes: notesOf(own.filter((pr) => inHeld.has(`pr:${pr.key}`))) };
+      const row = [...held, ...stuckReviews].flatMap((g) => g.prs).find((p) => p.thread.id === thread.id);
+      if (row) row.report = { unread, prs: "", notes: notesOf(own.filter((pr) => inHeld.has(`pr:${pr.key}`) || inStuck.has(`pr:${pr.key}`))) };
     }
     // The rest is done, and has been read or is reported by the thread that coordinates it.
   }
