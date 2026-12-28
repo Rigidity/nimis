@@ -379,9 +379,10 @@ function commitChecks(node: Node): CommitChecks | null {
   const current = currentChecks(nodesOf(contexts));
   const names = (cancelled: boolean) => current.flatMap((c) => ((c.conclusion === "CANCELLED") === cancelled && failedCheck(c)?.name) || []);
   // Actions can wait on concurrency before creating any jobs in the rollup. Other apps
-  // can leave empty suites queued indefinitely. Don't settle with unseen suites either.
+  // can leave empty suites queued indefinitely. Unseen suites can't confirm a pass,
+  // but don't hide known failures behind an approval wait (see isRunning).
   const waiting = hasMore(node.checkSuites) || nodesOf(node.checkSuites).some(s => s.workflowRun && s.status !== "COMPLETED");
-  return { oid, checks: waiting ? "pending" : checks, failed: names(false), cancelled: names(true), running, ...(hasMore(contexts) && { more: true }) };
+  return { oid, checks: waiting && checks !== "failing" ? "pending" : checks, failed: names(false), cancelled: names(true), running, ...(hasMore(contexts) && { more: true }) };
 }
 
 /** A PR's checks and reviews from the PR_STATUS_FIELDS of a GraphQL answer. */

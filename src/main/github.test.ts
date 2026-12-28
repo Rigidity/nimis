@@ -84,6 +84,14 @@ describe("a commit's checks", () => {
     expect(answer.commits).toEqual({ "refs/heads/main": { oid: "abcdef", checks: null, failed: [], cancelled: [], running: 0 }, abc: null });
   });
 
+  it("still reports failures alongside a deployment waiting for approval", () => {
+    const checkSuites = { nodes: [{ status: "WAITING", workflowRun: { __typename: "WorkflowRun" } }] };
+    const nodes = [run("test", 1, { conclusion: "FAILURE" }), run("deploy", 2, { status: "WAITING", conclusion: null })];
+    const c0 = { oid: "abcdef", checkSuites, statusCheckRollup: { state: "FAILURE", contexts: { nodes } } };
+    expect(parseAnswer(q, JSON.stringify({ data: { repository: { c0 } } })).commits!["refs/heads/main"])
+      .toMatchObject({ checks: "failing", failed: ["test"], running: 0 });
+  });
+
   it("keeps cancelled checks apart from failed ones, without runs a newer one replaced", () => {
     expect(read([run("lint", 1, { conclusion: "CANCELLED" }), run("lint", 2), run("test", 3, { conclusion: "FAILURE" }), run("e2e", 4, { conclusion: "CANCELLED" }),
       { __typename: "StatusContext", context: "legacy", state: "ERROR", createdAt: "2026-01-01T00:00:00Z" }]))
