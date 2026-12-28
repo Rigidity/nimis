@@ -165,8 +165,9 @@ export class VoiceConversation {
    * wording partway through, a PR's title coming in, say).
    */
   private message: { done: string; block: string; queued: string[]; cut: number; context?: SpeechContext } = { done: "", block: "", queued: [], cut: 0 };
-  /** Talked over: the rest of that turn's replies aren't said. */
-  private muted = false;
+  /** Talked over: the rest of that turn's replies aren't said, or only of the "reply" being written if what the user said joined the turn. */
+  private muted: boolean | "reply" = false;
+  private writing = false;
   private speaks: boolean;
   private rest = "";
   private pendingBrief?: (answer: string | null, discard?: boolean) => void;
@@ -310,7 +311,8 @@ export class VoiceConversation {
    * A message's text blocks stream one after another, each from the start.
    */
   onPartial(text: string | null): void {
-    // Followed while muted too, so a steered-in message unmutes it where the reply is, not where it was talked over.
+    this.writing ||= !!text;
+    // Followed while muted too, to know which reply was talked over.
     if (this.options.briefFirst || this.current === "off" || !this.speaks || text === null) return;
     const m = this.message;
     if (m.block && !text.startsWith(m.block)) m.done += m.block + BLOCK_JOIN;
@@ -332,8 +334,8 @@ export class VoiceConversation {
       case "user":
         this.remember("");
         // The user's next message: what follows answers it. It can arrive mid-reply (steered in), so
-        // what's being written carries on from where it was, rather than being said again.
-        this.muted = false;
+        // what's being written carries on from where it was, rather than being said again. One talked over stays quiet.
+        this.muted = this.muted && this.writing && "reply";
         this.update();
         return;
       case "reply":
@@ -348,10 +350,12 @@ export class VoiceConversation {
             this.speakReply(text, seq);
           } else this.sayFrom(this.messageSpeech(text));
         }
+        if (this.muted === "reply") this.muted = false;
+        this.writing = false;
         break;
       case "turn-end":
         if (event.agent) return;
-        this.muted = false;
+        this.writing = this.muted = false;
         this.awaiting = 0;
         break;
       case "interrupted":
@@ -359,7 +363,7 @@ export class VoiceConversation {
       // Picked up again after a restart: what follows is a new message, not more of the last.
       case "resumed":
         this.remember("");
-        this.muted = false;
+        this.writing = this.muted = false;
         this.awaiting = 0;
         break;
       case "session":

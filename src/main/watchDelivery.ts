@@ -132,8 +132,8 @@ export interface WatchDeliveryHost {
   pauseForUsage(id: string): void;
   /** Whether all this news belongs to what the thread's running turn is on, and can go into it now. */
   joinsTurn(id: string, items: WatchItem[]): boolean;
-  /** Sends the thread a note of news, or queues it. `steer` puts it into the running turn. */
-  deliver(id: string, text: string, reports: WatchItem[], steer?: boolean): void;
+  /** Sends the thread a note of news, or queues it. With `unread` it goes into the running turn, and that runs if the turn ends before its agent reads it. */
+  deliver(id: string, text: string, reports: WatchItem[], unread?: () => void): void;
   /** The PR follow-up on the worker, if any. */
   followUp(worker: string): PrRoute | undefined;
   approvals(): Pick<Approvals, "get">;
@@ -703,7 +703,7 @@ export class WatchDelivery {
     }
   }
 
-  /** Only grow the untouched tail, so news never jumps over a queued message. */
+  /** Only grow the untouched tail, so news never jumps over a queued message. Without `mayJoin` it waits even if the running turn could take it. */
   deliverWatchNews(watcherId: string, incoming: WatchItem[] | string[], mayJoin = true): void {
     const last = this.store.listQueue(watcherId).at(-1);
     const previous = last && this.host.queuedAsNews(last.id) && !last.attachments.length &&
@@ -738,6 +738,9 @@ export class WatchDelivery {
       this.host.emitQueue(watcherId);
       return;
     }
-    this.host.deliver(watcherId, text, reports, join);
+    this.host.deliver(watcherId, text, reports, join ? () => {
+      this.deliverWatchNews(watcherId, items, false);
+      if (this.store.getThread(watcherId)?.snoozedUntil !== null) this.holdQueuedUpdates(watcherId);
+    } : undefined);
   }
 }

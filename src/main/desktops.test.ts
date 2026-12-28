@@ -924,6 +924,10 @@ it("a paired user sees which messages a stop left unread, and sends one again", 
   // A phone paired with the other Mac gets only the latest messages, and what marks these.
   const latest = await y.ui({ op: "human", trustId: y.state().trustId!, device: x.state().id, method: "getEvents", args: [id, null] });
   expect([...unreadMessages(latest.events!).keys()]).toEqual([uuid]);
+  // An error is among the latest messages itself, so it isn't sent twice.
+  a.store.appendEvent(id, { kind: "error", text: "The session ended.", closes: [uuid], unread: [uuid] });
+  const failed = await y.ui({ op: "human", trustId: y.state().trustId!, device: x.state().id, method: "getEvents", args: [id, null] });
+  expect(failed.events!.filter(({ event }) => event.kind === "error")).toHaveLength(1);
   const operation = randomUUID();
   await resend(operation);
   expect(a.backend.getEvents(id).at(-1)!.event).toMatchObject({ kind: "user", text: "use the $docs", plainNames: [8], fromUser: true, resends: uuid });

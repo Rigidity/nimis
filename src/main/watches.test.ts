@@ -56,13 +56,26 @@ describe("direct turns on watched threads", () => {
     expect(t.notes(assistant)[0]).not.toContain("PRIVATE");
     // Other watchers hear it all, as before.
     await waitFor(() => t.notes(t.self).join("").includes("PRIVATE"), "the full report");
-    // A later turn that a command's end started is the user's own.
-    t.backend["pending"].delete(worker);
-    t.backend["update"](worker, { status: "idle" });
-    t.backend["pendingReports"].set(worker, { directAt: 1, interactive: false });
-    t.backend["onAgentEvent"](worker, { type: "turn-start" });
-    expect(tell(news)).not.toContain(assistant);
     release();
+  });
+
+  it("tells an assistant once, when the work a joined assignment left running is over too", async () => {
+    let finish!: () => void;
+    const t = await watchedWorker(() => new Promise<void>((resolve) => { finish = resolve; }));
+    const { worker, assistant } = t;
+    t.send("background", false);
+    t.backend.sendUserMessage(worker, "PRIVATE steer", undefined, false, undefined, true);
+    expect(t.queued(worker)).toEqual([]);
+    await waitFor(() => t.statusOf(worker) === "idle" && t.backend["hasActiveTasks"](worker), "the turn's end");
+    await sleep(50);
+    expect(t.notes(assistant)).toEqual([]);
+    finish();
+    await waitFor(() => t.notes(assistant).length > 0 && t.idle(worker), "the bare report");
+    // What the user starts next is theirs.
+    t.send("PRIVATE words", true);
+    await waitFor(() => t.notes(t.self).join("").includes("PRIVATE words"), "its reply");
+    await sleep(50);
+    expect(t.notes(assistant)).toEqual([expect.stringMatching(/\) finished\.\n/)]);
   });
 
   it("still knows after a restart that the user wrote into an assignment", async () => {

@@ -80,8 +80,8 @@ export interface LinkStatusHost {
   canTakeNote(thread: Thread): boolean;
   /** Whether a note on the thread's own PR can go into its running turn now. */
   canJoinTurn(id: string): boolean;
-  /** Sends the thread a note from nimis, into its running turn if it can, or logs why it couldn't. */
-  sendNote(id: string, text: string): void;
+  /** Sends the thread a note from nimis, into its running turn if it can, or logs why it couldn't. `unread` runs if that turn ends before its agent reads it. */
+  sendNote(id: string, text: string, unread: () => void): void;
   /** Starts a turn that reviews these PRs' new heads, and records them as reviewed. */
   startReview(id: string, text: string, changes: { link: ThreadLink; head: string }[]): void;
   appendEvent(id: string, event: ThreadEvent): void;
@@ -585,16 +585,17 @@ export class LinkStatus {
         if (thread.snoozedUntil !== null) alerts.set(link.id, threadId);
         else if (!held || thread.attentionAt === null) newConflict = true;
       }
-      if (told) {
-        for (const note of notes) this.clearUntold(note.linkId);
-        this.host.sendNote(threadId, notes.map(note => note.text).join("\n"));
-      } else if (notify) {
-        // Told on a later look, measured from what the thread last heard about.
+      // Told on a later look, measured from what the thread last heard about.
+      const tellLater = () => {
         for (const note of notes) if (!this.untoldSince.has(note.linkId)) {
           this.untoldSince.set(note.linkId, note.before);
           this.store.setSetting("untoldPr", [...this.untoldSince]);
         }
-      }
+      };
+      if (told) {
+        for (const note of notes) this.clearUntold(note.linkId);
+        this.host.sendNote(threadId, notes.map(note => note.text).join("\n"), tellLater);
+      } else if (notify) tellLater();
       // The thread won't hear about a new conflict now: the user does.
       if (!told && newConflict) this.conflicts.callOverForConflict(threadId);
       this.conflicts.reportUnrepaired(threadId, saved, refreshed);

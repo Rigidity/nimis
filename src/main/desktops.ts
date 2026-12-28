@@ -1466,7 +1466,7 @@ export class Desktops {
           value == null ? undefined : z.number().int().positive().parse(value) + 1,
         );
         // The turns a stop ended say which of them went unread.
-        return { events: view.events(value == null && events.length ? [...events, ...this.store.unreadEnds(threadId, events[0].seq)] : events) };
+        return { events: view.events(value == null && events.length ? [...events, ...this.store.unreadEnds(threadId, events[0].seq).filter(({ seq }) => events.every((e) => e.seq !== seq))] : events) };
       }
       case "respondDecision": {
         const response = id as Parameters<Backend["respondDecision"]>[0];

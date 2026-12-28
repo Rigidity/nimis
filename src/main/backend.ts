@@ -884,7 +884,7 @@ export class Backend {
    * something the user said for that turn that still waits.
    */
   private canJoinTurn(id: string): boolean {
-    return this.desktopStream(this.mustThread(id)).canSteer && !this.interrupted.has(id) && !this.resumes.has(id) && !this.queuePaused.has(id)
+    return this.desktopStream(this.mustThread(id)).canSteer && !this.interrupted.has(id) && !this.queuePaused.has(id)
       && this.store.listQueue(id).every(({ origin }) => !origin?.current && !origin?.dashboard);
   }
 
@@ -1026,7 +1026,7 @@ export class Backend {
   private reportOrigins = new Map<string, ReportOrigin>();
   /** Threads whose turn began with work the user didn't ask for directly, and then took in more messages. */
   private joinedTurns = new Set<string>();
-  /** News that went into a running turn, by message: how to queue it again if the turn ends before its agent reads it. */
+  /** News that went into a running turn, by message: what to do if the turn ends before its agent reads it. */
   private steeredNews = new Map<string, () => void>();
   /** Finished threads whose watchers wait for a command it left running (see waitForCommand), with the turn they wait to hear of. */
   private commandWaits = new Map<string, { origin: ReportOrigin; timer: ReturnType<typeof setTimeout> }>();
@@ -1768,8 +1768,9 @@ export class Backend {
     const events = this.store.listEvents(threadId);
     const unanswered = (unansweredMessages(events) ?? []).map((m) => m.uuid);
     const closes = unanswered.filter((uuid) => !keep.includes(uuid));
-    // Claude Code reads what's sent into a turn at its next step, so with none since, it never did. Codex reads it at once.
-    const step = events.findLast(({ event: e }) => (e.kind === "reply" || e.kind === "tool-results") && !e.agent)?.seq ?? 0;
+    // Claude Code reads what's sent into a turn with its next tool results, so with none since, it didn't. A reply can
+    // have been under way already. Codex reads it at once.
+    const step = events.findLast(({ event: e }) => e.kind === "tool-results" && !e.agent)?.seq ?? 0;
     const unread = this.store.getThread(threadId)?.provider !== "claude" ? [] : events.flatMap(({ seq, event: e }) =>
       e.kind === "user" && e.uuid && seq > step && e.uuid !== unanswered[0] && closes.includes(e.uuid) ? [e.uuid] : []);
     const stored = this.appendEvent(threadId, { kind: "error", text, ...(closes.length ? { closes } : {}), ...(unread.length && { unread }), ...(cutOff && { cutOff }), ...(gone && { gone }) });
@@ -1778,7 +1779,7 @@ export class Backend {
     this.endSteeredNews(threadId, closes, unread);
   }
 
-  /** Queues news again that went into a turn which is ending before its agent read it, as if it had waited all along. */
+  /** Puts back news that went into a turn which is ending before its agent read it, as if it had waited all along. */
   private endSteeredNews(threadId: string, ended: string[], unread: string[] = []): void {
     for (const uuid of ended) {
       const again = this.steeredNews.get(uuid);
@@ -5334,7 +5335,7 @@ export class Backend {
   }
 
   /** Only direct UI input can authorize a restart. Schedules can also send without a fromThread. */
-  sendUserMessage(threadId: string, text: string, uploads?: AttachmentUpload[], duringSetup = false, plainNames?: number[], current = false): void {
+  sendUserMessage(threadId: string, text: string, uploads?: AttachmentUpload[], duringSetup = false, plainNames?: number[], current?: boolean): void {
     // Uploads may outlast setup. Reject before consuming files so the composer keeps the draft.
     if (duringSetup) {
       const thread = this.mustThread(threadId);
@@ -5391,11 +5392,12 @@ export class Backend {
   /**
    * See sendMessage. `unsnooze` brings a snoozed thread back. `fromUser` marks a message the user typed
    * or spoke into Nimis themselves.
-   * `current` is about the running turn's work, and goes into it if it can (see canJoinTurn).
+   * `current` is about the running turn's work, and goes into it if it can (see canJoinTurn). With false it keeps out
+   * of one that's still to be resumed too. `unread` runs if a steered one's turn ends before its agent reads it.
    * `note` is one from Nimis itself. Returns the uuid the message is (or, from the queue, will be)
    * sent as, or null for an empty one.
    */
-  private deliverMessage(threadId: string, text: string, how: { attachments?: MessageAttachment[]; resends?: string; directEdit?: boolean; targetPr?: string; enqueue?: boolean; delegated?: boolean; source?: string; correction?: boolean; fromThread?: string; uploads?: AttachmentUpload[]; unsnooze: boolean; steer?: boolean; direct?: boolean; fromUser?: boolean; plainNames?: number[]; watch?: WatchItem[]; note?: boolean; chosen?: boolean; current?: boolean; scheduled?: ScheduledInput }): string | null {
+  private deliverMessage(threadId: string, text: string, how: { attachments?: MessageAttachment[]; resends?: string; directEdit?: boolean; targetPr?: string; enqueue?: boolean; delegated?: boolean; source?: string; correction?: boolean; fromThread?: string; uploads?: AttachmentUpload[]; unsnooze: boolean; steer?: boolean; direct?: boolean; fromUser?: boolean; plainNames?: number[]; watch?: WatchItem[]; note?: boolean; chosen?: boolean; current?: boolean; unread?: () => void; scheduled?: ScheduledInput }): string | null {
     const { fromThread, uploads } = how;
     const delegatedBy = how.delegated ? fromThread : undefined;
     if (this.isLocalOnly(threadId)) throw new Error("Thread unavailable.");
@@ -5436,13 +5438,13 @@ export class Backend {
     const steer = how.steer || (current && this.canJoinTurn(threadId));
     if (steer && !stuck && !queueForSweep) {
       const uuid = this.sendNow(threadId, trimmed, attachments, { ...how, steer, plainNames, delegatedBy });
-      if (how.watch || how.note) this.steeredNews.set(uuid, () => how.watch ? this.watchDelivery.deliverWatchNews(threadId, how.watch, false) : this.sendNimisNote(threadId, trimmed));
+      if (how.unread) this.steeredNews.set(uuid, how.unread);
       return uuid;
     }
     const hasQueued = this.store.listQueue(threadId).length > 0;
     const waiting = (hasQueued && !this.queuePaused.has(threadId)) || (this.pausedByUser(threadId) && !how.fromUser && !how.resends && !how.chosen);
     // During the assistant's switch to a new session, messages wait for the new one (see startNewSession).
-    if (how.enqueue || stuck || queueForSetup || queueForSweep || waiting || (how.watch && this.awaitingPrReport(threadId)) || (!this.resumes.has(threadId) && (isBusy(thread.status) || this.handoffs.has(threadId)))
+    if (how.enqueue || stuck || queueForSetup || queueForSweep || waiting || (how.watch && this.awaitingPrReport(threadId)) || ((!this.resumes.has(threadId) || how.current === false) && (isBusy(thread.status) || this.handoffs.has(threadId)))
       || (how.watch && this.holdingForHandoff(threadId))) {
       // News held for a handoff (see holdingForHandoff) waited on purpose, so anything else goes ahead of
       // it so that a withdrawal reaches the session before a turn on that news.
@@ -7077,7 +7079,6 @@ export class Backend {
           const directAt = Math.max(steered ?? 0, origin.directAt ?? 0) || null;
           this.reportOrigins.set(threadId, { directAt, after: this.store.lastEventSequence(threadId) });
           this.ownTurns.set(threadId, report?.watchTargets ?? []);
-          if (!this.pending.has(threadId)) this.joinedTurns.delete(threadId);
           this.pendingReports.delete(threadId);
         }
         this.stopIfStoppedWait(threadId);
@@ -9859,7 +9860,7 @@ export class Backend {
       handingOff: (id) => this.handoffs.has(id),
       canTakeNote: (thread) => this.canTakeNote(thread),
       canJoinTurn: (id) => this.canJoinTurn(id),
-      sendNote: (id, text) => this.sendNimisNote(id, text, undefined, { steer: this.canJoinTurn(id) }),
+      sendNote: (id, text, unread) => this.sendNimisNote(id, text, undefined, { steer: this.canJoinTurn(id), unread }),
       startReview: (id, text, changes) => this.startReview(id, text, changes),
       appendEvent: (id, event) => void this.appendEvent(id, event),
       emitThread: (id) => this.emitThread(id),
@@ -9979,7 +9980,7 @@ export class Backend {
   }
 
   /** Sends a thread a message from nimis itself, as the user would (it isn't unsnoozed). Logs why it couldn't, if it couldn't. */
-  private sendNimisNote(threadId: string, text: string, about = "its PR", how: { steer?: boolean; enqueue?: boolean } = {}): void {
+  private sendNimisNote(threadId: string, text: string, about = "its PR", how: { steer?: boolean; enqueue?: boolean; unread?: () => void } = {}): void {
     try {
       this.deliverMessage(threadId, text, { unsnooze: false, note: true, ...how });
     } catch (err) {
@@ -10282,7 +10283,7 @@ export class Backend {
       },
       pauseForUsage: (id) => this.pauseQueue(id, usagePaused(this.mustThread(id).provider)),
       joinsTurn: (id, items) => this.newsJoinsTurn(id, items),
-      deliver: (id, text, reports, steer) => void this.deliverMessage(id, text, { unsnooze: false, watch: reports, steer }),
+      deliver: (id, text, reports, unread) => void this.deliverMessage(id, text, { unsnooze: false, watch: reports, steer: !!unread, unread }),
       followUp: (worker) => this.followUps.get(worker),
       approvals: () => this.approvals,
       desktops: () => this.desktops,
@@ -10870,8 +10871,8 @@ export class Backend {
       // ends (see backgroundWorkEnded). A failed turn needs a look now.
       if (thread.status === "idle" && this.hasActiveTasks(threadId)) {
         // Only user tasks remain. They will produce their own, private reports.
-        // Preserve a separate delegated reply before it is superseded.
-        if (!this.hasDelegatedTasks(threadId)) {
+        // Preserve a separate delegated reply before it is superseded. An assignment the user wrote into isn't over yet.
+        if (!this.hasDelegatedTasks(threadId) && !this.joinedTurns.has(threadId)) {
           const news = this.watchDelivery.turnNews(thread, cutShort);
           this.tellBeforeWorkEnds(threadId, news, stoppedBy, true);
         }
@@ -10886,6 +10887,7 @@ export class Backend {
       const escalate = route?.automatic && !routinePrReply(news);
       // Save a blocker before retiring the route, even if we quit before delivery.
       this.watchDelivery.tellWatchers(threadId, news, this.whoKnow(threadId, news, stoppedBy), false, escalate);
+      this.joinedTurns.delete(threadId);
       if (route?.automatic) {
         this.followUps.reported(threadId, route, !!escalate);
         if (escalate) this.watchDelivery.releaseNews();

@@ -447,7 +447,11 @@ describe("VoiceConversation", () => {
       await flush();
       output.finish();
     }
-    expect(output.played).toEqual([`wav:${first}`, "wav:The fourth sentence ends it."]);
+    expect(output.played).toEqual([`wav:${first}`]);
+    // What it says once it has read that is.
+    conversation.onEvent(reply("Sure, go ahead."));
+    await flush();
+    expect(output.played).toEqual([`wav:${first}`, "wav:Sure, go ahead."]);
   });
 
   it("says each piece of a streaming list once, as it comes to be announced and then cut short", async () => {

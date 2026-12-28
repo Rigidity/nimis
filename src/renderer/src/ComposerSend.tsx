@@ -1,4 +1,5 @@
 import { ArrowUp, ChevronDown, ListPlus, OctagonPause, Pause, Play, Square } from "lucide-react";
+import { cn } from "@/lib/utils";
 import { PromptInputSubmit } from "@/components/ai-elements/prompt-input";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { Button } from "@/components/ui/button";
@@ -6,7 +7,8 @@ import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSepara
 import { useHasAttachments } from "./ComposerAttachments";
 import { queueHeld, type ThreadQueue } from "@shared/types";
 import { interruptThread, toggleQueue } from "./threadActions";
-import { QUEUE_LATER, queueLaterKeys } from "./queueLater";
+import { touchScreen } from "./narrow";
+import { QUEUE_LATER, QUEUE_LATER_KEYS } from "./queueLater";
 
 function StopButton({ onClick, label, held }: { onClick: () => void; label: string; held: boolean }) {
   return (
@@ -14,7 +16,7 @@ function StopButton({ onClick, label, held }: { onClick: () => void; label: stri
       <TooltipTrigger asChild>
         <PromptInputSubmit status="streaming" type="button" variant="secondary" className="rounded-full bg-foreground text-background hover:bg-foreground/85" aria-label={label} onClick={onClick} />
       </TooltipTrigger>
-      <TooltipContent>{label}. {held ? "Queued messages stay paused." : "Queued messages can run next."}</TooltipContent>
+      <TooltipContent>{label}. {held ? "Queued messages stay paused." : "Queued messages can run next. Ones it hasn’t read are left out."}</TooltipContent>
     </Tooltip>
   );
 }
@@ -43,14 +45,14 @@ export function ComposerSend({ turnBoundary, queue, keepStop, threadId, busy, jo
                 <Square className="mt-0.5" />
                 <div>
                   <div className="font-medium">Stop</div>
-                  <div className="text-xs text-muted-foreground">End this turn, without messages it hasn’t read. Queued ones can run immediately unless already paused.</div>
+                  <div className="text-xs text-muted-foreground">End this turn. Queued messages can run immediately unless already paused. Ones it hasn’t read are left out.</div>
                 </div>
               </DropdownMenuItem>
               <DropdownMenuItem className="items-start" onSelect={() => void interruptThread(threadId, true, turnBoundary)}>
                 <OctagonPause className="mt-0.5" />
                 <div>
                   <div className="font-medium">Stop and pause</div>
-                  <div className="text-xs text-muted-foreground">End this turn and hold waiting messages until Resume.</div>
+                  <div className="text-xs text-muted-foreground">End this turn and hold queued messages until Resume. Ones it hasn’t read are left out.</div>
                 </div>
               </DropdownMenuItem>
               <DropdownMenuSeparator />
@@ -59,7 +61,7 @@ export function ComposerSend({ turnBoundary, queue, keepStop, threadId, busy, jo
                 <div>
                   <div className="font-medium">{held ? "Resume queue" : "Pause queue"}</div>
                   <div className="text-xs text-muted-foreground">
-                    {held ? "Send waiting messages once this turn ends." : "Let this turn finish, then hold waiting messages until Resume."}
+                    {held ? "Send queued messages once this turn ends." : "Let this turn finish, then hold queued messages until Resume."}
                   </div>
                 </div>
               </DropdownMenuItem>
@@ -67,15 +69,16 @@ export function ComposerSend({ turnBoundary, queue, keepStop, threadId, busy, jo
           </DropdownMenu>
         </div>
       )}
-      {joinsTurn && showSend && (
+      {/* Hidden when Send queues too, but Alt+Enter still says the message isn't about this turn. */}
+      {busy && showSend && (
         <Tooltip>
           <TooltipTrigger asChild>
-            <PromptInputSubmit name={QUEUE_LATER} variant="ghost" size="sm" className="rounded-full pointer-fine:px-2" disabled={!canSend} aria-label="Queue for after this turn">
+            <PromptInputSubmit name={QUEUE_LATER} variant="ghost" size="sm" className={cn("rounded-full pointer-fine:px-2", !joinsTurn && "hidden")} disabled={!canSend} aria-label="Queue for after this turn">
               <ListPlus />
               <span className="pointer-fine:hidden">Queue</span>
             </PromptInputSubmit>
           </TooltipTrigger>
-          <TooltipContent>Queue for after this turn ({queueLaterKeys()})</TooltipContent>
+          <TooltipContent>Queue for after this turn{!touchScreen() && ` (${QUEUE_LATER_KEYS})`}</TooltipContent>
         </Tooltip>
       )}
       {showSend && (
