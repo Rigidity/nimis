@@ -93,7 +93,7 @@ it("only explains the dashboard with a reply from it", async () => {
   expect(ship).toContain("Right before each merge, check on GitHub its head, base, checks, approvals, unresolved comments and conflicts");
   expect(ship).toContain("The quoted commit shows what they saw. It limits the request only if they say so. Otherwise it covers in-scope rebases, conflict resolution and fixes, so don't ask again just because the commit changed");
   expect(ship).toContain("Verify the live head is the exact revision that was independently reviewed and tested");
-  expect(ship).toContain("Other changes need fresh independent review and retesting. If the scope or base changed unexpectedly, a requirement can't be met");
+  expect(ship).toContain("Other changes need fresh independent review and retesting. If the scope or base branch changed unexpectedly, a requirement can't be met");
   expect(ship).not.toMatch(/only at the quoted commit|user-approved/);
   expect(ship).toContain("Require clean independent review and passing configured CI even if marked ready");
   expect(ship).toContain("verify the changes are identical before reusing review and retest the new head");
