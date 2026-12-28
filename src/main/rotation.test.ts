@@ -1019,6 +1019,24 @@ describe("automatic assistant handoff", () => {
     }
   });
 
+  it("doesn't ask the turn to end for news that waits for the handoff, nor hold work put off", async () => {
+    const t = await setup(undefined, { watchBatchMs: 5 });
+    await holdNews(t);
+    const id = t.id;
+    expect(t.backend.getQueue(id).holdingForHandoff).toBe(true);
+    // The user's request, in a turn on top of the background work.
+    t.backend["update"](id, { status: "running" });
+    expect(t.backend["waitingMessages"](id)).toEqual([]);
+    t.store.enqueue({ id: "ask", threadId: id, text: "ship it", attachments: [], createdAt: Date.now(), origin: { plainNames: [] } });
+    expect(t.backend["waitingMessages"](id)).toHaveLength(2);
+    t.store.dequeue("ask");
+    t.backend["update"](id, { status: "idle" });
+    t.backend["yields"].tell(id);
+    t.backend["yields"].turnEnded(id, true, { direct: 5 });
+    expect(t.backend.getQueue(id).holdingForHandoff).toBe(false);
+    t.backend.shutdown();
+  });
+
   it("says the queue is held for a handoff, from the turn's end until the hold ends", async () => {
     const clock = { offset: 0 };
     const t = await setup(undefined, { watchBatchMs: 60_000, now: () => Date.now() + clock.offset });

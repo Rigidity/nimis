@@ -1744,7 +1744,7 @@ export class Desktops {
   private ownsTurn(r: Receipt) {
     for (const { event } of this.store.recentEvents(r.thread, this.store.lastEventSequence(r.thread))) {
       // Nimis has the thread go on with the same work.
-      if (event.kind === "user" && event.fromNimis && !event.directReportAt && event.text === GO_ON_NOTE) continue;
+      if (event.kind === "user" && event.fromNimis && !event.directReportAt && event.text.startsWith(GO_ON_NOTE)) continue;
       if (event.kind === "user") return !!event.uuid && r.messages?.includes(event.uuid) && !event.fromUser && !event.directEdit;
     }
     return false;

@@ -14,6 +14,8 @@ export interface PrConflictsHost {
   /** Asks GitHub about the thread's links now. */
   refreshLinks(threadId: string): Promise<void>;
   settings(): Settings;
+  /** The thread isn't on its attempt at a conflict any more, nor has put it off. */
+  attemptEnded(threadId: string): void;
   /** Whether nimis is still taking up what it quit in the middle of. */
   launching(): boolean;
   quitting(): boolean;
@@ -328,6 +330,7 @@ export class PrConflicts {
       && !!this.store.finalReply(id, this.store.lastSuccessfulEnd(id), last);
     if (yielded && !retry) return;
     this.conflictTurns.delete(id);
+    this.host.attemptEnded(id);
     if (this.store.finishConflict(id, !!retry)) this.host.emitThread(id);
   }
 

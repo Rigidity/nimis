@@ -2,7 +2,7 @@ import { mkdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { followUpVersion } from "@shared/dashboardPage";
 import { describeInput } from "../renderer/src/turnTrigger";
 import { join } from "node:path";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { FakeRunner, type FakeRunnerOptions, resetFakeUsage } from "../sandbox/fakeRunner";
 import { crash, holdNextTurn, makeBackend, makeProject, sh, waitFor } from "../test/helpers";
 import { parseGitHubRef } from "./links";
@@ -1408,6 +1408,31 @@ describe("PR conflicts", () => {
     await t.backend.shutdown();
   });
 
+  it.each(["a usage stop", "a restart it can't be resumed after"])("leaves no pause for a conflict that was put off when %s cuts the message's turn off", async (how) => {
+    const t = await putOffConflict("slow");
+    t.backend.removeQueuedMessage(t.backend.getQueue(t.id).items[0].id);
+    t.next();
+    await waitFor(() => t.statusOf(t.id) === "running", "the message");
+    const text = t.backend["conflictCutOff"](t.id, "Cut off.");
+    expect(text).toBe("Cut off.");
+    if (how === "a usage stop") t.backend["endTurnWithError"](t.id, text);
+    t.backend["update"](t.id, { status: "error", error: text });
+    expect(t.link(t.id, t.ref)!.conflictResolution).toMatchObject({ attempts: 1, blocked: true });
+    expect(t.backend["yields"].putOff(t.id)).toBeUndefined();
+    expect(t.backend.getQueue(t.id)).toMatchObject({ items: [], paused: null });
+    await t.backend.shutdown();
+  });
+
+  it("puts off another agent's work beside the conflict, not in place of it", async () => {
+    const t = await putOffConflict();
+    expect((t.runner as unknown as { hooks: RunnerHooks }).hooks.note!()).toBeUndefined();
+    t.backend.sendMessage(t.id, "third");
+    expect((t.runner as unknown as { hooks: RunnerHooks }).hooks.note!()).toBe(YIELD_NOTE);
+    expect(t.backend["turnWork"](t.id)).toEqual({ other: true, conflict: true });
+    t.next();
+    await t.backend.shutdown();
+  });
+
   it("lets a turn that was asked to end still ask for another attempt", async () => {
     const t = await putOffConflict("ship it", "CONFLICT_RETRY");
     expect(t.link(t.id, t.ref)!.conflictResolution).toMatchObject({ attempts: 1, blocked: false });
@@ -1426,10 +1451,10 @@ describe("PR conflicts", () => {
     const t = await makeBackend(before.dir, { github: before.github, backend: { readTranscript: async () => ({ received, compactedAt: null }) } });
     const turns = t.results(id).length;
     const sent = vi.spyOn(FakeRunner.prototype, "send");
+    onTestFinished(() => sent.mockRestore());
     await t.backend.resumeInterrupted();
     await waitFor(() => t.statusOf(id) === "idle" && !t.backend.getQueue(id).items.length, "both messages");
     expect(sent.mock.calls[0][0].text).not.toContain("was resolving");
-    sent.mockRestore();
     expect(t.results(id).slice(turns).map((r) => r.ok)).toEqual([true, true]);
     await t.backend.shutdown();
   });
@@ -1446,8 +1471,15 @@ describe("PR conflicts", () => {
     yields.turnEnded(id, true, { direct: 5, conflict: true });
     if (how === "paused") t.backend["conflicts"].pauseConflict(ref);
     else t.backend["conflicts"].finishConflict(id, false);
-    expect(t.backend["workToResume"](id)).toEqual({ direct: 5 });
+    expect(t.backend["workToResume"](id)).toEqual({ direct: 5, dropped: ["conflict"] });
     expect(t.backend["conflicts"].attempting(id)).toBe(false);
+    // The agent put off both, so it's told which is off.
+    const sent = vi.spyOn(FakeRunner.prototype, "send");
+    onTestFinished(() => sent.mockRestore());
+    t.store.enqueue({ id: "status", threadId: id, text: "What's the status?", attachments: [], createdAt: Date.now() });
+    t.backend["drainQueue"](id);
+    await waitFor(() => t.statusOf(id) === "idle" && !t.backend.getQueue(id).items.length, "the message");
+    expect(sent.mock.calls.at(-1)![0]).toMatchObject({ text: "What's the status?", preferences: expect.stringContaining("Leave out the merge conflict: that was called off") });
     await t.backend.shutdown();
   });
 

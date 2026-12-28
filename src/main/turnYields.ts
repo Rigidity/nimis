@@ -26,6 +26,12 @@ export const CONTINUE_NOTE = `${NIMIS_NOTE} You were asked to end an earlier tur
 /** Sent when no message waits any more and none could take that along: it was withdrawn, or came from someone else. */
 export const GO_ON_NOTE = `${NIMIS_NOTE} You were asked to end an earlier turn because a message was waiting. None is now. Go on with the work you put off, if any is left, unless something said since changes that.`;
 
+const PARTS = { direct: "what the user asked you for directly", other: "what came from other threads or Nimis", conflict: "the merge conflict" };
+/** The agent put off all of it, so it has to know which part isn't to be gone on with. */
+const leaveOut = (work?: Deferred) => work?.dropped?.length ? ` Leave out ${work.dropped.map((part) => PARTS[part]).join(" and ")}: that was called off, or has a turn of its own.` : "";
+export const continueNote = (work?: Deferred): string => `${CONTINUE_NOTE.trimEnd()}${leaveOut(work)}\n\n`;
+export const goOnNote = (work?: Deferred): string => GO_ON_NOTE + leaveOut(work);
+
 /** Goes along with a message added to the turn, once none waits that the agent was asked to end it for. */
 export const STAY_NOTE = `${NIMIS_NOTE} No message is waiting for this turn to end any more. Go on with your work, unless this one changes that.\n\n`;
 
@@ -40,7 +46,10 @@ export interface Deferred {
   other?: true;
   /** It was resolving a PR's conflict, which lasts only as long as that attempt. */
   conflict?: true;
+  /** The parts put off with these that the thread isn't to go on with, or not in the same turn. */
+  dropped?: Part[];
 }
+type Part = "direct" | "other" | "conflict";
 
 /** What's kept of a thread over a restart. */
 export interface Yield {
@@ -68,7 +77,12 @@ export class TurnYields {
   private set(threadId: string, next: Yield): void {
     // Without what's undefined or empty.
     const kept = JSON.parse(JSON.stringify(next)) as Yield;
-    if (!Object.keys(kept.putOff ?? {}).length) delete kept.putOff;
+    const work = kept.putOff;
+    if (!work?.direct && !work?.other && !work?.conflict) delete kept.putOff;
+    else if (work.dropped) {
+      work.dropped = work.dropped.filter((part) => !work[part]);
+      if (!work.dropped.length) delete work.dropped;
+    }
     if (!kept.behind?.length) delete kept.behind;
     if (JSON.stringify(kept) === JSON.stringify(this.threads[threadId] ?? {})) return;
     if (Object.keys(kept).length) this.threads[threadId] = kept;
@@ -169,9 +183,9 @@ export class TurnYields {
     this.ciWaits.delete(threadId);
   }
 
-  /** Whether what the thread put off includes a conflict, though its turn may be on that again. */
-  putOffConflict(threadId: string): boolean {
-    return !!this.threads[threadId]?.putOff?.conflict;
+  /** What the thread put off, though its turn may be on that again. */
+  putOff(threadId: string): Deferred | undefined {
+    return this.threads[threadId]?.putOff;
   }
 
   /** The thread's turn goes on with all it put off. */
@@ -190,13 +204,15 @@ export class TurnYields {
   }
 
   /** One part of what the thread put off is no longer to go on with: it's on it, or it's off. */
-  without(threadId: string, part: keyof Deferred): void {
-    this.set(threadId, { ...this.threads[threadId], putOff: { ...this.threads[threadId]?.putOff, [part]: undefined } });
+  without(threadId: string, part: Part): void {
+    const work = this.threads[threadId]?.putOff;
+    if (work?.[part]) this.set(threadId, { ...this.threads[threadId], putOff: { ...work, [part]: undefined, dropped: [...(work.dropped ?? []), part] } });
   }
 
-  /** Clears what the thread put off, except `left`, and that it was told of a message. */
-  forget(threadId: string, left?: Deferred): void {
+  /** Clears what the thread put off, except what the user gave it directly if that's to be `kept`, and that it was told of a message. */
+  forget(threadId: string, kept = false): void {
     this.heard.delete(threadId);
-    this.set(threadId, { behind: this.threads[threadId]?.behind, putOff: left });
+    if (kept) for (const part of ["other", "conflict"] as const) this.without(threadId, part);
+    this.set(threadId, { behind: this.threads[threadId]?.behind, putOff: kept ? this.deferredWork(threadId) : undefined });
   }
 }

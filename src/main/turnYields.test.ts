@@ -9,7 +9,7 @@ import { SLOT_WAIT_MS } from "./slots";
 import { FakeCodexServer } from "./codex/fakeServer";
 import { CodexRunner } from "./codex/runner";
 import type { AgentInput, RunnerHooks } from "./runner";
-import { CI_MOVED_NOTE, CONTINUE_NOTE, GO_ON_NOTE, slotYieldNote, STAY_NOTE, waitsForCi, YIELD_NOTE } from "./turnYields";
+import { CI_MOVED_NOTE, CONTINUE_NOTE, continueNote, GO_ON_NOTE, goOnNote, slotYieldNote, STAY_NOTE, TurnYields, waitsForCi, YIELD_NOTE } from "./turnYields";
 
 type Provider = "claude" | "codex";
 const providers = ["claude", "codex"] as const;
@@ -511,7 +511,7 @@ describe("what the turn put off", () => {
     t.end();
     await waitFor(() => t.said().at(-1)!.includes("slow") && t.statusOf(t.b) === "running", "the agent's message");
     const answer = await mcp.call("interrupt_thread", { threadId: t.b, pauseQueue: true });
-    expect(answer.content[0].text).toMatch(/The queue is paused\..*It can still go on with other work it had put off\./);
+    expect(answer.content[0].text).toMatch(/The queue is paused\..*Resuming the queue also lets it go on with work it had put off\./);
     await waitFor(() => t.statusOf(t.b) === "idle", "the stop");
     await settle();
     expect(t.said()).not.toContain(GO_ON_NOTE);
@@ -616,9 +616,10 @@ describe("what the turn put off", () => {
     t.backend.sendUserMessage(t.b, "user 1");
     expect(t.note()).toBe(YIELD_NOTE);
     t.end();
-    await waitFor(() => t.said().filter((text) => text === GO_ON_NOTE).length === 2 && t.statusOf(t.b) === "idle", "both");
-    expect(t.said().slice(-3)).toEqual(["user 1", GO_ON_NOTE, GO_ON_NOTE]);
-    const notes = t.backend.getEvents(t.b).flatMap(({ event }) => event.kind === "user" && event.text === GO_ON_NOTE ? [event.directReportAt] : []);
+    await waitFor(() => t.said().filter((text) => text.startsWith(GO_ON_NOTE)).length === 2 && t.statusOf(t.b) === "idle", "both");
+    // Each says which part it isn't for.
+    expect(t.said().slice(-3)).toEqual(["user 1", goOnNote({ direct: 1, dropped: ["other"] }), goOnNote({ other: true, dropped: ["direct"] })]);
+    const notes = t.backend.getEvents(t.b).flatMap(({ event }) => event.kind === "user" && event.text.startsWith(GO_ON_NOTE) ? [event.directReportAt] : []);
     expect(notes).toEqual([expect.any(Number), undefined]);
     expect(deferred(t)).toEqual([]);
   });
@@ -844,10 +845,10 @@ describe("what the turn put off", () => {
       return (await nimisMcp(t.backend, t.a).call("interrupt_thread", { threadId: t.b, pauseQueue: false })).content[0].text;
     };
     const answer = await stop();
-    expect(work.deferredWork(t.b)).toEqual({ direct });
-    if (answer) expect(answer).toMatch(/won't go on with the work it had put off for a message\. It can still go on with other work it had put off\./);
+    expect(work.deferredWork(t.b)).toEqual({ direct, dropped: ["other"] });
+    if (answer) expect(answer).toMatch(/won't go on with the work it had put off for a message\. (It can still go on with other|Resuming the queue also lets it go on with) work it had put off\./);
     expect(await stop() ?? "").not.toContain("won't go on");
-    expect(work.deferredWork(t.b)).toEqual({ direct });
+    expect(work.deferredWork(t.b)).toEqual({ direct, dropped: ["other"] });
   });
 
   it.each([true, false])("goes on after an agent stops the turn of its own message (an assistant watches: %s)", async (watched) => {
@@ -941,6 +942,80 @@ describe("what the turn put off", () => {
     await waitFor(() => t.statusOf(t.b) === "error", "the failure");
     expect(deferred(t)).toEqual([]);
     expect(t.backend.getQueue(t.b)).toMatchObject({ items: [], paused: null });
+  });
+
+  it("is told which part was called off", async () => {
+    const t = await heldBack();
+    const work = t.backend["yields"];
+    work["set"](t.b, { putOff: { direct: 5, other: true } });
+    t.backend.removeQueuedMessage(queued(t)[0].id);
+    await nimisMcp(t.backend, t.a).call("interrupt_thread", { threadId: t.b, pauseQueue: false });
+    expect(work.deferredWork(t.b)).toEqual({ direct: 5, dropped: ["other"] });
+    t.backend.resumeQueue(t.b);
+    await waitFor(() => t.said().at(-1)!.startsWith(GO_ON_NOTE) && t.statusOf(t.b) === "idle", "the go-ahead");
+    expect(t.said().at(-1)).toBe(`${GO_ON_NOTE} Leave out what came from other threads or Nimis: that was called off, or has a turn of its own.`);
+  });
+
+  it("says in the notes which parts to leave out, until those are put off anew", () => {
+    const saved: Record<string, object> = {};
+    const work = new TurnYields(saved, () => {});
+    const end = (parts: object) => { work.turnStarted("t", []); work.tell("t"); work.turnEnded("t", true, parts); };
+    end({ direct: 1, other: true });
+    expect(goOnNote(work.putOff("t"))).toBe(GO_ON_NOTE);
+    expect(continueNote(work.putOff("t"))).toBe(CONTINUE_NOTE);
+    work.without("t", "direct");
+    work.without("t", "conflict");
+    expect(continueNote(work.putOff("t"))).toMatch(/changes that\. Leave out what the user asked you for directly: .*\.\n\n$/);
+    end({ direct: 2 });
+    expect(work.putOff("t")).toEqual({ direct: 2, other: true });
+    work.forget("t", true);
+    expect(work.putOff("t")).toEqual({ direct: 2, dropped: ["other"] });
+    work.without("t", "direct");
+    expect(saved).toEqual({});
+  });
+
+  it("keeps what waited before the turn old when the user calls work off", async () => {
+    const t = await setUp();
+    for (const text of ["ship it", "second", "Stop."]) t.backend.sendUserMessage(t.b, text);
+    const next = holdNextTurn(t.runner);
+    t.end();
+    await waitFor(() => t.said().at(-1) === "ship it", "the request");
+    await t.backend.sendQueuedMessage(queued(t)[1].id, "steer");
+    expect(queued(t).map((m) => m.text)).toEqual(["second"]);
+    expect(t.note()).toBeUndefined();
+    next();
+    await t.idle();
+  });
+
+  it("is held by a pause that says why when its go-ahead can't start", async () => {
+    const t = await setUp();
+    t.backend.sendUserMessage(t.b, "never mind");
+    expect(t.note()).toBe(YIELD_NOTE);
+    t.backend.removeQueuedMessage(queued(t)[0].id);
+    const start = vi.spyOn(t.backend as unknown as { startTurn(): void }, "startTurn").mockImplementation(() => { throw new Error("No session."); });
+    t.end();
+    await waitFor(() => t.statusOf(t.b) === "error", "the failure");
+    expect(t.backend.getQueue(t.b)).toMatchObject({ paused: "No session.", heldUpdates: true });
+    t.backend["drainQueue"](t.b);
+    expect(start).toHaveBeenCalledTimes(1);
+    start.mockRestore();
+    t.backend.resumeQueue(t.b);
+    await waitFor(() => t.statusOf(t.b) === "idle", "the go-ahead");
+    expect(deferred(t)).toEqual([]);
+  });
+
+  it("isn't said to stay paused by an agent's stop that leaves nothing to hold", async () => {
+    const t = await setUp();
+    t.end();
+    await t.idle();
+    t.backend["yields"]["set"](t.b, { putOff: { other: true } });
+    t.backend.sendUserMessage(t.b, "fail");
+    await waitFor(() => t.statusOf(t.b) === "error", "the failure");
+    expect(t.backend.getQueue(t.b).paused).not.toBeNull();
+    const answer = t.backend.interruptIdle(t.b, true);
+    expect(answer).toMatch(/won't go on with the work it had put off/);
+    expect(answer).not.toContain("stays paused");
+    expect(t.backend.getQueue(t.b).paused).toBeNull();
   });
 
   it("goes on only once an approval that outlives the turn is answered", async () => {
