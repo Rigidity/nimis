@@ -27,16 +27,15 @@ function readyOwners(store: Store, visible: Thread[]) {
 }
 
 export function linkedReady(store: Store, visible: Thread[], grant: string, control: boolean,
-    requests: () => { actions: DashboardAction[]; edits: Record<string, string> }) {
+    { actions, edits }: { actions: DashboardAction[]; edits: Record<string, string> }) {
   const { owners, marks, latest, links } = readyOwners(store, visible);
   // Keep pending reviews out of Ready without sharing the request or its status.
   // Bind the opaque row token to withdrawals so a delayed reply cannot undo one.
-  const current = owners.size ? requests() : undefined;
-  const pending = new Set(current?.actions.flatMap(a => a.reviews.map(r => r.ref)));
+  const pending = new Set(actions.flatMap(a => a.reviews.map(r => r.ref)));
   const items: { row: LinkedReady; id: string; afterEdit?: string }[] = [];
   for (const [key, id] of owners) {
     if (pending.has(key) || store.prs.wasMerged(key)) continue;
-    const afterEdit = current?.edits[key];
+    const afterEdit = edits[key];
     const thread = visible.find(t => t.id === id)!;
     const item = marks.get(key);
     if (!item || item.body.kind !== "ready" || item.body.notReady) continue;
@@ -54,7 +53,7 @@ export function linkedReady(store: Store, visible: Thread[], grant: string, cont
     };
     items.push({ row, id: item.id, afterEdit });
   }
-  return { owners: [...owners], items, marks, latest, links };
+  return { owners: [...owners], items, marks, latest, links, pending };
 }
 
 /** Resolve stack dependencies only after choosing the home for each PR.

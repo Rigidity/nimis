@@ -221,20 +221,24 @@ const isBusy = (t: Thread, tasks: DashboardInput["tasks"]) => t.status === "awai
  */
 function openPrs(
   { threads, tasks, live, notes, elsewhere, stale }: Pick<DashboardInput, "threads" | "tasks" | "live" | "notes" | "elsewhere" | "stale">,
+  pending: ReadonlySet<string>,
   attended: (thread: Thread) => boolean,
   handling: (thread: Thread, key: string) => Thread | undefined,
 ): OpenPr[] {
   const byPr = openReviews(threads);
   for (const ref of stale ?? []) byPr.delete(ref);
   for (const ref of Object.keys(live?.merged ?? {})) byPr.delete(ref);
-  for (const key of elsewhere?.keys() ?? []) byPr.delete(key);
+  // A newer mark or dismissal cannot move a pending request to another worker.
+  for (const key of elsewhere?.keys() ?? []) if (!pending.has(key)) byPr.delete(key);
   const prs = [...byPr].map(([key, linked]): OpenPr => {
     const workers = prWorkers(linked, id => live?.open[id]?.coordinators ?? []);
-    const shown = workers.filter(({ thread }) => isListed(thread));
+    // A visible co-implementer keeps a snoozed sender’s recovery row reachable.
+    const shown = (pending.has(key) ? linked : workers).filter(({ thread }) => isListed(thread));
     const mark = notes?.get(key);
     const owner = linked.find(l => l.thread.id === mark?.threadId);
     const note = mark?.threadId !== undefined && !owner ? undefined : mark;
-    const { thread } = owner ?? (shown.length ? shown : workers).reduce((a, b) => (recentActivity(b.thread) > recentActivity(a.thread) ? b : a));
+    const preferred = pending.has(key) ? undefined : owner;
+    const { thread } = preferred ?? (shown.length ? shown : workers).reduce((a, b) => (recentActivity(b.thread) > recentActivity(a.thread) ? b : a));
     // Each thread keeps its own copy: the newest is what GitHub said last.
     const link = latestLink(linked);
     const lead = workers.map(w => handling(w.thread, key)).find(Boolean);
@@ -324,13 +328,14 @@ export function dashboard({ projects, threads, waiting, tasks, live, asking, not
   const handling = (thread: Thread, key?: string) => leadsOf(thread.id).find(lead => isBusy(lead, tasks)
     && live?.open[thread.id]?.attendedBy?.some(a => a.id === lead.id && a.activityAt === lead.activityAt && (!a.pr || a.pr === key)));
   // One that waits for the user is listed there already.
-  const all = openPrs({ threads, tasks, live, notes, elsewhere, stale }, t => isBusy(t, tasks) || stopped.has(t.id) || asks(t), handling);
+  const pending = new Set(actions.flatMap(a => a.reviews.map(r => r.ref)));
+  const all = openPrs({ threads, tasks, live, notes, elsewhere, stale }, pending, t => isBusy(t, tasks) || stopped.has(t.id) || asks(t), handling);
   const listed = all.filter(pr => isListed(pr.thread));
   const progress: ProgressItem[] = [];
   const stuck: DashboardModel["stuck"] = [];
   // Group first. Removing one member must never turn the rest into a smaller
   // review with a Ship shortcut or a reply addressed to just part of the stack.
-  const complete = reviewGroups(listed, linked, edits);
+  const complete = reviewGroups(listed, linked.filter(p => !pending.has(prIdentity(p.row.ref)!)), edits);
   const grouped = new Set(complete.flatMap(g => g.prs.map(p => p.id)));
   const covered = new Set<string>();
   const represented = new Set<string>();

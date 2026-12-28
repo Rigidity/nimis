@@ -1,3 +1,4 @@
+import { reviewTarget } from "@shared/dashboardReview";
 import { expect, it, onTestFinished } from "vitest";
 import type { DesktopAction } from "@shared/desktop";
 import { call, freePort, pair } from "../test/pairedClient";
@@ -530,4 +531,34 @@ it("withdraws a pending Ship from linked dashboards and rejects an old reply aft
   expect(JSON.stringify(fresh)).not.toContain(message.id);
   expect((await reply(fresh.dismiss!)).sent).toBe("paused");
   expect(b.backend.getQueue(t.id).items).toHaveLength(1);
+});
+
+it("blocks a stale linked reply when the viewer has already queued Ship for the same PR", async () => {
+  const { a, b, hold } = await unpaired(false);
+  hold.a = false;
+  const { x, y } = await legacyPair(a, b);
+  await y.ui({ op: "sharing", access: "control", trustId: y.state().trustId! });
+  const remote = await worker(b);
+  await x.poll();
+  const peer = x.state().peers![0];
+  const mark = peer.readyPrs![0].dismiss!;
+  const base = { op: "thread" as const, trustId: peer.trustId!, device: peer.device!, grant: peer.directory!.grant };
+  const { conversation } = await x.ui({ ...base, request: { kind: "read", id: remote.id, after: 0 } });
+  const transport = x.transport;
+  x.transport = async () => { throw new Error("offline"); };
+  await x.poll();
+  const local = await worker(a);
+  a.backend.sendUserMessage(local.id, "question");
+  await waitFor(() => a.statusOf(local.id) === "awaiting-approval", "worker waits for input");
+  const target = reviewTarget(local.id, a.thread(local.id)!.links[0]);
+  expect(a.backend.dashboardReply(local.id, { target, text: "Ship it" })).toBe("queued");
+  a.backend.pauseForUser(local.id);
+  x.transport = transport;
+  await x.poll();
+  expect(x.state().readyElsewhere).toEqual([ref]);
+  expect(x.state().readyPrs).toEqual([]);
+  await expect(x.ui({ ...base, request: { kind: "replyReady", id: remote.id, mark, text: "Ship it",
+    revision: conversation!.revision, operation: crypto.randomUUID() } })).rejects.toThrow(/list changed/);
+  expect(a.backend.getDashboard().actions).toMatchObject([{ threadId: local.id, status: "paused" }]);
+  expect(b.backend.getDashboard().actions).toEqual([]);
 });

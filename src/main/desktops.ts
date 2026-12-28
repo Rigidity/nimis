@@ -1971,7 +1971,9 @@ export class Desktops {
     for (const [key, p] of shadowed) if (!homes.has(key)) homes.set(key, p);
     const candidates = [...local.items.map(i => i.row).filter(row => !homes.get(prIdentity(row.ref)!)),
       ...peers.flatMap(p => (p.readyPrs ?? []).filter(row => homes.get(prIdentity(row.ref)!) === p))];
-    const stack = readyStack(candidates);
+    // A duplicate on a peer cannot take over a queued local request. This
+    // also guards an already open reply in checkReadyRow before dispatch.
+    const stack = readyStack(candidates.filter(row => !local.pending.has(prIdentity(row.ref)!)));
     return { homes, local, stack, here };
   }
 

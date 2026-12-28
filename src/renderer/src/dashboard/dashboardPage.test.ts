@@ -713,3 +713,16 @@ it("keeps the linked base available when a reply about its local child moves to 
   expect(result.reviews).toMatchObject([{ kind: "linked", prs: [{ id: "pr:acme/web#1" }] }]);
   expect(result.progress).toMatchObject([{ action: true, thread: top, prTitle: "Change 2" }]);
 });
+
+it("keeps a paused Ship with its sender when a linked mark wins or is dismissed", () => {
+  const sender = readyPr(1, null);
+  const ref = sender.links[0].ref;
+  const peer = { online: true, readyPrs: [{ ref, title: "Replacement", threadId: "linked", below: null }] } as unknown as import("@shared/desktop").DesktopState;
+  for (const ready of [true, false]) {
+    const result = dashboard({ projects: [], threads: [sender], waiting: [], tasks: {}, live: live([sender]),
+      notes: notesByPr([marked(ref, sender.id)]), linked: ready ? linkedPrs([peer], false).rows : [], elsewhere: new Map([[ref, ready]]),
+      actions: [{ threadId: sender.id, reviews: [{ ref, revision: "v" }], ship: true, status: "paused" }] });
+    expect(result.stuck).toMatchObject([{ thread: sender, actionProblem: expect.stringContaining("Queue paused") }]);
+    expect(result.reviews).toEqual([]);
+  }
+});

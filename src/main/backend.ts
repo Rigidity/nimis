@@ -10375,7 +10375,7 @@ export class Backend {
   }
 
   linkedReady(visible: Thread[], grant: string, control: boolean) {
-    return linkedReady(this.store, visible, grant, control, () => this.dashboardActions());
+    return linkedReady(this.store, visible, grant, control, this.dashboardActions());
   }
 
   getDashboard() {

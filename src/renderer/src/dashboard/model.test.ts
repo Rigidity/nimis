@@ -886,7 +886,8 @@ describe("submitted dashboard actions", () => {
   it("holds the visible copy of a review whose Ship worker is snoozed", () => {
     const asleep = { ...threads[0], snoozedUntil: 100 };
     const other = thread("next", { links: [links[0]] });
-    const view = show({ threads: [asleep, other], actions: [{ ...action, status: "queued" }] });
+    const view = show({ threads: [asleep, other], notes: new Map([[links[0].ref, { ...note(), threadId: asleep.id }]]),
+      actions: [{ ...action, status: "queued" }] });
     expect(view.ready).toEqual([]);
     expect(view.stuck).toMatchObject([{ thread: { id: "a" }, prs: "#1", actionProblem: expect.stringContaining("snoozed") }]);
   });
