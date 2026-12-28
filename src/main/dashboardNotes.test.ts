@@ -596,7 +596,7 @@ it("keeps saved and restored siblings independent of replies in flight on deskto
   expect(phone.getDashboard()).toMatchObject({ items: [], actions: [{ item: one, status: "paused" }, { item: both, status: "paused" }] });
   expect(backend.getQueue(lead).items).toHaveLength(2);
   backend.resumeQueue(lead);
-  await waitFor(() => !desktop.getDashboard().actions.length, "both replies to complete");
+  await waitFor(() => backend.getDashboard().actions.length === 0, "both replies to complete");
   expect(phone.getDashboard()).toMatchObject({ items: [], actions: [] });
 });
 
