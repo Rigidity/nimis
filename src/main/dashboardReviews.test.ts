@@ -5,11 +5,12 @@ import { reviewTarget } from "@shared/dashboardReview";
 import { DASHBOARD_AUTHOR, splitReply } from "@shared/messageRefs";
 import type { PrStatus } from "@shared/types";
 import { holdNextTurn, makeBackend, makeProject, waitFor, withhold } from "../test/helpers";
+import { FakeRunner } from "../sandbox/fakeRunner";
 import { createHandlers } from "./api";
 import { chosenStep } from "@shared/watchNote";
 import { remoteCallAllowed } from "./remote";
 import type { RunnerHooks } from "./runner";
-import { YIELD_NOTE } from "./turnYields";
+import { GO_ON_NOTE, YIELD_NOTE } from "./turnYields";
 
 const repo = "octo/demo";
 const ref = (n: number) => repo + "#" + n;
@@ -772,6 +773,160 @@ describe("dashboard requests on desktop and phone", () => {
     expect(again.backend.getQueue(id).items).toEqual([]);
     const stack = input.target.stack.map(pr => ({ ...pr, afterEdit: edits[pr.ref] }));
     expect(phone.dashboardReply(id, { ...input, target: { stack } })).toBe("sent");
+  });
+
+  describe("whose turn was asked to end for a message", () => {
+    /** Holds the next turn, past one that's already held. */
+    const hold = (runner: FakeRunner) => {
+      let release!: () => void;
+      const gate = new Promise<void>((resolve) => (release = resolve));
+      vi.spyOn(runner, "send").mockImplementationOnce((...args) => void gate.then(() => FakeRunner.prototype.send.apply(runner, args)));
+      return release;
+    };
+
+    /** Ship's turn has ended for `next`, which is in the turn that `end` ends and takes the rest of the merge along. */
+    const putOff = async (next: string | null = "One more thing") => {
+      const t = await setup();
+      const { api, backend, ids: [id], targets: [target], runners: [runner] } = t;
+      const ship = () => api.dashboardReply(id, { target, text: "Ship it" });
+      const { hooks } = runner as unknown as { hooks: RunnerHooks };
+      const shipped = hold(runner);
+      expect(ship()).toBe("sent");
+      backend.sendUserMessage(id, next ?? "never mind");
+      expect(hooks.note!()).toBe(YIELD_NOTE);
+      if (!next) backend.removeQueuedMessage(backend.getQueue(id).items[0].id);
+      const end = hold(runner);
+      const goesOn = async () => {
+        shipped();
+        await waitFor(() => next ? t.said(id).text === next : t.said(id).text.startsWith(GO_ON_NOTE), "the turn after it");
+      };
+      const status = () => backend.getDashboard().actions.map((a) => a.status);
+      return { ...t, id, ship, hooks, shipped, end, goesOn, status, count: () => t.store.listEvents(id).filter(({ event }) => event.kind === "user" && event.text.endsWith("Ship it")).length };
+    };
+
+    it.each(["with the next message", "by itself"])("stays in progress until the turn that goes on with it %s is over", async (how) => {
+      const t = await putOff(how === "by itself" ? null : undefined);
+      await t.goesOn();
+      expect(t.status()).toEqual(["sent"]);
+      // A second tap finds the first, and sends nothing.
+      expect(t.ship()).toBe("sent");
+      expect(t.count()).toBe(1);
+      // Asked to end again, with a later message.
+      t.backend.sendUserMessage(t.id, "And another");
+      expect(t.hooks.note!()).toBe(YIELD_NOTE);
+      const last = hold(t.runners[0]);
+      t.end();
+      await waitFor(() => t.said(t.id).text === "And another", "the later message");
+      expect(t.status()).toEqual(["sent"]);
+      last();
+      await t.idle(t.id);
+      expect(t.status()).toEqual(["unconfirmed"]);
+      expect(t.ship).toThrow(/Already asked/);
+      // Work put off later isn't about it.
+      const later = hold(t.runners[0]);
+      t.backend.sendUserMessage(t.id, "Something else");
+      t.backend.sendUserMessage(t.id, "Last");
+      expect(t.hooks.note!()).toBe(YIELD_NOTE);
+      const held = hold(t.runners[0]);
+      later();
+      await waitFor(() => t.said(t.id).text === "Last", "the last");
+      expect(t.status()).toEqual(["unconfirmed"]);
+      held();
+      await t.idle(t.id);
+      t.store.saveLink({ ...t.links[0], state: "merged", dismissed: false });
+      expect(t.status()).toEqual([]);
+    });
+
+    it("stays in progress when another agent's message takes it along and ends early too", async () => {
+      const t = await putOff();
+      const next = t.backend.getQueue(t.id).items[0].id;
+      t.backend.removeQueuedMessage(next);
+      t.backend.sendMessage(t.id, "From a worker", t.ids[1]);
+      t.shipped();
+      await waitFor(() => t.said(t.id).text.includes("From a worker"), "the worker's message");
+      expect(t.status()).toEqual(["sent"]);
+      t.backend.sendUserMessage(t.id, "Last");
+      expect(t.hooks.note!()).toBe(YIELD_NOTE);
+      const last = hold(t.runners[0]);
+      t.end();
+      await waitFor(() => t.said(t.id).text === "Last", "the last");
+      expect(t.status()).toEqual(["sent"]);
+      // Another agent's stop doesn't call off what the user asked for.
+      expect(t.backend["yields"].putOff(t.id)?.direct).toEqual(expect.any(Number));
+      last();
+      await t.idle(t.id);
+    });
+
+    it("says that the queue is paused while that holds it, and goes on after Resume", async () => {
+      const t = await putOff(null);
+      t.backend.pauseForUser(t.id);
+      t.shipped();
+      await waitFor(() => t.statusOf(t.id) === "idle", "the turn's end");
+      expect(t.status()).toEqual(["paused"]);
+      expect(t.ship()).toBe("paused");
+      t.backend.resumeQueue(t.id);
+      expect(t.status()).toEqual(["sent"]);
+      expect(t.count()).toBe(1);
+      t.end();
+      await t.idle(t.id);
+      expect(t.status()).toEqual(["unconfirmed"]);
+    });
+
+    it.each(["stops it", "calls it off"])("is over once the user %s", async (how) => {
+      const t = await putOff(null);
+      t.backend.pauseForUser(t.id);
+      t.shipped();
+      await waitFor(() => t.statusOf(t.id) === "idle", "the turn's end");
+      const events: string[] = [];
+      vi.spyOn(t.backend as unknown as { emit(e: { type: string }): void }, "emit").mockImplementation((e) => void events.push(e.type));
+      if (how === "stops it") await t.backend.interruptThread(t.id);
+      else t.backend.sendUserMessage(t.id, "Stop.");
+      expect(events).toContain("dashboard-changed");
+      expect(t.status()).toEqual(["unconfirmed"]);
+      vi.restoreAllMocks();
+      t.end();
+    });
+
+    it.each([true, false])("stays in progress when its own turn is resumed after a restart and asked to end then (read before: %s)", async (read) => {
+      const { api, dir, backend, store, ids: [id], targets: [target], runners: [runner] } = await setup();
+      hold(runner);
+      expect(api.dashboardReply(id, { target, text: "Ship it" })).toBe("sent");
+      const { uuid } = store.listEvents(id).findLast(({ event }) => event.kind === "user")!.event as { uuid: string };
+      await backend.shutdown();
+      const again = await makeBackend(dir, { backend: { readTranscript: async () => ({ received: new Set(read ? [uuid] : ["earlier"]), compactedAt: null }) } });
+      onTestFinished(() => again.backend.shutdown());
+      let release!: () => void;
+      const gate = new Promise<void>((resolve) => (release = resolve));
+      const sends = vi.spyOn(FakeRunner.prototype, "send");
+      onTestFinished(() => sends.mockRestore());
+      sends.mockImplementationOnce(function (this: FakeRunner, ...args) { void gate.then(() => this.send(...args)); });
+      await again.backend.resumeInterrupted();
+      const { hooks } = again.runners[0] as unknown as { hooks: RunnerHooks };
+      again.backend.sendUserMessage(id, "never mind");
+      expect(hooks.note!()).toBe(YIELD_NOTE);
+      again.backend.pauseForUser(id);
+      release();
+      await waitFor(() => {
+        // The fake agent asks for a tool as it goes on.
+        for (const approval of again.backend.pendingApprovals()) again.backend.resolveApproval(approval.id, true);
+        return again.statusOf(id) === "idle";
+      }, "the resumed turn");
+      expect(again.backend.getDashboard().actions).toMatchObject([{ ship: true, status: "paused" }]);
+    });
+
+    it("stays in progress over a restart", async () => {
+      const t = await putOff();
+      await t.goesOn();
+      await t.backend.shutdown();
+      const again = await makeBackend(t.dir);
+      onTestFinished(() => again.backend.shutdown());
+      const status = () => again.backend.getDashboard().actions.map((a) => a.status);
+      expect(status()).toEqual(["sent"]);
+      await again.backend.resumeInterrupted();
+      expect(status()).toEqual(["sent"]);
+      await waitFor(() => again.statusOf(t.id) === "idle", "the resumed turn");
+      expect(status()).toEqual(["unconfirmed"]);
+    });
   });
 
   it("does not mistake a completed turn for a merge or send Ship twice before a fresh mark", async () => {

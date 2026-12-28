@@ -2406,7 +2406,7 @@ it("keeps the user's work and a paired lead's apart when one puts off the other"
   const said = () => b.backend.getEvents(worker.id).flatMap(({ event }) => event.kind === "user" ? [event.text] : []);
   end();
   await waitFor(() => said().at(-1) === "the user's", "the user's message");
-  expect(b.backend["yields"].deferredWork(worker.id)).toEqual({ other: true });
+  expect(b.backend["yields"].deferredWork(worker.id)).toEqual({ other: true, messages: expect.any(Object) });
   end();
   await waitFor(() => said().at(-1) === GO_ON_NOTE, "the lead's work");
   // The user's own work, gone on with, isn't the lead's to see.

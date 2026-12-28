@@ -19,7 +19,7 @@ To get back to it from anywhere, use the **Dashboard** row at the top of the sid
 
 The number on the button and the sidebar row counts **Waiting for you**, and choices under **Decided for now** that are about to get harder to change. Finished work isn't in it, but keeps its dot in the sidebar until you read it.
 
-Changes you requested stay in In progress while the thread runs, including background commands and resumed work. Once it finishes, any change it hasn’t confirmed moves to Stuck.
+Changes you requested stay in In progress while the thread runs, including background commands and resumed work, and while it has yet to go on with them after [ending its turn for a message](conversations.md#messages-that-wait-for-a-turn-to-end). So does a request to ship, which moves to Stuck while a paused queue holds it. Once it finishes, any change it hasn’t confirmed moves to Stuck.
 
 Failed dashboard requests go straight to Stuck. Other failures are in Waiting for you until you reply or open the thread, and then in Stuck. One that was stopped, or cut off as Nimis quit, is in Stuck right away. While a thread that coordinates it is working, it's in In progress instead, since that one can still see to it.
 

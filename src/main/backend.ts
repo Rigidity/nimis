@@ -1909,7 +1909,8 @@ export class Backend {
 
   /** After a second unexpected stop within an hour, leaves everything that was cut off for the user, and says so once. `uncleared`: those whose earlier session may still be running. */
   private leaveCutOff(uncleared: ReadonlySet<string>): void {
-    for (const id of this.yields.threadsWithWork()) if (!this.store.listQueue(id).length && !this.queuePaused.has(id)) this.yields.forget(id);
+    // What no pause will hold (see leave) would start by itself later, once the message that waits for a snooze is removed, say.
+    for (const id of this.yields.threadsWithWork()) if (!this.queuePaused.has(id) && (!this.store.listQueue(id).length || this.waitsForWake(id))) this.yields.forget(id);
     const left: string[] = [];
     this.leavingCutOff = true;
     try {
@@ -1930,12 +1931,17 @@ export class Backend {
     }
   }
 
+  /** Whether the thread's queue waits for its snooze to end. */
+  private waitsForWake(id: string): boolean {
+    return this.mustThread(id).snoozedUntil !== null && !!this.store.listQueue(id)[0]?.origin?.waitForWake;
+  }
+
   /** Closes the thread's cut-off turn or setup, or pauses its queue. Whether that leaves something for the user to pick up. */
   private leave(id: string, uncleared: boolean): boolean {
-    const { settledAt, snoozedUntil } = this.mustThread(id);
+    const { settledAt } = this.mustThread(id);
     const working = this.resumes.has(id) || this.setupResumes.has(id);
     // A queue that wouldn't have sent anything yet goes on waiting for what it waits for.
-    const queued = this.startupQueues.delete(id) && settledAt === null && !(snoozedUntil !== null && this.store.listQueue(id)[0]?.origin?.waitForWake);
+    const queued = this.startupQueues.delete(id) && settledAt === null && !this.waitsForWake(id);
     if (queued) this.pauseQueue(id, STOPPED_TWICE);
     if (this.setupResumes.delete(id)) this.setupCutOff(id, `${QUIT_MID_SETUP} ${STOPPED_TWICE}, so it wasn't set up again.${START_OVER}`);
     else if (this.resumes.has(id)) {
@@ -2098,6 +2104,8 @@ export class Backend {
           ? "Nimis couldn't verify delivery before restart. Remove any duplicates before resuming the queue."
           : "Review the queued messages before continuing the interrupted work.";
         const count = inputs.length;
+        // First, so that a pause holds what the turn went on with, though no message is left to.
+        this.yields.putBack(threadId);
         if (count) {
           this.queuePausedBy.delete(threadId);
           // The user's own pause stays theirs, even once these are removed. The notice below says this too.
@@ -6300,8 +6308,13 @@ export class Backend {
 
   /** Clears what the thread put off (see TurnYields.forget), and a pause that held nothing else. */
   private forgetDeferred(threadId: string, keepDirect = false): void {
+    const work = this.yields.putOff(threadId);
     this.yields.forget(threadId, keepDirect);
     if (this.clearEmptyPause(threadId)) this.emitQueue(threadId);
+    if (!work?.messages) return;
+    // What the user asked for on the dashboard may no longer be on its way.
+    this.dashboard.stopped(threadId);
+    this.dashboard.changed();
   }
 
   /** The conflict that the thread put off isn't to go on with any more, nor does it hold a pause. */
@@ -6328,7 +6341,8 @@ export class Backend {
   /** A message to stop calls off what the thread put off, or is on. Another thread's doesn't for what the user gave it directly. */
   private callOff(threadId: string, text: string, direct: boolean): void {
     const inTurn = this.inTurn(threadId);
-    if (!direct && inTurn && this.turnWork(threadId).direct) return;
+    // One waiting to be resumed goes on with that too, so putting it back would have it done twice.
+    if (!direct && (inTurn ? this.turnWork(threadId).direct : this.resumes.has(threadId) && this.yields.onDirect(threadId))) return;
     const off = callsOffWork(text);
     if (off) this.dropDeferred(threadId, !direct);
     // The agent can be told again of another message that waits, so its turn's end has to know.
@@ -6371,7 +6385,7 @@ export class Backend {
     const apart = work.direct && (work.other || work.conflict) && this.assistantHears(id);
     try {
       const others = (["other", "conflict"] as const).filter((part) => work[part]);
-      const now = apart ? { direct: work.direct, dropped: [...(work.dropped ?? []), ...others] } : work;
+      const now = apart ? { direct: work.direct, dropped: [...(work.dropped ?? []), ...others], messages: work.messages } : work;
       this.sendNow(id, goOnNote(now), [], { note: true, directReportAt: work.direct });
       this.yields.goOn(id, now);
     } catch (err) {
@@ -7356,7 +7370,10 @@ export class Backend {
     if (wasInterrupted && !end.ok) this.appendEvent(threadId, { kind: "interrupted" });
     if (wasInterrupted) this.lastTurnStopped.add(threadId);
     else this.lastTurnStopped.delete(threadId);
-    this.yields.turnEnded(threadId, end.ok, this.turnWork(threadId), wasInterrupted);
+    const work = this.turnWork(threadId);
+    const answers = (this.pending.get(threadId) ?? []).filter((m) => !end.answers || end.answers.includes(m.uuid)).flatMap((m) => [m.uuid, ...(m.recovered ?? [])]);
+    const part = work.direct ? "direct" : work.other ? "other" : "conflict";
+    this.yields.turnEnded(threadId, end.ok, { ...work, messages: Object.fromEntries(answers.map((uuid) => [uuid, part])) }, wasInterrupted);
     const stillBusy = this.answered(threadId, end.answers);
     if (!stillBusy && !this.hasActiveTasks(threadId) && !this.pendingReports.has(threadId)) this.deliveryLimits.delete(threadId);
     const error = !end.ok && !wasInterrupted ? (end.failure ?? "the turn failed") : null;
@@ -10057,7 +10074,8 @@ export class Backend {
       // An answer to a question still belongs to the turn that heard it.
       working: (id, message, changing) => this.resumes.has(id) || this.agentsWorking(id)
         || (changing && (this.inTurn(id) || (this.hasActiveTasks(id) && this.store.getThread(id)?.status === "idle")))
-        || !!this.pending.get(id)?.some(m => m.uuid === message || (!!message && m.recovered?.includes(message))),
+        || !!this.pending.get(id)?.some(m => m.uuid === message || (!!message && m.recovered?.includes(message)))
+        || this.yields.unfinished(id, message),
       idle: (id) => !this.inTurn(id) && !isBusy(this.mustThread(id).status) && !isSettingUp(this.mustThread(id).status),
       turnMessage: (id) => this.pending.get(id)?.at(-1)?.uuid ?? null,
       note: (id, text, keep) => {
@@ -10412,7 +10430,8 @@ export class Backend {
 
   private dashboardActions() {
     return dashboardActions(this.store, id => this.queuePaused.has(id),
-      (id, message) => !!this.pending.get(id)?.some(m => m.uuid === message || m.recovered?.includes(message)),
+      (id, message) => this.yields.unfinished(id, message) || !!this.pending.get(id)?.some(m => m.uuid === message || m.recovered?.includes(message)),
+      (id, message) => !!this.yields.deferredWork(id)?.messages?.[message],
       id => this.resumes.has(id) || this.agentsWorking(id),
       id => this.lastTurnStopped.has(id) || this.store.stoppedSinceMessage(id) || this.store.lastTurnCutOff(id));
   }

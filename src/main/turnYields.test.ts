@@ -725,6 +725,36 @@ describe("what the turn put off", () => {
     expect(t.turns()).toEqual([{ text: expect.stringContaining("next"), goesOn: false }, { text: expect.stringContaining("last"), goesOn: false }]);
   });
 
+  it.each(ways)("isn't gone on with twice when an agent says to stop before the turn on it %s is resumed", async (how) => {
+    const t = await quitDuring(how);
+    expect(t.backend["resumes"].has(t.b)).toBe(true);
+    t.backend.sendMessage(t.b, "Stop.", t.a);
+    await t.backend.resumeInterrupted();
+    await waitFor(() => t.turns().some(({ text }) => text.includes("Stop.")) && t.statusOf(t.b) === "idle", "both");
+    await settle();
+    await t.idle();
+    expect(t.turns().filter(({ text }) => text.startsWith(GO_ON_NOTE))).toEqual([]);
+    expect(t.turns()).toHaveLength(2);
+    expect(t.kept()).toBeUndefined();
+  });
+
+  it("is off when an agent says to stop before the turn on it is resumed, if it isn't the user's", async () => {
+    const t = await quitDuring("with a message");
+    t.backend["yields"]["set"](t.b, { putOff: { other: true }, takenAlong: true });
+    t.backend.sendMessage(t.b, "Stop.", t.a);
+    expect(t.backend["yields"].putOff(t.b)).toBeUndefined();
+  });
+
+  it("is off when the user says to stop before the turn on it is resumed", async () => {
+    const t = await quitDuring("with a message");
+    t.backend.sendUserMessage(t.b, "Stop.");
+    expect(t.backend["yields"].putOff(t.b)).toBeUndefined();
+    await t.backend.resumeInterrupted();
+    await waitFor(() => t.turns().some(({ text }) => text.includes("Stop.")) && t.statusOf(t.b) === "idle", "both");
+    await settle();
+    expect(t.turns().filter(({ goesOn }) => goesOn)).toEqual([]);
+  });
+
   it("still goes on after an agent stops the turn on it that waits to be resumed", async () => {
     const t = await quitDuring("with a message");
     expect(t.backend["resumes"].has(t.b)).toBe(true);
@@ -749,6 +779,31 @@ describe("what the turn put off", () => {
     t.backend.resumeQueue(t.b);
     await t.idle();
     expect(carried(t).slice(t.before)).toEqual(["second"]);
+  });
+
+  it("knows which messages it's from, each with its part, until that part is done or off", () => {
+    const work = new TurnYields({}, () => {});
+    const on = () => ["ship", "news", "more"].filter((id) => work.unfinished("t", id));
+    const putOff = (more: Parameters<TurnYields["turnEnded"]>[2]) => (work.tell("t"), work.turnEnded("t", true, more));
+    putOff({ direct: 5, messages: { ship: "direct" } });
+    work.turnStarted("t", []);
+    putOff({ other: true, messages: { news: "other" } });
+    expect(on()).toEqual(["ship", "news"]);
+    // One part gets a turn of its own, which is asked to end as well.
+    work.turnStarted("t", []);
+    work.goOn("t", { direct: 5, dropped: ["other"], messages: work.deferredWork("t")!.messages });
+    expect(work.deferredWork("t")).toMatchObject({ messages: { news: "other" } });
+    expect(on()).toEqual(["ship", "news"]);
+    putOff({ direct: 6, messages: { more: "direct" } });
+    expect(on()).toEqual(["ship", "news", "more"]);
+    work.without("t", "other");
+    expect(on()).toEqual(["ship", "more"]);
+    // Work put off without a message to go by counts as anything's.
+    expect([work.unfinished("t", null), work.unfinished("other", null)]).toEqual([true, false]);
+    work.takeAlong("t");
+    expect(on()).toEqual(["ship", "more"]);
+    work.turnEnded("t", true);
+    expect(on()).toEqual([]);
   });
 
   it("comes back in full, with what's off still left out, when a turn for one part of it is stopped for a message", () => {
@@ -822,6 +877,7 @@ describe("what the turn put off", () => {
     const work = t.backend["yields"];
     work.tell(t.b);
     work.turnEnded(t.b, true, { other: true });
+    const goOn = vi.spyOn(work, "goOn");
     t.backend.sendUserMessage(t.b, "user 1");
     expect(t.note()).toBe(YIELD_NOTE);
     t.end();
@@ -830,6 +886,8 @@ describe("what the turn put off", () => {
     expect(t.said().slice(-3)).toEqual(["user 1", goOnNote({ direct: 1, dropped: ["other"] }), goOnNote({ other: true, dropped: ["direct"] })]);
     const notes = t.backend.getEvents(t.b).flatMap(({ event }) => event.kind === "user" && event.text.startsWith(GO_ON_NOTE) ? [event.directReportAt] : []);
     expect(notes).toEqual([expect.any(Number), undefined]);
+    // The first is still on the user's messages, for the dashboard.
+    expect(Object.values(goOn.mock.calls[0][1].messages ?? {})).toContain("direct");
     expect(deferred(t)).toEqual([]);
   });
 
@@ -986,7 +1044,7 @@ describe("what the turn put off", () => {
     expect(work.deferredWork(t.b)).toBeUndefined();
     t.backend["resumes"].set(t.b, { held: [] } as never);
     t.backend["holdResume"](t.b, "Check it.", [], []);
-    expect(work.deferredWork(t.b)).toEqual({ direct: expect.any(Number) });
+    expect(work.deferredWork(t.b)).toMatchObject({ direct: expect.any(Number) });
   });
 
   it.each(["with a message", "by itself"])("is put off again by a turn that goes on with it %s", async (how) => {
@@ -1054,10 +1112,10 @@ describe("what the turn put off", () => {
       return (await nimisMcp(t.backend, t.a).call("interrupt_thread", { threadId: t.b, pauseQueue: false })).content[0].text;
     };
     const answer = await stop();
-    expect(work.deferredWork(t.b)).toEqual({ direct, dropped: ["other"] });
+    expect(work.deferredWork(t.b)).toEqual({ direct, dropped: ["other"], messages: expect.any(Object) });
     if (answer) expect(answer).toMatch(/won't go on with the work it had put off for a message\. (It can still go on with other|Resuming the queue also lets it go on with) work it had put off\./);
     expect(await stop() ?? "").not.toContain("won't go on");
-    expect(work.deferredWork(t.b)).toEqual({ direct, dropped: ["other"] });
+    expect(work.deferredWork(t.b)).toEqual({ direct, dropped: ["other"], messages: expect.any(Object) });
   });
 
   it.each([true, false])("goes on after an agent stops the turn of its own message (an assistant watches: %s)", async (watched) => {

@@ -48,8 +48,19 @@ export interface Deferred {
   conflict?: true;
   /** The parts put off with these that the thread isn't to go on with, or not in the same turn. */
   dropped?: Part[];
+  /** The messages it's from, each with the part it belongs to, for the dashboard to know what's still on its way. */
+  messages?: Record<string, Part>;
 }
 type Part = "direct" | "other" | "conflict";
+/** The work without what has none of its parts left, if any is left at all. */
+const tidy = (work?: Deferred): Deferred | undefined => {
+  if (!work?.direct && !work?.other && !work?.conflict) return;
+  const dropped = work.dropped?.filter((part) => !work[part]);
+  const messages = Object.entries(work.messages ?? {}).filter(([, part]) => work[part]);
+  return { ...work, dropped: dropped?.length ? dropped : undefined, messages: messages.length ? Object.fromEntries(messages) : undefined };
+};
+/** Both, with the later one's word on what they share. */
+const joined = (a?: Deferred, b?: Deferred): Deferred => ({ ...a, ...b, messages: { ...a?.messages, ...b?.messages } });
 
 /** What's kept of a thread over a restart. */
 export interface Yield {
@@ -78,13 +89,7 @@ export class TurnYields {
 
   private set(threadId: string, next: Yield): void {
     // Without what's undefined or empty.
-    const kept = JSON.parse(JSON.stringify(next)) as Yield;
-    const work = kept.putOff;
-    if (!work?.direct && !work?.other && !work?.conflict) delete kept.putOff;
-    else if (work.dropped) {
-      work.dropped = work.dropped.filter((part) => !work[part]);
-      if (!work.dropped.length) delete work.dropped;
-    }
+    const kept = JSON.parse(JSON.stringify({ ...next, putOff: tidy(next.putOff), goingOn: tidy(next.goingOn) })) as Yield;
     if (!kept.behind?.length) delete kept.behind;
     if (JSON.stringify(kept) === JSON.stringify(this.threads[threadId] ?? {})) return;
     if (Object.keys(kept).length) this.threads[threadId] = kept;
@@ -183,15 +188,28 @@ export class TurnYields {
   turnEnded(threadId: string, ok: boolean, work: Deferred = {}, stopped = false): void {
     const { told, calledOff, goingOn, putOff } = this.threads[threadId] ?? {};
     // One that ended well all the same, without being asked to, is done with it.
-    const left = stopped && (!ok || told) ? { ...goingOn, ...putOff } : this.deferredWork(threadId);
+    const all = joined(goingOn, putOff);
+    const left = stopped && (!ok || told) ? all : this.deferredWork(threadId);
     this.heard.delete(threadId);
-    this.set(threadId, { putOff: told && ok && !stopped && !calledOff ? { ...left, ...work } : left });
+    this.set(threadId, { putOff: told && ok && !stopped && !calledOff ? joined(all, work) : left });
     this.ciWaits.delete(threadId);
   }
 
   /** What the thread put off, though its turn may be on that again. */
   putOff(threadId: string): Deferred | undefined {
     return this.threads[threadId]?.putOff;
+  }
+
+  /** Whether what this message asked for was put off, and isn't done yet: the running turn may be on it again. Without one, whether anything was. */
+  unfinished(threadId: string, message: string | null): boolean {
+    const { putOff, goingOn } = this.threads[threadId] ?? {};
+    return message === null ? !!(putOff ?? goingOn) : !!(putOff?.messages?.[message] ?? goingOn?.messages?.[message]);
+  }
+
+  /** Whether the thread's turn, perhaps one still to be resumed, goes on with what the user gave it directly. */
+  onDirect(threadId: string): boolean {
+    const { putOff, takenAlong, goingOn } = this.threads[threadId] ?? {};
+    return !!(goingOn?.direct || (takenAlong && putOff?.direct));
   }
 
   /** The thread's turn goes on with all it put off. */
