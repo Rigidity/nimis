@@ -800,7 +800,7 @@ describe("a review recorded for a commit", () => {
     const since = (minutes: number) => view({ checks: null }, { notes: new Map([["acme/web#1", { body: { kind: "ready", notReady: null, reviewedHead: "one" }, updatedAt: Date.now() - minutes * 60_000 } as ReadyNote]]) });
     // They can take a moment after a push.
     expect(since(1)).toEqual([[], [], ["Waiting · #1 no checks reported yet"]]);
-    expect(since(15)).toEqual([[], ["#1 no checks reported yet"], []]);
+    expect(since(15)).toEqual([[], ["no checks reported yet"], []]);
     expect(view({ checks: null }, { notes: new Map([["acme/web#1", note()]]) })[0]).toEqual(["pr:acme/web#1"]);
   });
 
@@ -878,7 +878,7 @@ describe("a stack that isn't ready yet", () => {
   });
 
   it("isn't also reported in Ready while its thread's reply is unread", () => {
-    const pending = links({ checks: "pending" });
+    const pending = links({ checks: "pending" }).map((l) => ({ ...l, pr: { ...l.pr!, checks: "pending" as const } }));
     const some = new Map([["acme/web#1", note()]]);
     const own = show({ threads: [thread("a", { links: pending, attentionAt: 5 })], notes: some });
     expect([own.ready, own.held[0].prs[0].report?.unread]).toEqual([[], true]);

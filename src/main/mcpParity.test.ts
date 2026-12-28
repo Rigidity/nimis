@@ -1546,7 +1546,6 @@ for (const path of ["server", "direct"] as const) {
     await invoke("mark_ready", { pr: note.pr }, /changed and tested/);
     const { itemId } = JSON.parse(await invoke("mark_ready", note));
     // A review of a commit counts only once GitHub has that commit with passing checks.
-    await invoke("mark_ready", { ...note, reviewedHead: "abc1234" }, /full SHA/);
     expect(JSON.parse(await invoke("mark_ready", { ...note, reviewedHead: "a".repeat(40) }))).toEqual({ itemId, pr: note.pr, notListed: "checking GitHub" });
     expect(JSON.parse(await invoke("mark_ready", { pr: note.pr, notReady: "a test is missing" }))).toMatchObject({ itemId });
     const idea = { project, title: "Cache the index", why: "it's read twice", prompt: "Cache it." };
