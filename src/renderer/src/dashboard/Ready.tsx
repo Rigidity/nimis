@@ -109,12 +109,15 @@ export function Ready({ actions, questions = [], reviews, paired = false, onPeer
     const open = reading === id || prs.some(p => p.id === reading);
     // What someone can act on comes before what only waits. Open, each PR gives its own.
     const why = !open && (issues.find(p => p.stuck) ?? issues[0]);
-    const doing = prs.map(p => p.doing).find(d => d && d !== QUESTION_OPEN);
+    const name = (p: ReviewPr) => shortRef(p.link.ref, context.repoOf(p.thread.projectId));
+    // Named, as it's often not the PR whose reason is given.
+    const onIt = prs.find(p => p.doing && p.doing !== QUESTION_OPEN);
+    const report = !open && prs.map(p => p.report?.prs).find(Boolean);
     const asks = issues.length > 0 && (questionOpen(prs, questions) || prs.some(p => p.doing === QUESTION_OPEN));
     const summary = dotted(issues.length > 0 && issues.length < prs.length && <Problem>{issues.length} blocked · Ship waits for all PRs</Problem>,
-      why && <Problem>{shortRef(why.link.ref, context.repoOf(why.thread.projectId))} {why.blocker}</Problem>,
-      asks && <Problem>{QUESTION_OPEN}</Problem>, doing, `${nameOf(first.thread.projectId)} ${prList(prs, context.repoOf)}`, ...stackDetail(prs), !held.includes(group) && prAge(prs), prs.some(p => p.report?.unread) && "not read yet");
-    return <Fold action={action} threadTitle={first.thread.title} key={id} id={id} icon={<Layers className={isReady(prs) ? "text-info" : "text-muted-foreground"} />} title={title ?? "Stack"} count={`${title ? "stack " : ""}of ${prs.length}`}
+      why && <Problem>{name(why)} {why.blocker}{why.stuck && onIt && ", nobody on it"}</Problem>, report && <Problem>{report}</Problem>,
+      asks && <Problem>{QUESTION_OPEN}</Problem>, onIt && `${name(onIt)} ${onIt.doing}`, `${nameOf(first.thread.projectId)} ${prList(prs, context.repoOf)}`, ...stackDetail(prs), !held.includes(group) && prAge(prs), prs.some(p => p.report?.unread) && "not read yet");
+    return <Fold action={action} threadTitle={first.thread.title} key={id} id={id} icon={<Layers className={isReady(prs) ? "text-info" : "text-muted-foreground"} />} title={title ?? (group.rest ? "Rest of a stack" : "Stack")} count={group.rest ? `${title ? "rest of stack, " : ""}${prs.length} PRs` : `${title ? "stack " : ""}of ${prs.length}`}
       open={open} onToggle={() => setReading(open ? null : id)} summary={summary} onOpen={() => context.onOpen(first.thread.id)}>
       {prs.map(pr => show(pr, null, prs, id))}
       {prs.map((pr, i) => prs.findIndex(p => p.thread.id === pr.thread.id) === i &&

@@ -746,6 +746,8 @@ describe("dashboard requests on desktop and phone", () => {
     expect(asked(again.backend)).toMatchObject({ ...request, status: "paused" });
     again.backend.resumeQueue(id);
     // The agent has it, and its turn ends without a merge.
+    await waitFor(() => asked(again.backend).status === "sent", "sent");
+    expect(asked(again.backend)).toMatchObject(request);
     await waitFor(() => asked(again.backend).status === "unconfirmed", "delivered");
     expect(asked(again.backend)).toMatchObject(request);
   });

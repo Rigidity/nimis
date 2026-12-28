@@ -31,7 +31,7 @@ const readyShape = {
   lookClosely: note.optional().describe('What you\'re unsure about or want checked, and where, in a few words, like "rounding on refunds".'),
   stackTitle: text(DASHBOARD_LIMITS.label).optional().describe('For a PR in a stack: what the whole stack does, in a few words, like "CSV import". It titles the stack, so don\'t repeat one PR\'s title. Needed once, for a PR on top of another. Give it again only to change it.'),
   reviewedHead: z.string().trim().toLowerCase().regex(/^[0-9a-f]{40}$/, "Give the commit's full SHA.").optional()
-    .describe("The full SHA of the commit that a clean independent review covers and that was tested. A PR that's ready needs it. It says nothing about CI. Another commit voids it."),
+    .describe("The full SHA of the commit that a clean independent review covers and that was tested. A PR that's ready needs it. Another commit voids it."),
   noCi: z.literal(true).optional().describe("Only if you checked that the repository has no CI. Without it, a PR with no checks isn't listed, as they can take a minute to show after a push."),
   notReady: text(DASHBOARD_LIMITS.why).optional().describe("Why it isn't ready, instead of the fields above. Running CI alone is no reason (give reviewedHead). Like \"the refund case is untested\" or \"it conflicts with main\"."),
 };
@@ -86,8 +86,11 @@ export class DashboardNotes {
     if (args.notReady !== undefined && (args.reviewedHead || args.noCi)) throw new Error("Give reviewedHead for a clean review, or notReady for a PR that isn't ready, not both.");
     // A PR opened or pushed just now may not have been looked at yet, so it isn't known whether it's in a stack, or that it's at that commit.
     if (args.notReady === undefined && ((!args.stackTitle && link.pr?.below === undefined) || args.reviewedHead !== link.pr?.head)) {
+      const known = noteOn(link.ref);
       await Promise.race([this.backend.refreshLinks(thread.id), new Promise((resolve) => setTimeout(resolve, GITHUB_WAIT).unref())]);
       ({ thread, link } = find());
+      const now = noteOn(link.ref);
+      if (now?.id !== known?.id || now?.revision !== known?.revision) throw new Error("This PR's note was changed or put away meanwhile. Check why before you mark it again.");
     }
     const before = noteOn(link.ref);
     const below = link.pr?.below ? noteOn(link.ref.replace(/\d+$/, String(link.pr.below))) : undefined;
@@ -219,7 +222,7 @@ export function dashboardNoteTools(define: DefineTool, mustProject: (backend: Ba
   return {
     mark_ready: define({
       description:
-        "Call this only after clean independent review covers a PR's current changes, even while CI runs. The user's dashboard lists it as ready once GitHub shows that the reviewed commit's checks passed. " +
+        "Record that clean independent review covers a PR's current changes, even while CI runs. The user's dashboard lists it as ready once GitHub shows that the reviewed commit's checks passed. " +
         "Substantive fixes need fresh independent review. If review stops without a clean result, still publish as requested and call this with notReady explaining why. " +
         "Mark each qualifying PR of a stack. One is listed only while those below it are ready too, each linked to a visible open worker on this or a linked computer. " +
         "GitHub calls a stacked PR mergeable even if it conflicts with the default branch, so check that yourself. " +

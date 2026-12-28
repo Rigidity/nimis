@@ -171,7 +171,7 @@ export function liveKey(threads: readonly Thread[], tasks: DashboardProps["tasks
 
 /** The line under the title, with what needs the user: "4 waiting for you · 2 decided for now · 5 ready to look at · 1 stuck". */
 export function summary({ waiting, decided, ready, held, stuck, trying }: { waiting: number; decided: number; ready: number; held?: number; stuck: number; trying?: number }, linked: number | null): string {
-  const parts = [waiting ? `${waiting} waiting for you` : "", decided ? `${decided} decided for now` : "", ready ? `${ready} ready to look at` : "", held ? `${held} not ready yet` : "", stuck ? `${stuck} stuck` : "", trying ? `${trying} to try` : ""];
+  const parts = [waiting ? `${waiting} waiting for you` : "", decided ? `${decided} decided for now` : "", ready ? `${ready} ready to look at` : "", stuck ? `${stuck} stuck` : "", held ? `${held} not ready yet` : "", trying ? `${trying} to try` : ""];
   if (linked) parts.push(`${linked} on linked computers, in the sidebar`);
   return parts.filter(Boolean).join(" · ") || (linked === null ? "All caught up." : "All caught up on this computer.");
 }

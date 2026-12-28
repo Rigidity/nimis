@@ -177,10 +177,16 @@ it("shows a stack that isn't ready apart from Ready, with why, its order and an 
   expect(open).not.toContain("fix it");
   // Closed, it names what needs work before what only waits, and who is on it.
   const failing = [{ ...stack[0], status: "running" }].map(t => ({ ...t, links: [t.links[0], { ...t.links[1], pr: { ...t.links[1].pr!, checks: "failing" } }] })) as Thread[];
-  expect(page([note({}), { ...note({}), id: "two", pr: "acme/web#2" }], failing)).toMatch(/Not ready yet.*#1 checks running.*being worked on/s);
+  expect(page([note({}), { ...note({}), id: "two", pr: "acme/web#2" }], failing)).toMatch(/Not ready yet.*#1 checks running.*#1 being worked on/s);
   const left = [failing[0], { ...failing[0], id: "other", status: "idle", links: [failing[0].links[1]] }] as Thread[];
   left[0] = { ...left[0], links: [failing[0].links[0]] };
-  expect(page([note({}), { ...note({}), id: "two", threadId: "other", pr: "acme/web#2" }], left)).toMatch(/Not ready yet.*#2 checks failed.*being worked on/s);
+  expect(page([note({}), { ...note({}), id: "two", threadId: "other", pr: "acme/web#2" }], left)).toMatch(/Not ready yet.*#2 checks failed, nobody on it.*#1 being worked on/s);
+  // One a request left out waits by itself, with nothing to ship it.
+  const request = { threadId: stack[0].id, reviews: [{ ref: "acme/web#1", revision: "v" }], ship: true, status: "queued" as const };
+  const { held: [rest] } = dashboard({ projects, threads: stack, waiting: [], tasks: {}, live, actions: [request], notes: notesByPr([note({}), { ...note({}), id: "two", pr: "acme/web#2" }]) });
+  const alone = renderToStaticMarkup(createElement(Ready, { setReading: vi.fn(), context, nameOf: () => "web", reviews: [], items: [], held: [rest], stuck: [], outcomes: [], threads: stack, reading: rest.prs[0].id }));
+  expect(alone).toMatch(/Totals.*Waiting for #1 below it to be ready · not in your Ship request.*Ask anything…/s);
+  expect(alone).not.toMatch(/>Ship<|fix it|stopped/);
 });
 
 it("offers a reply to an idle report listed in In progress", () => {

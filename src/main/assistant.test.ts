@@ -133,7 +133,7 @@ describe("assistant guidance", () => {
     const prompt = sessionPrompt({ assistant, cwd: "/work", branch: "fix", forkedFrom: null });
     for (const rule of [
       "Ready and Ship both require clean independent review covering the current changes and passing CI on the live head",
-      "Verify that CI passed or the repository has no CI configured. Missing or pending results don't count as passing",
+      "Before Ship, verify that CI passed or the repository has no CI configured. Missing or pending results don't count as passing",
       "Reuse valid review evidence for unchanged work",
       "Every substantive change, including a fix after the final pass, needs fresh independent review and retesting",
       "Self-review can't clear this requirement",

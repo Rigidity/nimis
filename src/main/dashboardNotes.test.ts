@@ -217,6 +217,19 @@ it("takes a review only of one full commit, and never together with a hold", asy
   expect(t.items()).toEqual([]);
 });
 
+it("doesn't write over a hold or a dismissal that came while it asked GitHub", async () => {
+  const t = await setUp();
+  t.link(t.worker, "acme/app#12");
+  const { itemId } = await t.call(t.worker, "mark_ready", { ...note, pr: "#12" });
+  const during = (change: () => void) => vi.spyOn(t.backend, "refreshLinks").mockImplementationOnce(async () => change());
+  during(() => void t.store.dashboard.markReady(t.items()[0] as never, { body: { ...t.items()[0].body, notReady: "the user asked to hold it" } as never, threadId: t.worker, threadTitle: "", projectId: t.project.id, projectName: "", leadId: t.lead, pr: "acme/app#12" }, 9));
+  await expect(t.call(t.worker, "mark_ready", { ...note, pr: "#12" })).rejects.toThrow(/changed or put away meanwhile/);
+  expect(t.items()).toMatchObject([{ id: itemId, body: { notReady: "the user asked to hold it" } }]);
+  during(() => void t.backend.dashboard.dismiss(itemId));
+  await expect(t.call(t.worker, "mark_ready", { ...note, pr: "#12" })).rejects.toThrow(/changed or put away meanwhile/);
+  expect(t.items()).toEqual([]);
+});
+
 it("credits the worker though its lead writes first, and drops only the note whose PR closed", async () => {
   const t = await setUp();
   for (const pr of ["acme/app#13", "acme/app#14"]) {
