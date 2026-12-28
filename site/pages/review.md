@@ -28,6 +28,6 @@ Use **Save for later** (**Save** on a phone) to remove one result from the count
 
 ## Finish the thread
 
-Merge on GitHub or explicitly ask the agent to merge. **Ship** previews what you’ll ask the agent to merge. Check every PR listed before sending, especially for a stack.
+Merge on GitHub or explicitly ask the agent to merge. **Ship** previews what you’ll ask the agent to merge. Check every PR listed before sending, especially for a stack. Your request still covers rebases and fixes within its scope, after fresh checks and any needed review. To allow only the commit shown, reply with that limit instead.
 
 Choose **Settle** to move a thread out of the active list. Nimis normally settles it after its PR merges. By default, cleanup can delete eligible settled threads, their branches and worktrees after 72 hours, including ignored files. Save anything important first or change **Clean up settled threads** in Settings.

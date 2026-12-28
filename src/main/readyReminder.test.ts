@@ -372,5 +372,6 @@ it("reuses the held CI report when a worker wakes after the reminder delay", asy
   await t.refresh();
   expect(sent).toHaveBeenCalledTimes(1);
   expect(sent.mock.calls[0][0].preferences).toContain("No readiness decision");
+  expect(sent.mock.calls[0][0].preferences).toContain("It grants no further work and leaves the user's existing requests, such as Ship, in place");
   expect(t.reminders()).toEqual([]);
 });
