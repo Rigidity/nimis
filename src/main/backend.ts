@@ -156,6 +156,7 @@ import {
   normalizeJiraSite,
   parseGitHubRef,
   givesWork,
+  callsOffWork,
   holdsPrWork,
   ownRequest,
   refusesFixes,
@@ -243,6 +244,7 @@ import { DevServerWatch, lsofPorts, type PortLister } from "./devServers";
 import { commandOf, coveredInputs, LEFTOVER_NOTE, type RelaunchRecord, relaunchedNote, inOwnTurn, lostTaskResumesInARow, lostTasksNote, lastResultAt, onlyGoneWork, GONE_WORK, planResume, RESUME_NUDGE, type Transcript, type ResumePlan, type Unanswered, unansweredMessages, userMessageCount } from "./resume";
 import { type SlotAnswer, SlotQueue, SLOTS_RESUME_NOTE } from "./slots";
 import { SlotRuns } from "./slotRuns";
+import { CONTINUE_NOTE, type Left, slotYieldNote, TurnYields } from "./turnYields";
 import { applyPlanUsage, type Calibration, calibrate, claudeReadAgainst, estimateShares, turnCost, withoutReadings } from "./usage";
 
 
@@ -852,6 +854,7 @@ export class Backend {
     if (isSettingUp(this.mustThread(id).status)) this.setupCutOff(id, "The paired desktop cancelled setup.");
     const t = this.mustThread(id);
     if (this.handoffs.has(id) || this.deleting.has(id)) throw new Error("Worker is changing. Check it before stopping.");
+    this.yields.forget(id);
     this.conflicts.holdConflicts(id, false, Date.now());
     this.cancelPrRoutes(id);
     if (this.resumes.has(id)) this.stopResume(id, "Stopped by the paired desktop before resuming.", "peer");
@@ -1287,6 +1290,8 @@ export class Backend {
   readonly slots = new SlotQueue(() => this.getSettings().buildSlots, () => this.now(), (holders) => this.machine.room(holders));
   /** The run each slot is for, whose end frees it. */
   private slotRuns = new SlotRuns(() => this.now(), (threadId) => this.tasksOf(threadId), (threadId, slotId) => this.slots.release(threadId, slotId));
+  /** Asks agents to end their turns for messages that wait in the queue (see turnYields.ts). */
+  private yields = new TurnYields();
 
   constructor(
     private store: Store,
@@ -4156,6 +4161,7 @@ export class Backend {
     // A manual reset is a hard conversation boundary, even if stopping
     // fails or nimis quits before the first message on the other side.
     this.continuityMessage.delete(threadId);
+    this.yields.forget(threadId);
     this.nextRotation = 0;
     let divider: StoredEvent;
     try {
@@ -4309,11 +4315,15 @@ export class Backend {
    * the news ahead of it.
    */
   private holdingForHandoff(id: string): boolean {
+    return this.store.getThread(id)?.status === "idle" && this.hasActiveTasks(id) && this.newsAwaitsHandoff(id);
+  }
+
+  /** Whether the queue has only news, for the session that a due handoff starts. */
+  private newsAwaitsHandoff(id: string): boolean {
     const due = this.rotationDue.get(id);
     const t = due && this.store.getThread(id);
     return !!t && t.sessionId === due.sessionId && this.now() - due.since < HANDOFF_HOLD_MS && this.runners.has(id)
-      && this.hasActiveTasks(id)
-      && !this.lastTurnStopped.has(id) && t.snoozedUntil === null && t.status === "idle"
+      && !this.lastTurnStopped.has(id) && t.snoozedUntil === null
       && !this.store.continuity(id)?.pending && this.store.listQueue(id).every(m => this.watchDelivery.note(m.id));
   }
 
@@ -4470,6 +4480,7 @@ export class Backend {
         else this.lastTurnStopped.delete(id);
         this.update(id, stopped ? { status: "error", error: stopped } : { status: "idle", error: null });
         this.repauseQueue(id, why);
+        this.yields.forget(id);
         this.dashboard.rolledBack(id);
         this.changes.schedule(id);
       },
@@ -5449,15 +5460,16 @@ export class Backend {
     return uuid;
   }
 
-  private sendRecorded(threadId: string, text: string, attachments: MessageAttachment[], uuid: string, steer: boolean, source?: string, overrideUsageStop = false, onSteerRefused?: () => void): void {
+  private sendRecorded(threadId: string, text: string, attachments: MessageAttachment[], uuid: string, steer: boolean, source?: string, overrideUsageStop = false, onSteerRefused?: () => void, remind = false): void {
     // A message mentions work as often as it asks for it, so it links nothing (see linksInPrompt); it
     // can still teach nimis the Jira site. nimis's own notes quote CI output, which can name anything.
     if (!isNimisNote(text) && this.getSettings().autoLink) this.threadLinks.learnJiraSite(findJiraSite(text));
     if (asksForWork(text)) this.noteScopeChange(threadId, false);
+    if (callsOffWork(text)) this.yields.forget(threadId);
     // Waiting to be resumed after a restart: the resume sends it along with the rest.
     const held = this.resumes.get(threadId)?.held;
     if (held) held.push({ text, uuid, ...withAttachments(attachments) });
-    else this.startTurn(threadId, text, uuid, 1, steer, attachments, undefined, source, overrideUsageStop, onSteerRefused);
+    else this.startTurn(threadId, text, uuid, 1, steer, attachments, undefined, source, overrideUsageStop, onSteerRefused, remind);
   }
 
   // Read-only MCP inspection
@@ -5885,6 +5897,7 @@ export class Backend {
       const answers = this.store.getQueued(messageId)?.origin?.dashboard;
       this.store.dequeue(messageId);
       this.forgetQueuedItem(queue.items[index]);
+      this.queuedWithdrawn(threadId);
       if (answers) this.dashboard.removed(answers);
     } else {
       const neighbor = ownedIndex(change.neighborId);
@@ -5983,9 +5996,15 @@ export class Backend {
     this.store.dequeue(item.id);
     this.watchDelivery.finishHeldEdit(id, false);
     this.forgetQueuedItem(item);
+    this.queuedWithdrawn(item.threadId);
     if (item.origin?.dashboard) this.dashboard.removed(item.origin.dashboard);
     this.emitQueue(item.threadId);
     this.drainQueue(item.threadId);
+  }
+
+  /** With no message left to go with, the reminder of what a turn left is dropped. */
+  private queuedWithdrawn(threadId: string): void {
+    if (!this.store.listQueue(threadId).some(canAutoSend)) this.yields.forget(threadId);
   }
 
   /** After removal, forget the editor and any pause on a now empty queue. */
@@ -6197,7 +6216,9 @@ export class Backend {
     if (item.origin?.dashboard) this.dashboard.delivered(item.origin.dashboard, id, threadId);
     this.emitQueue(threadId);
     this.publishEvent(stored);
-    this.sendRecorded(threadId, text, attachments, id, steer, source);
+    // The last message that waited for a turn's end comes with a reminder of what that turn left.
+    const last = !this.inTurn(threadId) && !(item.fromUser && isSlashCommand(text)) && !this.store.listQueue(threadId).some(canAutoSend);
+    this.sendRecorded(threadId, text, attachments, id, steer, source, false, undefined, last);
   }
 
   /**
@@ -6226,16 +6247,64 @@ export class Backend {
     return !!this.followUps.get(threadId)?.automatic && (this.attentionChecks.has(threadId) || this.hasActiveTasks(threadId));
   }
 
+  /** Whether a queued message whose turn has come can go by itself. */
+  private canGo(thread: Thread, item: StoredQueuedMessage): boolean {
+    return !(item.origin?.waitForWake && thread.snoozedUntil !== null) && !this.queueEditing.has(item.id) && !this.stopped(thread.provider);
+  }
+
+  /** Whether something other than a turn holds the whole queue. */
+  private queueHeld(thread: Thread): boolean {
+    return !!thread.assistantDisabled || thread.id === this.managingAssistant || this.quitting || this.queuePaused.has(thread.id) || this.forcing.has(thread.id) || this.handoffs.has(thread.id);
+  }
+
+  /** The queued messages that go by themselves once the thread's turn ends, in order. */
+  private waitingMessages(threadId: string): string[] {
+    const thread = this.store.getThread(threadId);
+    if (!thread || this.queueHeld(thread) || this.pendingStops.has(threadId) || this.interrupted.has(threadId)
+      || this.newsAwaitsHandoff(threadId)
+      // An attempt at a conflict that ends early counts as given up.
+      || this.conflicts.attempting(threadId)
+      // Its reply is the report on its PR, and news waits for that (see awaitingPrReport). Direct input takes the turn over.
+      || this.followUps.get(threadId)?.automatic) return [];
+    const queue = this.store.listQueue(threadId).filter(canAutoSend);
+    return queue.length && this.canGo(thread, queue[0]) ? queue.map((m) => m.id) : [];
+  }
+
+  private messageWaits(threadId: string): boolean {
+    return this.waitingMessages(threadId).length > 0;
+  }
+
+  /** Ends what the thread's turn only waits for, if a message waits for that turn to end, and tells the agent where the session can. */
+  private yieldTurn(threadId: string): void {
+    if (!this.inTurn(threadId) || !this.messageWaits(threadId)) return;
+    if (this.slotWaitHoldsTurn(threadId, this.slots.asker(threadId))) this.slots.interrupt(threadId);
+    const runner = this.runners.get(threadId);
+    runner?.checkNotes?.();
+    if (runner) this.yields.moveCiWaits(threadId, (toolUseId) => this.holdsTurn(threadId, toolUseId), (toolUseId) => runner.backgroundTask(toolUseId));
+  }
+
+  /** Whether the call started a task that the turn waits for. */
+  private holdsTurn(threadId: string, toolUseId: string): boolean {
+    const tasks = this.tasks.get(threadId);
+    const task = [...(tasks?.values() ?? [])].find((t) => t.toolUseId === toolUseId);
+    return !!task && !inBackground(tasks!, task);
+  }
+
+  /** Whether the turn can't end before a call for a slot returns: not so for that of a background sub-agent, `agent`. */
+  private slotWaitHoldsTurn(threadId: string, agent?: string): boolean {
+    return !agent || this.holdsTurn(threadId, agent);
+  }
+
   /** Sends the first queued message if the thread is free, the queue isn't paused and it isn't being edited. */
   private drainQueue(threadId: string, checked?: string): void {
     const thread = this.store.getThread(threadId);
-    if (!thread || thread.assistantDisabled || thread.id === this.managingAssistant || this.quitting || this.queuePaused.has(threadId) || this.forcing.has(threadId) || this.handoffs.has(threadId)) return;
+    if (!thread || this.queueHeld(thread)) return;
     if (this.holdingForHandoff(threadId)) {
       // News queued during the turn is held from its end, so say so. The queue itself is the same, and keeps its revision.
       this.emit({ type: "queue-updated", queue: this.getQueue(threadId) });
       return;
     }
-    if (this.startupQueues.has(threadId) || this.inTurn(threadId) || this.hasPendingApproval(threadId)) return;
+    if (this.startupQueues.has(threadId) || this.inTurn(threadId) || this.hasPendingApproval(threadId)) return this.yieldTurn(threadId);
     if (isBusy(thread.status) || isSettingUp(thread.status) || thread.settledAt !== null || this.resumes.has(threadId) || this.deleting.has(threadId)) return;
     const queue = this.store.listQueue(threadId);
     // Ambiguous old check lists can contain arbitrary GitHub text. They
@@ -6245,7 +6314,7 @@ export class Backend {
       this.pauseQueue(threadId, "Inspect the older PR report. Edit or remove it before resuming.");
       return;
     }
-    if (!head || (head.origin?.waitForWake && thread.snoozedUntil !== null) || this.queueEditing.has(head.id) || this.stopped(thread.provider)) return;
+    if (!head || !this.canGo(thread, head)) return;
     // Preserve the automatic handoff before another watch report starts a turn.
     // The queue still needs resuming if delegation ends while tasks finish.
     if (this.awaitingPrReport(threadId)) {
@@ -6378,6 +6447,7 @@ export class Backend {
     }
     this.clearQueuePause(threadId);
     this.forcing.delete(threadId);
+    this.yields.forget(threadId);
   }
 
   /** Creating fails on an existing folder, so a new thread never shares one; "if-missing" is for retries. */
@@ -6401,13 +6471,16 @@ export class Backend {
    * Sends a message to the thread's session, starting the session if it isn't running.
    * `userMessages` is how many of the user's messages it stands for (see `pending`).
    */
-  private startTurn(threadId: string, text: string, uuid: string, userMessages = 1, steer = false, attachments?: MessageAttachment[], recovered?: ReturnType<typeof coveredInputs>, source?: string, overrideUsageStop = false, onSteerRefused?: () => void): void {
+  private startTurn(threadId: string, text: string, uuid: string, userMessages = 1, steer = false, attachments?: MessageAttachment[], recovered?: ReturnType<typeof coveredInputs>, source?: string, overrideUsageStop = false, onSteerRefused?: () => void, remind = false): void {
     // Its queue goes on after this turn, not once the thread's turn to be resumed comes.
     this.startupQueues.delete(threadId);
     // A steer can be folded into an outstanding turn. A later delegated
     // steer cannot make a mixed reply or question safe to forward.
     const mixed = this.inTurn(threadId) && this.turnOrigin(threadId).directAt;
+    const left = remind ? this.yields.takeLeft(threadId) : undefined;
     if (mixed) this.reportOrigins.set(threadId, { directAt: mixed });
+    // Likewise for one that goes on with the user's own work.
+    else if (left?.directAt) this.reportOrigins.set(threadId, { directAt: this.store.directInputAt(threadId, [{ uuid }]) ?? left.directAt });
     else this.reportOrigins.delete(threadId);
     if (this.stoppedWithTasks.delete(threadId) && this.hasActiveTasks(threadId)) this.recordBackgroundTasks();
     let currentThread = this.mustThread(threadId);
@@ -6483,7 +6556,8 @@ export class Backend {
         nimis: nimisMcp(this, threadId),
         note: (agentId, returned) => {
           if (returned) this.slotRuns.returned(threadId, returned);
-          return [this.commandMemory.takeNote(threadId, agentId, returned), this.slotRuns.takeNote(threadId, agentId)].filter(Boolean).join("\n\n") || undefined;
+          return [this.commandMemory.takeNote(threadId, agentId, returned), this.slotRuns.takeNote(threadId, agentId),
+            !agentId && this.inTurn(threadId) && this.yields.takeNote(threadId, this.waitingMessages(threadId), returned)].filter(Boolean).join("\n\n") || undefined;
         },
         lookupModel: thread.assistant ? this.lookupModel() : undefined,
         env: buildJobsEnv(thread.cwd, this.getSettings().buildSlots),
@@ -6635,7 +6709,7 @@ export class Backend {
       // A later report cannot be attributed to this input if older tasks may still report.
       const canReport = !this.hasActiveTasks(threadId) && !this.pendingReports.has(threadId);
       this.deliveryLimits.set(threadId, { superseded, canReport, pairedInputs: this.desktops.followInputs() });
-      this.turns.begin(threadId);
+      this.beginTurn(threadId);
     }
     // Nothing goes along with the user's slash commands, which have to stay plain to run.
     const command = !!stored?.fromUser && isSlashCommand(text);
@@ -6717,7 +6791,7 @@ export class Backend {
         readiness += prompt.text;
         readyReceipts.set(prompt.receipt, row.id);
       }
-      input.preferences = (withdrawal + questions + personal + (dashboard?.text ?? "") + readiness) || undefined;
+      input.preferences = (withdrawal + questions + personal + (dashboard?.text ?? "") + readiness + (left ? CONTINUE_NOTE + "\n\n" : "")) || undefined;
     }
     this.idleSessions.used(runner);
     if (onSteerRefused) input.onSteerRefused = onSteerRefused;
@@ -6726,6 +6800,10 @@ export class Backend {
     for (const [receipt, worker] of readyReceipts) this.store.setSetting(receipt, worker);
     // The agent reads a message only once its tool call returns, so don't leave it waiting for a slot.
     this.slots.interrupt(threadId);
+    if (running) {
+      this.yields.steered(threadId);
+      this.yieldTurn(threadId);
+    }
   }
 
   /**
@@ -7082,9 +7160,12 @@ export class Backend {
     const rewrite = own && record.kind === "turn-end" ? this.endTurnHeadline(threadId, record.ok) : null;
     // Before the turn's or task's end is dealt with, which may free the slot without telling the agent why.
     this.slotRuns.record(threadId, record);
+    this.yields.record(threadId, record);
     if (record.kind === "turn-end") this.onTurnEnd(threadId, record, !!deferInterrupt, !!providerFailed);
     if (rewrite) this.writeModelHeadline(threadId, rewrite.seq, rewrite.text);
     if (record.kind === "task") this.trackTask(threadId, record);
+    // Claude Code can move a command to the background only from here on.
+    if (record.kind === "task" && record.change === "started") this.yieldTurn(threadId);
     if (record.kind === "turn-end") this.setCompacting(threadId, false);
     // Late output from a session winding down can arrive after its thread is deleted, images and all.
     if (own && record.kind === "reply" && this.ownTurns.has(threadId)) {
@@ -7116,7 +7197,7 @@ export class Backend {
       if (record.unread) this.requoteCompaction(threadId);
       this.turns.end(threadId, stored.seq, this.hasActiveTasks(threadId));
       // A message steered into the turn that it didn't answer gets one of its own, right away.
-      if (this.pending.has(threadId)) this.turns.begin(threadId);
+      if (this.pending.has(threadId)) this.beginTurn(threadId);
     }
     if (record.kind === "reply" && record.blocks.some((b) => b.type === "tool" && !READING_TOOLS.has(b.name))) this.turns.touched(threadId);
     // Subagents (reviewers, explorers) read plenty of PRs and tickets that aren't the thread's.
@@ -7194,6 +7275,7 @@ export class Backend {
     if (wasInterrupted && !end.ok) this.appendEvent(threadId, { kind: "interrupted" });
     if (wasInterrupted) this.lastTurnStopped.add(threadId);
     else this.lastTurnStopped.delete(threadId);
+    this.yields.turnEnded(threadId, end.ok && !wasInterrupted ? this.leftOver(threadId) : undefined);
     const stillBusy = this.answered(threadId, end.answers);
     if (!stillBusy && !this.hasActiveTasks(threadId) && !this.pendingReports.has(threadId)) this.deliveryLimits.delete(threadId);
     const error = !end.ok && !wasInterrupted ? (end.failure ?? "the turn failed") : null;
@@ -7209,14 +7291,14 @@ export class Backend {
    * Once the thread stops working, gives back its slot unless a task started since it got the slot
    * still runs (a build moved to the background, say), or a background sub-agent does, which may be
    * the one that asked. Tasks that were already running, like a dev server, don't keep it. A request
-   * still waiting is withdrawn, unless a sub-agent that may have made it still runs or the turn was
-   * stopped: what the thread is told next may still need it.
+   * still waiting is withdrawn, unless a sub-agent that may have made it still runs, the turn was
+   * stopped or a message goes next: what the thread is told next may still need it.
    */
   private freeSlotsIfDone(threadId: string): void {
     if (!this.slotKeptAfterTurn(threadId)) return;
     // Codex's sub-agents don't count as activity (see agentsWorking).
     if ([...this.tasksOf(threadId).values()].some((task) => task.subagent)) return;
-    if (this.lastTurnStopped.has(threadId)) this.slots.interrupt(threadId);
+    if (this.lastTurnStopped.has(threadId) || (this.store.getThread(threadId)?.status !== "error" && this.messageWaits(threadId))) this.slots.interrupt(threadId);
     else this.slots.withdrawWaiting(threadId);
     if (this.slotRuns.goesOn(threadId)) return;
     this.slots.releaseHeld(threadId);
@@ -7235,14 +7317,20 @@ export class Backend {
   /**
    * Asks for a build slot for the thread (see SlotQueue.request). Top-level threads the user drives go
    * ahead of delegated threads without direct user input, until those
-   * have waited a while.
+   * have waited a while. `note` is set when a message waits, and asks the agent to end its turn.
    */
-  async requestSlot(threadId: string, label: string, resource: string | null, signal?: AbortSignal, toolUseId?: string): Promise<SlotAnswer> {
+  async requestSlot(threadId: string, label: string, resource: string | null, signal?: AbortSignal, toolUseId?: string): Promise<SlotAnswer & { note?: string }> {
     const thread = this.mustThread(threadId);
     const interactive = thread.parentId === null || this.userMessagesInTurn(threadId).length > 0;
-    const answer = await this.slots.request(threadId, { label, resource, interactive }, signal);
+    const agent = this.slotRuns.askedBy(toolUseId);
+    const yields = () => this.inTurn(threadId) && this.slotWaitHoldsTurn(threadId, agent) && this.messageWaits(threadId);
+    // Its place may allow a long wait.
+    if (yields() && !this.slots.has(threadId)) this.slots.interrupt(threadId);
+    const answer = await this.slots.request(threadId, { label, resource, interactive, agent }, signal);
     if (answer.granted) this.slotRuns.granted(threadId, answer.slotId, thread.provider === "claude", toolUseId);
-    return answer;
+    if (answer.granted || !yields()) return answer;
+    if (!agent) this.yields.tell(threadId);
+    return { ...answer, note: slotYieldNote(!!agent) };
   }
 
   /** Tells the thread that a command of its was suspended or ended: right away, or once the user resumes the queue if they stopped the thread. */
@@ -7688,6 +7776,7 @@ export class Backend {
   /** What interrupt_thread does to a thread with no turn to stop, and says. */
   interruptIdle(threadId: string, pauseQueue: boolean): string {
     const thread = this.mustThread(threadId);
+    this.yields.forget(threadId);
     const kept = pauseQueue && this.keepPaused(threadId);
     return `Nothing to stop: the thread is ${thread.status}.${kept && !thread.assistant ? " Its queue now stays paused until the user resumes it." : ""}`;
   }
@@ -7699,6 +7788,7 @@ export class Backend {
       throw new Error("The turn changed. Check the thread before stopping it.");
     }
     this.unfinishedExits.get(threadId)?.();
+    this.yields.forget(threadId);
     this.conflicts.holdConflicts(threadId, !fromThread, Date.now());
     this.cancelPrRoutes(threadId);
     this.noteStoppedBy(threadId, fromThread);
@@ -10080,6 +10170,7 @@ export class Backend {
     // Waiting to be resumed, it goes along with the rest (see sendRecorded). An idle thread takes it even if its queue is paused, as it does the user's messages.
     const steer = !this.resumes.has(threadId) && isBusy(thread.status);
     if (!steer || this.canSteerTurn(thread)) this.sendNext(this.store.getQueued(id)!, steer);
+    else this.yieldTurn(threadId);
   }
 
   private queueFirst(message: Parameters<Store["enqueue"]>[0]): void {
@@ -10586,6 +10677,7 @@ export class Backend {
     this.slots.releaseThread(threadId);
     this.pendingReports.delete(threadId);
     this.slotRuns.ended(threadId);
+    this.yields.turnEnded(threadId);
     this.continuityMessage.delete(threadId);
     this.unreadAnswers(threadId);
     this.pending.delete(threadId);
@@ -10815,9 +10907,22 @@ export class Backend {
     const thread = this.store.getThread(threadId);
     if (thread && (thread.status === "idle" || thread.status === "error") && thread.settledAt === null) {
       this.ownTurns.set(threadId, this.pendingReports.get(threadId)?.watchTargets ?? []);
-      this.turns.begin(threadId);
+      this.beginTurn(threadId);
       this.update(threadId, { status: "running", error: null, attentionAt: null });
     }
+  }
+
+  private beginTurn(threadId: string): void {
+    this.turns.begin(threadId);
+    this.yields.turnStarted(threadId, this.store.listQueue(threadId).map((m) => m.id));
+  }
+
+  /** What the thread's ending turn was on, to be reminded of. Nothing if a message in it called that off. */
+  private leftOver(threadId: string): Left | undefined {
+    const pending = this.pending.get(threadId);
+    const texts = pending?.flatMap((m) => [...(m.recovered ?? []), m.uuid]).map((uuid) => this.store.userMessage(threadId, uuid)?.text ?? "");
+    // Not remembered as turnOrigin's is: until the turn's end is stored, that can't tell which messages it answered.
+    return texts?.some(callsOffWork) ? undefined : { directAt: (this.reportOrigins.get(threadId) ?? { directAt: this.store.directInputAt(threadId, pending) }).directAt };
   }
 
   /** Stores and sends out an event; returns it, or nothing if the thread is gone. */

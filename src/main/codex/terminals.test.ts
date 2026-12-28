@@ -366,6 +366,28 @@ it.each(["pause", "stop", "failure"])("waits for the targeted deferred turn befo
   } finally { t.backend.shutdown(); }
 });
 
+it("doesn't remind the agent of work stopped as the turn before it ends", async () => {
+  const t = await session();
+  try {
+    t.server.notify("item/started", { threadId, turnId: "t1", item: { type: "commandExecution", id: "step", command: "echo", status: "inProgress" } });
+    t.backend.sendMessage(t.id, "waiting");
+    await waitFor(() => t.server.count("thread/inject_items") === 1, "the note");
+    let release!: () => void;
+    t.server.handle(list, () => new Promise(resolve => { release = () => resolve(page()); }));
+    t.server.notify("turn/completed", { threadId, turn: { id: "t1", status: "completed" } });
+    await waitFor(() => !!release, "final read");
+    t.server.notify("turn/started", { threadId, turn: { id: "next" } });
+    const stop = t.backend.interruptThread(t.id);
+    t.server.handle(list, () => page());
+    release();
+    await stop;
+    t.server.notify("turn/completed", { threadId, turn: { id: "next", status: "interrupted" } });
+    await waitFor(() => t.server.count("turn/start") === 2, "the message");
+    expect(JSON.stringify(t.server.last("turn/start"))).toContain("waiting");
+    expect(JSON.stringify(t.server.last("turn/start"))).not.toContain("go on with the work that turn left");
+  } finally { t.backend.shutdown(); }
+});
+
 it("attributes a stop to the deferred turn instead of failing it", async () => {
   const t = await session();
   try {

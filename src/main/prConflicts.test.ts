@@ -1426,6 +1426,8 @@ describe("PR conflicts", () => {
       const unfinished = sh(path, "status");
       expect(unfinished).toMatch(how === "rebase" ? /rebase in progress/ : /unmerged paths/);
       first.backend.sendMessage(id, "queued");
+      // The attempt isn't asked to end for it, which would count as giving up.
+      expect(first.backend["messageWaits"](id)).toBe(false);
       await first.backend.shutdown();
 
       const t = await restart(first);

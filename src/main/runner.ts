@@ -243,6 +243,8 @@ export interface AgentRunner {
   setModel(model: string): Promise<void>;
   /** Stops one task (a sub-agent, say) without ending the turn. */
   stopTask(taskId: string, recheck?: () => void): Promise<void>;
+  /** Offers the agent RunnerHooks.note now, for a session that can add to a turn while a tool runs. Others wait for its result. */
+  checkNotes?(): void;
   /** Moves the foreground task the tool call started to the background; false if there was none. */
   backgroundTask(toolUseId: string): Promise<boolean>;
   /**
@@ -285,6 +287,7 @@ export function deferredRunner(ready: Promise<unknown>, make: () => AgentRunner,
     setPermissionMode: (mode) => real.then(r => r ? r.setPermissionMode(mode) : null),
     setEffort: (effort) => later((r) => r.setEffort(effort)),
     setModel: (model) => later((r) => r.setModel(model)),
+    checkNotes: () => active?.checkNotes?.(),
     stopTask: (taskId, recheck) => later((r) => r.stopTask(taskId, recheck)),
     backgroundTask: (toolUseId) => real.then((r) => r?.backgroundTask(toolUseId) ?? false),
     stop() {
@@ -317,7 +320,8 @@ For your own and delegated PRs, Ready and Ship both require clean independent re
 Confirm every required review focus is covered and no blockers or major findings remain. Reuse valid review evidence for unchanged work. Every substantive change, including a fix after the final pass, needs fresh independent review and retesting. Self-review can't clear this requirement.
 Publish requested PRs even if review stops without a clean result. In that case, including no progress or a round limit, call mark_ready with a clear notReady reason and report the gap without restarting the loop. Use notReady as soon as work resumes or readiness lapses. Call mark_ready to list the PR once it meets the requirements. Before reporting a PR ready, make sure it is listed. For linked work, verify the entry with list_dashboard (scope all) or have the worker mark it. Never add a duplicate link.
 Ship only with the user's authorization. It covers the named PRs or tasks through in-scope rebases, conflict resolution, fixes, retesting, review and merge. A new commit alone needs no fresh approval. Ask before taking on new scope, another PR or a version outside a limit they set. Stop if they cancel. Separately, at merge time verify that required approvals are in, GitHub reports the PR MERGEABLE and CLEAN, and the live head is the exact revision tested, with independent review covering its current changes.
-Don't end your turn with assigned work left and nobody on it. Finish it, or ask for what you need. Stop early only to wait for something that will wake you, such as an answer, a background task or a thread you watch, and say what you're waiting for.`;
+Don't end your turn with assigned work left and nobody on it. Finish it, or ask for what you need. Stop early only to wait for something that will wake you, such as an answer, a background task or a thread you watch, and say what you're waiting for.
+Queued messages, such as the user asking to ship, wait until your turn ends. So don't hold it open for CI, with gh pr checks --watch or by checking again and again. Use watch_thread with checks and end your turn.`;
 /** Not for an assistant, whose replies aren't on the dashboard. */
 export const REPORT_NOTES = "Finished work is read on the dashboard from your last message. Unless they asked for detail, keep it short: what came of it, and what they need to know or do.";
 /** Applies even with blank or custom instructions. Ordinary workers already own their assignments. */

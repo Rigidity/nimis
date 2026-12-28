@@ -578,6 +578,10 @@ export class CodexRunner implements AgentRunner {
     void this.conn?.request("thread/inject_items", { threadId: this.threadId, items }).catch(() => {});
   }
 
+  checkNotes(): void {
+    if (this.liveTurn && this.events.compactRequested === null) this.addNote();
+  }
+
   private imageReads = new Set<Promise<void>>();
   private imageRecords: Extract<AgentEvent, { type: "record" }>[] = [];
 

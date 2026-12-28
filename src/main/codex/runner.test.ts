@@ -2303,6 +2303,40 @@ describe("a Codex thread in the backend", () => {
     await runner.stop();
   });
 
+  it("adds a note while a command runs, but not outside a turn", async () => {
+    const note = vi.fn((): string | undefined => "A message waits.");
+    const { server, runner } = setup({ note });
+    server.handle("turn/start", () => ({ turn: { id: "turn-a" } }));
+    server.handle("thread/inject_items", () => ({}));
+    runner.checkNotes();
+    runner.send({ text: "hi", images: [] }, "m1");
+    runner.checkNotes();
+    await waitFor(() => server.count("turn/start") === 1, "the turn");
+    expect(note).not.toHaveBeenCalled();
+    const threadId = "codex-thread";
+    server.notify("turn/started", { threadId, turn: { id: "turn-a" } });
+    server.notify("item/started", { threadId, turnId: "turn-a", item: { type: "commandExecution", id: "c1", command: "gh pr checks 1 --watch", status: "inProgress" } });
+    await tick();
+    expect(server.count("thread/inject_items")).toBe(0);
+    runner.checkNotes();
+    expect(server.last("thread/inject_items")).toEqual({ threadId, items: [{ type: "message", role: "user", content: [{ type: "input_text", text: "A message waits." }] }] });
+    // Neither a new turn nor an end to the command.
+    expect(["turn/steer", "turn/interrupt", "thread/backgroundTerminals/terminate"].map((method) => server.count(method))).toEqual([0, 0, 0]);
+    server.notify("turn/completed", { threadId, turn: { id: "turn-a", status: "completed" } });
+    await tick();
+    const before = note.mock.calls.length;
+    runner.checkNotes();
+    expect(note).toHaveBeenCalledTimes(before);
+    // Nor while it compacts, which would lose it.
+    runner.send({ text: "/compact", images: [], compact: true }, "c1");
+    await waitFor(() => server.count("thread/compact/start") === 1, "the compaction");
+    server.notify("turn/started", { threadId, turn: { id: "turn-b" } });
+    await tick();
+    runner.checkNotes();
+    expect(note).toHaveBeenCalledTimes(before);
+    await runner.stop();
+  });
+
   it("steers only explicit user denial reasons into the requesting turn without holding up declines", async () => {
     const server = new FakeCodexServer();
     server.handle("turn/start", () => ({ turn: { id: "turn-a" } }));
