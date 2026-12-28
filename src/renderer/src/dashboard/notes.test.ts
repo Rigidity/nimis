@@ -1,7 +1,7 @@
 import { expect, it } from "vitest";
 import type { DashboardItem } from "@shared/dashboard";
 import { notesByPr } from "@shared/dashboard";
-import { outcomes, suggestions } from "./notes";
+import { outcomes, splitOutcomes, suggestions, tryGroups } from "./notes";
 
 const item = (id: string, body: object, extra: Partial<DashboardItem> = {}) => ({ id, body, state: "open", pr: null, createdAt: 0, ...extra }) as unknown as DashboardItem;
 const ready = (extra: object = {}) => ({ kind: "ready", changed: "It", tested: "All", lookClosely: null, notReady: null, ...extra });
@@ -28,4 +28,16 @@ it("lists results the longest waiting first", () => {
 it("lists suggestions newest first", () => {
   const idea = { kind: "suggestion", title: "x" };
   expect(suggestions([item("old", idea, { createdAt: 1 }), item("note", ready()), item("new", idea, { createdAt: 2 })]).map((i) => i.id)).toEqual(["new", "old"]);
+});
+
+it("only groups explicit options in the same project, keeping all choices including old results", () => {
+  const result = { kind: "outcome", title: "Play the demo", text: "Try it" };
+  const play = (id: string, projectId: string | null, extra = {}) => item(id, { ...result, experience: { kind: "playtest", group: "Flight", ...extra } }, { projectId });
+  const split = splitOutcomes([
+    item("old", result), play("wings", "p"), play("other", "q"), play("both", "p", { combined: true, group: "flight" }),
+    play("gone", null), play("gone2", null), item("saved", { ...result, saved: true }), item("manual", { ...result, movedToTry: true }),
+  ]);
+  expect(split.ready.map(i => i.id)).toEqual(["old"]);
+  expect(split.later.map(i => i.id)).toEqual(["saved"]);
+  expect(tryGroups(split.trying).map(g => g.options.map(i => i.id))).toEqual([["both", "wings"], ["other"], ["gone"], ["gone2"], ["manual"]]);
 });

@@ -11,6 +11,7 @@ import { Ready } from "./Ready";
 import type { ReportContext } from "./Report";
 import { InProgress } from "./Rest";
 import { SuggestionRow } from "./Suggestions";
+import { ThingsToTry } from "./ThingsToTry";
 
 // What agents wrote reaches its rows. Every fold is open, as static markup can't be clicked.
 let failed: string | null = null;
@@ -146,4 +147,34 @@ it("offers a reply to an idle report listed in In progress", () => {
   const { progress } = dashboard({ projects, threads: [worker], waiting: [], tasks: {}, live: null, notes: new Map() });
   const row = renderToStaticMarkup(createElement(InProgress, { items: progress, tasks: {}, reading: progress[0].id, context, nameOf: () => "web", setReading: vi.fn() }));
   expect(row).toContain("Ask, or say what’s next…");
+});
+
+it("counts only unsaved options, keeps older results in Ready and never launches from a preview", async () => {
+  const organizeOutcome = vi.fn(async () => {});
+  const dashboardReply = vi.fn();
+  vi.stubGlobal("window", { nimis: { organizeOutcome, dashboardReply } });
+  const result = { kind: "outcome", text: "Fly over the ridge", choices: ["Start flight", "Check controls"] };
+  const flight = item({ ...result, title: "Flight", experience: { kind: "playtest", seconds: 75 } }, { id: "flight", revision: 1 }) as Outcome;
+  const sound = item({ ...result, title: "Wind", experience: { kind: "listen" }, saved: true }, { id: "sound", revision: 3 });
+  const old = item({ kind: "outcome", title: "Older demo", text: "Read this" }, { id: "old", revision: 1 }) as Outcome;
+  const html = page([old, flight, sound], []);
+  expect(html).toContain("1 ready to look at · 1 to try");
+  expect(html).toMatch(/Older demo.*Things to try.*1 min 15 sec.*Flight.*How to play.*Saved for later.*Wind.*How to listen/s);
+  expect(html).not.toContain("Start flight");
+  expect(page([sound], [])).toContain("All caught up.");
+  expect(page([sound], [])).not.toMatch(/ready to look at|to try|Nothing needs you/);
+  buttons.get("Save for later: Flight")!();
+  buttons.get("Restore: Wind")!();
+  expect(organizeOutcome.mock.calls).toEqual([["flight", 1, "save"], ["sound", 3, "restore"]]);
+  const props = { threads, context, nameOf: () => "web", setReading: vi.fn() };
+  renderToStaticMarkup(createElement(Ready, { ...props, reviews: [], items: [], stuck: [], outcomes: [old], reading: "outcome:old" }));
+  buttons.get("Move to Things to try: Older demo")!();
+  expect(organizeOutcome).toHaveBeenLastCalledWith("old", 1, "try");
+  const expanded = (list: Thread[]) => renderToStaticMarkup(createElement(ThingsToTry, { ...props, items: [flight], later: [], threads: list, reading: "preview:flight:1" }));
+  expect(expanded([])).toContain("The original thread is gone");
+  expect(expanded(threads)).toMatch(/Fly over the ridge.*Send a message.*Start flight.*Check controls.*Open thread/s);
+  expect(dashboardReply).not.toHaveBeenCalled();
+  buttons.get("Check controls")!();
+  expect(dashboardReply).toHaveBeenCalledWith("t", { target: { outcome: "flight", revision: 1 }, text: "", choice: "Check controls" });
+  vi.unstubAllGlobals();
 });

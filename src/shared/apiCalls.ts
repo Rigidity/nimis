@@ -33,6 +33,7 @@ const methods = {
   answerDashboardItem: true,
   resendDashboardAnswer: true,
   dismissDashboardItem: true,
+  organizeOutcome: true,
   reopenDashboardItem: true,
   startDashboardItem: true,
   dashboardReply: true,

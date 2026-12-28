@@ -126,6 +126,22 @@ export class Dashboard {
 
   // What the user does
 
+  organizeOutcome(id: string, revision: number, action: "save" | "restore" | "try" | "ready"): void {
+    const item = this.store.dashboard.get(id);
+    if (item?.state !== "open" || item.body.kind !== "outcome" || item.revision !== revision) {
+      throw new Error("That result changed or was put away. Check the dashboard again.");
+    }
+    const body = { ...item.body, images: item.images };
+    if (action === "save") body.saved = true;
+    else if (action === "restore") delete body.saved;
+    else if (!body.experience && action === "try") body.movedToTry = true;
+    else if (!body.experience && action === "ready") delete body.movedToTry;
+    else throw new Error("Choose how to organize this result.");
+    // Invalidate stale actions on other devices without making the result look newer.
+    this.store.dashboard.reword(id, body, item.updatedAt);
+    this.changed();
+  }
+
   /**
    * Puts away an outcome, suggestion or note. A question needs an answer, or its agent to withdraw it. One
    * being changed can go once its thread stopped without confirming that, and an answer can if it wasn't sent.

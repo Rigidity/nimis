@@ -543,3 +543,56 @@ it("doesn't queue duplicate paid follow-ups behind a message being edited", asyn
   for (let i = 0; i < 2; i++) expect(() => backend.dashboardReply(worker, input)).toThrow(/queue/);
   expect(backend.getQueue(worker).items.map(m => m.id)).toEqual([head.id]);
 });
+
+it("keeps a saved result open and out of immediate view through updates, rejecting stale actions on either device", async () => {
+  const t = await setUp();
+  const api = createHandlers(t.backend, {} as never);
+  expect(remoteCallAllowed("organizeOutcome")).toBe(true);
+  const share = (extra = {}) => t.call(t.lead, "share_outcome", { title: "Flight", text: "Try the controls", choices: ["Start flight"], ...extra });
+  const { itemId } = await share();
+  const original = t.items()[0];
+  const turn = vi.spyOn(t.backend as unknown as { startTurn: () => void }, "startTurn");
+  api.organizeOutcome(itemId, 1, "try");
+  api.organizeOutcome(itemId, 2, "save");
+  expect(t.items()).toMatchObject([{ state: "open", revision: 3, updatedAt: original.updatedAt, body: { saved: true, movedToTry: true } }]);
+  expect(() => api.dashboardReply(t.lead, { target: { outcome: itemId, revision: 2 }, choice: "Start flight", text: "" })).toThrow(/changed/);
+  const experience = { kind: "playtest", group: "Flight school", combined: true, seconds: 75 };
+  expect(await share({ experience })).toEqual({ itemId });
+  expect(t.items()[0].body).toMatchObject({ saved: true, experience });
+  expect(() => api.organizeOutcome(itemId, 3, "restore")).toThrow(/changed/);
+  expect(() => api.organizeOutcome(itemId, 4, "ready")).toThrow(/organize/);
+  api.organizeOutcome(itemId, 4, "restore");
+  expect(t.items()[0].body).not.toHaveProperty("saved");
+  expect(t.changes()).toBe(5);
+  expect(turn).not.toHaveBeenCalled();
+  t.backend.dashboard.dismiss(itemId);
+  expect(() => api.organizeOutcome(itemId, t.store.dashboard.get(itemId)!.revision, "save")).toThrow(/put away/);
+  const other = await t.call(t.lead, "suggest_work", { project: t.project.id, title: "Flight", prompt: "Fly", why: "Explore" });
+  expect(() => api.organizeOutcome(other.itemId, 1, "save")).toThrow(/changed/);
+});
+
+it("accepts only explicit supported experiences, no arbitrary images or agent control over saving", async () => {
+  const t = await setUp();
+  const share = (extra: object) => t.call(t.lead, "share_outcome", { title: "Music", text: "Sample", choices: ["Compare"], ...extra });
+  for (const experience of [{ kind: "run" }, { kind: "demo", combined: true }, { kind: "preview", url: "file:///tmp/x" },
+    { kind: "demo", seconds: -1 }, { kind: "listen", seconds: 2.5 }, { kind: "preview", group: " " }]) {
+    await expect(share({ experience })).rejects.toThrow();
+  }
+  for (const extra of [{ saved: true }, { movedToTry: true }, { image: { file: "x.png" } },
+    { image: { source: "attachment", number: 1, alt: "Demo" }, experience: { kind: "demo" } }]) {
+    await expect(share(extra)).rejects.toThrow();
+  }
+  expect(t.items()).toEqual([]);
+});
+
+it("keeps older saved results across a restart and past the closed item retention period", async () => {
+  const t = await setUp();
+  const body = { kind: "outcome", title: "An older result", text: "See the demo" } as const;
+  const { id } = t.store.dashboard.add({ body, threadId: t.worker, threadTitle: "Demo", projectId: t.project.id, projectName: t.project.name }, 1);
+  t.backend.dashboard.organizeOutcome(id, 1, "save");
+  await t.backend.shutdown();
+  const again = await makeBackend(t.dir);
+  expect(again.backend.dashboard.snapshot().items).toMatchObject([{ id, body: { ...body, saved: true } }]);
+  again.backend.dashboard.organizeOutcome(id, 2, "restore");
+  expect(again.store.dashboard.get(id)?.body).toEqual(body);
+});
