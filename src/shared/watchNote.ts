@@ -45,7 +45,7 @@ export function compactReports<T extends {
     }
     const key = row ? JSON.stringify([row.id, row.rollup?.ref, row.rollup?.kind]) : "goal:" + item.legacyGoal;
     // Shortened text can hide a difference, unless the key covers all of it and the thread has said nothing since.
-    const shortened = item.seq === undefined || item.key === (item.line ?? item.key);
+    const shortened = item.seq === undefined || item.key === item.line;
     if (row && (row.warning || (!row.routine && !row.rollup) || (shortened && (row.body.includes("…") || row.title.includes("…") || row.project?.includes("…"))))) {
       latest.delete(key);
       continue;

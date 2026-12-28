@@ -1437,8 +1437,8 @@ const HITS_PER_THREAD = 3;
 export interface QueuedOrigin {
   plainNames?: number[];
   waitForWake?: boolean;
-  /** The user chose to queue it, rather than have it join the running turn. */
-  later?: true;
+  /** The user meant it for the running turn, which couldn't take it. What they say next waits behind it. */
+  current?: true;
   targetPr?: string;
   scheduled?: ScheduledInput;
   /** See the "user" event. */
@@ -3780,7 +3780,7 @@ export class Store {
 
   /** The turns' ends from event `from` on that name messages left unread. */
   unreadEnds(threadId: string, from: number): StoredEvent[] {
-    return this.db.prepare("SELECT seq, at, json FROM events WHERE thread_id = ? AND seq >= ? AND json_extract(json, '$.kind') = 'turn-end' AND json_extract(json, '$.unread') IS NOT NULL ORDER BY seq")
+    return this.db.prepare("SELECT seq, at, json FROM events WHERE thread_id = ? AND seq >= ? AND json_extract(json, '$.kind') IN ('turn-end', 'error') AND json_extract(json, '$.unread') IS NOT NULL ORDER BY seq")
       .all(threadId, from).map((r) => storedEvent(threadId, r as Row));
   }
 
@@ -3788,7 +3788,7 @@ export class Store {
   unreadMessages(threadId: string, from = 0, until?: number): Map<string, UnreadMessage> {
     // Most threads have none.
     if (!this.unreadEnds(threadId, from).length) return new Map();
-    return unreadMessages(this.db.prepare("SELECT seq, at, json FROM events WHERE thread_id = ? AND seq >= ? AND json_extract(json, '$.kind') IN ('user', 'turn-end', 'rolled-back') ORDER BY seq")
+    return unreadMessages(this.db.prepare("SELECT seq, at, json FROM events WHERE thread_id = ? AND seq >= ? AND json_extract(json, '$.kind') IN ('user', 'turn-end', 'error', 'rolled-back') ORDER BY seq")
       .all(threadId, from).map((r) => storedEvent(threadId, r as Row)), until);
   }
 

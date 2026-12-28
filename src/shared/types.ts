@@ -784,9 +784,9 @@ export type ThreadEvent =
   /**
    * `during: "setup"` marks a failure to create or set up the worktree (or setup cut short by a quit).
    * `closes` lists the messages a turn that ended here without a result gave up on, so a later
-   * restart doesn't send them again.
+   * restart doesn't send them again. `unread` are those the agent certainly never read.
    */
-  | { kind: "error"; text: string; during?: "setup"; closes?: string[]; restoredSeqs?: number[]; /** It cut work off, rather than being a notice. */ cutOff?: true; /** Work Nimis no longer does, so nothing waits to be continued. */ gone?: true }
+  | { kind: "error"; text: string; during?: "setup"; closes?: string[]; unread?: string[]; restoredSeqs?: number[]; /** It cut work off, rather than being a notice. */ cutOff?: true; /** Work Nimis no longer does, so nothing waits to be continued. */ gone?: true }
   /** The user denied this tool call. `reason` is what they wrote with it, if anything. */
   | { kind: "denied"; toolUseId: string; reason?: string }
   /**
@@ -972,8 +972,8 @@ export interface QueuedMessage {
   fromUser?: boolean;
   /** The user edited it, so its text is theirs. */
   directEdit?: boolean;
-  /** `dashboard`: the user's answers from the dashboard it carries. `resends`: the unread message it sends again (see the "user" event). */
-  origin?: { plainNames?: number[]; resends?: string; dashboard?: import("./dashboard").DashboardReply[] };
+  /** `dashboard`: the user's answers from the dashboard it carries. `resends`: the unread message it sends again (see the "user" event). `current`: it was meant for the running turn, which couldn't take it. */
+  origin?: { plainNames?: number[]; resends?: string; current?: true; dashboard?: import("./dashboard").DashboardReply[] };
   id: string;
   threadId: string;
   /** Can be empty when it has attachments. */

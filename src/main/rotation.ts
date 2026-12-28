@@ -141,7 +141,7 @@ export function userMessagesSince(events: Iterable<StoredEvent>): { text: string
 /** What stands in for them. One can have narrowed an earlier request that is quoted. */
 export function discardedNote(messages: Pick<StoredEvent, "at" | "event">[]): string {
   const last = agentTime(Math.max(...messages.map(eventSentAt)));
-  return `${messages.length === 1 ? `A message sent ${last} isn't quoted, as a stop discarded it before you read it. It` : `${messages.length} messages, the last sent ${last}, aren't quoted, as a stop discarded them before you read them. They`} may have narrowed or withdrawn an earlier request. Unless a message sent after that settles it, ask before doing anything hard to undo.`;
+  return `${messages.length === 1 ? `A message sent ${last} isn't quoted, as the turn ended before you read it. It` : `${messages.length} messages, the last sent ${last}, aren't quoted, as the turn ended before you read them. They`} may have narrowed or withdrawn an earlier request. Unless a message sent after that settles it, ask before doing anything hard to undo.`;
 }
 // @endprompt
 

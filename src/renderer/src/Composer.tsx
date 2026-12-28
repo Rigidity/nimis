@@ -33,6 +33,7 @@ export const Composer = memo(function Composer({
   permissionMode,
   effort,
   busy,
+  joinsTurn,
   settingUp,
   waiting,
   canSend,
@@ -53,6 +54,8 @@ export const Composer = memo(function Composer({
   turnBoundary?: number;
   queue: ThreadQueue | null;
   busy: boolean;
+  /** A message sent now goes into the running turn. */
+  joinsTurn: boolean;
   settingUp: boolean;
   /** Whether the thread is waiting on the user: an approval or a question. */
   waiting: boolean;
@@ -137,7 +140,7 @@ export const Composer = memo(function Composer({
             {assistant && voice && <VoiceConversationControl threadId={threadId} busy={busy} waiting={waiting} readAloud={readAloud} disabled={!canSend} />}
             <VoiceInput assistant={assistant} enabled={voice && !conversing} disabled={!canSend || guard.sending} context={{ threadId }} draftKey={threadDraftKey(threadId)} onText={insertIntoDraft(textareaRef, draft, setDraft)} />
             <AttachButton disabled={!canSend || guard.sending} />
-            <ComposerSend key={turnBoundary} turnBoundary={turnBoundary} queue={queue} keepStop={!!activeSettings && activeSettings.permissionMode !== permissionMode} threadId={threadId} busy={busy} sending={guard.sending} canSend={canSend && !guard.sending} hasText={!!draft.trim() || quotes.length > 0} />
+            <ComposerSend key={turnBoundary} turnBoundary={turnBoundary} queue={queue} keepStop={!!activeSettings && activeSettings.permissionMode !== permissionMode} threadId={threadId} busy={busy} joinsTurn={joinsTurn} sending={guard.sending} canSend={canSend && !guard.sending} hasText={!!draft.trim() || quotes.length > 0} />
           </div>
         </PromptInputFooter>
       </PromptInput>

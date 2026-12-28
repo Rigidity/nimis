@@ -592,8 +592,9 @@ export class WatchDelivery {
     const seq = source === "turn" ? this.store.listMessageEvents(threadId, 1)[0]?.seq : undefined;
     const unreadFrom = news.kind === "stopped" ? this.store.lastUnreadFrom(threadId) : {};
     for (const { threadId: watcherId, verbosePr } of watchers) {
-      // What it said may answer the user, who hears that from the thread itself.
-      const said = joined && news.kind === "finished" && this.store.getThread(watcherId)?.assistant ? { ...news, lastReply: null } : news;
+      // Its reply, error or question may come from what the user said, so an assistant hears only how it ended.
+      const said = joined && this.store.getThread(watcherId)?.assistant && (news.kind === "finished" || news.kind === "failed" || news.kind === "stopped")
+        ? { ...news, lastReply: null, error: null, asks: undefined } : news;
       const report = "head" in said ? undefined : watchReport(thread, said, this.host.projectName(thread.projectId), unreadFrom[watcherId]);
       const route = this.host.followUp(threadId);
       if ("ref" in news && this.host.unchecked(threadId + ":" + watcherId)?.has(news.ref.toLowerCase())) continue;
@@ -703,23 +704,19 @@ export class WatchDelivery {
   }
 
   /** Only grow the untouched tail, so news never jumps over a queued message. */
-  deliverWatchNews(watcherId: string, incoming: WatchItem[] | string[]): void {
+  deliverWatchNews(watcherId: string, incoming: WatchItem[] | string[], mayJoin = true): void {
     const last = this.store.listQueue(watcherId).at(-1);
     const previous = last && this.host.queuedAsNews(last.id) && !last.attachments.length &&
       !this.host.editing(last.id) && this.host.sending(watcherId) !== last.id
       ? this.queuedWatches.get(last.id) : undefined;
-    const append = last && previous?.reports && previous.hash === watchDigest(last.text);
     const items = incoming.map(item => typeof item === "string" ? legacyReport(item) : item);
-    const reports = compactReports(append ? [...previous.reports!, ...items] : items);
-    const text = frameWatchNote(reports.map(item => item.line));
     const stopped = this.host.usageStopped(watcherId);
     // Never ahead of earlier news of the same thread or checks.
-    if (!stopped && this.host.joinsTurn(watcherId, items) && !this.store.listQueue(watcherId).some(({ id }) => this.queuedWatches.get(id)?.reports?.some(
-      (waiting) => items.some((item) => waiting.source === item.source || (item.update && waiting.update?.id === item.update.id))))) {
-      const now = compactReports(items);
-      this.host.deliver(watcherId, frameWatchNote(now.map(item => item.line)), now, true);
-      return;
-    }
+    const join = mayJoin && !stopped && this.host.joinsTurn(watcherId, items) && !this.store.listQueue(watcherId).some(({ id }) => this.queuedWatches.get(id)?.reports?.some(
+      (waiting) => items.some((item) => waiting.source === item.source || (item.update && waiting.update?.id === item.update.id))));
+    const append = !join && last && previous?.reports && previous.hash === watchDigest(last.text);
+    const reports = compactReports(append ? [...previous.reports!, ...items] : items);
+    const text = frameWatchNote(reports.map(item => item.line));
     if (append) {
       this.store.updateQueuedMessage(last.id, text, last.attachments);
       // Sent as of its latest report, which is the news the agent reads it for.
@@ -741,6 +738,6 @@ export class WatchDelivery {
       this.host.emitQueue(watcherId);
       return;
     }
-    this.host.deliver(watcherId, text, reports);
+    this.host.deliver(watcherId, text, reports, join);
   }
 }

@@ -38,6 +38,51 @@ describe("direct turns on watched threads", () => {
     expect(t.notes(assistant).join("")).not.toMatch(/private|You said/);
   });
 
+  it.each<[string, WatchNews]>([
+    ["finished", { kind: "finished", lastReply: "PRIVATE", asks: [{ id: "q", question: "PRIVATE?" }] as never }],
+    ["failed", { kind: "failed", error: "PRIVATE" }],
+    ["stopped", { kind: "stopped", asks: [{ id: "q", question: "PRIVATE?" }] as never }],
+  ])("tells an assistant only how a turn the user wrote into ended (%s)", async (how, news) => {
+    const t = await watchedWorker();
+    const { worker, assistant } = t;
+    const release = holdNextTurn(t.runners[t.runnerThreads.findLastIndex(({ id }) => id === worker)]);
+    t.send("the assignment", false);
+    t.backend.sendUserMessage(worker, "PRIVATE steer", undefined, false, undefined, true);
+    const tell = (n: WatchNews) => t.backend["watchDelivery"].tellWatchers(worker, n);
+    expect(tell({ kind: "question", approvalId: "a", question: "PRIVATE?" })).not.toContain(assistant);
+    expect(tell(news)).toContain(assistant);
+    await waitFor(() => t.notes(assistant).length > 0, "the report");
+    expect(t.notes(assistant)[0]).toContain(`) ${how}.\n`);
+    expect(t.notes(assistant)[0]).not.toContain("PRIVATE");
+    // Other watchers hear it all, as before.
+    await waitFor(() => t.notes(t.self).join("").includes("PRIVATE"), "the full report");
+    // A later turn that a command's end started is the user's own.
+    t.backend["pending"].delete(worker);
+    t.backend["update"](worker, { status: "idle" });
+    t.backend["pendingReports"].set(worker, { directAt: 1, interactive: false });
+    t.backend["onAgentEvent"](worker, { type: "turn-start" });
+    expect(tell(news)).not.toContain(assistant);
+    release();
+  });
+
+  it("still knows after a restart that the user wrote into an assignment", async () => {
+    const t = await watchedWorker();
+    const { worker } = t;
+    const [asked, wrote] = [false, true].map((fromUser, i) => {
+      const uuid = "m" + i;
+      t.store.appendEvent(worker, { kind: "user", text: uuid, uuid, ...(fromUser && { fromUser }) });
+      return { uuid, text: uuid, seq: t.store.lastEventSequence(worker) };
+    });
+    const resume = (...inputs: typeof asked[]) => {
+      t.backend["startTurn"](worker, "go on", "nudge", 0, false, undefined, inputs);
+      const joined = t.backend["joinedTurns"].has(worker);
+      t.backend["pending"].delete(worker);
+      t.backend["ownTurns"].delete(worker);
+      return joined;
+    };
+    expect([resume(asked, wrote), resume(wrote), resume(wrote, asked)]).toEqual([true, false, false]);
+  });
+
   describe("a report held while the assistant is snoozed", () => {
     /** An assistant snoozed while its assignment ran, with the report on it held. */
     async function heldReport(assignment: string, mode?: Thread["permissionMode"]) {

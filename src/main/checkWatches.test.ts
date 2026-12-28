@@ -383,6 +383,19 @@ describe("who hears of the checks", () => {
     await s.reported(/Checks passed/);
   });
 
+  it("puts a report into the turn that's running", async () => {
+    const s = await setUp();
+    await s.call("watch_thread", { checks: "main" });
+    s.checks(MAIN, PASSED);
+    await s.look();
+    s.t.backend.sendMessage(s.self, "slow work");
+    await waitFor(() => s.t.statusOf(s.self) === "running", "busy");
+    await s.look();
+    expect([s.reports().length, s.t.backend.getQueue(s.self).items.length, s.t.statusOf(s.self)]).toEqual([1, 0, "running"]);
+    await s.idle();
+    await s.reported(/Checks passed/);
+  });
+
   it("keeps a report queued behind a turn through a snooze", async () => {
     const s = await setUp();
     await s.call("watch_thread", { checks: "main" });

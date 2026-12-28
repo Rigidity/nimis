@@ -14,13 +14,13 @@ function StopButton({ onClick, label, held }: { onClick: () => void; label: stri
       <TooltipTrigger asChild>
         <PromptInputSubmit status="streaming" type="button" variant="secondary" className="rounded-full bg-foreground text-background hover:bg-foreground/85" aria-label={label} onClick={onClick} />
       </TooltipTrigger>
-      <TooltipContent>{label}. {held ? "Waiting messages stay paused." : "Waiting messages can run next."}</TooltipContent>
+      <TooltipContent>{label}. {held ? "Queued messages stay paused." : "Queued messages can run next."}</TooltipContent>
     </Tooltip>
   );
 }
 
 /** Keep Stop beside Send if the current sandbox is still in effect. */
-export function ComposerSend({ turnBoundary, queue, keepStop, threadId, busy, sending, canSend, hasText }: { turnBoundary?: number; queue: ThreadQueue | null; keepStop: boolean; threadId: string; busy: boolean; sending: boolean; canSend: boolean; hasText: boolean }) {
+export function ComposerSend({ turnBoundary, queue, keepStop, threadId, busy, joinsTurn, sending, canSend, hasText }: { turnBoundary?: number; queue: ThreadQueue | null; keepStop: boolean; threadId: string; busy: boolean; joinsTurn: boolean; sending: boolean; canSend: boolean; hasText: boolean }) {
   const hasAttachments = useHasAttachments();
   const hasDraft = hasText || hasAttachments;
   const held = queueHeld(queue);
@@ -43,7 +43,7 @@ export function ComposerSend({ turnBoundary, queue, keepStop, threadId, busy, se
                 <Square className="mt-0.5" />
                 <div>
                   <div className="font-medium">Stop</div>
-                  <div className="text-xs text-muted-foreground">End this turn. Waiting messages can run immediately unless already paused.</div>
+                  <div className="text-xs text-muted-foreground">End this turn, without messages it hasn’t read. Queued ones can run immediately unless already paused.</div>
                 </div>
               </DropdownMenuItem>
               <DropdownMenuItem className="items-start" onSelect={() => void interruptThread(threadId, true, turnBoundary)}>
@@ -67,18 +67,19 @@ export function ComposerSend({ turnBoundary, queue, keepStop, threadId, busy, se
           </DropdownMenu>
         </div>
       )}
-      {busy && showSend && !held && (
+      {joinsTurn && showSend && (
         <Tooltip>
           <TooltipTrigger asChild>
-            <PromptInputSubmit name={QUEUE_LATER} variant="ghost" className="rounded-full" disabled={!canSend} aria-label="Queue for after this turn">
+            <PromptInputSubmit name={QUEUE_LATER} variant="ghost" size="sm" className="rounded-full pointer-fine:px-2" disabled={!canSend} aria-label="Queue for after this turn">
               <ListPlus />
+              <span className="pointer-fine:hidden">Queue</span>
             </PromptInputSubmit>
           </TooltipTrigger>
           <TooltipContent>Queue for after this turn ({queueLaterKeys()})</TooltipContent>
         </Tooltip>
       )}
       {showSend && (
-        <PromptInputSubmit className="rounded-full" disabled={!canSend || !hasDraft} aria-label="Send">
+        <PromptInputSubmit className="rounded-full" disabled={!canSend || !hasDraft} aria-label={joinsTurn ? "Send to the current turn" : "Send"} title={joinsTurn ? "Send to the current turn" : undefined}>
           <ArrowUp />
         </PromptInputSubmit>
       )}

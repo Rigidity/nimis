@@ -665,7 +665,7 @@ it("keeps a hold effective while paused across fresh assistant turns", async () 
 });
 
 for (const sender of ["assistant", "worker"] as const) {
-  it.each(["clear", "hold", "worker changed", "intervening turn", "queued", "expired"])(sender + " checks idleOnly during a background report (%s)", async scenario => {
+  it.each(["clear", "hold", "worker changed", "intervening turn", "queued", "expired", "expired, with news", "expired, with a note"])(sender + " checks idleOnly during a background report (%s)", async scenario => {
     const t = await steeringFixture(sender, undefined, sender === "worker");
     const end = (id: string) => feedSdk(t.backend, id, { type: "result", subtype: "success", is_error: false });
     end(t.threadId);
@@ -684,9 +684,15 @@ for (const sender of ["assistant", "worker"] as const) {
     }
     feedSdk(t.backend, t.senderId, { ...task, subtype: "task_notification", status: "completed", output_file: "", summary: "done" });
     expect((await t.send("execute", "idleOnly")).isError).toBe(true);
-    if (scenario === "expired") t.backend["giveUpOwnTurn"](t.senderId);
+    if (scenario.startsWith("expired")) t.backend["giveUpOwnTurn"](t.senderId);
     t.session.onEvent({ type: "turn-start" });
     if (scenario === "queued") t.backend.sendUserMessage(t.senderId, "wait");
+    // What joins the turn from Nimis doesn't make it one the sender was asked for.
+    if (scenario === "expired, with a note") t.backend["sendNimisNote"](t.senderId, "News of its PR", undefined, { steer: true });
+    if (scenario === "expired, with news") {
+      t.backend["watchDelivery"].deliverWatchNews(t.senderId, [{ checks: true, event: "finished", source: "checks:a/b@main", key: "k", line: "Checks passed on a/b@main.", urgent: false }]);
+      expect(t.backend.getQueue(t.senderId).items).toEqual([]);
+    }
     t.dispatch.mockClear();
     const sent = await t.send("execute", "idleOnly");
     expect(!!sent.isError).toBe(scenario !== "clear");

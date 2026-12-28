@@ -80,8 +80,8 @@ export interface LinkStatusHost {
   canTakeNote(thread: Thread): boolean;
   /** Whether a note on the thread's own PR can go into its running turn now. */
   canJoinTurn(id: string): boolean;
-  /** Sends the thread a note from nimis, or logs why it couldn't. `steer` puts it into the running turn. */
-  sendNote(id: string, text: string, steer: boolean): void;
+  /** Sends the thread a note from nimis, into its running turn if it can, or logs why it couldn't. */
+  sendNote(id: string, text: string): void;
   /** Starts a turn that reviews these PRs' new heads, and records them as reviewed. */
   startReview(id: string, text: string, changes: { link: ThreadLink; head: string }[]): void;
   appendEvent(id: string, event: ThreadEvent): void;
@@ -568,8 +568,7 @@ export class LinkStatus {
       const answered = !repo || !asks.has(repo) || answers.has(repo);
       if (saved.length) this.watchPrChanges(thread, saved, ownPrs);
       void this.followUps.routePrUpdate(threadId, saved, ownPrs, answered).catch(error => console.warn("PR follow-up failed", error));
-      const join = notes.length > 0 && this.host.canJoinTurn(threadId);
-      const told = notify && notes.length > 0 && this.host.canTakeNote(thread) && (join || (!isBusy(thread.status)
+      const told = notify && notes.length > 0 && this.host.canTakeNote(thread) && (this.host.canJoinTurn(threadId) || (!isBusy(thread.status)
         && !this.host.inTurn(threadId) && !this.store.listQueue(threadId).length && !this.host.handingOff(threadId)));
       // A conflict that's new since the last look: a held-back note may still say it, but it was news then.
       let newConflict = false;
@@ -588,7 +587,7 @@ export class LinkStatus {
       }
       if (told) {
         for (const note of notes) this.clearUntold(note.linkId);
-        this.host.sendNote(threadId, notes.map(note => note.text).join("\n"), join);
+        this.host.sendNote(threadId, notes.map(note => note.text).join("\n"));
       } else if (notify) {
         // Told on a later look, measured from what the thread last heard about.
         for (const note of notes) if (!this.untoldSince.has(note.linkId)) {

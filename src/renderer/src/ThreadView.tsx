@@ -54,6 +54,7 @@ import { SubagentPanel, type SubagentPanelTargets, useOpenSubagent } from "./Sub
 import { type ThreadCommands } from "./CommandPalette";
 import { showIdleCompactNotice } from "./compaction";
 import { CompactNotice } from "./CompactNotice";
+import { joinsTurn } from "./queueLater";
 import { Composer } from "./Composer";
 import { type DiffQuote, readQuotes, saveQuotes, withoutQuotes } from "./diffQuotes";
 import { type MessageRef, replyBlock } from "@shared/messageRefs";
@@ -412,13 +413,14 @@ export const ThreadView = memo(function ThreadView({
     [commands, thread.id],
   );
 
+  const joins = joinsTurn(thread.status === "running" && !compacting && !thread.permissionChange, queue);
   const composerPlaceholder = () => {
     if (removing) return "Deleting this thread…";
     if (settingUp && !queueHeld(queue)) return "Queue a follow-up for after the first turn…";
     if (stranded) return "This thread has no worktree to run in. Delete it and start a new thread.";
     if (thread.settledAt !== null) return "Reply to take this thread back from settled…";
     if (thread.snoozedUntil !== null && !busy) return "Reply to bring this thread back from snoozed…";
-    if (thread.status === "running" && !queueHeld(queue)) return `Add to what ${agentName(thread.provider)} is doing…`;
+    if (joins) return `Add to what ${agentName(thread.provider)} is doing…`;
     return busy || settingUp ? `Queue a follow-up (sent once ${queueHeld(queue) ? "the queue resumes" : "this turn ends"})…` : `Reply to ${agentName(thread.provider)}…`;
   };
 
@@ -623,6 +625,7 @@ export const ThreadView = memo(function ThreadView({
               permissionMode={thread.permissionMode}
               effort={thread.effort}
               busy={busy}
+              joinsTurn={joins}
               settingUp={settingUp}
               waiting={thread.status === "awaiting-approval"}
               canSend={canCompose}

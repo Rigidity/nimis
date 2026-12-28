@@ -260,7 +260,7 @@ it("leaves it out of what a new session or a compacted one is told of the conver
   expect(told().match(/dev build/g)).toHaveLength(2);
   expect(told()).not.toContain("and lint");
   // It says one is missing, as that may have withdrawn something quoted here.
-  expect(told().match(/A message sent [^.]+ isn't quoted, as a stop discarded it before you read it\./g)).toHaveLength(2);
+  expect(told().match(/A message sent [^.]+ isn't quoted, as the turn ended before you read it\./g)).toHaveLength(2);
   t.backend["afterCompaction"](t.id, t.store.lastEventSequence(t.id) + 1);
   expect(t.store.continuity(t.id)?.summary).toMatch(/isn't quoted.*may have narrowed or withdrawn an earlier request/);
   // Nor among the oldest ones of a long conversation, where they don't take the place of those it read.

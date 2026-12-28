@@ -1,4 +1,4 @@
-// Messages a Stop discarded before the agent read them (see the "turn-end" event).
+// Messages the agent never read because a Stop, a crash or a usage stop ended the turn (see the "turn-end" and "error" events).
 
 import { isUndone, undoneIn } from "./rollback";
 import type { QueuedMessage, StoredEvent, ThreadEvent } from "./types";
@@ -14,7 +14,7 @@ export type UnreadMessage = { event: UserEvent; seq: number; at: number; live: b
  * the queue is left out: it's sent from there. Nor is one sent whose session couldn't start. `until`: whether they had been by that event.
  */
 export function unreadMessages(events: readonly StoredEvent[], until = Infinity): Map<string, UnreadMessage> {
-  const unread = new Set(events.flatMap(({ event }) => (event.kind === "turn-end" && event.unread) || []));
+  const unread = new Set(events.flatMap(({ event }) => ((event.kind === "turn-end" || event.kind === "error") && event.unread) || []));
   if (!unread.size) return new Map();
   // An open chat can still have a message as it was before it went back.
   const restored = new Set(events.flatMap(({ event }) => (event.kind === "error" && event.restoredSeqs) || []));

@@ -127,7 +127,7 @@ Messages steered in meanwhile appear right away, but Claude only reads them once
 
 ### Messages a stop left unread
 
-A message the agent never read because the turn was stopped says **Not read** under it. Nothing sends it again by itself. **Send again** sends it as it was, with its files, and at the end of the queue if the thread is busy. If another thread sent it, it still counts as that thread's message, not yours. A next step you chose on the dashboard still counts as your choice. Answers from [the dashboard](dashboard.md) are sent again or changed there, on the computer the thread is on. The dashboard has them as you gave them there, without edits you made in the queue. Updates from Nimis and scheduled messages are labeled too, but can't be sent again.
+A message the agent never read because the turn was stopped, crashed or reached the usage stop says **Not read** under it. Nothing sends it again by itself. **Send again** sends it as it was, with its files, and at the end of the queue if the thread is busy. If another thread sent it, it still counts as that thread's message, not yours. A next step you chose on the dashboard still counts as your choice. Answers from [the dashboard](dashboard.md) are sent again or changed there, on the computer the thread is on. The dashboard has them as you gave them there, without edits you made in the queue. Updates from Nimis and scheduled messages are labeled too, but can't be sent again. An update that had [joined the turn](#writing-while-an-agent-works) goes back in the queue.
 
 When Nimis quotes the conversation to the agent, for example after a compaction or a switch to another provider, it leaves an unread message out and only says that one was discarded, and when it was sent.
 
@@ -135,28 +135,28 @@ The label shows on phones and [linked desktops](linked-devices.md) too, if the c
 
 A message is only labeled when Nimis knows it wasn't read:
 
-- **Claude Code** reports which messages a turn took in. Stopping at the very moment it takes one in can label a message it had read.
+- **Claude Code** reports which messages a turn took in. After a crash or usage stop, Nimis labels those sent since the agent's last step. Stopping at the very moment it takes one in can label a message it had read.
 - **Codex** takes a steered message in almost at once, even while a command runs, and still knows it after a stop. Few are labeled as a result. If the turn finishes just as you press Stop, Nimis can't tell whether a message Codex had accepted was read, and doesn't label it.
 
 ## Writing while an agent works
 
-What you send to a working thread joins the current turn by default. The agent reads it after its current step and carries on, so corrections and follow-ups don't wait for the turn to end. Voice messages and comments on changes work the same way.
+What you send to a working thread joins the current turn by default. The agent reads it after its current step and carries on, so corrections and follow-ups don't wait for the turn to end. Voice messages and comments on changes work the same way. Once sent, a message can't be edited or withdrawn. If you stop the turn before the agent reads it, it's marked [Not read](#messages-a-stop-left-unread) and you can send it again.
 
-**To start something separate**, choose **Queue for after this turn** beside **Send**, or press Option-Return (Alt+Enter on Windows and Linux). It waits in the queue for a turn of its own. Later corrections still go to the current turn ahead of it.
+**To start something separate**, choose **Queue for after this turn** beside **Send**, or press Option-Return (Alt+Enter on Windows and Linux). It waits in the queue for a turn of its own. Later corrections still go to the current turn ahead of it, so if you change your mind, edit or remove it in the queue. To add it to the current turn after all, open the menu beside **Send** on it and choose **Steer**.
 
 A message waits in the queue anyway when:
 
-- the queue is paused, or an approval or question is open
+- the queue is paused, or an approval or question in the chat waits for you
 - the turn is stopping, or its permissions are changing
 - it's a command, such as `/compact`
-- something you said earlier is still waiting because the turn couldn't take it, so the agent hears you in order
+- something you said earlier for this turn is still waiting because the turn couldn't take it, so the agent hears you in order
 - the provider can't take a message at that moment
 
-**[Dashboard](dashboard.md) replies about a pull request, including Ship,** and answers to questions join the turn too. Replies to results and suggested work wait, since they can start something else.
+**[Dashboard](dashboard.md) replies about a pull request, including Ship,** and answers to dashboard questions join the turn too. Replies to results and suggested work wait, since they can start something else.
 
-**Some updates from Nimis join as well:** checks the thread asked to watch, CI on a pull request the turn is already about, and news on a pull request the thread itself is working on. Other updates and other agents' new assignments wait. An update waiting at the end of the queue isn't repeated if exactly the same one arrives again.
+**Some updates from Nimis join as well:** checks the thread asked to watch, CI on a pull request the turn is already about, and, if you have [threads told about PR problems](github.md#automatic-base-conflict-resolution), news on a pull request the thread itself is working on. Other updates and other agents' new assignments wait. An update waiting at the end of the queue isn't repeated if exactly the same one arrives again.
 
-If you write into a turn another thread's assistant started, that assistant hears that it finished, but not what the agent replied.
+If you write into a turn another thread's assistant started, that assistant hears that it finished, failed or was stopped, but not what was said.
 
 A message to a [linked computer's thread](linked-devices.md#using-threads-on-another-computer) has separate **Steer** and **Queue** buttons instead.
 

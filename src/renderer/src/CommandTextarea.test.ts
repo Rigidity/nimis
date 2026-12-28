@@ -88,3 +88,17 @@ it("leaves a draft that reached the textarea before the click alone", async () =
   click();
   expect(setValue).not.toHaveBeenCalled();
 });
+
+it("queues for after the turn with Alt and Enter while there's a button for that, and never on its own with Enter", async () => {
+  await box({ value: "Mine" });
+  const button = { click: vi.fn() };
+  const press = (alter: object, found: object | null = button) => {
+    const e = { key: "Enter", nativeEvent: {}, preventDefault: vi.fn(), stopPropagation: vi.fn(), currentTarget: { form: { querySelector: () => found }, selectionStart: 0, selectionEnd: 0 }, ...alter };
+    keyDown(e);
+    return e.preventDefault.mock.calls.length;
+  };
+  expect(press({ altKey: true })).toBe(1);
+  expect(button.click).toHaveBeenCalledTimes(1);
+  for (const [alter, found] of [[{}], [{ altKey: true, metaKey: true }], [{ altKey: true }, null]] as [object, null?][]) press(alter, found);
+  expect(button.click).toHaveBeenCalledTimes(1);
+});
