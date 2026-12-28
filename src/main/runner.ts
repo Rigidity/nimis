@@ -49,7 +49,7 @@ export type PlanUsageReport = Omit<Extract<AgentEvent, { type: "plan-usage" }>, 
  */
 export type AgentEvent =
   /** A deferred interrupt belongs to a later provider turn already on the wire. */
-  | { type: "record"; event: AgentRecord; deferInterrupt?: true; providerFailed?: true; unreadInput?: string; lateImages?: true }
+  | { type: "record"; event: AgentRecord; deferInterrupt?: true; providerFailed?: true; unreadInput?: string; lateImages?: true; viewedImage?: string }
   /** The session began a turn of the thread's own (not a sub-agent's): its first output is on its way. */
   | { type: "turn-start" }
   | { type: "turn-settings" }
@@ -132,6 +132,8 @@ export interface RunnerHooks {
   /** Starts a new session even for a fork without one: the thread moved here from another provider, with a handoff. */
   freshSession?: boolean;
   onEvent(event: AgentEvent): void;
+  /** Only for an actual live Codex imageView. Undefined when the project hasn't opted in. */
+  readViewedImage?(path: string): Promise<import("@shared/types").StoredImage | null> | undefined;
   /** Asks the user to approve a tool call; resolves with their decision. */
   requestApproval(
     toolName: string,

@@ -1,3 +1,4 @@
+import { Checkbox } from "@/components/ui/checkbox";
 import { autoReadAllowed } from "@shared/attention";
 import { ASSISTANT_ORDER, foldedMacs, linkedNeeds, draftsKey, machines, macSection, ordered, remoteClient, searchMacs, sectionNeeds, useLayout, withAssistantOrder } from "./sidebarLayout";
 import { PrivateThreads } from "./PrivateThreads";
@@ -788,6 +789,21 @@ function ProjectSettings({
   });
   const { patch } = useEdits(queue);
   useEffect(() => queue.flush, [queue]);
+  // Show only the confirmed privacy choice. A failed opt-out must never look like saving stopped.
+  const [savingImages, setSavingImages] = useState(false);
+  const [saveError, setSaveError] = useState(false);
+  const setImages = async (saveCodexImages: boolean) => {
+    setSavingImages(true);
+    setSaveError(false);
+    try {
+      await syncProject(project.id, { saveCodexImages });
+    } catch (error) {
+      setSaveError(true);
+      showError(error);
+    } finally {
+      setSavingImages(false);
+    }
+  };
   const set = <K extends "name" | "setupScript" | "defaults">(key: K, value: Project[K]) =>
     queue.edit(project, key, value, async change => {
       if (change.name !== undefined && !change.name.trim()) throw new Error("Enter a project name.");
@@ -826,6 +842,14 @@ function ProjectSettings({
             onChange={(e) => set("setupScript", e.target.value)}
           />
         </SettingRow>
+      </Card>
+      <Card className="gap-0 py-0">
+        <SettingRow compact id="save-codex-images" title="Save images viewed by Codex"
+          description={<span id="save-codex-images-description">Keep a copy when the main Codex agent views a local image in this project, including files outside the project. Applies to future views in all its threads. PNG, JPEG, GIF or WebP up to 8 MB. Copies stay with the thread until deletion, even if you turn this off.</span>}>
+          <Checkbox id="save-codex-images" aria-describedby="save-codex-images-description" disabled={savingImages} checked={project.saveCodexImages ?? false} onCheckedChange={v => void setImages(v === true)} />
+          {savingImages && <span role="status" className="ml-2 text-xs">Saving…</span>}
+        </SettingRow>
+        {saveError && <p role="alert" className="px-4 pb-3 text-sm text-destructive">Couldn’t confirm the change. Check your connection and try again.</p>}
       </Card>
       <Heading>New threads</Heading>
       <ProjectThreadDefaults value={patch.defaults ?? project.defaults ?? {}} settings={settings} onChange={value => set("defaults", value)} />
