@@ -28,8 +28,11 @@ export function holdsPrWork(text: string): boolean {
 }
 
 const LEAD_IN = "\\W*(?:(?:ok(?:ay)?|alright|yes|yeah|yep|no|nah|oh|hmm|great|good|perfect|cool|fine|well|right|whoa|hey|sorry|claude|codex|please|pls|just|actually|so|now|thanks|let's|i said|i think|i want to|(?:can|could|would|will) you|can we|(?:we|you) (?:can|should|must|need to|have to)|i (?:need|want) you to)\\b\\W*)*";
-const OPENS_WITH_STOP = new RegExp(`^${LEAD_IN}(?:(?:stop|hold|pause|wait|halt|cancel|abort|quit|enough|that(?:'s| is) (?:enough|all|it)|forget it|everyone stop|hang on|one (?:sec|second|moment)|not (?:yet|now)|no more|do nothing|never ?mind|nvm|leave (?:it|this|that) (?:alone|for now))\\b`
-  + "|(?:don't|dont|do not) (?:(?:do|touch|start|run|change|make) (?:any|it\\b|that\\b|this\\b)|resume|continue|proceed|go|work|commit|rebase|merge|push|ship|land)|(?:no|nope|don't|dont|do not|leave it|thanks|thank you|thx)[.!\\s]*$)", "i");
+/** Asks to stop or wait altogether, unlike "don't push". */
+const STOPS = "(?:stop|hold|pause|wait|halt|cancel|abort|quit|enough|that(?:'s| is) (?:enough|all|it)|forget it|everyone stop|hang on|one (?:sec|second|moment)|not (?:yet|now)|no more|do nothing|never ?mind|nvm|leave (?:it|this|that) (?:alone|for now))\\b"
+  + "|(?:don't|dont|do not) (?:(?:do|touch|start|run|change|make) (?:any|it\\b|that\\b|this\\b)|resume|continue|proceed|go|work)";
+const CALLS_OFF_WORK = new RegExp(`^(?:${LEAD_IN}(?:${STOPS})|/clear(?:\\s|$))`, "i");
+const OPENS_WITH_STOP = new RegExp(`^${LEAD_IN}(?:${STOPS}|(?:don't|dont|do not) (?:commit|rebase|merge|push|ship|land)|(?:no|nope|don't|dont|do not|leave it|thanks|thank you|thx)[.!\\s]*$)`, "i");
 const NOT = "(?:(?:don't|dont|do not|never|shouldn't|should not|mustn't|must not)(?: need to| want you to)?|no need to)";
 // Not "fix it when users don't push the button".
 const SUBJECT = "(?<!\\b(?:we|they|users|people) )";
@@ -62,9 +65,7 @@ export function givesWork(text: string): boolean {
 }
 
 /** Whether a message calls off what the thread was doing: it opens by asking to stop or wait, or clears the conversation. */
-export function callsOffWork(text: string): boolean {
-  return OPENS_WITH_STOP.test(plain(text)) || /^\/clear(?:\s|$)/i.test(plain(text));
-}
+export const callsOffWork = (text: string): boolean => CALLS_OFF_WORK.test(plain(text));
 
 /** States of a linked issue or PR. One that isn't known yet (null) is in neither. */
 export const OPEN_STATES = new Set<string | null>(["open", "draft"]);

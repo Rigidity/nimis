@@ -1362,7 +1362,7 @@ describe("PR conflicts", () => {
     });
   });
 
-  it.each(["sent", "withdrawn", "withdrawn after conflicts were paused"])("keeps the attempt open while a queued message goes first (%s)", async (how) => {
+  it.each(["sent", "withdrawn", "withdrawn after conflicts were paused", "withdrawn after the attempt was given up"])("keeps the attempt open while a queued message goes first (%s)", async (how) => {
     const t = await ghProject();
     const id = await t.start("openpr");
     const { ref, number } = t.pr(id);
@@ -1385,8 +1385,10 @@ describe("PR conflicts", () => {
     await waitFor(() => t.results(id).length === turns + 1, "the turn's end");
     expect(state()).toMatchObject({ attempts: 1, blocked: false });
     if (how.includes("paused")) t.backend["conflicts"].pauseConflict(ref);
+    // As a failed turn or a restart does.
+    if (how.includes("given up")) t.backend["conflicts"].finishConflict(id, false);
     if (how !== "sent") t.backend.removeQueuedMessage(message);
-    const goesOn = !how.includes("paused");
+    const goesOn = !how.includes("after");
     await waitFor(() => t.statusOf(id) === (goesOn ? "running" : "idle"), "what comes next");
     next();
     await waitFor(() => t.statusOf(id) === "idle", "the end");

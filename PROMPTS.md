@@ -645,7 +645,7 @@ Claude and Codex receive shared instructions plus role and session context. Exam
 
 [`src/main/turnYields.ts`](src/main/turnYields.ts)
 
-> From Nimis: A message is waiting for this turn to end. First do what this turn's own message asks, as far as you can without waiting. Then end your turn at a safe point. Don't start other work or stay to wait for CI, a build slot or a review. To hear about CI, use watch_thread with checks. Nimis tells you when to go on with the rest. Ignore this if it has already reached you.
+> From Nimis: A message is waiting for this turn to end. First do what this turn's own message asks, as far as you can without waiting. Then end your turn at a safe point. Don't start other work or stay to wait for CI, a build slot or a review. To hear about CI, use watch_thread with checks. Nimis tells you when to go on with the rest. Ignore this if that message has already reached you.
 
 > From Nimis: Nimis, not the user, moved this command to the background, where it goes on.
 
@@ -653,9 +653,11 @@ Claude and Codex receive shared instructions plus role and session context. Exam
 
 > Don't run the command yet. A message is waiting for the main agent's turn to end. Stop here and report what's left, so that it can end its turn. The place in line is kept.
 
-> From Nimis: You were asked to end an earlier turn because a message was waiting. Once you've dealt with this message, go on with the work you put off, unless something said since changes that. A build slot you were waiting for needs a new request_slot call.
+> From Nimis: You were asked to end an earlier turn because a message was waiting. Once you've dealt with this message, go on with the work you put off, unless something said since changes that.
 
 > From Nimis: You were asked to end an earlier turn because a message was waiting. None is now. Go on with the work you put off, if any is left, unless something said since changes that.
+
+> From Nimis: No message is waiting for this turn to end any more. Go on with your work, unless this one changes that.
 
 ### Command ended for its memory
 

@@ -275,6 +275,11 @@ export class PrConflicts {
     return this.store.getThread(id)?.links.find(l => l.role === "implementing" && prIdentity(l.ref) === this.conflictTurns.get(id));
   }
 
+  /** Whether the thread is on an attempt at a conflict, perhaps put off for a queued message. */
+  attempting(id: string): boolean {
+    return this.conflictTurns.has(id);
+  }
+
   /** Whether the message is what started the attempt the thread is on. */
   isInstructions(id: string, text: string): boolean {
     return this.conflictTurns.has(id) && text.includes(" now conflicts with its base branch. Attempt ");

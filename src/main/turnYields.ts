@@ -12,7 +12,7 @@ import { NIMIS_NOTE } from "@shared/watchNote";
 import type { AgentRecord } from "./runner";
 import type { ReturnedCall } from "./slotRuns";
 
-const YIELD = "A message is waiting for this turn to end. First do what this turn's own message asks, as far as you can without waiting. Then end your turn at a safe point. Don't start other work or stay to wait for CI, a build slot or a review. To hear about CI, use watch_thread with checks. Nimis tells you when to go on with the rest. Ignore this if it has already reached you.";
+const YIELD = "A message is waiting for this turn to end. First do what this turn's own message asks, as far as you can without waiting. Then end your turn at a safe point. Don't start other work or stay to wait for CI, a build slot or a review. To hear about CI, use watch_thread with checks. Nimis tells you when to go on with the rest. Ignore this if that message has already reached you.";
 /** Tells the main agent, mid-turn, that a message waits. */
 export const YIELD_NOTE = `${NIMIS_NOTE} ${YIELD}`;
 /** Follows the result of a CI watch that Nimis moved to the background, which Claude Code says the user did. */
@@ -22,14 +22,25 @@ export const slotYieldNote = (subagent: boolean) => subagent
   ? "Don't run the command yet. A message is waiting for the main agent's turn to end. Stop here and report what's left, so that it can end its turn. The place in line is kept."
   : "Don't run the command yet. A message is waiting for this turn to end. Get to a safe point and end your turn, without asking again or starting other work. You keep your place in line. Call request_slot again once you go on, if you still need the slot.";
 /** Goes along with the last message waiting after a turn that was asked to end. */
-export const CONTINUE_NOTE = `${NIMIS_NOTE} You were asked to end an earlier turn because a message was waiting. Once you've dealt with this message, go on with the work you put off, unless something said since changes that. A build slot you were waiting for needs a new request_slot call.\n\n`;
+export const CONTINUE_NOTE = `${NIMIS_NOTE} You were asked to end an earlier turn because a message was waiting. Once you've dealt with this message, go on with the work you put off, unless something said since changes that.\n\n`;
 /** Sent when no message waits any more and none could take that along: it was withdrawn, or came from someone else. */
 export const GO_ON_NOTE = `${NIMIS_NOTE} You were asked to end an earlier turn because a message was waiting. None is now. Go on with the work you put off, if any is left, unless something said since changes that.`;
+
+/** Goes along with a message added to the turn, once none waits that the agent was asked to end it for. */
+export const STAY_NOTE = `${NIMIS_NOTE} No message is waiting for this turn to end any more. Go on with your work, unless this one changes that.\n\n`;
 
 const ARGS = String.raw`(?: +[\w./:=#@,-]+)*`;
 /** Commands that do nothing but wait for GitHub's checks. Anything more, such as a merge after them, isn't one. */
 const CI_WAIT = new RegExp(String.raw`^(?:cd +[\w./~-]+ *&& *)?gh +(?:run +watch${ARGS}|pr +checks(?=[^|;&]* --watch(?: |$))${ARGS})(?: +2>&1)?(?: *\| *(?:tail|head)(?: +-[\w]+(?: +\d+)?)?)?(?: *\|\| *true)?$`);
 export const waitsForCi = (command: unknown): boolean => typeof command === "string" && command.length < 1000 && CI_WAIT.test(command.trim());
+
+/** Work a thread put off: when the user gave it that directly, and whether any came from elsewhere. An assistant hears only of the latter. */
+export interface Deferred {
+  direct?: number;
+  other?: true;
+  /** It was resolving a PR's conflict, which lasts only as long as that attempt. */
+  conflict?: true;
+}
 
 /** Which threads' main agents have been told of a message that waits, and which have work to go back to. */
 export class TurnYields {
@@ -40,8 +51,8 @@ export class TurnYields {
   /** The calls with which each thread's main agent watches CI, and whether Nimis moved each to the background. */
   private ciWaits = new Map<string, Map<string, boolean>>();
 
-  /** `deferred` is what threads have to go back to, by when the user gave it to them directly, kept over a restart by `save`. */
-  constructor(private readonly deferred: Record<string, number | null>, private readonly save: (deferred: Record<string, number | null>) => void) {}
+  /** `deferred` is what threads have to go back to, kept over a restart by `save`. */
+  constructor(private readonly deferred: Record<string, Deferred>, private readonly save: (deferred: Record<string, Deferred>) => void) {}
 
   /** A turn starts, with these messages in the queue. Only others are news to it. */
   turnStarted(threadId: string, queue: readonly string[]): void {
@@ -63,9 +74,9 @@ export class TurnYields {
     return moved ? `${CI_MOVED_NOTE} ${YIELD}` : news ? YIELD_NOTE : undefined;
   }
 
-  /** A message left the queue for the agent, into the running turn if there is one. It's told again if more wait. */
-  delivered(threadId: string): void {
-    this.told.delete(threadId);
+  /** Whether the agent was asked to end its running turn. It isn't any more. */
+  takeBack(threadId: string): boolean {
+    return this.told.delete(threadId);
   }
 
   /** Follows the main agent's CI watches. */
@@ -94,28 +105,28 @@ export class TurnYields {
   }
 
   /**
-   * The thread's turn ended. Whether it has work to go back to. A turn that failed or was stopped leaves what
-   * it was on to the user. `directAt` says when the user gave it that directly, or null: what comes of it is
-   * reported as theirs then, whatever turn it's done in.
+   * The thread's turn ended, on `work`. Whether it has work to go back to. A turn that failed or was stopped
+   * leaves what it was on to the user.
    */
-  turnEnded(threadId: string, ok: boolean, directAt: () => number | null): boolean {
+  turnEnded(threadId: string, ok: boolean, work: () => Deferred): boolean {
     if (this.told.has(threadId) && ok) {
-      this.deferred[threadId] = this.deferred[threadId] ?? directAt();
+      this.deferred[threadId] = { ...this.deferred[threadId], ...work() };
       this.save(this.deferred);
     }
     this.told.delete(threadId);
     this.ciWaits.delete(threadId);
-    return this.hasDeferred(threadId);
+    return !!this.deferredWork(threadId);
   }
 
-  /** Whether the thread has put off work it's still to be told to go on with. */
-  hasDeferred(threadId: string): boolean {
-    return threadId in this.deferred;
+  /** What the thread put off and is still to be told to go on with. */
+  deferredWork(threadId: string): Deferred | undefined {
+    return this.deferred[threadId];
   }
 
-  /** When the user gave the thread the work it put off, or null if they didn't directly. */
-  deferredAt(threadId: string): number | null {
-    return this.deferred[threadId] ?? null;
+  /** The thread goes on with what the user gave it directly. The rest waits. */
+  directGoesOn(threadId: string): void {
+    delete this.deferred[threadId]?.direct;
+    this.save(this.deferred);
   }
 
   sessionEnded(threadId: string): void {
@@ -127,7 +138,7 @@ export class TurnYields {
   /** The thread is told to go on with what it put off, or isn't to any more. */
   forget(threadId: string): void {
     this.told.delete(threadId);
-    if (!this.hasDeferred(threadId)) return;
+    if (!this.deferredWork(threadId)) return;
     delete this.deferred[threadId];
     this.save(this.deferred);
   }

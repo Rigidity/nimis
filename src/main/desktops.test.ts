@@ -8,6 +8,7 @@ import { EventEmitter } from "node:events";
 import type Bonjour from "bonjour-service";
 import { randomUUID } from "node:crypto";
 import { join } from "node:path";
+import { GO_ON_NOTE, YIELD_NOTE } from "./turnYields";
 import { withhold, githubRemotes, makeBackend, makeProject, makeRepo, rerunPermissionUpgrade, sh, waitFor } from "../test/helpers";
 import { Store } from "./db";
 import { approve, setup, unpaired } from "../test/pairedDesktops";
@@ -2091,6 +2092,21 @@ it("lets a paired lead withdraw its message from a queue it didn't pause, and th
   await waitFor(() => b.queued(worker.id).length === 1, "the queue continuing");
   expect(b.queued(worker.id)).toEqual(["the user's"]);
   expect(b.backend.getQueue(worker.id).paused).toBeNull();
+});
+
+it("goes on with the work a paired thread put off once a paired lead withdraws the message it was for", async () => {
+  const { a, b, x, sessions, remote, hold } = await setup();
+  const { call } = await pairedLead(a, sessions);
+  hold.b = true;
+  const worker = await b.backend.createThread({ projectId: b.project.id, workspace: "local", prompt: "work" });
+  await waitFor(() => b.statusOf(worker.id) === "running", "running");
+  await x.poll();
+  expect((await call("send_message", { threadId: worker.id, text: "stale" })).error).toBe(false);
+  expect(remote.get(worker.id)!.note!()).toBe(YIELD_NOTE);
+  const { revision, items } = JSON.parse((await call("get_queue", { threadId: worker.id })).text);
+  expect((await call("remove_queued", { threadId: worker.id, revision, messageId: items[0].id })).error).toBe(false);
+  feedSdk(b.backend, worker.id, { type: "result", subtype: "success", is_error: false });
+  await waitFor(() => b.backend.getEvents(worker.id).some(({ event }) => event.kind === "user" && event.text === GO_ON_NOTE), "the go-ahead");
 });
 
 it("refuses turn-only Stop on an older owner and still sends the legacy Stop and pause", async () => {

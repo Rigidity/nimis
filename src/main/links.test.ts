@@ -7,6 +7,7 @@ import {
   linksInBranch,
   linksInToolCall,
   linksInPrompt,
+  callsOffWork,
   givesWork,
   refusesFixes,
   holdsPrWork,
@@ -56,6 +57,13 @@ it("tells messages that give work from ones that stop it, erring towards a stop"
   // Refusals last, unlike a stop.
   expect(["stop", "Hold!", "pause", "Is conflict resolution paused?", "don't stop resolving conflicts", "Make sure there are no conflicts", "Don't push until the tests pass"].filter(refusesFixes)).toEqual([]);
   expect(["do not push", "Don't push.", "stop resolving conflicts", "pause conflict resolution"].every(refusesFixes)).toBe(true);
+});
+
+it("takes a message as calling off the work only if it asks to stop or wait", () => {
+  for (const text of ["stop", "Stop. Don't do anything else.", "hmm, wait", "Hold off on that", "never mind", "that's enough", "please don't continue", "/clear"])
+    expect([text, callsOffWork(text)]).toEqual([text, true]);
+  for (const text of ["Thanks!", "Great, thank you.", "Perfect, thanks", "No", "nope", "ok", "/compact", "/status", "Don't push until the tests pass", "Don't merge yet", "don't", "What's left?", "Rerun the tests, then stop the server"])
+    expect([text, callsOffWork(text)]).toEqual([text, false]);
 });
 
 describe("parseGitHubRemote", () => {

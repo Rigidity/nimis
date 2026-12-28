@@ -1451,6 +1451,8 @@ export interface QueuedOrigin {
   sentAt?: number;
   /** When the user last changed its text. */
   editedAt?: number;
+  /** See the "user" event. */
+  directReportAt?: number;
 }
 
 /** A queued message as stored, without what the backend tracks in memory. */
@@ -2524,7 +2526,7 @@ export class Store {
         const { seq, event } = storedEvent(id, row);
         return event.kind === "user" ? [{ ...event, seq, report: !!event.watchUpdates?.length,
           origin: { ...(event.plainNames && { plainNames: event.plainNames }), ...(event.resends && { resends: event.resends }), ...(event.scheduled && { scheduled: event.scheduled }), ...(event.fromNimis && { fromNimis: true as const }),
-            ...(event.dashboardAnswers && { dashboard: event.dashboardAnswers }), ...(event.editedAt && { editedAt: event.editedAt }) } }] : [];
+            ...(event.dashboardAnswers && { dashboard: event.dashboardAnswers }), ...(event.editedAt && { editedAt: event.editedAt }), ...(event.directReportAt && { directReportAt: event.directReportAt }) } }] : [];
       });
       const restored = this.requeue(id, sent);
       this.db.prepare(`UPDATE threads SET provider = switched_from ->> '$.provider', model = COALESCE(?1, switched_from ->> '$.model'),
