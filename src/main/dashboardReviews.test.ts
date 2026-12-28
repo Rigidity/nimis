@@ -4,10 +4,12 @@ import type { DecidedForNow } from "@shared/dashboard";
 import { reviewTarget } from "@shared/dashboardReview";
 import { DASHBOARD_AUTHOR, splitReply } from "@shared/messageRefs";
 import type { PrStatus } from "@shared/types";
-import { makeBackend, makeProject, waitFor, withhold } from "../test/helpers";
+import { holdNextTurn, makeBackend, makeProject, waitFor, withhold } from "../test/helpers";
 import { createHandlers } from "./api";
 import { chosenStep } from "@shared/watchNote";
 import { remoteCallAllowed } from "./remote";
+import type { RunnerHooks } from "./runner";
+import { YIELD_NOTE } from "./turnYields";
 
 const repo = "octo/demo";
 const ref = (n: number) => repo + "#" + n;
@@ -122,6 +124,32 @@ it("tells threads that watch it how a reply went, like any message", async () =>
   const before = store.lastEventSequence(watcher);
   api.dashboardReply(id, { target, text: "What changed?" });
   await waitFor(() => store.lastEventSequence(watcher) > before, "the watcher's news");
+});
+
+it("asks a busy agent to end its turn for a Ship request without naming it, and never adds PRs the stack gains meanwhile", async () => {
+  const { api, said, idle, backend, store, runners, ids, targets: [bottom, top] } = await setup();
+  const release = holdNextTurn(runners[0]);
+  backend.sendUserMessage(ids[0], "Something else");
+  const { hooks } = runners[0] as unknown as { hooks: RunnerHooks };
+  expect(api.dashboardReply(ids[0], { target: { stack: [bottom, top] }, text: "Ship it" })).toBe("queued");
+  const [ship] = backend.getQueue(ids[0]).items;
+  const note = hooks.note!();
+  expect(note).toBe(YIELD_NOTE);
+  expect(note).not.toMatch(/ship|#\d|octo/i);
+  // A third PR lands on top, and the first gets a new commit.
+  store.saveLink({ ...store.getThread(ids[1])!.links[0], id: "third", ref: ref(3), url: "https://github.com/octo/demo/pull/3", dismissed: false,
+    pr: { ...store.getThread(ids[1])!.links[0].pr!, head: sha(3), below: 2, target: { repo, branch: "fix-3", base: "fix-2", baseHead: sha(2) } } });
+  store.saveLink({ ...store.getThread(ids[0])!.links[0], pr: { ...store.getThread(ids[0])!.links[0].pr!, head: "9".repeat(40) }, dismissed: false });
+  expect(backend.getQueue(ids[0]).items).toEqual([ship]);
+  release();
+  await idle(ids[0]);
+  const { event, text } = said(ids[0]);
+  expect(text).toBe("Ship it");
+  expect(event.text).toBe(ship.text);
+  for (const n of [1, 2]) expect(event.text).toContain(`${ref(n)}`);
+  expect(event.text).toContain(sha(1).slice(0, 12));
+  expect(event.text).not.toContain(ref(3));
+  expect(event.text).not.toContain("999999");
 });
 
 it("quotes a whole stack to its bottom thread, with the PR that's open", async () => {

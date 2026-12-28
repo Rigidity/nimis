@@ -57,7 +57,8 @@ Claude and Codex receive shared instructions plus role and session context. Exam
 > Confirm every required review focus is covered and no blockers or major findings remain. Reuse valid review evidence for unchanged work. Every substantive change, including a fix after the final pass, needs fresh independent review and retesting. Self-review can't clear this requirement.\
 > Publish requested PRs even if review stops without a clean result. In that case, including no progress or a round limit, call mark_ready with a clear notReady reason and report the gap without restarting the loop. Use notReady as soon as work resumes or readiness lapses. Call mark_ready to list the PR once it meets the requirements.\
 > Ship only with the user's authorization. At merge time verify the live head matches the authorized, independently reviewed and tested revision.\
-> Don't end your turn with assigned work left and nobody on it. Finish it, or ask for what you need. Stop early only to wait for something that will wake you, such as an answer, a background task or a thread you watch, and say what you're waiting for.
+> Don't end your turn with assigned work left and nobody on it. Finish it, or ask for what you need. Stop early only to wait for something that will wake you, such as an answer, a background task or a thread you watch, and say what you're waiting for.\
+> A message, such as the user asking to ship, reaches you only when your turn ends. Don't hold a turn open to wait for CI, with gh pr checks --watch or by checking again and again. Use watch_thread with checks and end your turn.
 >
 > Finished work is read on the dashboard from your last message. Unless they asked for detail, keep it short: what came of it, and what they need to know or do.
 
@@ -163,7 +164,8 @@ Claude and Codex receive shared instructions plus role and session context. Exam
 > Confirm every required review focus is covered and no blockers or major findings remain. Reuse valid review evidence for unchanged work. Every substantive change, including a fix after the final pass, needs fresh independent review and retesting. Self-review can't clear this requirement.\
 > Publish requested PRs even if review stops without a clean result. In that case, including no progress or a round limit, call mark_ready with a clear notReady reason and report the gap without restarting the loop. Use notReady as soon as work resumes or readiness lapses. Call mark_ready to list the PR once it meets the requirements.\
 > Ship only with the user's authorization. At merge time verify the live head matches the authorized, independently reviewed and tested revision.\
-> Don't end your turn with assigned work left and nobody on it. Finish it, or ask for what you need. Stop early only to wait for something that will wake you, such as an answer, a background task or a thread you watch, and say what you're waiting for.
+> Don't end your turn with assigned work left and nobody on it. Finish it, or ask for what you need. Stop early only to wait for something that will wake you, such as an answer, a background task or a thread you watch, and say what you're waiting for.\
+> A message, such as the user asking to ship, reaches you only when your turn ends. Don't hold a turn open to wait for CI, with gh pr checks --watch or by checking again and again. Use watch_thread with checks and end your turn.
 >
 > Finished work is read on the dashboard from your last message. Unless they asked for detail, keep it short: what came of it, and what they need to know or do.
 >
@@ -638,6 +640,24 @@ Claude and Codex receive shared instructions plus role and session context. Exam
 [`src/main/slots.ts`](src/main/slots.ts)
 
 > Build slot 1a2b3c4d was freed because its run ended. Request another with request_slot before the next heavy build or test.
+
+### Message waiting for the turn to end
+
+[`src/main/turnYields.ts`](src/main/turnYields.ts)
+
+> From Nimis: A message is waiting for this turn to end. Get the step you're on to a safe point, then end your turn. Don't start other work first or stay to wait for CI, a build slot or a review. To hear about CI, use watch_thread with checks. You can go on with the rest after the message. Ignore this if it has already reached you.
+
+> From Nimis: Nimis, not the user, moved this command to the background, where it goes on, because a message is waiting for this turn to end. Don't wait for it. End your turn once you're at a safe point.
+
+> Don't run the command yet. A message is waiting for this turn to end. Get to a safe point and end your turn, without asking again or starting other work. You keep your place in line. Call request_slot again after the message if you still need the slot.
+
+> Don't run the command yet. A message is waiting for the main agent's turn to end. Stop here and report what's left, so that it can end its turn. The place in line is kept.
+
+> A message is waiting for the main agent's turn to end. If this run can wait until after it, release the slot now instead and get that turn to end.
+
+> From Nimis: You were asked to end your last turn for this message. Once you've dealt with it, go on with the work you put off, unless the message changes that. A build slot you were waiting for needs a new request_slot call.
+
+> From Nimis: You were asked to end your last turn for a message, and none is waiting now. Go on with the work you put off, if any.
 
 ### Command ended for its memory
 
@@ -2358,7 +2378,7 @@ Set a fixed title or clear it for automatic naming, on this or a paired desktop.
 
 ### request_slot
 
-Get a slot before each heavy command, including builds and tests. One slot covers one run, which may chain commands, and is freed when that ends. Request another for the next. Write the code first and ask only when you have a command to run. Wait for the answer before running it. If none is free soon you keep your place: do other work, then ask again. Ask again within 10 minutes of your run ending or of releasing the slot and you go ahead of the line, once. A slot is also freed when your turn ends, unless background work you started with it is still running.
+Get a slot before each heavy command, including builds and tests. One slot covers one run, which may chain commands, and is freed when that ends. Request another for the next. Write the code first and ask only when you have a command to run. Wait for the answer before running it. If none is free soon you keep your place: do other work, then ask again. If a message is waiting for your turn to end, end it instead. Ask again within 10 minutes of your run ending or of releasing the slot and you go ahead of the line, once. A slot is also freed when your turn ends, unless background work you started with it is still running.
 
 - `label` — What you'll run, like "npm test" or "cargo build --release".
 - `resource` — Something only one holder may use at a time, like "ios-simulator" or "port 5173". Others needing it wait even if slots are free.
@@ -2558,7 +2578,7 @@ Replace a thread's watched events, or watch a branch's or commit's checks. Paire
 
 - `threadId` — The thread's id, from list_threads or current_thread.
 - `events` — Replacement events: "finished" (it finished its turn (and any background work, except a command still running minutes later), with a short preview (get_thread for the report)), "failed" (its turn failed), "stopped" (its turn was stopped partway (by the user or another thread)), "needs-input" (it waits for a tool approval or an answer to a question), "pr-ci" (CI settled on a linked PR head or its outcome changed (rollup only, never proof of required checks)), "pr-review" (a linked PR's review decision changed or unresolved thread count increased or cleared), "pr" (a PR it's implementing was merged or closed, started to conflict, or delegated follow-up stalled).
-- `checks` — Instead of a thread, a branch or commit SHA, such as main after a merge, or owner/repo@either. Sends one update when its checks settle, never appear or run past 3 hours. Follows a branch to newer heads.
+- `checks` — Instead of a thread, a branch or commit SHA, such as main after a merge, or owner/repo@either. Sends one update when its checks settle, never appear or run past 3 hours. Follows a branch to newer heads. Set this and end your turn rather than wait in a command.
 - `verbosePr` — Limit selected pr-ci and pr-review reports to one linked owner/repo#number. Preserve existing choices when replacing watches.
 - `maxTurns` — Paid turn budget for a new followPr assignment. Replacing a watch does not refill it.
 - `followPr` — Delegate up to maxTurns (default three) paid CI/review turns to your implementing child for one assigned open linked owner/repo#number. Conflicts run separately. Requires finished, failed, stopped, needs-input and pr. Omit to revoke. Survives restart with its remaining budget. New instructions cancel it. Verify each revision independently.

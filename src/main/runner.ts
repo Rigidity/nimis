@@ -239,6 +239,8 @@ export interface AgentRunner {
   setModel(model: string): Promise<void>;
   /** Stops one task (a sub-agent, say) without ending the turn. */
   stopTask(taskId: string, recheck?: () => void): Promise<void>;
+  /** Offers the agent RunnerHooks.note now, for a session that can add to a turn while a tool runs. Others wait for its result. */
+  checkNotes?(): void;
   /** Moves the foreground task the tool call started to the background; false if there was none. */
   backgroundTask(toolUseId: string): Promise<boolean>;
   /**
@@ -278,6 +280,7 @@ export function deferredRunner(ready: Promise<unknown>, make: () => AgentRunner,
     setPermissionMode: (mode) => real.then(r => r ? r.setPermissionMode(mode) : null),
     setEffort: (effort) => later((r) => r.setEffort(effort)),
     setModel: (model) => later((r) => r.setModel(model)),
+    checkNotes: () => active?.checkNotes?.(),
     stopTask: (taskId, recheck) => later((r) => r.stopTask(taskId, recheck)),
     backgroundTask: (toolUseId) => real.then((r) => r?.backgroundTask(toolUseId) ?? false),
     stop() {
@@ -310,7 +313,8 @@ For your own and delegated PRs, Ready and Ship both require clean independent re
 Confirm every required review focus is covered and no blockers or major findings remain. Reuse valid review evidence for unchanged work. Every substantive change, including a fix after the final pass, needs fresh independent review and retesting. Self-review can't clear this requirement.
 Publish requested PRs even if review stops without a clean result. In that case, including no progress or a round limit, call mark_ready with a clear notReady reason and report the gap without restarting the loop. Use notReady as soon as work resumes or readiness lapses. Call mark_ready to list the PR once it meets the requirements.
 Ship only with the user's authorization. At merge time verify the live head matches the authorized, independently reviewed and tested revision.
-Don't end your turn with assigned work left and nobody on it. Finish it, or ask for what you need. Stop early only to wait for something that will wake you, such as an answer, a background task or a thread you watch, and say what you're waiting for.`;
+Don't end your turn with assigned work left and nobody on it. Finish it, or ask for what you need. Stop early only to wait for something that will wake you, such as an answer, a background task or a thread you watch, and say what you're waiting for.
+A message, such as the user asking to ship, reaches you only when your turn ends. Don't hold a turn open to wait for CI, with gh pr checks --watch or by checking again and again. Use watch_thread with checks and end your turn.`;
 /** Not for an assistant, whose replies aren't on the dashboard. */
 export const REPORT_NOTES = "Finished work is read on the dashboard from your last message. Unless they asked for detail, keep it short: what came of it, and what they need to know or do.";
 /** Applies even with blank or custom instructions. Ordinary workers already own their assignments. */

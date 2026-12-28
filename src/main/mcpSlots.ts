@@ -4,6 +4,7 @@ import { jobsPerSlot } from "./buildJobs";
 import type { DefineTool } from "./mcp";
 import { SLOT_RUN_MS } from "./slotRuns";
 import { SLOT_RETURN_MS } from "./slots";
+import { SLOT_YIELD_OR_RUN, slotYieldNote } from "./turnYields";
 
 const slotId = z.string().trim().min(1).describe("The slot's id, from request_slot or list_slots.");
 const userRequested = z.boolean().optional().describe("When the user asked for this. Skips the approval.");
@@ -25,18 +26,18 @@ export function slotTools(define: DefineTool) {
   return {
     request_slot: define({
       description:
-        `Get a slot before each heavy command, including builds and tests. One slot covers one run, which may chain commands, and is freed when that ends. Request another for the next. Write the code first and ask only when you have a command to run. Wait for the answer before running it. If none is free soon you keep your place: do other work, then ask again. Ask again within ${SLOT_RETURN_MS / 60_000} minutes of your run ending or of releasing the slot and you go ahead of the line, once. A slot is also freed when your turn ends, unless background work you started with it is still running.`,
+        `Get a slot before each heavy command, including builds and tests. One slot covers one run, which may chain commands, and is freed when that ends. Request another for the next. Write the code first and ask only when you have a command to run. Wait for the answer before running it. If none is free soon you keep your place: do other work, then ask again. If a message is waiting for your turn to end, end it instead. Ask again within ${SLOT_RETURN_MS / 60_000} minutes of your run ending or of releasing the slot and you go ahead of the line, once. A slot is also freed when your turn ends, unless background work you started with it is still running.`,
       shape: {
         label: z.string().trim().min(1).max(200).describe('What you\'ll run, like "npm test" or "cargo build --release".'),
         resource: z.string().trim().min(1).max(100).optional().describe('Something only one holder may use at a time, like "ios-simulator" or "port 5173". Others needing it wait even if slots are free.'),
       },
       run: async ({ backend, self, call }, args) => {
-        const { slotId, granted } = await backend.requestSlot(self, args.label, args.resource ?? null, call.signal, call.toolUseId);
-        if (granted) return { slotId, note: slotGrantedNote(backend.slots.state().limit ?? 1) };
+        const { slotId, granted, yieldAs } = await backend.requestSlot(self, args.label, args.resource ?? null, call.signal, call.toolUseId);
+        if (granted) return { slotId, note: slotGrantedNote(backend.slots.state().limit ?? 1) + (yieldAs ? SLOT_YIELD_OR_RUN : "") };
         const { position, reason } = backend.slots.state().waiting.find(w => w.slotId === slotId) ?? {};
         return {
           slotId, granted: false, position, reason,
-          note: "Don't run the command yet. You keep your place in line, and any ahead of you that aren't asking are skipped. Do any other work first, then call request_slot again to wait until a slot is yours or a message arrives. Ending your turn gives up your place.",
+          note: yieldAs ? slotYieldNote(yieldAs === "subagent") : "Don't run the command yet. You keep your place in line, and any ahead of you that aren't asking are skipped. Do any other work first, then call request_slot again to wait until a slot is yours or a message arrives. Ending your turn gives up your place, unless a message is waiting for that.",
         };
       },
     }),

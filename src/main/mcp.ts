@@ -509,7 +509,7 @@ const TOOLS = {
     shape: {
       threadId: threadIdArg.optional(),
       events: watchEvents.min(1).optional().describe(`Replacement events: ${watchKinds}.`),
-      checks: z.string().optional().describe('Instead of a thread, a branch or commit SHA, such as main after a merge, or owner/repo@either. Sends one update when its checks settle, never appear or run past 3 hours. Follows a branch to newer heads.'),
+      checks: z.string().optional().describe('Instead of a thread, a branch or commit SHA, such as main after a merge, or owner/repo@either. Sends one update when its checks settle, never appear or run past 3 hours. Follows a branch to newer heads. Set this and end your turn rather than wait in a command.'),
       verbosePr: z.string().optional().describe("Limit selected pr-ci and pr-review reports to one linked owner/repo#number. Preserve existing choices when replacing watches."),
       maxTurns: z.number().int().positive().optional().describe("Paid turn budget for a new followPr assignment. Replacing a watch does not refill it."),
       followPr: z.string().optional().describe("Delegate up to maxTurns (default three) paid CI/review turns to your implementing child for one assigned open linked owner/repo#number. Conflicts run separately. Requires finished, failed, stopped, needs-input and pr. Omit to revoke. Survives restart with its remaining budget. New instructions cancel it. Verify each revision independently."),

@@ -8,8 +8,8 @@
 // a thread whose call is waiting gets a slot, so none sits idle: the others are skipped until they ask.
 //
 // Held and waiting slots live only in memory. They belong to a thread's turn: nimis frees them when
-// the turn or the session ends (a stopped turn's place is kept, for the instructions that follow), and
-// a restart (which ends every session) starts with none, so there's nothing to reconcile and nothing
+// the turn or the session ends (the place of a turn that was stopped, or ended for a queued message, is
+// kept, for what follows), and a restart (which ends every session) starts with none, so there's nothing to reconcile and nothing
 // nimis could start twice.
 
 import { randomUUID } from "node:crypto";
@@ -196,6 +196,11 @@ export class SlotQueue {
   /** Whether the thread holds a slot or has a call waiting for one. */
   has(threadId: string): boolean {
     return [...this.held.values(), ...this.waiting.filter((w) => w.answer)].some((e) => e.threadId === threadId);
+  }
+
+  /** Whether a call of the thread's waits for a slot. */
+  waits(threadId: string): boolean {
+    return this.waiting.some((w) => w.threadId === threadId && w.answer);
   }
 
   /** Withdraws the thread's waiting request, if any: its turn ended, so it has nothing to run. */

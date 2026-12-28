@@ -153,6 +153,15 @@ It works from phones and [linked desktops](linked-devices.md) too, if the comput
 
 Messages sent while a thread works wait in its queue and go one at a time. A paused queue says why, and new messages to the idle thread still go straight away, unless a rollback stopped partway or Nimis couldn’t verify that an earlier session stopped. Under [your own pause](#pausing-a-queue-yourself), only your messages and ones you send again do.
 
+### Messages that wait for a turn to end
+
+An agent can keep a turn open just to wait, for CI or a [build slot](agent-tools.md#build-slots) say, which holds up everything in the queue. So when a message is waiting that would go by itself, Nimis asks the agent to get to a safe point and end its turn. This works the same for your messages, "Ship it" from the [dashboard](dashboard.md#replying-from-the-dashboard), other agents' messages and news of CI.
+
+- **The message stays queued.** You can still edit, move or remove it, and messages go in order. The agent is told only that one is waiting, not what it says or who sent it. Nothing is said while the queue is paused, or its first message is being edited or waits for a snooze to end.
+- **Only waiting is cut short.** A wait for a build slot ends at once, and the thread keeps its place in line. A Claude command that only watches CI, such as `gh pr checks --watch`, moves to the background and carries on. Other commands, builds and sub-agents aren't touched.
+- **The work goes on afterwards.** With the message, the agent is reminded to go on with what it put off. If you remove the message first, Nimis sends a short note to go on instead, which starts a turn.
+- **It can still take a while.** Claude reads the notice after its current step, and Codex when it next checks on its command. It's a request, so an agent can take longer to reach a safe point. To get in right away, choose **Send now** or **Steer** on the message.
+
 **Stop** ends the current turn. Waiting messages can start the next turn immediately, using the thread’s current settings and usage. Pressing Escape twice does the same, unless you’re replying to a message: the first press then only removes the quote. Neither action releases an existing pause.
 
 For **Stop and pause**, open Stop options beside the Stop button or use the command palette. This ends the turn and holds waiting messages and watch updates for **Resume**. Messages that arrive while the turn is stopping wait too. If nothing is waiting when the turn ends, future messages go through as usual. Neither choice cancels every background task. Both pause [conflict resolution](github.md#automatic-base-conflict-resolution) in the thread, those it started and on PRs it follows. Your next message there, even a question, resumes it, which can start paid turns. There are [exceptions](github.md#automatic-base-conflict-resolution), like a message that’s a stop and PRs you paused yourself.
