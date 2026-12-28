@@ -2,7 +2,7 @@ import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { FakeGitHub } from "../sandbox/fakeGitHub";
 import { makeBackend, makeClone, sh, tempDir, waitFor } from "../test/helpers";
 import { buildItems } from "../renderer/src/timelineItems";
-import { type CommitChecks, GitHubUnavailable } from "./github";
+import { type CommitChecks, GitHubUnavailable, parseAnswer } from "./github";
 import { nimisMcp, type NimisToolName } from "./mcp";
 
 const MINUTE = 60_000;
@@ -85,6 +85,35 @@ describe("watching a branch's checks", () => {
     await s.look();
     expect(s.github.queries).toEqual([]);
     expect(s.reports()).toHaveLength(1);
+  });
+
+  it.each([MAIN, A])("waits for a workflow without jobs on %s even after other checks pass", async expression => {
+    const s = await setUp();
+    const q = { repo: "acme/app", numbers: [], heads: [], commits: [expression] };
+    const update = (status: string, state: string, jobs: object[]) => {
+      const c0 = {
+        oid: A,
+        checkSuites: { nodes: [
+          { status: "QUEUED", workflowRun: null },
+          { status: "COMPLETED", workflowRun: { __typename: "WorkflowRun" } },
+          { status, workflowRun: { __typename: "WorkflowRun" } },
+        ] },
+        statusCheckRollup: { state, contexts: { nodes: [
+          { __typename: "CheckRun", name: "website", status: "COMPLETED", conclusion: "SUCCESS" }, ...jobs,
+        ] } },
+      };
+      s.checks(expression, parseAnswer(q, JSON.stringify({ data: { repository: { c0 } } })).commits![expression]!);
+    };
+    update("PENDING", "SUCCESS", []);
+    await s.call("watch_thread", { checks: expression });
+    await s.looks(4);
+    expect(s.watching()).toHaveLength(1);
+    update("IN_PROGRESS", "PENDING", [{ __typename: "CheckRun", name: "CI", status: "IN_PROGRESS" }]);
+    await s.look();
+    expect(s.reports()).toEqual([]);
+    update("COMPLETED", "FAILURE", [{ __typename: "CheckRun", name: "CI", status: "COMPLETED", conclusion: "FAILURE" }]);
+    await s.looks(2);
+    await s.reported(/Checks failed .*"CI"/);
   });
 
   it("waits out a gap between jobs", async () => {

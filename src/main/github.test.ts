@@ -64,12 +64,32 @@ describe("a commit's checks", () => {
     expect(variables).toEqual({ owner: "a", name: "b", c0: 'x") { evil }' });
     expect(query).toContain("$c0: String!");
     expect(query).toContain("c0: object(expression: $c0) { ... on Commit { oid statusCheckRollup {");
+    expect(query).toContain("checkSuites(first: 100) { pageInfo { hasNextPage } nodes { status workflowRun { __typename } } }");
+  });
+
+  it("waits even without a rollup and only passes once all workflow suites are accounted for", () => {
+    const readSuites = (status: string, hasNextPage: boolean, success: boolean) => {
+      const checkSuites = { pageInfo: { hasNextPage }, nodes: [{ status, workflowRun: { __typename: "WorkflowRun" } }] };
+      const c0 = { oid: "abcdef", checkSuites, statusCheckRollup: success ? { state: "SUCCESS" } : null };
+      return parseAnswer(q, JSON.stringify({ data: { repository: { c0 } } })).commits!["refs/heads/main"]?.checks;
+    };
+    expect(readSuites("QUEUED", false, false)).toBe("pending");
+    expect(readSuites("COMPLETED", true, true)).toBe("pending");
+    expect(readSuites("COMPLETED", false, true)).toBe("passing");
   });
 
   it("tells a missing commit from one GitHub failed to read", () => {
     const answer = parseAnswer(q, JSON.stringify({ data: { repository: { c0: { oid: "abcdef", statusCheckRollup: null }, c1: null, c2: null } },
       errors: [{ message: "timeout", path: ["repository", "c2", "statusCheckRollup"] }] }));
     expect(answer.commits).toEqual({ "refs/heads/main": { oid: "abcdef", checks: null, failed: [], cancelled: [], running: 0 }, abc: null });
+  });
+
+  it("still reports failures alongside a deployment waiting for approval", () => {
+    const checkSuites = { nodes: [{ status: "WAITING", workflowRun: { __typename: "WorkflowRun" } }] };
+    const nodes = [run("test", 1, { conclusion: "FAILURE" }), run("deploy", 2, { status: "WAITING", conclusion: null })];
+    const c0 = { oid: "abcdef", checkSuites, statusCheckRollup: { state: "FAILURE", contexts: { nodes } } };
+    expect(parseAnswer(q, JSON.stringify({ data: { repository: { c0 } } })).commits!["refs/heads/main"])
+      .toMatchObject({ checks: "failing", failed: ["test"], running: 0 });
   });
 
   it("keeps cancelled checks apart from failed ones, without runs a newer one replaced", () => {
