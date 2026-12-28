@@ -22,7 +22,7 @@ export function build(dir, prefix) {
   rmSync(dir, { recursive: true, force: true });
   mkdirSync(dir, { recursive: true });
   const write = (file, content) => writeFileSync(join(dir, file), content);
-  for (const file of ["style.css", "sky.svg", "dashboard.png", "question.png", "../assets/icon-512.png"]) {
+  for (const file of ["style.css", "cavern.png", "dashboard.png", "question.png", "../assets/icon-512.png"]) {
     copyFileSync(join(import.meta.dirname, file), join(dir, file.split("/").pop()));
   }
 

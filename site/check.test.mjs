@@ -22,7 +22,7 @@ for (const base of ["/nimis/", "/"]) {
       .map(entry => join(entry.parentPath, entry.name).slice(dir.length + 1));
     const pages = ["start", "parallel", "review", "assistant", "agents", "devices", "help", "privacy", "terms"];
     assert.deepEqual(files.sort(), [
-      "index.html", "llms.txt", "style.css", "sky.svg", "icon-512.png", "dashboard.png", "question.png",
+      "index.html", "llms.txt", "style.css", "cavern.png", "icon-512.png", "dashboard.png", "question.png",
       ...pages.flatMap(page => [page + ".md", page + "/index.html"]),
     ].sort());
 

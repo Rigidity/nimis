@@ -39,27 +39,38 @@ p { color: var(--muted) }
   color: var(--aqua);
   margin-bottom: 1rem;
 }
-.sky {
+.hero {
+  --scene: 1536px;
+  --fade: linear-gradient(transparent, #0004 calc(100% - 300px), black calc(100% - 170px), transparent);
   isolation: isolate;
-  position: relative;
   padding: clamp(3rem, 5vw, 5rem) 0 4rem;
   text-align: center;
   background: radial-gradient(ellipse 75% 53% at 50% 40%, #362172 0, #18142f 52%, transparent 98%);
 }
-.sky::before, .sky::after {
+.intro { position: relative; padding-inline: 5% }
+/* Anchor each side of the 512px scene at the edge, fading behind the copy. */
+.intro::before, .intro::after {
+  --edge: right;
   content: "";
   position: absolute;
   z-index: -1;
-  top: 2rem;
+  top: -3rem;
+  bottom: -210px;
   left: 0;
-  width: min(28%, 440px);
-  aspect-ratio: 6 / 7;
-  background: url(sky.svg) no-repeat center / contain;
-  mask-image: linear-gradient(black 68%, transparent);
+  width: min(45%, 720px);
+  background: url(cavern.png) no-repeat left bottom / var(--scene) auto;
+  image-rendering: pixelated;
+  mask-image: var(--fade), linear-gradient(to var(--edge), black 8%, transparent);
+  mask-composite: intersect;
 }
-.sky::after { left: auto; right: 0; transform: scaleX(-1); filter: hue-rotate(-30deg) }
-.sky h1 { font-size: clamp(3rem, 6.4vw, 5.5rem); letter-spacing: -.025em; word-spacing: .035em }
-.sky h1 span {
+.intro::after {
+  --edge: left;
+  left: auto;
+  right: 0;
+  background-position: right bottom;
+}
+.hero h1 { font-size: clamp(3rem, 6.4vw, 5.5rem); letter-spacing: -.025em; word-spacing: .035em }
+.hero h1 span {
   display: inline-block;
   color: var(--accent);
   background: linear-gradient(110deg, #c1a1ff 22%, #87b8ff 65%, var(--aqua));
@@ -124,14 +135,16 @@ code { background: #222039; border-radius: .25rem; padding: .12em .25em; font-si
 pre { background: #151327; border: 1px solid var(--line); padding: 1rem; white-space: pre-wrap; border-radius: .65rem }
 pre code { color: var(--aqua); background: transparent; padding: 0 }
 .source { margin-top: 2.5rem; padding-top: 1rem; font-size: .9rem }
+@media (max-width: 1200px) {
+  .hero { --scene: 1024px }
+}
 @media (max-width: 860px) {
   .steps, .doc { grid-template-columns: 1fr }
   .doc { gap: 2rem; padding-block: 1rem 3rem }
   .jump { display: inline-flex; align-items: center; min-height: 44px; margin-bottom: -1rem }
   .doc nav { grid-area: auto; font-size: .9rem }
   .doc nav a { padding-inline: .5rem }
-  .sky::before, .sky::after { top: 16rem; width: 20% }
-  .sky h1 span { display: block }
+  .hero h1 span { display: block }
 }
 @media (max-width: 580px) {
   :root { font-size: 100% }
@@ -139,9 +152,13 @@ pre code { color: var(--aqua); background: transparent; padding: 0 }
   .brand { font-size: 1.25rem; gap: .2rem }
   .brand img { width: 34px; height: 34px }
   nav { font-size: .83rem; gap: .75rem }
-  .sky { padding-block: 2.5rem }
-  .sky::before, .sky::after { top: 17rem; width: 22% }
-  .sky h1 { font-size: clamp(2.5rem, 12vw, 3.8rem) }
+  .hero {
+    --scene: 512px;
+    --fade: linear-gradient(transparent 25%, #0003 47%, black 70%, transparent);
+    padding-block: 2.5rem;
+  }
+  .intro::before, .intro::after { top: auto; height: 320px; bottom: -110px }
+  .hero h1 { font-size: clamp(2.5rem, 12vw, 3.8rem) }
   .lead { line-height: 1.5 }
   .actions { gap: .6rem }
   .actions a { font-size: .9rem; padding: .65rem .82rem; gap: .35rem }
@@ -151,5 +168,6 @@ pre code { color: var(--aqua); background: transparent; padding: 0 }
   figcaption .narrow { display: inline }
 }
 @media (forced-colors: active) {
-  .sky h1 span { -webkit-text-fill-color: currentColor }
+  .intro::before, .intro::after { display: none }
+  .hero h1 span { -webkit-text-fill-color: currentColor }
 }
