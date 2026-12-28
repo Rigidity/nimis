@@ -64,6 +64,18 @@ describe("a commit's checks", () => {
     expect(variables).toEqual({ owner: "a", name: "b", c0: 'x") { evil }' });
     expect(query).toContain("$c0: String!");
     expect(query).toContain("c0: object(expression: $c0) { ... on Commit { oid statusCheckRollup {");
+    expect(query).toContain("checkSuites(first: 100) { pageInfo { hasNextPage } nodes { status workflowRun { __typename } } }");
+  });
+
+  it("waits even without a rollup and only passes once all workflow suites are accounted for", () => {
+    const readSuites = (status: string, hasNextPage: boolean, success: boolean) => {
+      const checkSuites = { pageInfo: { hasNextPage }, nodes: [{ status, workflowRun: { __typename: "WorkflowRun" } }] };
+      const c0 = { oid: "abcdef", checkSuites, statusCheckRollup: success ? { state: "SUCCESS" } : null };
+      return parseAnswer(q, JSON.stringify({ data: { repository: { c0 } } })).commits!["refs/heads/main"]?.checks;
+    };
+    expect(readSuites("QUEUED", false, false)).toBe("pending");
+    expect(readSuites("COMPLETED", true, true)).toBe("pending");
+    expect(readSuites("COMPLETED", false, true)).toBe("passing");
   });
 
   it("tells a missing commit from one GitHub failed to read", () => {

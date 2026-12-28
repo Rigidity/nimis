@@ -266,7 +266,8 @@ export function buildQuery(q: GitHubQuery): { query: string; variables: Record<s
   q.commits?.forEach((commit, i) => {
     variables[`c${i}`] = commit;
     params.push(`$c${i}: String!`);
-    fields.push(`c${i}: object(expression: $c${i}) { ... on Commit { oid ${CHECK_ROLLUP_FIELDS} } }`);
+    fields.push(`c${i}: object(expression: $c${i}) { ... on Commit { oid ${CHECK_ROLLUP_FIELDS} ` +
+      `checkSuites(first: ${PER_PR}) { pageInfo { hasNextPage } nodes { status workflowRun { __typename } } } } }`);
   });
   // rateLimit costs nothing extra; it says how much of the hourly limit is left (see GitHubAsker.lowOnQuota).
   return { query: `query(${params.join(", ")}) { rateLimit { remaining resetAt } viewer { login } repository(owner: $owner, name: $name) { ${fields.join(" ")} } }`, variables };
@@ -377,7 +378,10 @@ function commitChecks(node: Node): CommitChecks | null {
   const contexts = (node.statusCheckRollup as Node | null)?.contexts;
   const current = currentChecks(nodesOf(contexts));
   const names = (cancelled: boolean) => current.flatMap((c) => ((c.conclusion === "CANCELLED") === cancelled && failedCheck(c)?.name) || []);
-  return { oid, checks, failed: names(false), cancelled: names(true), running, ...(hasMore(contexts) && { more: true }) };
+  // Actions can wait on concurrency before creating any jobs in the rollup. Other apps
+  // can leave empty suites queued indefinitely. Don't settle with unseen suites either.
+  const waiting = hasMore(node.checkSuites) || nodesOf(node.checkSuites).some(s => s.workflowRun && s.status !== "COMPLETED");
+  return { oid, checks: waiting ? "pending" : checks, failed: names(false), cancelled: names(true), running, ...(hasMore(contexts) && { more: true }) };
 }
 
 /** A PR's checks and reviews from the PR_STATUS_FIELDS of a GraphQL answer. */
