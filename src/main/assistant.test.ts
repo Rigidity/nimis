@@ -144,7 +144,7 @@ describe("assistant guidance", () => {
       "For linked work, verify the entry with list_dashboard (scope all) or have the worker mark it. Never add a duplicate link",
       "Ship only with the user's authorization. It covers the named PRs or tasks through in-scope rebases, conflict resolution, fixes, retesting, review and merge",
       "A new commit alone needs no fresh approval. Ask before taking on new scope, another PR or a version outside a limit they set. Stop if they cancel",
-      "Separately, at merge time verify the live head is the exact revision that was independently reviewed and tested",
+      "Separately, at merge time verify that required approvals are in, GitHub reports the PR MERGEABLE and CLEAN, and the live head is the exact revision that was independently reviewed and tested",
     ]) expect(prompt).toContain(rule);
     expect(prompt).not.toMatch(/(authorized|approved), independently reviewed/);
   });
