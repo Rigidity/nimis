@@ -655,7 +655,7 @@ Claude and Codex receive shared instructions plus role and session context. Exam
 
 > From Nimis: You were asked to end an earlier turn because a message was waiting. Once you've dealt with this message, go on with the work you put off, unless something said since changes that.
 
-> From Nimis: You were asked to end an earlier turn because a message was waiting. None is now. Go on with the work you put off, if any is left, unless something said since changes that. Leave out what came from other threads or Nimis and the merge conflict: that was called off, or has a turn of its own.
+> From Nimis: You were asked to end an earlier turn because a message was waiting. None is now. Go on with the work you put off, if any is left, unless something said since changes that. Of that earlier work, leave out what the user didn't ask for in messages they wrote, and resolving the merge conflict: that was called off, or has a turn of its own.
 
 > From Nimis: No message is waiting for this turn to end any more. Go on with your work, unless this one changes that.
 

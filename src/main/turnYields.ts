@@ -26,9 +26,9 @@ export const CONTINUE_NOTE = `${NIMIS_NOTE} You were asked to end an earlier tur
 /** Sent when no message waits any more and none could take that along: it was withdrawn, or came from someone else. */
 export const GO_ON_NOTE = `${NIMIS_NOTE} You were asked to end an earlier turn because a message was waiting. None is now. Go on with the work you put off, if any is left, unless something said since changes that.`;
 
-const PARTS = { direct: "what the user asked you for directly", other: "what came from other threads or Nimis", conflict: "the merge conflict" };
+const PARTS = { direct: "what the user asked for in messages they wrote", other: "what the user didn't ask for in messages they wrote", conflict: "resolving the merge conflict" };
 /** The agent put off all of it, so it has to know which part isn't to be gone on with. */
-const leaveOut = (work?: Deferred) => work?.dropped?.length ? ` Leave out ${work.dropped.map((part) => PARTS[part]).join(" and ")}: that was called off, or has a turn of its own.` : "";
+const leaveOut = (work?: Deferred) => work?.dropped?.length ? ` Of that earlier work, leave out ${work.dropped.map((part) => PARTS[part]).join(", and ")}: that was called off, or has a turn of its own.` : "";
 export const continueNote = (work?: Deferred): string => `${CONTINUE_NOTE.trimEnd()}${leaveOut(work)}\n\n`;
 export const goOnNote = (work?: Deferred): string => GO_ON_NOTE + leaveOut(work);
 

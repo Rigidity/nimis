@@ -1408,18 +1408,21 @@ describe("PR conflicts", () => {
     await t.backend.shutdown();
   });
 
-  it.each(["a usage stop", "a restart it can't be resumed after"])("leaves no pause for a conflict that was put off when %s cuts the message's turn off", async (how) => {
+  it.each([true, false])("gives up a conflict that was put off when the message's turn is cut off, and holds only what's queued (a message waits: %s)", async (waits) => {
     const t = await putOffConflict("slow");
-    t.backend.removeQueuedMessage(t.backend.getQueue(t.id).items[0].id);
+    if (!waits) t.backend.removeQueuedMessage(t.backend.getQueue(t.id).items[0].id);
     t.next();
     await waitFor(() => t.statusOf(t.id) === "running", "the message");
+    // As a usage stop does.
+    vi.spyOn(t.backend as unknown as { stopped(): unknown }, "stopped").mockReturnValue(true);
     const text = t.backend["conflictCutOff"](t.id, "Cut off.");
-    expect(text).toBe("Cut off.");
-    if (how === "a usage stop") t.backend["endTurnWithError"](t.id, text);
+    expect(text).toBe("Cut off. The merge conflict it had put off was given up, so check the worktree for an unfinished rebase or merge first.");
+    t.backend["endTurnWithError"](t.id, "Cut off.");
     t.backend["update"](t.id, { status: "error", error: text });
     expect(t.link(t.id, t.ref)!.conflictResolution).toMatchObject({ attempts: 1, blocked: true });
     expect(t.backend["yields"].putOff(t.id)).toBeUndefined();
-    expect(t.backend.getQueue(t.id)).toMatchObject({ items: [], paused: null });
+    if (waits) expect(t.backend.getQueue(t.id)).toMatchObject({ items: [{ text: "second" }], paused: expect.any(String) });
+    else expect(t.backend.getQueue(t.id)).toMatchObject({ items: [], paused: null });
     await t.backend.shutdown();
   });
 
@@ -1479,7 +1482,7 @@ describe("PR conflicts", () => {
     t.store.enqueue({ id: "status", threadId: id, text: "What's the status?", attachments: [], createdAt: Date.now() });
     t.backend["drainQueue"](id);
     await waitFor(() => t.statusOf(id) === "idle" && !t.backend.getQueue(id).items.length, "the message");
-    expect(sent.mock.calls.at(-1)![0]).toMatchObject({ text: "What's the status?", preferences: expect.stringContaining("Leave out the merge conflict: that was called off") });
+    expect(sent.mock.calls.at(-1)![0]).toMatchObject({ text: "What's the status?", preferences: expect.stringContaining("Of that earlier work, leave out resolving the merge conflict: that was called off") });
     await t.backend.shutdown();
   });
 

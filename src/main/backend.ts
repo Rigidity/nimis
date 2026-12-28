@@ -1737,9 +1737,9 @@ export class Backend {
    * merge, gives up the attempt and holds the queue. Returns the error to show.
    */
   private conflictCutOff(threadId: string, text: string): string {
-    // One it put off isn't what the turn was on.
-    if (this.yields.deferredWork(threadId)?.conflict) return text;
-    const note = this.conflicts.cutOffNote(threadId);
+    // One it put off isn't what the turn was on, but may have left the worktree like that too.
+    const putOff = !!this.yields.deferredWork(threadId)?.conflict;
+    const note = putOff ? "The merge conflict it had put off was given up, so check the worktree for an unfinished rebase or merge first." : this.conflicts.cutOffNote(threadId);
     if (!note) return text;
     const { provider } = this.mustThread(threadId);
     this.pauseQueue(threadId, this.stopped(provider) ? usagePaused(provider) : QUEUE_PAUSED.stopped, this.queuePausedBy.get(threadId));

@@ -953,7 +953,7 @@ describe("what the turn put off", () => {
     expect(work.deferredWork(t.b)).toEqual({ direct: 5, dropped: ["other"] });
     t.backend.resumeQueue(t.b);
     await waitFor(() => t.said().at(-1)!.startsWith(GO_ON_NOTE) && t.statusOf(t.b) === "idle", "the go-ahead");
-    expect(t.said().at(-1)).toBe(`${GO_ON_NOTE} Leave out what came from other threads or Nimis: that was called off, or has a turn of its own.`);
+    expect(t.said().at(-1)).toBe(`${GO_ON_NOTE} Of that earlier work, leave out what the user didn't ask for in messages they wrote: that was called off, or has a turn of its own.`);
   });
 
   it("says in the notes which parts to leave out, until those are put off anew", () => {
@@ -965,7 +965,7 @@ describe("what the turn put off", () => {
     expect(continueNote(work.putOff("t"))).toBe(CONTINUE_NOTE);
     work.without("t", "direct");
     work.without("t", "conflict");
-    expect(continueNote(work.putOff("t"))).toMatch(/changes that\. Leave out what the user asked you for directly: .*\.\n\n$/);
+    expect(continueNote(work.putOff("t"))).toMatch(/changes that\. Of that earlier work, leave out what the user asked for in messages they wrote: .*\.\n\n$/);
     end({ direct: 2 });
     expect(work.putOff("t")).toEqual({ direct: 2, other: true });
     work.forget("t", true);
