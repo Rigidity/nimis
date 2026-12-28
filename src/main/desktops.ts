@@ -1718,7 +1718,7 @@ export class Desktops {
             "Worker permissions changed.",
           );
         if (c.action === "stop") {
-          if (thread) await b.stopDesktopWorker(thread.id);
+          if (thread) await b.stopDesktopWorker(thread.id, !humanStop);
           r.stopped = true;
         } else {
           requireThat(thread && c.text.trim());

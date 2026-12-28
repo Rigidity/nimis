@@ -241,6 +241,21 @@ describe("a wait for a build slot", () => {
     await t.idle();
   });
 
+  it("keeps its place if a message came after the last thing the agent heard", async () => {
+    const t = await setUp();
+    const answer = t.ask(t.b);
+    await waitFor(() => t.waits(t.b), "the call");
+    t.backend.slots["waiting"][0].answer!(false);
+    const { slotId } = await answer;
+    t.backend.sendUserMessage(t.b, "ship it");
+    const next = holdNextTurn(t.runner);
+    t.end();
+    await waitFor(() => t.said().at(-1) === "ship it", "the message");
+    expect(t.waiting().map((w) => w.slotId)).toEqual([slotId]);
+    next();
+    await t.idle();
+  });
+
   it("answers as ever if the message is withdrawn as the call returns", async () => {
     const t = await setUp();
     const { answer } = await t.wait();
@@ -709,13 +724,50 @@ describe("what the turn put off", () => {
     expect(t.note()).toBeUndefined();
   });
 
-  it.each(["a linked desktop", "an agent"])("is off once %s stops the idle thread", async (who) => {
+  it("is off once the user stops the idle thread from a linked desktop", async () => {
     const t = await heldBack();
-    if (who === "an agent") {
-      const answer = await nimisMcp(t.backend, t.a).call("interrupt_thread", { threadId: t.b, pauseQueue: true });
-      expect(answer.content[0].text).toContain("won't go on with the work it had put off");
-    } else await t.backend.stopDesktopWorker(t.b);
+    await t.backend.stopDesktopWorker(t.b);
     expect(deferred(t)).toEqual([]);
+  });
+
+  it.each(["interrupt_thread", "a paired lead"])("isn't off when an agent stops the thread (%s), apart from what didn't come from the user", async (how) => {
+    const t = await heldBack();
+    const work = t.backend["yields"];
+    const { direct } = work.deferredWork(t.b)!;
+    work.tell(t.b);
+    work.turnEnded(t.b, true, { other: true });
+    const stop = async () => {
+      if (how === "a paired lead") return void await t.backend.stopDesktopWorker(t.b, true);
+      return (await nimisMcp(t.backend, t.a).call("interrupt_thread", { threadId: t.b, pauseQueue: false })).content[0].text;
+    };
+    const answer = await stop();
+    expect(work.deferredWork(t.b)).toEqual({ direct });
+    if (answer) expect(answer).toMatch(/won't go on with the work it had put off for a message\. It can still go on with other work it had put off\./);
+    expect(await stop() ?? "").not.toContain("won't go on");
+    expect(work.deferredWork(t.b)).toEqual({ direct });
+  });
+
+  it("goes on after an agent stops the turn of its own message", async () => {
+    const t = await setUp();
+    const lead = await t.backend.createAssistant({});
+    await waitFor(() => t.statusOf(lead.id) === "idle", "the assistant");
+    t.backend.watchThread(lead.id, t.b, ["finished"]);
+    t.backend.sendMessage(t.b, "slow", t.a);
+    expect(t.note()).toBe(YIELD_NOTE);
+    t.end();
+    await waitFor(() => t.said().at(-1)!.includes("slow") && t.statusOf(t.b) === "running", "the agent's message");
+    const answer = await nimisMcp(t.backend, t.a).call("interrupt_thread", { threadId: t.b, pauseQueue: false });
+    expect(answer.isError).toBeFalsy();
+    await waitFor(() => t.said().at(-1) === GO_ON_NOTE && t.statusOf(t.b) === "idle", "the user's work");
+  });
+
+  it("counts as running for a lead on a linked desktop", async () => {
+    const t = await heldBack();
+    t.backend["yields"].putBack(t.b);
+    vi.spyOn(t.store, "listQueue").mockReturnValue([]);
+    expect(t.backend.desktopStatus(t.store.getThread(t.b)!)).toBe("running");
+    t.backend["yields"].forget(t.b);
+    expect(t.backend.desktopStatus(t.store.getThread(t.b)!)).toBe("idle");
   });
 
   it("goes on in a snoozed thread, as a snooze doesn't stop work", async () => {
@@ -773,6 +825,22 @@ describe("what the turn put off", () => {
     next();
     await t.idle();
     expect(carried(t)).toEqual(["third"]);
+  });
+
+  it("has the agent told again after another message was added to the turn", async () => {
+    const t = await setUp();
+    const checks = vi.fn();
+    (t.runner as unknown as { checkNotes: () => void }).checkNotes = checks;
+    for (const text of ["ship it", "an aside"]) t.backend.sendUserMessage(t.b, text);
+    expect(t.note()).toBe(YIELD_NOTE);
+    expect(t.note()).toBeUndefined();
+    checks.mockClear();
+    await t.backend.sendQueuedMessage(queued(t)[1].id, "steer");
+    expect(checks).toHaveBeenCalled();
+    expect(t.note()).toBe(YIELD_NOTE);
+    t.end();
+    await t.idle();
+    expect(carried(t)).toEqual(["ship it"]);
   });
 
   it("keeps whose it is when its note goes back to the queue", async () => {

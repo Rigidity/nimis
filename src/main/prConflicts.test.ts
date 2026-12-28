@@ -1363,7 +1363,7 @@ describe("PR conflicts", () => {
   });
 
   /** A conflict put off for `first`, whose turn hasn't reached the agent yet, with "second" behind that. */
-  const putOffConflict = async (first = "ship it") => {
+  const putOffConflict = async (first = "ship it", reply = "I ended my turn. The rebase is half done.") => {
     const t = await ghProject();
     const id = await t.start("openpr");
     const { ref, number } = t.pr(id);
@@ -1376,7 +1376,7 @@ describe("PR conflicts", () => {
     await waitFor(() => t.statusOf(id) === "running" && t.link(id, ref)!.conflictResolution?.attempts === 1, "the attempt");
     for (const text of [first, "second"]) t.backend.sendMessage(id, text);
     expect((runner as unknown as { hooks: RunnerHooks }).hooks.note!()).toBe(YIELD_NOTE);
-    runner.conflictReply = "I ended my turn. The rebase is half done.";
+    runner.conflictReply = reply;
     const next = holdNextTurn(runner);
     end();
     await waitFor(() => t.backend.getQueue(id).items.length === 1, "the message");
@@ -1397,15 +1397,28 @@ describe("PR conflicts", () => {
     await t.backend.shutdown();
   });
 
-  it("resumes a message's turn after a restart though the conflict put off for it is paused", async () => {
+  it("lets a turn that was asked to end still ask for another attempt", async () => {
+    const t = await putOffConflict("ship it", "CONFLICT_RETRY");
+    expect(t.link(t.id, t.ref)!.conflictResolution).toMatchObject({ attempts: 1, blocked: false });
+    expect(t.backend["conflicts"].attempting(t.id)).toBe(false);
+    t.next();
+    await t.backend.shutdown();
+  });
+
+  it.each([true, false])("resumes a message's turn after a restart, not the conflict put off for it (paused: %s)", async (paused) => {
     const before = await putOffConflict();
     const { id } = before;
-    before.backend["conflicts"].pauseConflict(before.ref);
+    if (paused) before.backend["conflicts"].pauseConflict(before.ref);
+    // As if the agent had read the message, so that it's told of the restart rather than sent it again.
+    const received = new Set(before.backend.getEvents(id).flatMap(({ event }) => event.kind === "user" ? [event.uuid!] : []));
     await before.backend.shutdown();
-    const t = await makeBackend(before.dir, { github: before.github });
+    const t = await makeBackend(before.dir, { github: before.github, backend: { readTranscript: async () => ({ received, compactedAt: null }) } });
     const turns = t.results(id).length;
+    const sent = vi.spyOn(FakeRunner.prototype, "send");
     await t.backend.resumeInterrupted();
     await waitFor(() => t.statusOf(id) === "idle" && !t.backend.getQueue(id).items.length, "both messages");
+    expect(sent.mock.calls[0][0].text).not.toContain("was resolving");
+    sent.mockRestore();
     expect(t.results(id).slice(turns).map((r) => r.ok)).toEqual([true, true]);
     await t.backend.shutdown();
   });

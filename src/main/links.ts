@@ -31,7 +31,7 @@ const LEAD_IN = "\\W*(?:(?:ok(?:ay)?|alright|yes|yeah|yep|no|nah|oh|hmm|great|go
 const OPENS_WITH_STOP = new RegExp(`^${LEAD_IN}(?:(?:stop|hold|pause|wait|halt|cancel|abort|quit|enough|that(?:'s| is) (?:enough|all|it)|forget it|everyone stop|hang on|one (?:sec|second|moment)|not (?:yet|now)|no more|do nothing|never ?mind|nvm|leave (?:it|this|that) (?:alone|for now))\\b`
   + "|(?:don't|dont|do not) (?:(?:do|touch|start|run|change|make) (?:any|it\\b|that\\b|this\\b)|resume|continue|proceed|go|work|commit|rebase|merge|push|ship|land)|(?:no|nope|don't|dont|do not|leave it|thanks|thank you|thx)[.!\\s]*$)", "i");
 /** A whole sentence that only asks to stop or wait, unlike "Wait for CI, then ship it" or "Cancel button should be red". */
-const CALLS_OFF_WORK = new RegExp(`^(?:${LEAD_IN}(?:stop|hold|pause|wait|halt|cancel|abort|quit|enough|that(?:'s| is) (?:enough|all)|forget it|hang on|do nothing|never ?mind|nvm|(?:don't|dont|do not) (?:do anything|resume|continue|proceed|go on|work))`
+const CALLS_OFF_WORK = new RegExp(`^(?:${LEAD_IN}(?:stop|hold|pause|wait|halt|cancel|abort|quit|enough|that(?:'s| is) enough|forget it|hang on|do nothing|never ?mind|nvm|(?:don't|dont|do not) (?:do anything|resume|continue|proceed|go on|work))`
   + "(?:,? (?:it|this|that|now|here|everything|anything|all|else|more|work|working|off|on|for now|doing (?:it|this|that)|please|thanks|thank you|claude|codex))*\\s*(?:[.!]|$)|/clear(?:\\s|$))", "i");
 const NOT = "(?:(?:don't|dont|do not|never|shouldn't|should not|mustn't|must not)(?: need to| want you to)?|no need to)";
 // Not "fix it when users don't push the button".

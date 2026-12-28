@@ -2392,6 +2392,25 @@ it.each([true, false])("transfers an active assignment and stops the same remote
   expect(x.state().jobs).toHaveLength(1);
 });
 
+it("keeps the user's work and a paired lead's apart when one puts off the other", async () => {
+  const { a, b, x, y, remote, hold } = await setup();
+  hold.b = true;
+  const lead = await a.backend.createThread({ projectId: a.project.id, workspace: "local", prompt: "lead" });
+  x.submit(lead.id, { action: "start", device: y.state().id, project: b.project.id, text: "work", reason: "only there", request: randomUUID() });
+  await x.poll();
+  const [worker] = b.backend.listThreads();
+  await waitFor(() => b.statusOf(worker.id) === "running", "started");
+  b.backend.sendUserMessage(worker.id, "the user's");
+  expect(remote.get(worker.id)!.note!()).toBe(YIELD_NOTE);
+  const end = () => feedSdk(b.backend, worker.id, { type: "result", subtype: "success", is_error: false });
+  const said = () => b.backend.getEvents(worker.id).flatMap(({ event }) => event.kind === "user" ? [event.text] : []);
+  end();
+  await waitFor(() => said().at(-1) === "the user's", "the user's message");
+  expect(b.backend["yields"].deferredWork(worker.id)).toEqual({ other: true });
+  end();
+  await waitFor(() => said().at(-1) === GO_ON_NOTE, "the lead's work");
+});
+
 it("still shows a lead its paired worker's result, and lets it stop that, once the worker goes on with work it put off", async () => {
   const { a, b, x, y, remote, hold } = await setup();
   hold.b = true;

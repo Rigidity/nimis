@@ -62,7 +62,7 @@ it("tells messages that give work from ones that stop it, erring towards a stop"
 it("takes a message as calling off the work only if it asks to stop or wait", () => {
   for (const text of ["stop", "Stop. Don't do anything else.", "hmm, wait", "Hold off on that", "Hold off. Main is red.", "Actually, stop now please", "never mind, thanks", "never mind", "that's enough", "please don't continue", "/clear"])
     expect([text, callsOffWork(text)]).toEqual([text, true]);
-  for (const text of ["Thanks!", "Great, thank you.", "Perfect, thanks", "No", "nope", "ok", "/compact", "/status", "Don't push until the tests pass", "Don't merge yet", "don't", "What's left?", "Cancel button should be red", "Wait for CI to pass, then ship it", "Pause the animation on hover too", "Actually, wait, also fix the typo", "Stop the dev server when you're done", "Hold the toast for 5 seconds", "No more than three lines please", "Rerun the tests, then stop the server"])
+  for (const text of ["Thanks!", "That's all, thanks!", "Great, thank you.", "Perfect, thanks", "No", "nope", "ok", "/compact", "/status", "Don't push until the tests pass", "Don't merge yet", "don't", "What's left?", "Cancel button should be red", "Wait for CI to pass, then ship it", "Pause the animation on hover too", "Actually, wait, also fix the typo", "Stop the dev server when you're done", "Hold the toast for 5 seconds", "No more than three lines please", "Rerun the tests, then stop the server"])
     expect([text, callsOffWork(text)]).toEqual([text, false]);
 });
 

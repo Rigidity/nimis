@@ -282,6 +282,38 @@ describe("after Nimis stopped unexpectedly", () => {
     expect(t.queued("a")).toEqual([]);
   });
 
+  it.each([
+    [true, "idle", true],
+    [false, "idle", false],
+    [false, "running", false],
+  ] as const)("goes on with work a thread put off, with nothing queued, only if threads are resumed (%s, %s)", async (resumeOnLaunch, status, goesOn) => {
+    const t = await start([{ id: "a", status }], { crashed: true }, (store) => {
+      store.setSetting("sessionProcesses", [{ launch: "before", pid: 100, started: T0, threadId: "a", provider: "claude" }]);
+      store.setSetting("resumeOnLaunch", resumeOnLaunch);
+      store.setSetting("deferredWork", { a: { putOff: { direct: 5 } } });
+    });
+    const resumed = t.backend.resumeInterrupted();
+    if (goesOn) await waitFor(() => t.started().length === 1, "the go-ahead");
+    else {
+      await resumed;
+      await new Promise((r) => setTimeout(r, 50));
+      expect(t.started()).toEqual([]);
+      expect(t.store.getValue("deferredWork")).toEqual({});
+    }
+  });
+
+  it("counts messages from before a turn that only hears of lost background tasks as old", async () => {
+    const t = await start([{ id: "a", status: "idle" }], {}, (store) => {
+      store.setSetting("backgroundTasks", { a: { tasks: [{ id: "t", toolUseId: null, type: "command", description: "Build" }], turnEnded: true } });
+      store.enqueue({ id: "q", threadId: "a", text: "older", attachments: [], createdAt: 0 });
+    });
+    void t.backend.resumeInterrupted();
+    await waitFor(() => t.started().length === 1 && t.backend.getThread("a")!.status === "running", "the turn");
+    expect(t.queued("a")).toEqual(["older"]);
+    expect(t.backend["yields"].takeNote("a", ["q"])).toBeUndefined();
+    expect(t.backend["yields"].takeNote("a", ["q", "newer"])).toBeDefined();
+  });
+
   function pendingSessionCheck(clear: boolean) {
     let finish!: () => void;
     const processSystem = new FakeProcesses([]);

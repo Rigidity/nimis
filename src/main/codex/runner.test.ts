@@ -2285,6 +2285,13 @@ describe("a Codex thread in the backend", () => {
     const before = note.mock.calls.length;
     runner.checkNotes();
     expect(note).toHaveBeenCalledTimes(before);
+    // Nor while it compacts, which would lose it.
+    runner.send({ text: "/compact", images: [], compact: true }, "c1");
+    await waitFor(() => server.count("thread/compact/start") === 1, "the compaction");
+    server.notify("turn/started", { threadId, turn: { id: "turn-b" } });
+    await tick();
+    runner.checkNotes();
+    expect(note).toHaveBeenCalledTimes(before);
     await runner.stop();
   });
 

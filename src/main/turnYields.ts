@@ -125,6 +125,11 @@ export class TurnYields {
     return !!told;
   }
 
+  /** Has the main agent told again: a message that isn't the one it was told of reached it. */
+  tellAgain(threadId: string): void {
+    this.heard.delete(threadId);
+  }
+
   /** The running turn's work was called off, or the user has since given it more. */
   callOff(threadId: string, off: boolean): void {
     this.set(threadId, { ...this.threads[threadId], calledOff: off || undefined });
@@ -195,9 +200,9 @@ export class TurnYields {
     this.set(threadId, { putOff: this.deferredWork(threadId) });
   }
 
-  /** The thread is told to go on with what it put off, or isn't to any more. */
-  forget(threadId: string): void {
+  /** The thread is told to go on with what it put off, or isn't to any more, apart from what's `left` of it. */
+  forget(threadId: string, left?: Deferred): void {
     this.heard.delete(threadId);
-    this.set(threadId, { behind: this.threads[threadId]?.behind });
+    this.set(threadId, { behind: this.threads[threadId]?.behind, putOff: left });
   }
 }
