@@ -38,6 +38,8 @@ export interface SlotAsk {
   resource: string | null;
   /** Whether a thread the user drives directly asked; these go first (see SLOT_AGING_MS). */
   interactive: boolean;
+  /** The sub-agent that asks, if not the main agent. */
+  agent?: string;
 }
 
 interface Entry extends SlotAsk {
@@ -198,9 +200,9 @@ export class SlotQueue {
     return [...this.held.values(), ...this.waiting.filter((w) => w.answer)].some((e) => e.threadId === threadId);
   }
 
-  /** Whether a call of the thread's waits for a slot. */
-  waits(threadId: string): boolean {
-    return this.waiting.some((w) => w.threadId === threadId && w.answer);
+  /** The sub-agent whose call waits for a slot, if it isn't the main agent's. */
+  asker(threadId: string): string | undefined {
+    return this.waiting.find((w) => w.threadId === threadId)?.agent;
   }
 
   /** Withdraws the thread's waiting request, if any: its turn ended, so it has nothing to run. */

@@ -1,5 +1,6 @@
 import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { holdNextTurn, makeBackend, makeProject, waitFor } from "../test/helpers";
+import { FakeRunner } from "../sandbox/fakeRunner";
 import { feedSdk } from "../test/sdkEvents";
 import { nimisMcp } from "./mcp";
 import type { AgentInput, RunnerHooks } from "./runner";
@@ -33,14 +34,15 @@ async function setUp(provider: Provider = "claude") {
   const end = begin();
   const idle = () => waitFor(() => t.statusOf(b) === "idle" && !t.backend.getQueue(b).items.length, "the thread to be done");
   const waiting = () => t.backend.slots.state().waiting;
+  const waits = (id: string) => waiting().some((w) => w.threadId === id && !w.reason.includes("skipped"));
   /** A call in `id` that waits for as long as it takes, as the second one does. */
   const wait = async (id = b, toolUseId?: string) => {
     const first = ask(id, toolUseId);
-    await waitFor(() => t.backend.slots.waits(id), "the first call");
+    await waitFor(() => waits(id), "the first call");
     t.backend.slots["waiting"].find((w) => w.threadId === id)!.answer!(false);
     const { slotId } = await first;
     const answer = ask(id, toolUseId);
-    await waitFor(() => t.backend.slots.waits(id), "the second call");
+    await waitFor(() => waits(id), "the second call");
     return { slotId, answer };
   };
   const said = (from = 0) => t.backend.getEvents(b).slice(from).flatMap(({ event }) => event.kind === "user" ? [event.text] : []);
@@ -49,7 +51,9 @@ async function setUp(provider: Provider = "claude") {
   const tool = (id: string, command: string, parent: string | null = null) =>
     feedSdk(t.backend, b, { type: "assistant", uuid: `${id}-u`, session_id: "s", parent_tool_use_id: parent, message: { content: [{ type: "tool_use", id, name: parent ? "mcp__nimis__request_slot" : "Bash", input: { command } }] } });
   const system = (message: Record<string, unknown>) => feedSdk(t.backend, b, { type: "system", uuid: crypto.randomUUID(), session_id: "s", ...message });
-  return { ...t, a, b, runner, hooks, ask, held, begin, end, idle, waiting, wait, said, sent, inputs, tool, system, thread, note: () => hooks.note!() };
+  const started = (id: string, background = false) =>
+    system({ subtype: "task_started", task_id: `task_${id}`, tool_use_id: id, description: "Watch", task_type: "local_bash", is_backgrounded: background });
+  return { ...t, started, a, b, runner, hooks, ask, held, begin, end, idle, waiting, waits, wait, said, sent, inputs, tool, system, thread, note: () => hooks.note!() };
 }
 
 const queued = (t: { backend: { getQueue(id: string): { items: { id: string; text: string }[] } }; b: string }) => t.backend.getQueue(t.b).items;
@@ -61,7 +65,7 @@ describe("a wait for a build slot", () => {
     const { slotId, answer } = await t.wait();
     const c = await t.thread("three");
     void t.ask(c).catch(() => {});
-    await waitFor(() => t.backend.slots.waits(c), "a later request");
+    await waitFor(() => t.waits(c), "a later request");
     const inputs = t.inputs().length;
 
     t.backend["watchDelivery"].deliverWatchNews(t.b, ["SECRET checks passed"]);
@@ -77,20 +81,21 @@ describe("a wait for a build slot", () => {
     await waitFor(() => queued(t).length === 1, "the CI news");
     const [news] = t.inputs().slice(-1);
     expect(news.text).toContain("SECRET checks passed");
-    expect(news.preferences).toMatch(new RegExp(`^${CONTINUE_NOTE.slice(0, 40)}`));
+    expect(news.preferences ?? "").not.toContain(CONTINUE_NOTE);
     expect(t.waiting().map((w) => [w.slotId, w.threadId])).toEqual([[slotId, t.b], [expect.any(String), c]]);
     // Its place holds nobody up: it isn't asking, so the later request goes first.
     t.backend.slots.release(t.a, t.held.slotId);
     expect(t.backend.slots.state().held.map((h) => h.threadId)).toEqual([c]);
     // Work it put off goes on from the same place.
     const again = t.ask(t.b);
-    await waitFor(() => t.backend.slots.waits(t.b), "the request made again");
+    await waitFor(() => t.waits(t.b), "the request made again");
     expect(t.waiting().map((w) => w.slotId)).toEqual([slotId]);
     t.backend.slots.interrupt(t.b);
     expect((await again).slotId).toBe(slotId);
     next();
     await t.idle();
     expect(t.said().slice(-2)).toEqual([expect.stringContaining("SECRET checks passed"), "SECRET ship it"]);
+    expect(t.inputs().at(-1)!.preferences!.startsWith(CONTINUE_NOTE)).toBe(true);
     // Done, without having asked again.
     expect(t.waiting()).toEqual([]);
   });
@@ -99,7 +104,7 @@ describe("a wait for a build slot", () => {
     const t = await setUp();
     t.backend.sendUserMessage(t.b, "later");
     const answer = t.ask(t.b);
-    await waitFor(() => t.backend.slots.waits(t.b), "the call");
+    await waitFor(() => t.waits(t.b), "the call");
     const waiter = t.backend.slots["waiting"][0];
     waiter.answer!(false);
     expect((await answer).note).toBe(slotYieldNote(false));
@@ -128,10 +133,10 @@ describe("a wait for a build slot", () => {
       t.backend.sendUserMessage(t.b, "draft");
       t.backend.updateQueuedMessage(queued(t)[0].id, { editing: true, editor: "w" });
       const again = t.ask(t.b);
-      await waitFor(() => t.backend.slots.waits(t.b), "the call");
+      await waitFor(() => t.waits(t.b), "the call");
       t.backend["yieldTurn"](t.b);
       await settle();
-      expect(t.backend.slots.waits(t.b)).toBe(true);
+      expect(t.waits(t.b)).toBe(true);
       expect(t.note()).toBeUndefined();
       t.backend.updateQueuedMessage(queued(t)[0].id, { editing: false, editor: "w" });
       expect((await again).note).toBe(slotYieldNote(false));
@@ -191,7 +196,7 @@ describe("a wait for a build slot", () => {
 });
 
 describe("the notice that a message waits", () => {
-  it("comes once for each message, at the main agent's next step, and says nothing about them", async () => {
+  it("comes once in a turn, at the main agent's next step, and says nothing about them", async () => {
     const t = await setUp();
     expect(t.note()).toBeUndefined();
     t.backend.sendUserMessage(t.b, "SECRET one");
@@ -199,8 +204,6 @@ describe("the notice that a message waits", () => {
     expect(t.note()).toBe(YIELD_NOTE);
     expect(t.note()).toBeUndefined();
     t.backend.sendUserMessage(t.b, "SECRET two");
-    expect(t.note()).toBe(YIELD_NOTE);
-    expect(t.note()).toBeUndefined();
     // Edits and moves change nothing about that.
     const [one, two] = queued(t).map((m) => m.id);
     t.backend.updateQueuedMessage(one, { editor: "w", text: "SECRET one, edited" });
@@ -209,7 +212,7 @@ describe("the notice that a message waits", () => {
     t.end();
     await t.idle();
     expect(t.said().slice(-2)).toEqual(["SECRET two", "SECRET one, edited"]);
-    expect(t.inputs().filter((i) => i.preferences?.includes(CONTINUE_NOTE)).map((i) => i.text)).toEqual(["SECRET two"]);
+    expect(t.inputs().filter((i) => i.preferences?.includes(CONTINUE_NOTE)).map((i) => i.text)).toEqual(["SECRET one, edited"]);
     expect(t.note()).toBeUndefined();
   });
 
@@ -280,6 +283,181 @@ describe("the notice that a message waits", () => {
   });
 });
 
+describe("what the turn put off", () => {
+  /** The agent was told, and its turn ended with the message still there, as the user holds the queue. */
+  const heldBack = async () => {
+    const t = await setUp();
+    t.backend.sendUserMessage(t.b, "ship it");
+    expect(t.note()).toBe(YIELD_NOTE);
+    t.backend.pauseForUser(t.b);
+    t.end();
+    await waitFor(() => t.statusOf(t.b) === "idle", "the turn's end");
+    return t;
+  };
+  const deferred = (t: Awaited<ReturnType<typeof setUp>>) => t.store.getValue("deferredWork") ?? [];
+  const carried = (t: Awaited<ReturnType<typeof setUp>>) => t.inputs().filter((i) => i.preferences?.includes(CONTINUE_NOTE)).map((i) => i.text);
+
+  it.each(["resumed", "sent by itself"])("comes back with the queued message, not with what the user says meanwhile (%s)", async (how) => {
+    const t = await heldBack();
+    t.backend.sendUserMessage(t.b, "What did you change?");
+    await waitFor(() => t.said().at(-1) === "What did you change?" && t.statusOf(t.b) === "idle", "the question");
+    expect(carried(t)).toEqual([]);
+    if (how === "resumed") t.backend.resumeQueue(t.b);
+    else await t.backend.sendQueuedMessage(queued(t)[0].id, "now");
+    await t.idle();
+    expect(carried(t)).toEqual(["ship it"]);
+    expect(deferred(t)).toEqual([]);
+  });
+
+  it("isn't started by resuming a queue the user paused and emptied", async () => {
+    const t = await heldBack();
+    t.backend.removeQueuedMessage(queued(t)[0].id);
+    t.backend.resumeQueue(t.b);
+    await settle();
+    expect(t.said()).not.toContain(WITHDRAWN_NOTE);
+    expect(deferred(t)).toEqual([]);
+  });
+
+  it("isn't lost to a usage stop", async () => {
+    const t = await heldBack();
+    const stopped = vi.spyOn(t.backend as unknown as { stopped(): unknown }, "stopped").mockReturnValue(true);
+    t.backend["clearQueuePause"](t.b);
+    t.backend.removeQueuedMessage(queued(t)[0].id);
+    await settle();
+    expect(t.said()).not.toContain(WITHDRAWN_NOTE);
+    expect(deferred(t)).toEqual([t.b]);
+    stopped.mockRestore();
+    t.backend["drainQueue"](t.b);
+    await waitFor(() => t.said().at(-1) === WITHDRAWN_NOTE, "the go-ahead");
+    await t.idle();
+  });
+
+  it("is gone once the user stops, settles or resets the conversation", async () => {
+    const t = await heldBack();
+    await t.backend.interruptThread(t.b);
+    expect(deferred(t)).toEqual([]);
+    const settled = await heldBack();
+    await settled.backend.settleThread(settled.b);
+    expect(deferred(settled)).toEqual([]);
+    const rolledBack = await heldBack();
+    const reply = rolledBack.store.lastEventSequence(rolledBack.b);
+    rolledBack.backend["rollbackHost"]().published(rolledBack.b, rolledBack.store.appendEvent(rolledBack.b, { kind: "error", text: "rolled back" }), "why", reply);
+    expect(deferred(rolledBack)).toEqual([]);
+  });
+
+  it("goes on when the agent that queued the message withdraws it", async () => {
+    const t = await setUp();
+    const mcp = nimisMcp(t.backend, t.a);
+    t.backend.sendMessage(t.b, "never mind", t.a);
+    expect(t.note()).toBe(YIELD_NOTE);
+    const [{ id }] = queued(t);
+    const { revision } = JSON.parse((await mcp.call("get_queue", { threadId: t.b })).content[0].text) as { revision: string };
+    const answer = await mcp.call("remove_queued", { threadId: t.b, messageId: id, revision });
+    expect(answer.isError, answer.content[0].text).toBeFalsy();
+    t.end();
+    await waitFor(() => t.said().at(-1) === WITHDRAWN_NOTE, "the go-ahead");
+    await t.idle();
+  });
+});
+
+describe("a turn that isn't asked to end", () => {
+  it("is one that a stop is on its way to", async () => {
+    const t = await setUp();
+    vi.spyOn(t.runner, "interrupt").mockResolvedValue(undefined as never);
+    void t.backend.interruptThread(t.b).catch(() => {});
+    t.backend.sendUserMessage(t.b, "next");
+    expect(queued(t)).toHaveLength(1);
+    expect(t.note()).toBeUndefined();
+    t.end();
+  });
+
+  it("is one that follows up on a PR by itself, whose reply is the report", async () => {
+    const t = await setUp();
+    const follow = vi.spyOn(t.backend["followUps"], "get");
+    follow.mockImplementation((() => ({ automatic: true })) as never);
+    const { answer } = await t.wait();
+    let over = false;
+    void answer.then(() => (over = true));
+    t.backend["watchDelivery"].deliverWatchNews(t.b, ["news"]);
+    await settle();
+    expect([over, t.note()]).toEqual([false, undefined]);
+    // The user's own message takes the turn over.
+    follow.mockRestore();
+    t.backend.sendUserMessage(t.b, "ship it");
+    expect((await answer).note).toBe(slotYieldNote(false));
+    t.end();
+    await t.idle();
+  });
+
+  it.each(providers)("works through a backlog that was there as it began, a turn for each message, before it goes back (%s)", async (provider) => {
+    const t = await setUp(provider);
+    const backlog = Array.from({ length: 27 }, (_, i) => `message ${i + 1}`);
+    for (const text of backlog) t.backend.sendUserMessage(t.b, text);
+    const before = t.inputs().length;
+    const notes: (string | undefined)[] = [];
+    // The agent uses two tools in each turn.
+    t.sent.mockImplementation((...args) => {
+      queueMicrotask(() => {
+        notes.push(t.note(), t.note());
+        FakeRunner.prototype.send.apply(t.runner, args);
+      });
+    });
+    expect(t.note()).toBe(YIELD_NOTE);
+    t.end();
+    await waitFor(() => t.said().at(-1) === "message 27" && t.statusOf(t.b) === "idle", "the backlog", 20_000);
+    await settle();
+    // In order, a turn each, with nothing sent besides. No turn is asked to end for what was behind it already.
+    expect(t.inputs().slice(before).map((i) => i.text)).toEqual(backlog);
+    expect(notes).toEqual(backlog.flatMap(() => [undefined, undefined]));
+    expect(t.inputs().slice(before).map((i) => !!i.preferences?.includes(CONTINUE_NOTE))).toEqual(backlog.map((_, i) => i === 26));
+    expect(t.store.getValue("deferredWork")).toEqual([]);
+  });
+
+  it.each(providers)("goes through all the steps of a request to ship with messages behind it, but doesn't wait for a slot (%s)", async (provider) => {
+    const t = await setUp(provider);
+    for (const text of ["ship it", "second", "third", "fourth"]) t.backend.sendUserMessage(t.b, text);
+    const next = holdNextTurn(t.runner);
+    t.end();
+    await waitFor(() => t.said().at(-1) === "ship it", "the request");
+    for (let step = 0; step < 5; step++) expect(t.note()).toBeUndefined();
+    const [, second] = queued(t);
+    t.backend.updateQueuedMessage(second.id, { editor: "w", text: "third, edited" });
+    expect(t.note()).toBeUndefined();
+    // A wait still ends for what was behind it. The agent is told with the answer.
+    const { answer } = await t.wait();
+    t.backend["yieldTurn"](t.b);
+    expect((await answer).note).toBe(slotYieldNote(false));
+    expect(t.note()).toBeUndefined();
+    // So does one for CI, if it isn't in a sub-agent.
+    if (provider === "claude") {
+      const move = vi.spyOn(t.runner, "backgroundTask").mockResolvedValue(true);
+      t.tool("watch", "gh pr checks 781 --watch");
+      t.started("watch");
+      expect(move.mock.calls).toEqual([["watch"]]);
+      expect(t.hooks.note!(undefined, { id: "watch", background: true, ms: 9000 })).toContain("First do what this turn's own message asks");
+    }
+    expect(queued(t).map((m) => m.text)).toEqual(["second", "third, edited", "fourth"]);
+    next();
+    await waitFor(() => t.said().at(-1) === "fourth" && t.statusOf(t.b) === "idle", "the rest");
+    expect(t.said().slice(-4)).toEqual(["ship it", "second", "third, edited", "fourth"]);
+  });
+
+  it("is told once of one that arrives while others wait behind it", async () => {
+    const t = await setUp();
+    for (const text of ["ship it", "second", "third"]) t.backend.sendUserMessage(t.b, text);
+    const next = holdNextTurn(t.runner);
+    t.end();
+    await waitFor(() => t.said().at(-1) === "ship it", "the request");
+    expect(t.note()).toBeUndefined();
+    t.backend.sendUserMessage(t.b, "fourth");
+    expect(t.note()).toContain("First do what this turn's own message asks");
+    expect(t.note()).toBeUndefined();
+    next();
+    await waitFor(() => t.said().at(-1) === "fourth" && t.statusOf(t.b) === "idle", "the rest");
+    expect(t.said().slice(-4)).toEqual(["ship it", "second", "third", "fourth"]);
+  });
+});
+
 describe("a command that waits for CI", () => {
   it.each([
     "gh pr checks 781 --watch", "gh pr checks --watch --interval 30 781 -R octo/demo", "gh run watch 123 --exit-status",
@@ -295,11 +473,10 @@ describe("a command that waits for CI", () => {
     const move = vi.spyOn(t.runner, "backgroundTask").mockResolvedValue(false);
     const stop = vi.spyOn(t.runner, "interrupt");
     const stopTask = vi.spyOn(t.runner, "stopTask");
-    const started = (id: string) => t.system({ subtype: "task_started", task_id: `task_${id}`, tool_use_id: id, description: "Watch", task_type: "local_bash", is_backgrounded: false });
     t.tool("watch", "gh pr checks 781 --watch");
     t.tool("build", "pnpm run build");
-    started("watch");
-    started("build");
+    t.started("watch");
+    t.started("build");
     expect(move).not.toHaveBeenCalled();
     // Claude Code hasn't got to it yet the first time.
     t.backend.sendUserMessage(t.b, "ship it");
@@ -310,13 +487,15 @@ describe("a command that waits for CI", () => {
     expect(move.mock.calls).toEqual([["watch"], ["watch"]]);
     await settle();
     // Claude Code tells the agent that the user did it.
-    expect(t.hooks.note!(undefined, { id: "watch", background: true, ms: 9000 })).toBe(CI_MOVED_NOTE);
+    const moved = t.hooks.note!(undefined, { id: "watch", background: true, ms: 9000 })!;
+    expect(moved.startsWith(CI_MOVED_NOTE)).toBe(true);
+    expect(moved).toContain("A message is waiting for this turn to end.");
     feedSdk(t.backend, t.b, { type: "user", uuid: "r", session_id: "s", message: { content: [{ type: "tool_result", tool_use_id: "watch", content: "" }] } });
     expect(t.note()).toBeUndefined();
     // Started although a message waits: moved as soon as Claude Code can.
     t.tool("again", "gh run watch 5");
     expect(move).toHaveBeenCalledTimes(2);
-    started("again");
+    t.started("again");
     expect(move.mock.calls.at(-1)).toEqual(["again"]);
     expect(stop).not.toHaveBeenCalled();
     expect(stopTask).not.toHaveBeenCalled();
@@ -329,6 +508,8 @@ describe("a command that waits for CI", () => {
     const move = vi.spyOn(t.runner, "backgroundTask");
     t.tool("sub", "gh run watch 5", "toolu_agent");
     t.tool("watch", "gh run watch 5");
+    t.started("sub");
+    t.started("watch");
     t.backend.pauseForUser(t.b);
     t.backend["deliverMessage"](t.b, "news", { unsnooze: false, note: true });
     expect(move).not.toHaveBeenCalled();
@@ -336,5 +517,44 @@ describe("a command that waits for CI", () => {
     expect(move.mock.calls).toEqual([["watch"]]);
     t.end();
     await t.idle();
+  });
+
+  it("isn't said to have a message waiting that's gone by the time it returns", async () => {
+    const t = await setUp();
+    vi.spyOn(t.runner, "backgroundTask").mockResolvedValue(true);
+    t.tool("watch", "gh pr checks 781 --watch");
+    t.started("watch");
+    t.backend.sendUserMessage(t.b, "never mind");
+    t.backend.removeQueuedMessage(queued(t)[0].id);
+    expect(t.hooks.note!(undefined, { id: "watch", background: true, ms: 9000 })).toBe(CI_MOVED_NOTE);
+    // One the agent put in the background itself isn't moved, nor said to be.
+    t.tool("own", "gh run watch 5");
+    t.started("own", true);
+    t.backend.sendUserMessage(t.b, "next");
+    expect(vi.mocked(t.runner.backgroundTask).mock.calls).toEqual([["watch"]]);
+    expect(t.hooks.note!(undefined, { id: "own", background: true, ms: 50 })).toBe(YIELD_NOTE);
+    t.end();
+    await t.idle();
+  });
+
+  it.each(providers)("lets the news of CI and a request to ship go in order once the turn ends (%s)", async (provider) => {
+    const t = await setUp(provider);
+    // Codex hears of it while the command runs.
+    const checkNotes = vi.fn();
+    Object.assign(t.runner, { checkNotes });
+    const move = vi.spyOn(t.runner, "backgroundTask").mockResolvedValue(provider === "claude");
+    if (provider === "claude") {
+      t.tool("watch", "gh pr checks 781 --watch");
+      t.started("watch");
+    }
+    t.backend["watchDelivery"].deliverWatchNews(t.b, ["checks passed"]);
+    expect(checkNotes).toHaveBeenCalledTimes(1);
+    t.backend.sendUserMessage(t.b, "ship it");
+    expect(move.mock.calls).toEqual(provider === "claude" ? [["watch"]] : []);
+    expect(t.hooks.note!(undefined, { id: "watch", background: provider === "claude", ms: 9000 })).toContain("A message is waiting");
+    t.end();
+    await waitFor(() => t.said().at(-1) === "ship it" && t.statusOf(t.b) === "idle", "both messages");
+    expect(t.said().slice(-2)).toEqual([expect.stringContaining("checks passed"), "ship it"]);
+    expect(t.inputs().filter((i) => i.preferences?.includes(CONTINUE_NOTE))).toHaveLength(1);
   });
 });

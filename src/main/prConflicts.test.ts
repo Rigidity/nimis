@@ -8,6 +8,8 @@ import { crash, holdNextTurn, makeBackend, makeProject, sh, waitFor } from "../t
 import { parseGitHubRef } from "./links";
 import { NIMIS_NOTE } from "./prActivity";
 import { RESUME_NUDGE } from "./resume";
+import type { RunnerHooks } from "./runner";
+import { YIELD_NOTE } from "./turnYields";
 import { FakeProcesses, processRow } from "../test/fakeProcesses";
 import { busyWith, ghProject } from "../test/ghProject";
 
@@ -1358,6 +1360,31 @@ describe("PR conflicts", () => {
       expect(next.events.filter(e => e.type === "thread-attention" && e.reason === "pr-conflict")).toEqual([]);
       await next.backend.shutdown();
     });
+  });
+
+  it("goes on as the same attempt after a queued message the agent ended its turn for", async () => {
+    const t = await ghProject();
+    const id = await t.start("openpr");
+    const { ref, number } = t.pr(id);
+    await t.backend.refreshLinks(id);
+    const runner = t.runners.at(-1)!;
+    const end = holdNextTurn(runner);
+    const path = t.thread(id)!.cwd;
+    t.github.setStatus("acme/app", number, { conflicts: true, head: sh(path, "rev-parse", "HEAD"), target: { repo: "acme/app", branch: sh(path, "branch", "--show-current"), base: "main", baseHead: "base" } });
+    await t.backend.refreshLinks(id);
+    const state = () => t.link(id, ref)!.conflictResolution;
+    await waitFor(() => state()?.attempts === 1 && t.statusOf(id) === "running", "the attempt");
+    t.backend.sendMessage(id, "What's the status?");
+    expect((runner as unknown as { hooks: RunnerHooks }).hooks.note!()).toBe(YIELD_NOTE);
+    const next = holdNextTurn(runner);
+    runner.conflictReply = "I ended my turn. The rebase is half done.";
+    end();
+    await waitFor(() => !t.backend.getQueue(id).items.length, "the message");
+    expect(state()).toMatchObject({ attempts: 1, blocked: false });
+    next();
+    await waitFor(() => t.statusOf(id) === "idle", "the rest of the attempt");
+    expect(state()).toMatchObject({ attempts: 1, blocked: true });
+    await t.backend.shutdown();
   });
 
   describe("an attempt a restart cuts off", () => {

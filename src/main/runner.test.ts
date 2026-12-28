@@ -12,6 +12,7 @@ function recording() {
     setModel: async () => {},
     stopTask: async () => {},
     backgroundTask: async () => true,
+    checkNotes: () => void calls.push("check notes"),
     stop: async () => void calls.push("stop"),
   };
   return { calls, runner };
@@ -45,6 +46,8 @@ describe("deferredRunner", () => {
     expect(deferred.canSteer).toBe(true);
     expect(calls).toEqual(["send one", "mode plan", "send two"]);
     expect(await deferred.backgroundTask("t")).toBe(true);
+    deferred.checkNotes!();
+    expect(calls.at(-1)).toBe("check notes");
     await deferred.stop();
     expect(deferred.canSteer).toBe(false);
     expect(calls.at(-1)).toBe("stop");

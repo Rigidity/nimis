@@ -80,7 +80,7 @@ The first GitHub refresh establishes a baseline. Later refreshes report a settle
 
 ### Watch a branch or commit
 
-An agent can also call `watch_thread` with `checks` to hear once when the checks on a branch or commit settle, such as `main` after a merge. It gives a branch, a commit SHA or `owner/repo@` either, and defaults to the project's repository. The update names the full SHA and any failed checks. Agents are told to use this and end their turn rather than wait in a command such as `gh pr checks --watch`, since [queued messages wait for the turn to end](conversations.md#messages-that-wait-for-a-turn-to-end).
+An agent can also call `watch_thread` with `checks` to hear once when the checks on a branch or commit settle, such as `main` after a merge. It gives a branch, a commit SHA or `owner/repo@` either, and defaults to the project's repository. The update names the full SHA and any failed checks.
 
 - **The branch moves on:** Nimis follows it to the new head and says so. A run cancelled by a newer push is reported as cancelled, not failed.
 - **Nothing to report:** it stops and tells the agent if no checks appear within 15 minutes, they haven't finished, as far as it could see, after 3 hours, or the branch is deleted.

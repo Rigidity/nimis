@@ -152,6 +152,31 @@ it("asks a busy agent to end its turn for a Ship request without naming it, and 
   expect(event.text).not.toContain("999999");
 });
 
+it("lets an agent finish a Ship request with messages already behind it, for the PRs and commits it was sent with", async () => {
+  const { api, said, idle, backend, store, runners, ids, targets: [bottom, top] } = await setup();
+  const first = holdNextTurn(runners[0]);
+  backend.sendUserMessage(ids[0], "Something else");
+  api.dashboardReply(ids[0], { target: { stack: [bottom, top] }, text: "Ship it" });
+  const [ship] = backend.getQueue(ids[0]).items;
+  for (const text of ["second", "third", "fourth"]) backend.sendUserMessage(ids[0], text);
+  const { hooks } = runners[0] as unknown as { hooks: RunnerHooks };
+  const shipping = holdNextTurn(runners[0]);
+  first();
+  await waitFor(() => backend.getQueue(ids[0]).items.length === 3, "the request");
+  store.saveLink({ ...store.getThread(ids[1])!.links[0], id: "third", ref: ref(3), url: "https://github.com/octo/demo/pull/3", dismissed: false });
+  // Step after step, it isn't asked to stop for them.
+  for (let step = 0; step < 5; step++) expect(hooks.note!()).toBeUndefined();
+  const { event, text } = said(ids[0]);
+  expect(text).toBe("Ship it");
+  expect(event.text).toBe(ship.text);
+  for (const n of [1, 2]) expect(event.text).toContain(sha(n).slice(0, 12));
+  expect(event.text).not.toContain(ref(3));
+  expect(backend.getQueue(ids[0]).items.map((m) => m.text)).toEqual(["second", "third", "fourth"]);
+  shipping();
+  await idle(ids[0]);
+  expect(said(ids[0]).event.text).toBe("fourth");
+});
+
 it("quotes a whole stack to its bottom thread, with the PR that's open", async () => {
   const { api, said, idle, backend, store, ids, targets: [bottom, top] } = await setup();
   const target = { stack: [bottom, top] };

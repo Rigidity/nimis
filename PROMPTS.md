@@ -645,17 +645,17 @@ Claude and Codex receive shared instructions plus role and session context. Exam
 
 [`src/main/turnYields.ts`](src/main/turnYields.ts)
 
-> From Nimis: A message is waiting for this turn to end. Get the step you're on to a safe point, then end your turn. Don't start other work first or stay to wait for CI, a build slot or a review. To hear about CI, use watch_thread with checks. You can go on with the rest after the message. Ignore this if it has already reached you.
+> From Nimis: A message is waiting for this turn to end. First do what this turn's own message asks, as far as you can without waiting. Then end your turn at a safe point. Don't start other work or stay to wait for CI, a build slot or a review. To hear about CI, use watch_thread with checks. You can go on with the rest after the message. Ignore this if it has already reached you.
 
-> From Nimis: Nimis, not the user, moved this command to the background, where it goes on, because a message is waiting for this turn to end. Don't wait for it. End your turn once you're at a safe point.
+> From Nimis: Nimis, not the user, moved this command to the background, where it goes on.
 
 > Don't run the command yet. A message is waiting for this turn to end. Get to a safe point and end your turn, without asking again or starting other work. You keep your place in line. Call request_slot again after the message if you still need the slot.
 
 > Don't run the command yet. A message is waiting for the main agent's turn to end. Stop here and report what's left, so that it can end its turn. The place in line is kept.
 
-> A message is waiting for the main agent's turn to end. If this run can wait until after it, release the slot now instead and get that turn to end.
+> A message is waiting for the turn to end. If this run can wait until after it, release the slot instead.
 
-> From Nimis: You were asked to end your last turn for this message. Once you've dealt with it, go on with the work you put off, unless the message changes that. A build slot you were waiting for needs a new request_slot call.
+> From Nimis: You were asked to end an earlier turn because a message was waiting. Once you've dealt with this message, go on with the work you put off, unless something said since changes that. A build slot you were waiting for needs a new request_slot call.
 
 > From Nimis: You were asked to end your last turn for a message, and none is waiting now. Go on with the work you put off, if any.
 
@@ -2364,7 +2364,7 @@ Release a slot you won't use, or cancel a request. Nimis frees a slot when its r
 
 ### remove_queued
 
-Withdraw one message you queued with send_message, whoever paused the queue, on this or a paired desktop, or any queued message with userRequested. Never sends or resumes work.
+Withdraw one message you queued with send_message, whoever paused the queue, on this or a paired desktop, or any queued message with userRequested. Never sends the rest of the queue. If the thread ended a turn for it and nothing else waits, the thread goes back to its work.
 
 - `revision` — Latest queue revision. Refresh with get_queue after interrupt_thread or any queue change.
 - `userRequested` — When the user asked for this. Removes any queued message, including the user's, from another non-assistant thread's queue.
@@ -2378,7 +2378,7 @@ Set a fixed title or clear it for automatic naming, on this or a paired desktop.
 
 ### request_slot
 
-Get a slot before each heavy command, including builds and tests. One slot covers one run, which may chain commands, and is freed when that ends. Request another for the next. Write the code first and ask only when you have a command to run. Wait for the answer before running it. If none is free soon you keep your place: do other work, then ask again. If a message is waiting for your turn to end, end it instead. Ask again within 10 minutes of your run ending or of releasing the slot and you go ahead of the line, once. A slot is also freed when your turn ends, unless background work you started with it is still running.
+Get a slot before each heavy command, including builds and tests. One slot covers one run, which may chain commands, and is freed when that ends. Request another for the next. Write the code first and ask only when you have a command to run. Wait for the answer before running it. If none is free soon you keep your place: do other work, then ask again. Ask again within 10 minutes of your run ending or of releasing the slot and you go ahead of the line, once. A slot is also freed when your turn ends, unless background work you started with it is still running.
 
 - `label` — What you'll run, like "npm test" or "cargo build --release".
 - `resource` — Something only one holder may use at a time, like "ios-simulator" or "port 5173". Others needing it wait even if slots are free.
@@ -2578,7 +2578,7 @@ Replace a thread's watched events, or watch a branch's or commit's checks. Paire
 
 - `threadId` — The thread's id, from list_threads or current_thread.
 - `events` — Replacement events: "finished" (it finished its turn (and any background work, except a command still running minutes later), with a short preview (get_thread for the report)), "failed" (its turn failed), "stopped" (its turn was stopped partway (by the user or another thread)), "needs-input" (it waits for a tool approval or an answer to a question), "pr-ci" (CI settled on a linked PR head or its outcome changed (rollup only, never proof of required checks)), "pr-review" (a linked PR's review decision changed or unresolved thread count increased or cleared), "pr" (a PR it's implementing was merged or closed, started to conflict, or delegated follow-up stalled).
-- `checks` — Instead of a thread, a branch or commit SHA, such as main after a merge, or owner/repo@either. Sends one update when its checks settle, never appear or run past 3 hours. Follows a branch to newer heads. Set this and end your turn rather than wait in a command.
+- `checks` — Instead of a thread, a branch or commit SHA, such as main after a merge, or owner/repo@either. Sends one update when its checks settle, never appear or run past 3 hours. Follows a branch to newer heads.
 - `verbosePr` — Limit selected pr-ci and pr-review reports to one linked owner/repo#number. Preserve existing choices when replacing watches.
 - `maxTurns` — Paid turn budget for a new followPr assignment. Replacing a watch does not refill it.
 - `followPr` — Delegate up to maxTurns (default three) paid CI/review turns to your implementing child for one assigned open linked owner/repo#number. Conflicts run separately. Requires finished, failed, stopped, needs-input and pr. Omit to revoke. Survives restart with its remaining budget. New instructions cancel it. Verify each revision independently.
