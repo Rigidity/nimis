@@ -1,6 +1,6 @@
 import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { holdNextTurn, makeBackend, makeProject, waitFor } from "../test/helpers";
-import { FakeRunner } from "../sandbox/fakeRunner";
+import { FakeRunner, resetFakeUsage } from "../sandbox/fakeRunner";
 import { feedSdk } from "../test/sdkEvents";
 import { nimisMcp } from "./mcp";
 import { hasQueueActions, USER_PAUSE } from "@shared/types";
@@ -661,6 +661,78 @@ describe("what the turn put off", () => {
     expect(carried(t).slice(t.before)).toEqual([]);
     expect(t.notes()).toBe(notes);
     expect(deferred(t)).toEqual([]);
+  });
+
+  /** Nimis quit with `queue` waiting behind a turn on work it had put off, and has started again. */
+  const quitDuring = async (how: string, queue: string[] = [], why?: string) => {
+    const t = await goingOn(how);
+    for (const text of queue) t.backend.sendUserMessage(t.b, text);
+    if (why === "resuming is off") await t.backend.updateSettings({ resumeOnLaunch: false });
+    await t.backend.shutdown();
+    if (why === "it was resumed once before") t.store.setSetting("autoResumed", [t.b]);
+    if (why === "a usage stop came first") resetFakeUsage();
+    const again = await makeBackend(t.dir);
+    onTestFinished(() => again.backend.shutdown());
+    const sent = vi.spyOn(FakeRunner.prototype, "send");
+    onTestFinished(() => sent.mockRestore());
+    // What each turn since was told of the work, if anything.
+    const turns = () => sent.mock.calls.map(([input]) => input as AgentInput).map(({ text, preferences }) => ({ text, goesOn: text.includes(GO_ON_NOTE) || !!preferences?.includes(CONTINUE_NOTE.trimEnd()) }));
+    const idle = () => waitFor(() => again.statusOf(t.b) === "idle", "the thread to be done");
+    const kept = () => (again.store.getValue<Record<string, unknown>>("deferredWork") ?? {})[t.b];
+    return { ...again, a: t.a, b: t.b, turns, idle, kept };
+  };
+  const agentStops = {
+    "says to stop": (t: Awaited<ReturnType<typeof quitDuring>>) => t.backend.sendMessage(t.b, "Stop.", t.a),
+    "calls interrupt_thread": async (t: Awaited<ReturnType<typeof quitDuring>>) => {
+      const { content } = await nimisMcp(t.backend, t.a).call("interrupt_thread", { threadId: t.b, pauseQueue: false });
+      expect(content[0].text).not.toContain("had put off");
+    },
+    "leads it from another desktop": (t: Awaited<ReturnType<typeof quitDuring>>) => t.backend.stopDesktopWorker(t.b, true),
+  };
+
+  const givenUp = [...ways.flatMap((how) => Object.keys(agentStops).map((stop) => ["resuming is off", how, stop])), ...["it was resumed once before", "a usage stop came first"].map((why) => [why, ways[0], "says to stop"])];
+  it.each(givenUp)("is left to the user when %s, so the turn on it %s isn't resumed, and an agent %s", async (why, how, stop) => {
+    const t = await quitDuring(how, [], why);
+    if (why === "a usage stop came first") {
+      expect(t.backend["resumes"].has(t.b)).toBe(true);
+      await t.backend.updateSettings({ usageStopPercent: 10 });
+      await t.backend.updateSettings({ usageStopPercent: null });
+    }
+    await t.backend.resumeInterrupted();
+    await t.idle();
+    const kept = t.kept();
+    await agentStops[stop as keyof typeof agentStops](t);
+    await settle();
+    await t.idle();
+    t.backend.sendUserMessage(t.b, "Where were we?");
+    await waitFor(() => t.turns().at(-1)?.text.includes("Where were we?") ?? false, "the user's message");
+    await t.idle();
+    await settle();
+    expect(t.turns().filter(({ goesOn }) => goesOn)).toEqual([]);
+    expect(t.turns()).toHaveLength(stop === "says to stop" ? 2 : 1);
+    expect(kept).toBeUndefined();
+  });
+
+  it("leaves the queue in order, and waiting for Resume, when the turn on it isn't resumed", async () => {
+    const t = await quitDuring("with a message", ["next", "last"], "resuming is off");
+    await t.backend.resumeInterrupted();
+    t.backend.interruptIdle(t.b, false);
+    await settle();
+    expect(t.turns()).toEqual([]);
+    expect(t.backend.getQueue(t.b)).toMatchObject({ items: [{ text: "next" }, { text: "last" }], paused: expect.any(String) });
+    t.backend.resumeQueue(t.b);
+    await waitFor(() => !t.backend.getQueue(t.b).items.length && t.statusOf(t.b) === "idle", "both messages");
+    expect(t.turns()).toEqual([{ text: expect.stringContaining("next"), goesOn: false }, { text: expect.stringContaining("last"), goesOn: false }]);
+  });
+
+  it("still goes on after an agent stops the turn on it that waits to be resumed", async () => {
+    const t = await quitDuring("with a message");
+    expect(t.backend["resumes"].has(t.b)).toBe(true);
+    await t.backend.interruptThread(t.b, { fromThread: t.a });
+    await waitFor(() => t.turns().length === 1, "the go-ahead");
+    await t.idle();
+    expect(t.turns()).toEqual([{ text: expect.stringContaining(GO_ON_NOTE), goesOn: true }]);
+    expect(t.kept()).toBeUndefined();
   });
 
   it("stays behind the user's pause when a message is sent now over the turn that goes on with it", async () => {

@@ -210,6 +210,11 @@ export class TurnYields {
     this.set(threadId, { ...this.threads[threadId], takenAlong: undefined });
   }
 
+  /** The thread's turn was cut off for good. What it went on with is the user's to take up, as after one that failed. */
+  leave(threadId: string): void {
+    this.set(threadId, { ...this.threads[threadId], putOff: this.deferredWork(threadId), takenAlong: undefined, goingOn: undefined });
+  }
+
   /** Whether the thread's turn, perhaps one a restart cut off, goes on with what it had put off. */
   goesOn(threadId: string): boolean {
     return !!this.threads[threadId]?.takenAlong;

@@ -1719,6 +1719,7 @@ export class Backend {
    */
   private cutOff(threadId: string, text: string, keep: string[] = [], gone = false): void {
     this.endTurnWithError(threadId, this.conflictCutOff(threadId, text), keep, true, gone);
+    this.yields.leave(threadId);
     // A turn a quit cut off, and that wasn't resumed, never finished: like a stopped one, it needs a
     // look before the thread settles on its own (see Settling.autoSettle). Not one on something Nimis no
     // longer does: the thread's other work, such as its follow-ups, goes on.
