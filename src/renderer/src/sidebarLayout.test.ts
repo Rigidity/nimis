@@ -172,3 +172,27 @@ it("keeps what's typed for a linked computer until its pairing or thread sharing
   for (const online of [true, false]) expect(draftsKey({ ...peer, online, directory: undefined, peerSharing: "off" })).toBe("");
   expect(draftsKey(undefined)).toBe("");
 });
+
+it("lifts pinned children above folds and restores nesting and manual order on unpin", () => {
+  const rows = [...threads, { ...threads[0], id: "child", parentId: "two" }];
+  const layout = { flags: { "peer/thread-pin/child": true }, orders: { "peer/threads/repo": ["two", "child", "one"] } };
+  const group = (mac: string) => organize(layout, mac, projects, rows, false).main[0];
+  expect(group("peer").active.map(n => n.thread.id)).toEqual(["child", "two", "one"]);
+  expect(group("peer").active[1].children).toEqual([]);
+  expect(group("local").active.map(n => n.thread.id)).toEqual(["one", "two"]);
+  layout.flags["peer/thread-pin/child"] = false;
+  expect(group("peer").active.map(n => n.thread.id)).toEqual(["two", "one"]);
+  expect(group("peer").active[0].children[0].thread.id).toBe("child");
+});
+
+it("puts pins before newer Recent threads without revealing missing, snoozed or settled rows", () => {
+  const rows = [...threads, { ...threads[0], projectId: generalTasks.id, id: "new", createdAt: 20 },
+    { ...threads[0], id: "done", settledAt: 3 }, { ...threads[0], id: "later", snoozedUntil: 5 }];
+  const flags = Object.fromEntries(["two", "done", "later", "missing"].map(id => ["local/thread-pin/" + id, true]));
+  const recent = () => organize({ flags, orders: {} }, "local", projects, rows, true).main[0];
+  expect(recent().activeThreads.map(t => t.id)).toEqual(["two", "new", "one"]);
+  expect(recent().snoozed.map(t => t.id)).toEqual(["later"]);
+  expect(recent().settled.map(t => t.id)).toEqual(["done"]);
+  flags["local/thread-pin/two"] = false;
+  expect(recent().activeThreads.map(t => t.id)).toEqual(["new", "one", "two"]);
+});
