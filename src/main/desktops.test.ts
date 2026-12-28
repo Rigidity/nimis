@@ -2392,6 +2392,26 @@ it.each([true, false])("transfers an active assignment and stops the same remote
   expect(x.state().jobs).toHaveLength(1);
 });
 
+it("still shows a lead its paired worker's result, and lets it stop that, once the worker goes on with work it put off", async () => {
+  const { a, b, x, y, remote, hold } = await setup();
+  hold.b = true;
+  const lead = await a.backend.createThread({ projectId: a.project.id, workspace: "local", prompt: "lead" });
+  const id = x.submit(lead.id, { action: "start", device: y.state().id, project: b.project.id, text: "work", reason: "only there", request: randomUUID() });
+  await x.poll();
+  const [worker] = b.backend.listThreads();
+  await waitFor(() => b.statusOf(worker.id) === "running", "started");
+  b.backend.sendUserMessage(worker.id, "never mind");
+  expect(remote.get(worker.id)!.note!()).toBe(YIELD_NOTE);
+  b.backend.removeQueuedMessage(b.store.listQueue(worker.id)[0].id);
+  feedSdk(b.backend, worker.id, { type: "result", subtype: "success", is_error: false });
+  await waitFor(() => b.backend.getEvents(worker.id).some(({ event }) => event.kind === "user" && event.text === GO_ON_NOTE), "the go-ahead");
+  await x.poll();
+  expect(x.inspect(lead.id).jobs[0].status).toBe("running");
+  x.submit(lead.id, { action: "stop", device: y.state().id, request: randomUUID(), id });
+  await x.poll();
+  await waitFor(() => b.statusOf(worker.id) === "idle", "stopped");
+});
+
 it("gives an agent the latest results of its paired work, and the older ones by ID", async () => {
   const { a, b, x, y, sessions } = await setup();
   const { lead, call } = await pairedLead(a, sessions);

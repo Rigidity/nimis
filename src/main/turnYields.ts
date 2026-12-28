@@ -44,6 +44,8 @@ export interface Deferred {
 
 /** What's kept of a thread over a restart. */
 export interface Yield {
+  /** The messages that waited in the queue as the running turn began. */
+  behind?: string[];
   /** The main agent was told in its running turn that a message waits. */
   told?: true;
   /** The running turn's work was called off, so none of it is put off. */
@@ -55,8 +57,8 @@ export interface Yield {
 
 /** Which threads' main agents have been told of a message that waits, and which have work to go back to. */
 export class TurnYields {
-  /** The messages that waited in each thread's queue as its turn began. */
-  private behind = new Map<string, Set<string>>();
+  /** The threads told in the running turn by this run of Nimis. A turn resumed after a restart is told again. */
+  private heard = new Set<string>();
   /** The calls with which each thread's main agent watches CI, and whether Nimis moved each to the background. */
   private ciWaits = new Map<string, Map<string, boolean>>();
 
@@ -67,32 +69,39 @@ export class TurnYields {
     // Without what's undefined or empty.
     const kept = JSON.parse(JSON.stringify(next)) as Yield;
     if (!Object.keys(kept.putOff ?? {}).length) delete kept.putOff;
+    if (!kept.behind?.length) delete kept.behind;
     if (JSON.stringify(kept) === JSON.stringify(this.threads[threadId] ?? {})) return;
     if (Object.keys(kept).length) this.threads[threadId] = kept;
     else delete this.threads[threadId];
     this.save(this.threads);
   }
 
-  /** What's still put off once the running turn is over. */
-  private left(threadId: string): Deferred | undefined {
+  /** The threads that put off work and aren't on it again. */
+  threadsWithWork(): string[] {
+    return Object.keys(this.threads).filter((id) => this.deferredWork(id));
+  }
+
+  /** What the thread put off and isn't on again. */
+  deferredWork(threadId: string): Deferred | undefined {
     const { putOff, takenAlong } = this.threads[threadId] ?? {};
     return takenAlong ? undefined : putOff;
   }
 
-  /** A turn starts, with these messages in the queue. Only others are news to it. One `resumed` after a restart was told what it was before. */
-  turnStarted(threadId: string, queue: readonly string[], resumed = false): void {
-    this.behind.set(threadId, new Set(queue));
-    if (!resumed) this.set(threadId, { putOff: this.left(threadId) });
+  /** A turn starts, with these messages in the queue. Only others are news to it. */
+  turnStarted(threadId: string, behind: string[]): void {
+    this.heard.delete(threadId);
+    this.set(threadId, { behind, putOff: this.deferredWork(threadId) });
   }
 
   /** Has the main agent told of any message that waits, one from before the turn too. */
   allNews(threadId: string): void {
-    this.behind.delete(threadId);
+    this.set(threadId, { ...this.threads[threadId], behind: undefined });
   }
 
   /** The main agent hears that a message waits. Whether it hadn't in this turn. */
   tell(threadId: string): boolean {
-    if (this.threads[threadId]?.told) return false;
+    if (this.heard.has(threadId)) return false;
+    this.heard.add(threadId);
     this.set(threadId, { ...this.threads[threadId], told: true });
     return true;
   }
@@ -104,13 +113,14 @@ export class TurnYields {
       this.tell(threadId);
       return `${CI_MOVED_NOTE} ${YIELD}`;
     }
-    const news = waiting.some((id) => !this.behind.get(threadId)?.has(id));
+    const news = waiting.some((id) => !this.threads[threadId]?.behind?.includes(id));
     return news && this.tell(threadId) ? YIELD_NOTE : undefined;
   }
 
   /** Whether the agent was asked to end its running turn. It isn't any more. */
   takeBack(threadId: string): boolean {
     const { told, ...rest } = this.threads[threadId] ?? {};
+    this.heard.delete(threadId);
     this.set(threadId, rest);
     return !!told;
   }
@@ -148,14 +158,10 @@ export class TurnYields {
   /** The thread's turn ended, on `work`. One that isn't `ok`, as it failed or was stopped, leaves what it was on to the user. */
   turnEnded(threadId: string, ok: boolean, work: Deferred): void {
     const { told, calledOff } = this.threads[threadId] ?? {};
-    const left = this.left(threadId);
+    const left = this.deferredWork(threadId);
+    this.heard.delete(threadId);
     this.set(threadId, { putOff: told && ok && !calledOff ? { ...left, ...work } : left });
     this.ciWaits.delete(threadId);
-  }
-
-  /** What the thread put off and isn't on again. */
-  deferredWork(threadId: string): Deferred | undefined {
-    return this.left(threadId);
   }
 
   /** Whether what the thread put off includes a conflict, though its turn may be on that again. */
@@ -166,6 +172,11 @@ export class TurnYields {
   /** The thread's turn goes on with all it put off. */
   takeAlong(threadId: string): void {
     this.set(threadId, { ...this.threads[threadId], takenAlong: true });
+  }
+
+  /** The message that was to have the thread go on went back to the queue. */
+  putBack(threadId: string): void {
+    this.set(threadId, { ...this.threads[threadId], takenAlong: undefined });
   }
 
   /** Whether the thread's turn, perhaps one a restart cut off, goes on with what it had put off. */
@@ -179,13 +190,14 @@ export class TurnYields {
   }
 
   sessionEnded(threadId: string): void {
-    this.behind.delete(threadId);
+    this.heard.delete(threadId);
     this.ciWaits.delete(threadId);
-    this.set(threadId, { putOff: this.left(threadId) });
+    this.set(threadId, { putOff: this.deferredWork(threadId) });
   }
 
   /** The thread is told to go on with what it put off, or isn't to any more. */
   forget(threadId: string): void {
-    this.set(threadId, {});
+    this.heard.delete(threadId);
+    this.set(threadId, { behind: this.threads[threadId]?.behind });
   }
 }

@@ -19,6 +19,7 @@ import type { DesktopAction, DesktopJob, DesktopResponse, DesktopState, DesktopU
 import { desktopRoute, type RouteQuery } from "@shared/desktopRoute";
 import { isolatedTest } from "./testIsolation";
 import { Lan, lanPost, endpoint } from "./desktopLan";
+import { GO_ON_NOTE } from "./turnYields";
 import { upgradePermissionMode, leastPermissive, permissionWithin, replyText, type PermissionMode } from "@shared/types";
 
 import { hostname } from "node:os";
@@ -1742,6 +1743,8 @@ export class Desktops {
   }
   private ownsTurn(r: Receipt) {
     for (const { event } of this.store.recentEvents(r.thread, this.store.lastEventSequence(r.thread))) {
+      // Nimis has the thread go on with the same work.
+      if (event.kind === "user" && event.fromNimis && !event.directReportAt && event.text === GO_ON_NOTE) continue;
       if (event.kind === "user") return !!event.uuid && r.messages?.includes(event.uuid) && !event.fromUser && !event.directEdit;
     }
     return false;

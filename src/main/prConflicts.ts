@@ -320,13 +320,13 @@ export class PrConflicts {
 
   // Only an unambiguous final retry report permits another attempt. Decisions,
   // interruptions and unrecognized replies remain blocked until user action.
-  // If the agent was asked to end its turn for a queued message (`yielded`), the attempt goes on in the next.
+  // One put off for a queued message (`yielded`) goes on after that, whatever comes of the turn in between.
   finishConflict(id: string, ok: boolean, yielded = false): void {
     if (!this.conflictTurns.has(id)) return;
     const last = this.store.listMessageEvents(id, 1)[0];
     const retry = ok && last && replyText(last.event)?.trim() === "CONFLICT_RETRY"
       && !!this.store.finalReply(id, this.store.lastSuccessfulEnd(id), last);
-    if (ok && yielded && !retry) return;
+    if (yielded && !retry) return;
     this.conflictTurns.delete(id);
     if (this.store.finishConflict(id, !!retry)) this.host.emitThread(id);
   }

@@ -1434,7 +1434,7 @@ export class Backend {
       }
     }
     for (const row of this.watchDelivery.held) if (!this.watchDelivery.sleeping(row)) this.snoozing.rejoin(row.worker);
-    this.startupQueues = new Set(store.threadsWithQueue());
+    this.startupQueues = new Set([...store.threadsWithQueue(), ...(resumeOnLaunch ? this.yields.threadsWithWork() : [])]);
     this.quitBefore = store.getValue<boolean>(QUITTING_KEY) === true;
     store.setSetting(QUITTING_KEY, false);
     // These hold even a queue with nothing in it.
@@ -1849,7 +1849,7 @@ export class Backend {
   /** Whether the thread's cut-off turn or setup, or its queue, hasn't been picked up yet since the start. */
   private awaitsResume(id: string): boolean {
     return id !== this.resumingNow && (this.resumes.has(id) || this.setupResumes.has(id)
-      || (this.startupQueues.has(id) && !this.queuePaused.has(id) && (this.store.listQueue(id).length > 0 || this.watchDelivery.holdsFor(id))));
+      || (this.startupQueues.has(id) && !this.queuePaused.has(id) && (this.store.listQueue(id).length > 0 || this.watchDelivery.holdsFor(id) || !!this.yields.deferredWork(id))));
   }
 
   /** The threads still to be picked up, setups and turns alike: those the user wrote to, then the assistants, then those the user started, then the rest. In sidebar order within each. */
@@ -2298,6 +2298,7 @@ export class Backend {
   private holdResume(threadId: string, notice: string, closes: string[], restored: ReturnType<Backend["restoreInputs"]>): void {
     const event = this.store.holdInterrupted(threadId, this.conflictCutOff(threadId, notice), closes, restored);
     this.requeuedAnswers(threadId);
+    this.yields.putBack(threadId);
     this.dropResume(threadId);
     this.lastTurnStopped.add(threadId);
     this.publishEvent(event);
@@ -6314,7 +6315,7 @@ export class Backend {
     const { threadId } = item;
     if (this.inTurn(threadId) || (item.fromUser && isSlashCommand(item.text)) || this.waitingMessages(threadId, item.id).length) return;
     const work = this.workToResume(threadId);
-    const mixed = work && (item.fromUser || item.directEdit ? work.other || work.conflict : work.direct);
+    const mixed = work && (item.fromUser || item.directEdit || item.origin?.directReportAt ? work.other || work.conflict : work.direct);
     return mixed && this.assistantHears(threadId) ? undefined : work;
   }
 
@@ -6377,7 +6378,8 @@ export class Backend {
       this.pauseQueue(threadId, "Inspect the older PR report. Edit or remove it before resuming.");
       return;
     }
-    if (!head) return this.goOn(thread);
+    // A snooze holds some messages, but not work.
+    if (!head || (head.origin?.waitForWake && thread.snoozedUntil !== null)) return this.goOn(thread);
     if (!this.canGo(thread, head)) return;
     // Preserve the automatic handoff before another watch report starts a turn.
     // The queue still needs resuming if delegation ends while tasks finish.
@@ -7198,7 +7200,7 @@ export class Backend {
     // Before the turn's or task's end is dealt with, which may free the slot without telling the agent why.
     this.slotRuns.record(threadId, record);
     this.yields.record(threadId, record);
-    const putOff = record.kind === "turn-end" && this.onTurnEnd(threadId, record, !!deferInterrupt, !!providerFailed);
+    if (record.kind === "turn-end") this.onTurnEnd(threadId, record, !!deferInterrupt, !!providerFailed);
     if (rewrite) this.writeModelHeadline(threadId, rewrite.seq, rewrite.text);
     if (record.kind === "task") this.trackTask(threadId, record);
     // Claude Code can move a command to the background only from here on.
@@ -7360,7 +7362,7 @@ export class Backend {
   async requestSlot(threadId: string, label: string, resource: string | null, signal?: AbortSignal, toolUseId?: string): Promise<SlotAnswer & { note?: string }> {
     const thread = this.mustThread(threadId);
     const agent = this.slotRuns.askedBy(toolUseId);
-    const interactive = thread.parentId === null || this.userMessagesInTurn(threadId).length > 0;
+    const interactive = thread.parentId === null || this.userMessagesInTurn(threadId).length > 0 || !!this.turnWork(threadId).direct;
     const answer = await this.slots.request(threadId, { label, resource, interactive, agent }, signal);
     if (answer.granted) {
       this.slotRuns.granted(threadId, answer.slotId, thread.provider === "claude", toolUseId);
@@ -10819,7 +10821,8 @@ export class Backend {
 
   private beginTurn(threadId: string, resumed = false): void {
     this.turns.begin(threadId);
-    this.yields.turnStarted(threadId, this.store.listQueue(threadId).map((m) => m.id), resumed);
+    // One resumed after a restart was told what it was before, and knows of the messages it did then.
+    if (!resumed) this.yields.turnStarted(threadId, this.store.listQueue(threadId).map((m) => m.id));
   }
 
   /** Stores and sends out an event; returns it, or nothing if the thread is gone. */

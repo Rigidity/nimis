@@ -3,6 +3,8 @@ import { holdNextTurn, makeBackend, makeProject, waitFor } from "../test/helpers
 import { FakeRunner } from "../sandbox/fakeRunner";
 import { feedSdk } from "../test/sdkEvents";
 import { nimisMcp } from "./mcp";
+import { FakeCodexServer } from "./codex/fakeServer";
+import { CodexRunner } from "./codex/runner";
 import type { AgentInput, RunnerHooks } from "./runner";
 import { CI_MOVED_NOTE, CONTINUE_NOTE, GO_ON_NOTE, slotYieldNote, STAY_NOTE, waitsForCi, YIELD_NOTE } from "./turnYields";
 
@@ -201,18 +203,54 @@ describe("a wait for a build slot", () => {
     expect(t.inputs().some((i) => i.preferences?.includes(CONTINUE_NOTE))).toBe(false);
   });
 
-  it("keeps the priority the user's turn gave it", async () => {
+  it("ranks as the user's while the turn is on their work, whoever's message it follows", async () => {
+    const t = await setUp();
+    t.end();
+    await t.idle();
+    t.store["db"].prepare("UPDATE threads SET parent_id = ? WHERE id = ?").run(t.a, t.b);
+    const rank = async () => {
+      const answer = t.ask(t.b);
+      await waitFor(() => t.waits(t.b), "the call");
+      const { interactive } = t.backend.slots["waiting"][0];
+      t.backend.slots.interrupt(t.b);
+      await answer;
+      return interactive;
+    };
+    const hold = (text?: string) => {
+      let release!: () => void;
+      const gate = new Promise<void>((resolve) => (release = resolve));
+      t.sent.mockImplementationOnce((...args) => void gate.then(() => FakeRunner.prototype.send.apply(t.runner, args)));
+      if (text) t.backend.sendUserMessage(t.b, text);
+      return release;
+    };
+    const end = hold("the user's");
+    expect(await rank()).toBe(true);
+    t.backend.sendMessage(t.b, "an agent's", t.a);
+    expect(t.note()).toBe(YIELD_NOTE);
+    t.backend.sendMessage(t.b, "another", t.a);
+    const next = hold();
+    end();
+    await waitFor(() => t.said().at(-1)!.includes("an agent's"), "the agent's");
+    expect(await rank()).toBe(false);
+    const last = hold();
+    next();
+    // It has the thread go on with the user's work too.
+    await waitFor(() => t.said().at(-1)!.includes("another"), "the last");
+    expect(await rank()).toBe(true);
+    last();
+    await t.idle();
+  });
+
+  it("answers as ever if the message is withdrawn as the call returns", async () => {
     const t = await setUp();
     const { answer } = await t.wait();
-    const [place] = t.backend.slots["waiting"];
-    expect(place.interactive).toBe(true);
-    t.backend.slots.interrupt(t.b);
-    await answer;
-    const again = t.backend.slots.request(t.b, { label: "npm test", resource: null, interactive: false });
-    expect(place.interactive).toBe(true);
-    t.backend.slots.interrupt(t.b);
-    await again;
+    t.backend.sendUserMessage(t.b, "never mind");
+    t.backend.removeQueuedMessage(queued(t)[0].id);
+    expect((await answer).note).toMatch(/Do any other work first/);
     t.end();
+    await t.idle();
+    await settle();
+    expect(t.said()).not.toContain(GO_ON_NOTE);
   });
 
   it("gives up its place when the turn fails or ends with nothing waiting", async () => {
@@ -342,7 +380,7 @@ describe("what the turn put off", () => {
     await waitFor(() => t.statusOf(t.b) === "idle", "the turn's end");
     return t;
   };
-  const deferred = (t: Awaited<ReturnType<typeof setUp>>) => Object.keys(t.store.getValue("deferredWork") ?? {});
+  const deferred = (t: Awaited<ReturnType<typeof setUp>>) => Object.keys(t.store.getValue("deferredWork") ?? {}).filter((id) => t.backend["yields"].deferredWork(id));
   const carried = (t: Awaited<ReturnType<typeof setUp>>) => t.inputs().filter((i) => i.preferences?.includes(CONTINUE_NOTE)).map((i) => i.text);
 
   it.each(["resumed", "sent by itself"])("comes back with the queued message, not with what the user says meanwhile (%s)", async (how) => {
@@ -502,11 +540,11 @@ describe("what the turn put off", () => {
     t.end();
     await t.idle();
     const end = t.begin("the user's work");
-    t.backend.sendMessage(t.b, "Hold off, main is red.", t.a);
+    t.backend.sendMessage(t.b, "Hold off. Main is red.", t.a);
     expect(t.note()).toBe(YIELD_NOTE);
     end();
     await t.idle();
-    expect(carried(t)).toEqual([expect.stringContaining("main is red")]);
+    expect(carried(t)).toEqual([expect.stringContaining("Main is red")]);
     // Whatever comes of it is the user's, also for an assistant that starts to watch meanwhile.
     expect(t.backend["directTurn"](t.b)).toBe(true);
   });
@@ -516,7 +554,7 @@ describe("what the turn put off", () => {
     t.end();
     await t.idle();
     const end = t.begin("the user's work");
-    t.backend.sendMessage(t.b, "Hold off, main is red.", t.a);
+    t.backend.sendMessage(t.b, "Hold off. Main is red.", t.a);
     expect(t.note()).toBe(YIELD_NOTE);
     await t.backend.sendQueuedMessage(queued(t)[0].id, "steer");
     expect(t.inputs().at(-1)!.preferences).toContain(STAY_NOTE);
@@ -571,6 +609,85 @@ describe("what the turn put off", () => {
     expect(again.store.getValue("deferredWork")).toEqual({});
   });
 
+  it.each([true, false])("is told of messages from its turn after a restart, not of older ones (told before: %s)", async (told) => {
+    const t = await setUp();
+    for (const text of ["ship it", "older"]) t.backend.sendUserMessage(t.b, text);
+    holdNextTurn(t.runner);
+    t.end();
+    await waitFor(() => t.said().at(-1) === "ship it", "the request");
+    expect(t.note()).toBeUndefined();
+    if (told) {
+      t.backend.sendUserMessage(t.b, "newer");
+      expect(t.note()).toBe(YIELD_NOTE);
+    }
+    await t.backend.shutdown();
+    const again = await makeBackend(t.dir);
+    onTestFinished(() => again.backend.shutdown());
+    let go!: () => void;
+    const gate = new Promise<void>((resolve) => (go = resolve));
+    const real = FakeRunner.prototype.send;
+    const sent = vi.spyOn(FakeRunner.prototype, "send").mockImplementationOnce(function (this: FakeRunner, ...args) { void gate.then(() => real.apply(this, args)); });
+    onTestFinished(() => sent.mockRestore());
+    await again.backend.resumeInterrupted();
+    await waitFor(() => again.runners.length > 0 && again.statusOf(t.b) === "running", "the turn");
+    const { hooks } = again.runners.at(-1) as unknown as { hooks: RunnerHooks };
+    expect(hooks.note!()).toBe(told ? YIELD_NOTE : undefined);
+    expect(hooks.note!()).toBeUndefined();
+    go();
+    await waitFor(() => !again.backend.getQueue(t.b).items.length && again.statusOf(t.b) === "idle", "the queue");
+  });
+
+  it("goes on at the next start if nothing is queued any more", async () => {
+    const t = await heldBack();
+    t.backend.resumeQueue(t.b);
+    await t.idle();
+    t.backend["yields"].tell(t.b);
+    t.backend["yields"].turnEnded(t.b, true, { direct: 5 });
+    await t.backend.shutdown();
+    const again = await makeBackend(t.dir);
+    onTestFinished(() => again.backend.shutdown());
+    await again.backend.resumeInterrupted();
+    await waitFor(() => again.backend.getEvents(t.b).some(({ event }) => event.kind === "user" && event.text === GO_ON_NOTE), "the go-ahead");
+    await waitFor(() => again.statusOf(t.b) === "idle", "the end");
+  });
+
+  it("goes with its message again if that went back to the queue", async () => {
+    const t = await heldBack();
+    const work = t.backend["yields"];
+    work.takeAlong(t.b);
+    expect(work.deferredWork(t.b)).toBeUndefined();
+    t.backend["resumes"].set(t.b, { held: [] } as never);
+    t.backend["holdResume"](t.b, "Check it.", [], []);
+    expect(work.deferredWork(t.b)).toEqual({ direct: expect.any(Number) });
+  });
+
+  it.each(["with a message", "by itself"])("is put off again by a turn that goes on with it %s", async (how) => {
+    const t = await setUp();
+    t.backend.sendUserMessage(t.b, "first");
+    expect(t.note()).toBe(YIELD_NOTE);
+    if (how === "by itself") t.backend.removeQueuedMessage(queued(t)[0].id);
+    const next = holdNextTurn(t.runner);
+    t.end();
+    await waitFor(() => t.said().at(-1) === (how === "by itself" ? GO_ON_NOTE : "first"), "the turn");
+    expect(deferred(t)).toEqual([]);
+    t.backend.sendUserMessage(t.b, "second");
+    expect(t.note()).toBe(YIELD_NOTE);
+    next();
+    await t.idle();
+    expect(carried(t).slice(-1)).toEqual(["second"]);
+    expect(deferred(t)).toEqual([]);
+  });
+
+  it("isn't gone on with once a turn that took it along failed", async () => {
+    const t = await setUp();
+    t.backend.sendUserMessage(t.b, "fail");
+    expect(t.note()).toBe(YIELD_NOTE);
+    t.end();
+    await waitFor(() => t.statusOf(t.b) === "error", "the failure");
+    expect(carried(t)).toEqual(["fail"]);
+    expect(deferred(t)).toEqual([]);
+  });
+
   it("is told anew once a session that was told has ended", async () => {
     const t = await setUp();
     t.backend.sendUserMessage(t.b, "first");
@@ -610,6 +727,18 @@ describe("what the turn put off", () => {
     t.end();
     await waitFor(() => t.said().at(-1) === GO_ON_NOTE && t.statusOf(t.b) === "idle", "the go-ahead");
     expect(t.store.getThread(t.b)!.snoozedUntil).not.toBeNull();
+  });
+
+  it("goes on in a snoozed thread though a message waits for it to wake", async () => {
+    const t = await setUp();
+    t.backend.sendUserMessage(t.b, "never mind");
+    expect(t.note()).toBe(YIELD_NOTE);
+    t.backend.snoozeThread(t.b, 60);
+    const [{ id }] = queued(t);
+    t.store["db"].prepare("UPDATE queued_messages SET origin = json_set(COALESCE(origin, '{}'), '$.waitForWake', json('true')) WHERE id = ?").run(id);
+    t.end();
+    await waitFor(() => t.said().at(-1) === GO_ON_NOTE && t.statusOf(t.b) === "idle", "the go-ahead");
+    expect(queued(t)).toHaveLength(1);
   });
 
   it("waits for the report on a PR that an assistant is still to get", async () => {
@@ -652,6 +781,18 @@ describe("what the turn put off", () => {
     t.store.appendEvent(t.b, { kind: "user", text: GO_ON_NOTE, uuid, fromNimis: true, directReportAt: 5 });
     const [restored] = t.backend["restoreInputs"](t.store.listEvents(t.b), [{ uuid, text: GO_ON_NOTE }] as never);
     expect(restored.origin).toEqual({ fromNimis: true, directReportAt: 5 });
+    // The assistant's own work doesn't go along with it.
+    const lead = await t.backend.createAssistant({});
+    await waitFor(() => t.statusOf(lead.id) === "idle", "the assistant");
+    t.end();
+    await t.idle();
+    t.backend.watchThread(lead.id, t.b, ["finished"]);
+    t.backend["yields"].tell(t.b);
+    t.backend["yields"].turnEnded(t.b, true, { other: true });
+    const item = { threadId: t.b, text: GO_ON_NOTE, origin: restored.origin } as never;
+    expect(t.backend["workToTakeAlong"](item)).toBeUndefined();
+    t.backend.unwatchThread(lead.id, t.b);
+    expect(t.backend["workToTakeAlong"](item)).toEqual({ other: true });
   });
 
   it("comes back after a sub-agent stopped waiting for a slot for an older message", async () => {
@@ -686,6 +827,30 @@ describe("what the turn put off", () => {
     await waitFor(() => t.said().at(-1) === GO_ON_NOTE, "the go-ahead");
     await t.idle();
   });
+});
+
+it("tells Codex once while its command watches CI, and sends the messages in order after", async () => {
+  const server = new FakeCodexServer();
+  const t = await makeProject({ runner: (th, hooks) => new CodexRunner(th, hooks, () => server, async () => []), backend: { findAgent: () => "/opt/codex" } });
+  onTestFinished(() => t.backend.shutdown());
+  await t.backend.updateSettings({ providers: ["codex"] });
+  const { id } = await t.backend.createThread({ projectId: t.project.id, prompt: "work", workspace: "local", provider: "codex" });
+  await waitFor(() => server.count("turn/start") === 1, "the turn");
+  const threadId = "codex-thread";
+  server.notify("turn/started", { threadId, turn: { id: "first" } });
+  server.notify("item/started", { threadId, turnId: "first", item: { type: "userMessage", id: "input", clientId: server.last("turn/start")!.clientUserMessageId, content: [] } });
+  server.notify("item/started", { threadId, turnId: "first", item: { type: "commandExecution", id: "watch", command: "gh pr checks 1 --watch", status: "inProgress" } });
+  for (const text of ["ship it", "then this"]) t.backend.sendUserMessage(id, text);
+  await waitFor(() => server.count("thread/inject_items") > 0, "the note");
+  await settle();
+  expect(server.count("thread/inject_items")).toBe(1);
+  expect(JSON.stringify(server.last("thread/inject_items"))).toContain("A message is waiting");
+  expect(JSON.stringify(server.last("thread/inject_items"))).not.toContain("ship it");
+  expect([server.count("turn/steer"), server.count("turn/interrupt")]).toEqual([0, 0]);
+  server.notify("turn/completed", { threadId, turn: { id: "first", status: "completed" } });
+  await waitFor(() => server.count("turn/start") === 2, "the next turn");
+  expect(JSON.stringify(server.last("turn/start"))).toContain("ship it");
+  expect(t.backend.getQueue(id).items.map((m) => m.text)).toEqual(["then this"]);
 });
 
 describe("a turn that isn't asked to end", () => {

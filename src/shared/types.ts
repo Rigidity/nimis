@@ -737,7 +737,7 @@ export type ThreadEvent =
    * timeline may summarize it. Unset on history from before it was recorded.
    * `resends`: the uuid of the unread message this is, sent again (see "turn-end").
    */
-  | { kind: "user"; resends?: string; text: string; plainNames?: number[]; watchUpdates?: import("./watchUpdate").WatchDisplay[]; uuid?: string; attachments?: MessageAttachment[]; welcome?: true; requeued?: true; fromUser?: true; sentAt?: number; directEdit?: true; /** When the user last changed its text in the queue. */ editedAt?: number; delegatedBy?: string; scheduled?: ScheduledInput; fromNimis?: true; /** The user chose an agent-written dashboard suggestion. */ startedFromSuggestion?: true; dashboardAnswers?: import("./dashboard").DashboardReply[]; /** Nimis's note to go on with work the user gave directly, then. */ directReportAt?: number }
+  | { kind: "user"; resends?: string; text: string; plainNames?: number[]; watchUpdates?: import("./watchUpdate").WatchDisplay[]; uuid?: string; attachments?: MessageAttachment[]; welcome?: true; requeued?: true; fromUser?: true; sentAt?: number; directEdit?: true; /** When the user last changed its text in the queue. */ editedAt?: number; delegatedBy?: string; scheduled?: ScheduledInput; fromNimis?: true; /** The user chose an agent-written dashboard suggestion. */ startedFromSuggestion?: true; dashboardAnswers?: import("./dashboard").DashboardReply[]; /** When the user directly gave the work this message has the thread go on with. */ directReportAt?: number }
   /** The session started (or resumed): its id, to resume it later, and the model it reported. */
   | { kind: "session"; sessionId: string; model: string | null; toolsRefreshed?: boolean }
   /**

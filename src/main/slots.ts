@@ -134,8 +134,7 @@ export class SlotQueue {
     if (held) return Promise.reject(new Error(`This thread already holds slot ${held.id} (${held.label}). Use it, or release it with release_slot first.`));
     if (place?.answer) return Promise.reject(new Error(`Another call in this thread, perhaps a sub-agent's, already waits for slot ${place.id} (${place.label}). Let it finish first.`));
     const waiter: Waiter = place ?? { ...ask, id: randomUUID().slice(0, 8), threadId, requestedAt: this.now(), prioritizedAt: null, returning: this.mayReturn(threadId), answer: null, brief: true };
-    // It asked at the user's word once, say, and goes on after a message from elsewhere.
-    if (place) Object.assign(place, { ...ask, interactive: place.interactive || ask.interactive });
+    if (place) Object.assign(place, ask);
     else this.waiting.push(waiter);
     return new Promise((resolve, reject) => {
       const giveUp = () => waiter.answer?.(false);

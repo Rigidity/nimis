@@ -9,7 +9,7 @@ import { parseGitHubRef } from "./links";
 import { NIMIS_NOTE } from "./prActivity";
 import { RESUME_NUDGE } from "./resume";
 import type { RunnerHooks } from "./runner";
-import { YIELD_NOTE } from "./turnYields";
+import { CONTINUE_NOTE, YIELD_NOTE } from "./turnYields";
 import { FakeProcesses, processRow } from "../test/fakeProcesses";
 import { busyWith, ghProject } from "../test/ghProject";
 
@@ -1362,31 +1362,51 @@ describe("PR conflicts", () => {
     });
   });
 
-  it("resumes a message's turn after a restart though the conflict put off for it is paused", async () => {
-    const before = await ghProject();
-    const id = await before.start("openpr");
-    const { ref, number } = before.pr(id);
-    await before.backend.refreshLinks(id);
-    const runner = before.runners.at(-1)!;
+  /** A conflict put off for `first`, whose turn hasn't reached the agent yet, with "second" behind that. */
+  const putOffConflict = async (first = "ship it") => {
+    const t = await ghProject();
+    const id = await t.start("openpr");
+    const { ref, number } = t.pr(id);
+    await t.backend.refreshLinks(id);
+    const runner = t.runners.at(-1)!;
     const end = holdNextTurn(runner);
-    const path = before.thread(id)!.cwd;
-    before.github.setStatus("acme/app", number, { conflicts: true, head: sh(path, "rev-parse", "HEAD"), target: { repo: "acme/app", branch: sh(path, "branch", "--show-current"), base: "main", baseHead: "base" } });
-    await before.backend.refreshLinks(id);
-    await waitFor(() => before.statusOf(id) === "running" && before.link(id, ref)!.conflictResolution?.attempts === 1, "the attempt");
-    for (const text of ["ship it", "second"]) before.backend.sendMessage(id, text);
+    const path = t.thread(id)!.cwd;
+    t.github.setStatus("acme/app", number, { conflicts: true, head: sh(path, "rev-parse", "HEAD"), target: { repo: "acme/app", branch: sh(path, "branch", "--show-current"), base: "main", baseHead: "base" } });
+    await t.backend.refreshLinks(id);
+    await waitFor(() => t.statusOf(id) === "running" && t.link(id, ref)!.conflictResolution?.attempts === 1, "the attempt");
+    for (const text of [first, "second"]) t.backend.sendMessage(id, text);
     expect((runner as unknown as { hooks: RunnerHooks }).hooks.note!()).toBe(YIELD_NOTE);
     runner.conflictReply = "I ended my turn. The rebase is half done.";
-    holdNextTurn(runner);
+    const next = holdNextTurn(runner);
     end();
-    await waitFor(() => before.backend.getQueue(id).items.length === 1, "the message");
-    before.backend["conflicts"].pauseConflict(ref);
+    await waitFor(() => t.backend.getQueue(id).items.length === 1, "the message");
+    return { ...t, id, ref, runner, next };
+  };
+
+  it("keeps an attempt that's put off when the turn in between is cut short to send a message now", async () => {
+    const t = await putOffConflict("slow");
+    const sent = vi.spyOn(t.runner, "send");
+    t.next();
+    await new Promise((r) => setTimeout(r, 20));
+    sent.mockClear();
+    await t.backend.sendQueuedMessage(t.backend.getQueue(t.id).items[0].id, "now");
+    await waitFor(() => sent.mock.calls.length === 1, "the message sent now");
+    expect(sent.mock.calls[0][0]).toMatchObject({ text: "second", preferences: expect.stringContaining(CONTINUE_NOTE) });
+    await waitFor(() => t.statusOf(t.id) === "idle", "the end");
+    expect(t.link(t.id, t.ref)!.conflictResolution).toMatchObject({ attempts: 1, blocked: true });
+    await t.backend.shutdown();
+  });
+
+  it("resumes a message's turn after a restart though the conflict put off for it is paused", async () => {
+    const before = await putOffConflict();
+    const { id } = before;
+    before.backend["conflicts"].pauseConflict(before.ref);
     await before.backend.shutdown();
     const t = await makeBackend(before.dir, { github: before.github });
     const turns = t.results(id).length;
     await t.backend.resumeInterrupted();
     await waitFor(() => t.statusOf(id) === "idle" && !t.backend.getQueue(id).items.length, "both messages");
-    expect(t.results(id).slice(turns).every((r) => r.ok)).toBe(true);
-    expect(t.results(id).length - turns).toBe(2);
+    expect(t.results(id).slice(turns).map((r) => r.ok)).toEqual([true, true]);
     await t.backend.shutdown();
   });
 
