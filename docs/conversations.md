@@ -264,7 +264,7 @@ Going back to a version that had private threads shows the unanswered ones there
 
 ## Hiding the sidebar
 
-The desktop top bar shows the percentages in use on this computer, even when viewing a linked thread. SSD measures the drive holding your worktrees, CPU covers all cores and RAM excludes available cache. A dash means a reading isn't available yet. These readings stay on this computer.
+The desktop top bar shows the percentages in use on the computer running Nimis, even when viewing a linked thread. On a paired phone, look at the top of the dashboard or the thread list for the same computer's readings. SSD measures the drive holding your worktrees, CPU covers all cores and RAM excludes available cache. A dash means a reading is unavailable. CPU needs two readings each time the display opens or reconnects.
 
 Select the sidebar button at the top left (by the window controls on a Mac, beside the sidebar elsewhere), or press ⌘B (Ctrl+B on Linux), to hide the sidebar and give its space to the conversation. The same button and shortcut bring it back at the width it had. Each window's device remembers this for itself. While the sidebar is hidden, a dot on the sidebar button means something is waiting on a linked device. Press ⌘D (Ctrl+D on Linux) to open the [dashboard](dashboard.md). On a phone the sidebar already has a screen of its own, so there's no button.
 

@@ -395,7 +395,8 @@ export function App() {
   const topStrip = (
     <>
       {/* On a phone the strip is over the sidebar, whose first row is the dashboard's. */}
-      {!narrow && pair.state && (remoteApp ? <DashboardButton needs={needs} current={atDashboard} onOpen={openDashboard} /> : <ComputerStats />)}
+      {!narrow && remoteApp && <DashboardButton needs={needs} current={atDashboard} onOpen={openDashboard} />}
+      {!narrow && <ComputerStats />}
       {activitySummary}
       <UsageMeter usage={usage} stopPercent={settings?.usageStopPercent ?? null} onOpenHistory={(provider) => setView({ kind: "usage-history", provider })} />
     </>
@@ -419,13 +420,15 @@ export function App() {
           On a phone the activity and usage strip is the top row of the thread list. iOS 26 blurs the
           top of a Home Screen web app unless a full-width, opaque fixed or sticky element sits at the
           top, whose background it then shows instead; hence sticky and bg-sidebar (as on the back
-          row in <main>). Nothing here scrolls vertically, so sticky doesn't move it. If the strip is
-          wider than the phone, it scrolls sideways: ml-auto (not justify-end, which would push the
-          overflow off the left edge, out of reach) keeps it to the right while it fits.
+          row in <main>). Keep the computer readings in sight. Activity and usage can wrap together
+          to a second line and still scroll sideways on the smallest phones.
         */}
         {narrow && (
-          <div className="sticky top-0 z-10 flex h-8 shrink-0 items-center gap-2 overflow-x-auto bg-sidebar pr-3 pl-3 whitespace-nowrap [scrollbar-width:none] *:shrink-0 [&>:first-child]:ml-auto">
-            {topStrip}
+          <div className="sticky top-0 z-10 flex min-h-8 shrink-0 flex-wrap items-center gap-x-1 bg-sidebar px-1.5 py-1 whitespace-nowrap">
+            {!showMain && <ComputerStats />}
+            <div className="ml-auto flex max-w-full items-center overflow-x-auto [scrollbar-width:none] *:shrink-0">
+              {topStrip}
+            </div>
           </div>
         )}
         {/* On a Mac the window's controls sit over the top of the sidebar, under the strip. */}
@@ -557,13 +560,16 @@ export function App() {
       <main ref={main} className={cn("relative flex min-w-0 flex-1 flex-col", !welcome && "page-panel", !showMain && "hidden")}>
         {narrow && view.kind !== "empty" && (
           // Sticky and opaque so iOS 26 shows its colour at the top rather than blurring (see the strip in the sidebar).
-          <div className="sticky top-0 z-10 flex shrink-0 items-center border-b bg-background px-1.5 py-1">
+          <div className="sticky top-0 z-10 flex shrink-0 flex-wrap items-center border-b bg-background px-1.5 py-1">
             <Button variant="ghost" size="sm" onClick={goBack}>
               <ChevronLeft /> {back.label}
             </Button>
-            <span className="flex-1" />
-            {view.kind === "dashboard" ? activitySummary
-              : back.to !== "dashboard" && <DashboardButton needs={needs} current={false} onOpen={openDashboard} className="mr-1 h-8" />}
+            {view.kind === "dashboard" ? (
+              <div className="ml-auto flex flex-wrap items-center justify-end gap-x-2">
+                <ComputerStats />
+                {activitySummary}
+              </div>
+            ) : back.to !== "dashboard" && <DashboardButton needs={needs} current={false} onOpen={openDashboard} className="mr-1 ml-auto h-8" />}
           </div>
         )}
         {onDashboard && (
