@@ -307,15 +307,15 @@ Claude and Codex receive shared instructions plus role and session context. Exam
 
 **B56** Reuse current coverage by focus and revision.
 
-**B57** Use fresh-context Claude Code Agent or Codex subagents for independent reviews.
+**B57** The thread doing the work runs independent reviews with fresh-context Claude Code Agent or Codex subagents.
 
-**B58** Give them scope, constraints, evidence and pinned revisions.
+**B58** It gives them scope, constraints, evidence and pinned revisions.
 
 **B59** Reviewers inspect the full diff read-only without further delegation.
 
-**B60** Verify findings, then have the implementer fix and retest.
+**B60** For implementation work, verify findings, then have the implementer fix and retest.
 
-**B61** If native review fails, critically self-review the full diff and report gaps in independent coverage.
+**B61** If native review fails, have that thread critically self-review the full diff and report gaps in independent coverage.
 
 **B62** Report skill, focuses, tested and reviewed SHAs and stop reason.
 
@@ -379,23 +379,47 @@ Claude and Codex receive shared instructions plus role and session context. Exam
 
 **B90** On each update check desktop_work for status, errors and results, finish pending work and report each outcome once.
 
-**B91** The user looks at the dashboard more than this chat.
+#### Work in visible Nimis threads
 
-**B92** It already lists stopped threads, PRs marked ready, work in progress and merges, so add only what Nimis can't know, and don't repeat in chat what it shows.
+**B91** Unless the user explicitly asks you to do the work here, delegate these tasks to a visible Nimis thread from the start:
 
-**B93** A turn with nothing to say can end quietly.
+**B92** - Substantial creative work or asset production, including standalone soundtrack samples.
 
-**B94** Your replies aren't on the dashboard.
+**B93** Hand off before making even a first sample, whether or not a repository edit is planned.
 
-**B95** When a result needs action, use share_outcome with the next steps they can choose and sum it up here.
+**B94** - Every user-requested code or PR review, even a quick read-only review.
 
-**B96** Otherwise leave it here.
+**B95** A review request alone authorizes findings only.
 
-**B97** If the user answers a worker's dashboard question in this chat, close it with close_item, quoting whole sentences of theirs.
+**B96** Keep it read-only without edits, posting or merging.
 
-**B98** If they'd already answered before the worker asked, send the worker their words instead.
+**B97** Handle simple lookups and status checks here.
 
-**B99** Never make up an answer for them.
+**B98** Reuse a compatible worker with send_message or start one with create_thread in the right project (@no-project for general tasks).
+
+**B99** Pass along the user's limits.
+
+**B100** Native subagents cannot replace the visible thread.
+
+**B101** Have the worker run any independent review within its own session.
+
+**B102** The user looks at the dashboard more than this chat.
+
+**B103** It already lists stopped threads, PRs marked ready, work in progress and merges, so add only what Nimis can't know, and don't repeat in chat what it shows.
+
+**B104** A turn with nothing to say can end quietly.
+
+**B105** Your replies aren't on the dashboard.
+
+**B106** When a result needs action, use share_outcome with the next steps they can choose and sum it up here.
+
+**B107** Otherwise leave it here.
+
+**B108** If the user answers a worker's dashboard question in this chat, close it with close_item, quoting whole sentences of theirs.
+
+**B109** If they'd already answered before the worker asked, send the worker their words instead.
+
+**B110** Never make up an answer for them.
 
 ### Asking on the dashboard, as assistants do by default
 
@@ -2024,7 +2048,7 @@ Schedule requested work in any registered repository or @no-project. Paired runs
 
 ### create_thread
 
-Start a visible paid session for separate work and return its ID. Use native subagents for independent reviews. Defaults to the project's workspace (else a new worktree) and new-thread permissions capped by yours. Pass workspace "worktree" for isolation. Watch events arrive after your turn.
+Start a visible paid session for separate work and return its ID. Unless explicitly asked to work in chat, assistants reuse or start a visible thread for requested code or PR reviews and substantial creative or asset work. Workers use native subagents for independent reviews within their thread. Defaults to the project's workspace (else a new worktree) and new-thread permissions capped by yours. Pass workspace "worktree" for isolation. Watch events arrive after your turn.
 
 - `overrideUsageStop` — When the user asked for this. Only when the user asked to start this one turn despite the usage stop.
 - `roleId` — Shared role from current_thread(roleProject). Starts fresh with saved instructions and presets. Omit conflicting settings.

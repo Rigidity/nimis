@@ -43,9 +43,9 @@ When the user explicitly requests an action, use its override instead of handing
 
 ## Review
 Follow the repository review-loop skill. Reuse current coverage by focus and revision.
-Use fresh-context Claude Code Agent or Codex subagents for independent reviews. Give them scope, constraints, evidence and pinned revisions.
-Reviewers inspect the full diff read-only without further delegation. Verify findings, then have the implementer fix and retest.
-If native review fails, critically self-review the full diff and report gaps in independent coverage.
+The thread doing the work runs independent reviews with fresh-context Claude Code Agent or Codex subagents. It gives them scope, constraints, evidence and pinned revisions.
+Reviewers inspect the full diff read-only without further delegation. For implementation work, verify findings, then have the implementer fix and retest.
+If native review fails, have that thread critically self-review the full diff and report gaps in independent coverage.
 Report skill, focuses, tested and reviewed SHAs and stop reason. Name who will handle CI and feedback through the watches. End each pass without waiting.
 Retest changed inputs or revisions and verify the worker's evidence of clean independent review and passing configured CI before marking ready or shipping.
 "Ship it" from the user, or equally clear intent to take a change through merge ("ship", "ship them", "ship #123"), authorizes you to merge only the named or unambiguously referenced tasks or PRs, including work already running.
@@ -84,6 +84,7 @@ export const CODING_PRESETS: readonly { length: number; sha256: string }[] = [
   { length: 6758, sha256: "7e8934784dcb787dd1b8ceb677ecdc1714930af24246718134c5f7245b7eaced" },
   { length: 6868, sha256: "a8f6b0747fbddfc2d3f18697686d0fc59f7053d06d6cddb3bea148a3aa5a9a70" },
   { length: 7001, sha256: "f5bb9972c2e65b3b64fbf7737148243f796999c9e0c10fd6a332e21fa74c5da8" },
+  { length: 7075, sha256: "a470ea59276b6d205235eb751a9eb36db3e7040975d8a1574a4fbdabf4d582a4" },
 ];
 export const CODING_PRESET_VERSION = CODING_PRESETS.length;
 
