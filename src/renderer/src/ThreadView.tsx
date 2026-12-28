@@ -418,6 +418,7 @@ export const ThreadView = memo(function ThreadView({
     if (stranded) return "This thread has no worktree to run in. Delete it and start a new thread.";
     if (thread.settledAt !== null) return "Reply to take this thread back from settled…";
     if (thread.snoozedUntil !== null && !busy) return "Reply to bring this thread back from snoozed…";
+    if (thread.status === "running" && !queueHeld(queue)) return `Add to what ${agentName(thread.provider)} is doing…`;
     return busy || settingUp ? `Queue a follow-up (sent once ${queueHeld(queue) ? "the queue resumes" : "this turn ends"})…` : `Reply to ${agentName(thread.provider)}…`;
   };
 

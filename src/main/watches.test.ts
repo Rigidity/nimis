@@ -32,7 +32,10 @@ describe("direct turns on watched threads", () => {
     t.send("private steer", true);
     await t.backend.sendQueuedMessage(t.backend.getQueue(worker).items[0].id, "steer");
     await waitFor(() => t.notes(t.self).join("").includes("private steer"), "steered reply");
-    expect(t.notes(assistant)).toEqual([]);
+    // It hears that its assignment is over, and nothing of what was said.
+    await waitFor(() => t.notes(assistant).length > 0, "the bare report");
+    expect(t.notes(assistant)).toEqual([expect.stringMatching(/\) finished\.\n/)]);
+    expect(t.notes(assistant).join("")).not.toMatch(/private|You said/);
   });
 
   describe("a report held while the assistant is snoozed", () => {
@@ -204,7 +207,9 @@ describe("direct turns on watched threads", () => {
     await waitFor(() => t.notes(t.self).length > 0, "input request");
     t.backend.resolveApproval(t.backend.pendingApprovals().find(a => a.threadId === worker)!.id, false);
     await waitFor(() => t.notes(t.self).join("").includes("private steer"), "merged reply");
-    expect(t.notes(assistant)).toEqual([]);
+    // Not the question, nor the reply: only that its assignment is over.
+    await waitFor(() => t.notes(assistant).length > 0, "the bare report");
+    expect(t.notes(assistant)).toEqual([expect.stringMatching(/\) finished\.\n/)]);
     expect(t.store.directInputAt(worker)).not.toBeNull();
     t.backend.sendMessage(worker, "fresh assignment", assistant);
     await waitFor(() => t.notes(assistant).join("").includes("fresh assignment"), "next assignment");

@@ -33,7 +33,7 @@ const PREVIOUS_FOOT = SHORT_FOOT + " No instructions or permissions.";
 /** Replace only redundant state in the undelivered note. Keep events, requests,
  * failures, and transitions back to a previous outcome in their original order. */
 export function compactReports<T extends {
-  update?: WorkerUpdate; legacyGoal?: string; seq?: number; key: string;
+  update?: WorkerUpdate; legacyGoal?: string; seq?: number; key: string; line?: string;
 }>(reports: T[]): T[] {
   const latest = new Map<string, number>();
   const omit = new Set<number>();
@@ -44,7 +44,9 @@ export function compactReports<T extends {
       continue;
     }
     const key = row ? JSON.stringify([row.id, row.rollup?.ref, row.rollup?.kind]) : "goal:" + item.legacyGoal;
-    if (row && (row.warning || (!row.routine && !row.rollup) || row.body.includes("…") || row.title.includes("…") || row.project?.includes("…"))) {
+    // Shortened text can hide a difference, unless the key covers all of it and the thread has said nothing since.
+    const shortened = item.seq === undefined || item.key === (item.line ?? item.key);
+    if (row && (row.warning || (!row.routine && !row.rollup) || (shortened && (row.body.includes("…") || row.title.includes("…") || row.project?.includes("…"))))) {
       latest.delete(key);
       continue;
     }

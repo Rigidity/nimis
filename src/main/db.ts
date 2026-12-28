@@ -1437,6 +1437,8 @@ const HITS_PER_THREAD = 3;
 export interface QueuedOrigin {
   plainNames?: number[];
   waitForWake?: boolean;
+  /** The user chose to queue it, rather than have it join the running turn. */
+  later?: true;
   targetPr?: string;
   scheduled?: ScheduledInput;
   /** See the "user" event. */

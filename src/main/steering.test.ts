@@ -1,0 +1,282 @@
+import { describe, expect, it, vi } from "vitest";
+import { reviewTarget } from "@shared/dashboardReview";
+import type { PrStatus } from "@shared/types";
+import { compactReports } from "@shared/watchNote";
+import { holdNextTurn, makeProject, waitFor } from "../test/helpers";
+import { ghProject } from "../test/ghProject";
+import { ALL, setUp } from "../test/watching";
+import { createHandlers } from "./api";
+import { watchReport } from "./watches";
+import { prIdentity } from "@shared/workDecision";
+
+/** A local thread held in its turn until `release`, with what its session was sent since. */
+async function busy(provider: "claude" | "codex" = "claude") {
+  const t = await makeProject();
+  await t.backend.updateSettings({ providers: ["claude", "codex"] });
+  const { id } = await t.backend.createThread({ projectId: t.project.id, prompt: "hello", workspace: "local", provider });
+  const idle = () => waitFor(() => t.statusOf(id) === "idle" && !t.backend.getQueue(id).items.length, "idle");
+  await idle();
+  const runner = t.runners.at(-1)!;
+  const release = holdNextTurn(runner);
+  const sent = runner.send as ReturnType<typeof vi.fn>;
+  t.backend.sendUserMessage(id, "the task");
+  const api = createHandlers(t.backend, {} as never);
+  return {
+    ...t, id, idle, release, api,
+    say: (text: string, later?: boolean) => api.sendMessage(id, text, undefined, false, undefined, later),
+    /** Each message sent to the session after the task, with whether it went into the running turn. */
+    sent: () => sent.mock.calls.slice(1).map(([input, , priority]) => [(input as { text: string }).text, priority === "next"]),
+    queued: () => t.backend.getQueue(id).items.map((m) => m.text),
+  };
+}
+
+describe("messages the user writes while a turn runs", () => {
+  it.each(["claude", "codex"] as const)("go into the turn once each, in order (%s)", async (provider) => {
+    const t = await busy(provider);
+    t.say("use tabs");
+    t.say("and add a test");
+    expect(t.sent()).toEqual([["use tabs", true], ["and add a test", true]]);
+    expect(t.queued()).toEqual([]);
+    t.release();
+    await t.idle();
+    expect(t.sent()).toHaveLength(2);
+    expect(t.backend.unreadMessages(t.id, 0).size).toBe(0);
+  });
+
+  it("wait if the user chose to queue them, while corrections still go in", async () => {
+    const t = await busy();
+    t.say("then write the changelog", true);
+    t.say("use tabs");
+    expect(t.sent()).toEqual([["use tabs", true]]);
+    expect(t.queued()).toEqual(["then write the changelog"]);
+    // Editing one doesn't make it part of the current work.
+    const [{ id }] = t.backend.getQueue(t.id).items;
+    t.backend.updateQueuedMessage(id, { editor: "w", text: "then write the release notes" });
+    t.say("no, spaces");
+    expect(t.queued()).toEqual(["then write the release notes"]);
+    t.release();
+    await t.idle();
+    expect(t.sent()).toEqual([["use tabs", true], ["no, spaces", true], ["then write the release notes", false]]);
+  });
+
+  it("go into the turn ahead of other threads' assignments, which wait", async () => {
+    const t = await busy();
+    const other = await t.backend.createThread({ projectId: t.project.id, prompt: "hello", workspace: "local" });
+    t.backend.sendMessage(t.id, "a new assignment", other.id);
+    t.say("use tabs");
+    expect(t.sent()).toEqual([["use tabs", true]]);
+    expect(t.queued()).toEqual(["a new assignment"]);
+    t.release();
+  });
+
+  it("never overtake one that had to wait", async () => {
+    const t = await busy();
+    const runner = t.runners.at(-1)! as { canSteer?: boolean };
+    runner.canSteer = false;
+    t.say("use tabs");
+    delete runner.canSteer;
+    t.say("no, spaces");
+    expect(t.sent()).toEqual([]);
+    expect(t.queued()).toEqual(["use tabs", "no, spaces"]);
+    t.release();
+    await t.idle();
+    expect(t.sent()).toEqual([["use tabs", false], ["no, spaces", false]]);
+  });
+
+  it.each<[string, (t: Awaited<ReturnType<typeof busy>>) => void, string?]>([
+    ["the user paused the queue", (t) => void t.backend.pauseForUser(t.id)],
+    ["a stop is landing", (t) => void t.backend["interrupted"].add(t.id)],
+    ["permissions are changing", (t) => void t.backend["changingPermissions"].set(t.id, { pending: undefined })],
+    ["an approval is open", (t) => void vi.spyOn(t.backend as unknown as { hasPendingApproval(): boolean }, "hasPendingApproval").mockReturnValue(true)],
+    ["it's a command", () => {}, "/context"],
+  ])("wait while %s", async (_, block, text = "use tabs") => {
+    const t = await busy();
+    block(t);
+    t.say(text);
+    expect(t.sent()).toEqual([]);
+    expect(t.queued()).toEqual([text]);
+    vi.restoreAllMocks();
+  });
+
+  it("are refused at the usage stop, as before", async () => {
+    const t = await busy();
+    vi.spyOn(t.backend as unknown as { checkUsageStop(): void }, "checkUsageStop").mockImplementation(() => { throw new Error("stopped"); });
+    expect(() => t.say("use tabs")).toThrow("stopped");
+    expect([t.sent(), t.queued()]).toEqual([[], []]);
+    vi.restoreAllMocks();
+  });
+});
+
+describe("dashboard replies while a turn runs", () => {
+  async function onPr() {
+    const t = await busy();
+    const head = "a".repeat(40);
+    const pr: PrStatus = { head, below: null, review: "approved", checks: "passing", running: 0, unresolved: 0, failed: [], conflicts: false,
+      target: { repo: "octo/demo", branch: "fix", base: "main", baseHead: "b".repeat(40) } };
+    for (const n of [1, 2]) {
+      t.github.put("octo/demo", { number: n, title: `Change ${n}`, kind: "github-pr", state: "open", status: pr, body: "" });
+      t.store.saveLink({ id: String(n), ref: `octo/demo#${n}`, threadId: t.id, kind: "github-pr", url: null, pr, role: "implementing", source: "agent",
+        title: `Change ${n}`, state: "open", createdAt: 1, updatedAt: 1, dismissed: false });
+    }
+    await t.backend.notes.markReady(t.id, { pr: "octo/demo#1", changed: "It", tested: "Tests" });
+    return { ...t, head, target: reviewTarget(t.id, t.thread(t.id)!.links.find((l) => l.id === "1")!) };
+  }
+
+  it("ship exactly the PR and commit they quote, once, from the running turn", async () => {
+    const t = await onPr();
+    const ship = () => t.api.dashboardReply(t.id, { target: t.target, text: "Ship it" });
+    expect([ship(), ship()]).toEqual(["sent", "sent"]);
+    expect(t.sent()).toHaveLength(1);
+    const [[text, steered]] = t.sent();
+    expect(steered).toBe(true);
+    expect(text).toContain(`octo/demo#1 “Change 1” at ${t.head.slice(0, 12)}`);
+    expect(text).not.toContain("octo/demo#2");
+    expect(t.backend.getDashboard().actions).toMatchObject([{ ship: true, status: "sent", reviews: [{ ref: "octo/demo#1" }] }]);
+    t.release();
+    await t.idle();
+    expect(t.sent()).toHaveLength(1);
+  });
+
+  it("queue a Ship the turn can't take, and what's said next stays behind it", async () => {
+    const t = await onPr();
+    t.backend.pauseForUser(t.id);
+    expect(t.api.dashboardReply(t.id, { target: t.target, text: "Ship it" })).toBe("paused");
+    t.say("wait, not yet");
+    expect(t.sent()).toEqual([]);
+    expect(t.queued()).toEqual([expect.stringContaining("Ship it"), "wait, not yet"]);
+  });
+
+  it("queue replies about a result, which can start other work", async () => {
+    const t = await onPr();
+    const { id, revision } = t.backend.notes.shareOutcome(t.id, { title: "Report", text: "Done", choices: ["Try the next idea"] });
+    expect(t.api.dashboardReply(t.id, { target: { outcome: id, revision }, text: "", choice: "Try the next idea" })).toBe("queued");
+    expect(t.sent()).toEqual([]);
+  });
+});
+
+describe("CI news while a turn runs", () => {
+  async function watching() {
+    const t = await setUp(5);
+    const worker = await t.start();
+    t.backend.watchThread(t.self, worker, ALL);
+    const runner = t.runners[t.runnerThreads.findIndex(({ id }) => id === t.self)];
+    const release = holdNextTurn(runner);
+    t.backend.sendUserMessage(t.self, "the task");
+    const checks = (line: string, source = "checks:acme/app@main") => ({ checks: true as const, event: "finished" as const, source, key: line, line, urgent: false });
+    const head = "c".repeat(40);
+    const link = { ref: "acme/app#1", kind: "github-pr" as const, role: "implementing" as const, state: "open" as const,
+      pr: { head, checks: "passing", running: 0, failed: [], review: null, unresolved: 0 } };
+    const report = watchReport({ ...t.thread(worker)!, links: [link] } as never, { kind: "pr-ci", ref: link.ref, head } as never)!;
+    const ci = { ...report, event: "pr-ci" as const, source: "pr-ci:acme/app#1", key: "k", urgent: false };
+    const deliver = (...items: object[]) => t.backend["watchDelivery"].deliverWatchNews(t.self, items as never);
+    const steered = () => (runner.send as ReturnType<typeof vi.fn>).mock.calls.slice(1).filter(([, , priority]) => priority === "next").map(([input]) => (input as { text: string }).text);
+    const queued = () => t.backend.getQueue(t.self).items.map((m) => m.text);
+    /** Has the turn be about news of the worker, or of one PR of its. */
+    const about = (pr?: string) => { t.backend["pending"].get(t.self)![0].watchTargets = [{ worker, ...(pr && { pr: prIdentity(pr)! }) }]; };
+    return { ...t, worker, release, checks, ci, deliver, steered, queued, about };
+  }
+
+  it("goes in if the thread asked about those checks, without changing what the turn may do", async () => {
+    const t = await watching();
+    const limits = t.backend["deliveryLimits"].get(t.self);
+    t.deliver(t.checks("Checks passed on acme/app@main."));
+    expect(t.steered()).toEqual([expect.stringContaining("Checks passed on acme/app@main.")]);
+    expect(t.queued()).toEqual([]);
+    expect(t.backend["deliveryLimits"].get(t.self)).toBe(limits);
+    expect(limits).toMatchObject({ superseded: false });
+    t.release();
+    await waitFor(() => t.idle(t.self), "idle");
+    expect(t.notes(t.self)).toHaveLength(1);
+  });
+
+  it("goes in only if the turn is about that PR", async () => {
+    const t = await watching();
+    t.deliver(t.ci);
+    expect([t.steered(), t.queued().length]).toEqual([[], 1]);
+    t.backend.removeQueuedMessage(t.backend.getQueue(t.self).items[0].id);
+    t.about("acme/app#2");
+    t.deliver(t.ci);
+    expect([t.steered(), t.queued().length]).toEqual([[], 1]);
+    t.backend.removeQueuedMessage(t.backend.getQueue(t.self).items[0].id);
+    t.about("acme/app#1");
+    t.deliver(t.ci);
+    expect(t.steered()).toEqual([expect.stringContaining("CI rollup passing")]);
+    expect(t.queued()).toEqual([]);
+    t.release();
+  });
+
+  it("stays behind earlier news of the same checks or thread, and what the user said", async () => {
+    const t = await watching();
+    t.about();
+    t.backend.pauseForUser(t.self);
+    t.deliver(t.checks("Checks failed on acme/app@main."));
+    t.backend["clearQueuePause"](t.self);
+    t.deliver(t.checks("Checks passed on acme/app@main."));
+    expect(t.steered()).toEqual([]);
+    expect(t.queued()).toEqual([expect.stringMatching(/Checks failed[^]*Checks passed/)]);
+    // Other checks don't wait for those.
+    t.deliver(t.checks("Checks passed on acme/app@next.", "checks:acme/app@next"));
+    expect(t.steered()).toHaveLength(1);
+    t.backend.sendUserMessage(t.self, "one that had to wait");
+    t.deliver(t.checks("Checks passed on acme/app@last.", "checks:acme/app@last"));
+    expect(t.steered()).toHaveLength(1);
+    t.release();
+  });
+
+  it("stays whole in the queue with news the turn isn't about", async () => {
+    const t = await watching();
+    t.deliver(t.checks("Checks passed on acme/app@main."), t.ci);
+    expect(t.steered()).toEqual([]);
+    expect(t.queued()).toHaveLength(1);
+    t.release();
+  });
+});
+
+describe("news of the thread's own PR while a turn runs", () => {
+  it.each([[true, 1], [false, 0]])("goes in once if the user has threads told (%s)", async (notifyPrActivity, times) => {
+    const t = await ghProject();
+    await t.backend.updateSettings({ notifyPrActivity });
+    const id = await t.start("openpr");
+    await t.backend.refreshLinks(id);
+    const runner = t.runners.at(-1)!;
+    const release = holdNextTurn(runner);
+    const send = runner.send as ReturnType<typeof vi.fn>;
+    t.backend.sendUserMessage(id, "the task");
+    t.github.setStatus("acme/app", t.pr(id).number, { checks: "failing", failed: [{ name: "test", url: null, summary: null }], running: 0 });
+    await t.backend.refreshLinks(id);
+    await t.backend.refreshLinks(id);
+    expect(send.mock.calls.slice(1).map(([input, , priority]) => [(input as { text: string }).text.includes("#1"), priority])).toEqual(Array(times).fill([true, "next"]));
+    expect(t.queued(id)).toEqual([]);
+    release();
+    await waitFor(() => t.statusOf(id) === "idle", "idle");
+    t.backend.shutdown();
+  });
+});
+
+describe("repeated updates in the queue", () => {
+  const thread = { id: "w", title: "Worker", links: [] } as never;
+  const finished = (lastReply: string, seq = 5) => {
+    const { line, update } = watchReport(thread, { kind: "finished", lastReply, settled: false } as never)!;
+    return { line, update, seq, key: "digest of " + lastReply };
+  };
+  const long = "x".repeat(2000);
+
+  it("collapse when a long report is certainly the same", () => {
+    expect(finished(long).update.body).toContain("…");
+    expect(compactReports([finished(long), finished(long)])).toHaveLength(1);
+  });
+
+  it("stay when anything can differ", () => {
+    // Its shortened text is the same, but what it said isn't.
+    expect(compactReports([finished(long), finished(long + "y")])).toHaveLength(2);
+    // The same words after another turn.
+    expect(compactReports([finished(long), finished(long, 9)])).toHaveLength(2);
+    // Back to an earlier state.
+    expect(compactReports([finished(long), finished("other", 7), finished(long, 9)])).toHaveLength(3);
+    const failed = { ...finished(long), update: { ...finished(long).update, warning: true } };
+    expect(compactReports([failed, failed])).toHaveLength(2);
+    // Older saved notes, whose key is only the shortened line.
+    const saved = { ...finished(long), key: finished(long).line };
+    expect(compactReports([saved, saved])).toHaveLength(2);
+  });
+});

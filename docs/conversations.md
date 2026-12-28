@@ -138,6 +138,28 @@ A message is only labeled when Nimis knows it wasn't read:
 - **Claude Code** reports which messages a turn took in. Stopping at the very moment it takes one in can label a message it had read.
 - **Codex** takes a steered message in almost at once, even while a command runs, and still knows it after a stop. Few are labeled as a result. If the turn finishes just as you press Stop, Nimis can't tell whether a message Codex had accepted was read, and doesn't label it.
 
+## Writing while an agent works
+
+What you send to a working thread joins the current turn by default. The agent reads it after its current step and carries on, so corrections and follow-ups don't wait for the turn to end. Voice messages and comments on changes work the same way.
+
+**To start something separate**, choose **Queue for after this turn** beside **Send**, or press Option-Return (Alt+Enter on Windows and Linux). It waits in the queue for a turn of its own. Later corrections still go to the current turn ahead of it.
+
+A message waits in the queue anyway when:
+
+- the queue is paused, or an approval or question is open
+- the turn is stopping, or its permissions are changing
+- it's a command, such as `/compact`
+- something you said earlier is still waiting because the turn couldn't take it, so the agent hears you in order
+- the provider can't take a message at that moment
+
+**[Dashboard](dashboard.md) replies about a pull request, including Ship,** and answers to questions join the turn too. Replies to results and suggested work wait, since they can start something else.
+
+**Some updates from Nimis join as well:** checks the thread asked to watch, CI on a pull request the turn is already about, and news on a pull request the thread itself is working on. Other updates and other agents' new assignments wait. An update waiting at the end of the queue isn't repeated if exactly the same one arrives again.
+
+If you write into a turn another thread's assistant started, that assistant hears that it finished, but not what the agent replied.
+
+A message to a [linked computer's thread](linked-devices.md#using-threads-on-another-computer) has separate **Steer** and **Queue** buttons instead.
+
 ## Pausing a queue yourself
 
 To read a reply before the next queued message goes, choose **Pause** on the queue while the agent works. The turn carries on and finishes as usual, and the queue then waits until you choose **Resume**. If a turn is running when you resume, the queue continues after it. With nothing queued yet, use **Stop options → Pause queue** beside the Stop button, or **Pause queue** in the command palette, and messages added later wait too.
@@ -162,7 +184,7 @@ The computer that runs the thread does this, so it works the same for threads on
 
 ## When a queue pauses
 
-Messages sent while a thread works wait in its queue and go one at a time. A paused queue says why, and new messages to the idle thread still go straight away, unless a rollback stopped partway or Nimis couldn’t verify that an earlier session stopped. Under [your own pause](#pausing-a-queue-yourself), only your messages and ones you send again do.
+Messages that don't [join the current turn](#writing-while-an-agent-works) wait in the queue and go one at a time. A paused queue says why, and new messages to the idle thread still go straight away, unless a rollback stopped partway or Nimis couldn’t verify that an earlier session stopped. Under [your own pause](#pausing-a-queue-yourself), only your messages and ones you send again do.
 
 Choose **Stop** to end the current turn. For threads on this computer, you can also choose **Stop current turn** in the command palette. Waiting messages can start the next turn immediately, using the thread’s current settings and usage. An existing pause stays in place. Escape can dismiss a reply quote without stopping the turn.
 

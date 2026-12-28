@@ -879,6 +879,22 @@ export class Backend {
       && !this.hasPendingApproval(thread.id) && !this.compacting.has(thread.id);
   }
 
+  /**
+   * Whether a message about the thread's current work can go into its running turn now. It never goes ahead of
+   * something the user said that still waits, unless they chose to queue that for later.
+   */
+  private canJoinTurn(id: string): boolean {
+    return this.desktopStream(this.mustThread(id)).canSteer && !this.interrupted.has(id) && !this.resumes.has(id) && !this.queuePaused.has(id)
+      && this.store.listQueue(id).every(({ fromUser, directEdit, origin }) => origin?.later || !(fromUser || directEdit || origin?.dashboard));
+  }
+
+  /** News of checks the thread asked about itself, or of CI on a PR its turn is already about. */
+  private newsJoinsTurn(id: string, items: WatchItem[]): boolean {
+    const about = this.turnWatchTargets(id);
+    return this.canJoinTurn(id) && !this.awaitingPrReport(id) && items.every(({ checks, event, update }) => checks
+      || (event === "pr-ci" && about.some(({ worker, pr }) => worker === update?.id && (!pr || pr === prIdentity(update.rollup?.ref ?? null)))));
+  }
+
   // A recovering session can hold input outside the queue. Only offer actions
   // when delivery can be described unambiguously on the other desktop.
   desktopDelivery(t: Thread, queue: ThreadQueue) {
@@ -1008,6 +1024,8 @@ export class Backend {
    * during another turn and wait for that turn to finish before reporting. */
   private pendingReports = new Map<string, { directAt: number | null; expired?: boolean; interactive: boolean; watchTargets?: WatchTarget[] }>();
   private reportOrigins = new Map<string, ReportOrigin>();
+  /** Threads whose turn began with work the user didn't ask for directly, and then took in more messages. */
+  private joinedTurns = new Set<string>();
   /** Finished threads whose watchers wait for a command it left running (see waitForCommand), with the turn they wait to hear of. */
   private commandWaits = new Map<string, { origin: ReportOrigin; timer: ReturnType<typeof setTimeout> }>();
   /**
@@ -5252,7 +5270,7 @@ export class Backend {
     }
     const id = choice
       ? this.deliverMessage(threadId, chosenStep(choice), { note: true, chosen: true, source: chosenSource(chosenStep(choice)), unsnooze: true })
-      : this.deliverMessage(threadId, joinReply(quoted ? replyBlock(quoted, onPr) : "", text), { direct: true, fromUser: true, unsnooze: true });
+      : this.deliverMessage(threadId, joinReply(quoted ? replyBlock(quoted, onPr) : "", text), { direct: true, fromUser: true, unsnooze: true, ...(onPr && { when: "current" }) });
     if (!id) throw new Error("Enter a message.");
     requests.record(action, id);
     if (!("outcome" in target)) this.dashboard.changed();
@@ -5298,7 +5316,7 @@ export class Backend {
   }
 
   /** Only direct UI input can authorize a restart. Schedules can also send without a fromThread. */
-  sendUserMessage(threadId: string, text: string, uploads?: AttachmentUpload[], duringSetup = false, plainNames?: number[]): void {
+  sendUserMessage(threadId: string, text: string, uploads?: AttachmentUpload[], duringSetup = false, plainNames?: number[], when?: "current" | "later"): void {
     // Uploads may outlast setup. Reject before consuming files so the composer keeps the draft.
     if (duringSetup) {
       const thread = this.mustThread(threadId);
@@ -5308,7 +5326,7 @@ export class Backend {
       }
     }
     this.prInput(threadId, text, { direct: true });
-    this.deliverMessage(threadId, text, { uploads, unsnooze: true, direct: true, fromUser: true, plainNames });
+    this.deliverMessage(threadId, text, { uploads, unsnooze: true, direct: true, fromUser: true, plainNames, when });
   }
 
   /** See NimisApi.resendMessage. It goes as it first did: another thread's message isn't the user's for being sent again. */
@@ -5355,10 +5373,11 @@ export class Backend {
   /**
    * See sendMessage. `unsnooze` brings a snoozed thread back. `fromUser` marks a message the user typed
    * or spoke into Nimis themselves.
+   * `when`: "current" goes into the running turn if it can (see canJoinTurn), and "later" is one the user chose to queue.
    * `note` is one from Nimis itself. Returns the uuid the message is (or, from the queue, will be)
    * sent as, or null for an empty one.
    */
-  private deliverMessage(threadId: string, text: string, how: { attachments?: MessageAttachment[]; resends?: string; directEdit?: boolean; targetPr?: string; enqueue?: boolean; delegated?: boolean; source?: string; correction?: boolean; fromThread?: string; uploads?: AttachmentUpload[]; unsnooze: boolean; steer?: boolean; direct?: boolean; fromUser?: boolean; plainNames?: number[]; watch?: WatchItem[]; note?: boolean; chosen?: boolean; scheduled?: ScheduledInput }): string | null {
+  private deliverMessage(threadId: string, text: string, how: { attachments?: MessageAttachment[]; resends?: string; directEdit?: boolean; targetPr?: string; enqueue?: boolean; delegated?: boolean; source?: string; correction?: boolean; fromThread?: string; uploads?: AttachmentUpload[]; unsnooze: boolean; steer?: boolean; direct?: boolean; fromUser?: boolean; plainNames?: number[]; watch?: WatchItem[]; note?: boolean; chosen?: boolean; when?: "current" | "later"; scheduled?: ScheduledInput }): string | null {
     const { fromThread, uploads } = how;
     const delegatedBy = how.delegated ? fromThread : undefined;
     if (this.isLocalOnly(threadId)) throw new Error("Thread unavailable.");
@@ -5394,7 +5413,9 @@ export class Backend {
     const stuck = this.rollbacks.stuck(threadId);
     // The user has said something else since, so the same words again are no double tap.
     if (how.fromUser) this.repliedFrom.delete(threadId);
-    if (how.steer && !stuck && !queueForSweep) return this.sendNow(threadId, trimmed, attachments, { ...how, plainNames, delegatedBy });
+    // A command needs a turn of its own.
+    const steer = how.steer || (how.when === "current" && !isSlashCommand(trimmed) && this.canJoinTurn(threadId));
+    if (steer && !stuck && !queueForSweep) return this.sendNow(threadId, trimmed, attachments, { ...how, steer, plainNames, delegatedBy });
     const hasQueued = this.store.listQueue(threadId).length > 0;
     const waiting = (hasQueued && !this.queuePaused.has(threadId)) || (this.pausedByUser(threadId) && !how.fromUser && !how.resends && !how.chosen);
     // During the assistant's switch to a new session, messages wait for the new one (see startNewSession).
@@ -5404,7 +5425,7 @@ export class Backend {
       // it so that a withdrawal reaches the session before a turn on that news.
       const ahead = !how.watch && (this.holdingForHandoff(threadId) || this.handoffs.has(threadId));
       const id = randomUUID();
-      const origin = { ...(plainNames && { plainNames }), ...(how.targetPr && { targetPr: how.targetPr }), ...(how.enqueue && thread.snoozedUntil !== null && { waitForWake: true }), ...(how.scheduled && { scheduled: how.scheduled }), ...(how.resends && { resends: how.resends }), ...(how.note && { fromNimis: true as const }) };
+      const origin = { ...(plainNames && { plainNames }), ...(how.targetPr && { targetPr: how.targetPr }), ...(how.enqueue && thread.snoozedUntil !== null && { waitForWake: true }), ...(how.scheduled && { scheduled: how.scheduled }), ...(how.resends && { resends: how.resends }), ...(how.note && { fromNimis: true as const }), ...(how.when === "later" && { later: true as const }) };
       this.store.enqueue({ id, threadId, text: trimmed, attachments, createdAt: Date.now(), ...(how.fromUser && { fromUser: true }), ...(how.directEdit && { directEdit: true }), ...(Object.keys(origin).length && { origin }) });
       if (queueForSweep && how.fromUser) this.resumeAtOnce(threadId);
       if (how.enqueue && !this.queuePaused.has(threadId) &&
@@ -6478,6 +6499,9 @@ export class Backend {
     // steer cannot make a mixed reply or question safe to forward.
     const mixed = this.inTurn(threadId) && this.turnOrigin(threadId).directAt;
     const left = remind ? this.yields.takeLeft(threadId) : undefined;
+    // Its assistant still hears how the work it began with went (see WatchDeliveryHost.joinedByUser).
+    if (this.inTurn(threadId) && !mixed) this.joinedTurns.add(threadId);
+    else if (!mixed) this.joinedTurns.delete(threadId);
     if (mixed) this.reportOrigins.set(threadId, { directAt: mixed });
     // Likewise for one that goes on with the user's own work.
     else if (left?.directAt) this.reportOrigins.set(threadId, { directAt: this.store.directInputAt(threadId, [{ uuid }]) ?? left.directAt });
@@ -6675,8 +6699,8 @@ export class Backend {
     // Whether the message holds PR work, from the user's own words, before Nimis adds anything to them.
     // Recovery resends prior UUIDs here without going through prInput.
     const inputs = recovered?.length ? recovered.map(m => m.text) : [text];
-    // An answer adds to a running turn's work, and a note of Nimis's own (on a command's memory) changes nothing about it.
-    const adds = !!stored?.dashboardAnswers || (steer && !!stored?.note);
+    // An answer adds to a running turn's work, and Nimis's own notes and news change nothing about what was asked.
+    const adds = !!stored?.dashboardAnswers || (steer && !!(stored?.note || stored?.watchUpdates));
     const superseded = (steer && !adds) || inputs.some(holdsPrWork);
     let prefix = "";
     // Keep the handoff pending through startup errors, /compact and a
@@ -9807,7 +9831,8 @@ export class Backend {
       resuming: (id) => this.resumes.has(id),
       handingOff: (id) => this.handoffs.has(id),
       canTakeNote: (thread) => this.canTakeNote(thread),
-      sendNote: (id, text) => this.sendNimisNote(id, text),
+      canJoinTurn: (id) => this.canJoinTurn(id),
+      sendNote: (id, text, steer) => this.sendNimisNote(id, text, undefined, { steer }),
       startReview: (id, text, changes) => this.startReview(id, text, changes),
       appendEvent: (id, event) => void this.appendEvent(id, event),
       emitThread: (id) => this.emitThread(id),
@@ -10206,6 +10231,7 @@ export class Backend {
       inTurn: (id) => this.inTurn(id),
       turnStopped: (id) => this.lastTurnStopped.has(id),
       directTurn: (id, news) => this.directTurn(id, news),
+      joinedByUser: (id) => this.joinedTurns.has(id) && this.directTurn(id),
       reportOrigin: (id) => this.reportOrigins.get(id),
       setAnnounced: (id) => {
         this.turnOrigin(id).announced = true;
@@ -10228,7 +10254,8 @@ export class Backend {
         return !!thread && this.stopped(thread.provider) !== null;
       },
       pauseForUsage: (id) => this.pauseQueue(id, usagePaused(this.mustThread(id).provider)),
-      deliver: (id, text, reports) => void this.deliverMessage(id, text, { unsnooze: false, watch: reports }),
+      joinsTurn: (id, items) => this.newsJoinsTurn(id, items),
+      deliver: (id, text, reports, steer) => void this.deliverMessage(id, text, { unsnooze: false, watch: reports, steer }),
       followUp: (worker) => this.followUps.get(worker),
       approvals: () => this.approvals,
       desktops: () => this.desktops,

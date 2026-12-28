@@ -2468,7 +2468,7 @@ Send as yourself, to a thread on this or a paired desktop. Reopens settled threa
 - `overrideUsageStop` — When the user asked for this. Only for an explicit request to start one turn despite the usage stop. Omit delivery and pr.
 - `pr` — For idleOnly on a shared worker, specify the single assigned owner/repo#number to scope the message.
 - `userRequested` — When the user asked for this. With delivery, steers or delivers even to a thread with higher permissions than yours. Queues it if the thread is snoozed, stopped, paused or resuming.
-- `delivery` — Main agent outside plan mode to equal or lower permissions across local projects. steer corrects running work in scope and may queue or start a paid turn if idle. It never interrupts or resumes a paused queue. Avoid duplicate sends. For urgent halts use interrupt_thread with pauseQueue true. idleOnly requires idle and both queues empty. Omit for independent follow-ups.
+- `delivery` — Main agent outside plan mode to equal or lower permissions across local projects. steer is for a running task's corrections, follow-ups, answers and results it needs. It may queue, or start a paid turn if idle. It never interrupts or resumes a paused queue. Avoid duplicate sends. For urgent halts use interrupt_thread with pauseQueue true. idleOnly requires idle and both queues empty. Omit for new or unrelated work, or if unsure.
 
 ### set_link_role
 
@@ -2619,7 +2619,7 @@ Ring this computer now until acknowledged, with optional ntfy backup. Requires a
 
 ### watch_thread
 
-Replace a thread's watched events, or watch a branch's or commit's checks. Paired desktops' threads are checked every few seconds while online. Paid follow-up needs both desktops online. News batches after your turn. Snooze holds updates until rechecked. Settlement pauses watches until reopen for future events. No circular watches.
+Replace a thread's watched events, or watch a branch's or commit's checks. Paired desktops' threads are checked every few seconds while online. Paid follow-up needs both desktops online. News batches after your turn, except checks and CI your turn is about. Snooze holds updates until rechecked. Settlement pauses watches until reopen for future events. No circular watches.
 
 - `threadId` — The thread's id, from list_threads or current_thread.
 - `events` — Replacement events: "finished" (it finished its turn (and any background work, except a command still running minutes later), with a short preview (get_thread for the report)), "failed" (its turn failed), "stopped" (its turn was stopped partway (by the user or another thread)), "needs-input" (it waits for a tool approval or an answer to a question), "pr-ci" (CI settled on a linked PR head or its outcome changed (rollup only, never proof of required checks)), "pr-review" (a linked PR's review decision changed or unresolved thread count increased or cleared), "pr" (a PR it's implementing was merged or closed, started to conflict, or delegated follow-up stalled).

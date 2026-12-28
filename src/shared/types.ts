@@ -2297,11 +2297,12 @@ export interface NimisApi {
   /** Sends a test notification to the ntfy topic in Settings (saved or not), to check it reaches the phone. */
   testNotification(topic: string, token: string): Promise<void>;
   /**
-   * Sends the message, or queues it if the thread is busy (or other messages are waiting their turn).
+   * Sends the message. If the thread is busy it goes into the running turn, or waits in the queue if the turn
+   * can't take it now or it's for `later`.
    * The text can be empty when there are attachments. Preserve setup intent if uploads
    * finish after setup fails, so a follow-up can't start a turn on its own.
    */
-  sendMessage(threadId: string, text: string, attachments?: AttachmentUpload[], duringSetup?: boolean, plainNames?: number[]): Promise<void>;
+  sendMessage(threadId: string, text: string, attachments?: AttachmentUpload[], duringSetup?: boolean, plainNames?: number[], later?: boolean): Promise<void>;
   /** Sends a message again that a Stop discarded before the agent read it (see the "turn-end" event's `unread`), as sendMessage would. */
   resendMessage(threadId: string, uuid: string): Promise<void>;
   /**

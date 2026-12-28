@@ -1,4 +1,5 @@
 import { ComposerSend } from "./ComposerSend";
+import { queuesForLater } from "./queueLater";
 import { ComposerOptions, type ComposerSettings } from "./PendingSettings";
 import { checkCommand } from "./slashCommands";
 import { CommandTextarea } from "./CommandTextarea";
@@ -78,7 +79,7 @@ export const Composer = memo(function Composer({
   const conversing = useInConversation(threadId);
 
   // Rejects when it fails, so the composer keeps the attachments to try again.
-  const send = async (files: PromptInputMessage["files"]) => {
+  const send = async (files: PromptInputMessage["files"], later: boolean) => {
     try {
       const key = threadDraftKey(threadId);
       const body = joinMessage([...quotes.map(quoteBlock), trimMessage(readDraft(snapshot))]);
@@ -89,7 +90,7 @@ export const Composer = memo(function Composer({
       const signal = guard.signal();
       try {
         checkCommand(text, provider, !!sessionId, files.length > 0);
-        await sendWithComposerFiles(files, { onProgress: guard.onProgress, signal, commit: guard.commit }, (uploads) => window.nimis.sendMessage(threadId, text, uploads, settingUp, plainNames));
+        await sendWithComposerFiles(files, { onProgress: guard.onProgress, signal, commit: guard.commit }, (uploads) => window.nimis.sendMessage(threadId, text, uploads, settingUp, plainNames, later));
       } catch (err) {
         // The text and quotes are still in the draft to send again.
         showSendFailure(err, signal, files, open);
@@ -107,7 +108,7 @@ export const Composer = memo(function Composer({
   return (
     <>
       {quoteCheck.dialog}
-      <PromptInput className={composerClass} onSubmitCapture={guard.onSubmitCapture} onSubmit={(message) => send(message.files)} {...COMPOSER_ATTACHMENT_PROPS}>
+      <PromptInput className={composerClass} onSubmitCapture={guard.onSubmitCapture} onSubmit={(message, event) => send(message.files, queuesForLater(event.nativeEvent))} {...COMPOSER_ATTACHMENT_PROPS}>
         <ComposerDropZone zone={dropZone} disabled={!canSend || guard.sending} />
         <ComposerAttachments progress={guard.progress} cancelState={guard.cancelState} onCancel={guard.cancel} />
         {reply && <ReplyQuote reply={reply} className="px-3 pt-3 pb-1" onRemove={guard.sending ? undefined : () => setReplyDraft("")} />}

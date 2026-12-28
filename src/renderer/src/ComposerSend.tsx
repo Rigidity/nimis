@@ -1,4 +1,4 @@
-import { ArrowUp, ChevronDown, OctagonPause, Pause, Play, Square } from "lucide-react";
+import { ArrowUp, ChevronDown, ListPlus, OctagonPause, Pause, Play, Square } from "lucide-react";
 import { PromptInputSubmit } from "@/components/ai-elements/prompt-input";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { Button } from "@/components/ui/button";
@@ -6,6 +6,7 @@ import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSepara
 import { useHasAttachments } from "./ComposerAttachments";
 import { queueHeld, type ThreadQueue } from "@shared/types";
 import { interruptThread, toggleQueue } from "./threadActions";
+import { QUEUE_LATER, queueLaterKeys } from "./queueLater";
 
 function StopButton({ onClick, label, held }: { onClick: () => void; label: string; held: boolean }) {
   return (
@@ -65,6 +66,16 @@ export function ComposerSend({ turnBoundary, queue, keepStop, threadId, busy, se
             </DropdownMenuContent>
           </DropdownMenu>
         </div>
+      )}
+      {busy && showSend && !held && (
+        <Tooltip>
+          <TooltipTrigger asChild>
+            <PromptInputSubmit name={QUEUE_LATER} variant="ghost" className="rounded-full" disabled={!canSend} aria-label="Queue for after this turn">
+              <ListPlus />
+            </PromptInputSubmit>
+          </TooltipTrigger>
+          <TooltipContent>Queue for after this turn ({queueLaterKeys()})</TooltipContent>
+        </Tooltip>
       )}
       {showSend && (
         <PromptInputSubmit className="rounded-full" disabled={!canSend || !hasDraft} aria-label="Send">
