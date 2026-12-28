@@ -2,6 +2,10 @@
 
 **Changes** shows everything on a thread's branch. To see one turn's work, pick **Last turn** or an earlier turn in its list, or click the file count beside **Done** under a reply. Viewed marks and comments work as they do for the branch.
 
+On the thread’s computer or a paired phone, expand a PNG, JPEG, GIF or WebP file to compare **Before** and **After**. Select either image to enlarge it. Choose **Zoom 2×** to inspect details and **Fit** to see the whole image again. Added and deleted images show just the version that exists. If only the name changed, you’ll see one image. Each image can be up to 5 MiB. SVG stays a text diff, and **Viewed** is available for text only. Linked desktops keep the text patch view.
+
+For **Uncommitted**, the comparison runs from the last commit to the working copy, including staged edits. A selected turn compares its saved versions even if the file changed again.
+
 ## What counts
 
 Nimis records the folder as a turn starts and as it ends, and shows the difference: committed, uncommitted and untracked files, but not ignored ones. **It can't tell who made a change.** Anything you, another thread or a merge changed in that folder while the turn ran is included. What you change between turns isn't.

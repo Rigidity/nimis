@@ -23,7 +23,7 @@ import type { AssistantTracking, ChecklistChange, ChecklistItem } from "@shared/
 import { STALE_DECISION, prIdentity, workDecision, type DecisionResponse, type PrAssignment } from "@shared/workDecision";
 import { notificationOrigin } from "../shared/notificationOrigin";
 import { mergeEdits } from "../shared/mergeSettings";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { accessSync, constants, rmdirSync, copyFileSync, lstatSync, mkdirSync, mkdtempSync, existsSync, readdirSync, readlinkSync, statSync } from "node:fs";
 import { homedir, totalmem } from "node:os";
 import { basename, dirname, isAbsolute, join, resolve, sep } from "node:path";
@@ -59,6 +59,7 @@ import {
   type PlanUsage,
   type TurnUsage,
   type Project,
+  type ProjectPatch,
   type QueuedMessagePatch,
   type QueueSend,
   type Schedule,
@@ -178,7 +179,9 @@ import { speakableText, speechContext } from "@shared/speakable";
 import { BRIEF_WAIT_MS, replyBrief, SPOKEN_BRIEF_PROMPT, spokenBriefInput } from "@shared/brief";
 import { parseReply } from "@shared/speakable";
 import { type AttendingLead, type DashboardLive, followUpVersion, type LatestReply } from "@shared/dashboardPage";
-import type { ReplyInput, ReplySent } from "@shared/dashboardReview";
+import { currentConflict, dashboardAction, reviewTarget, type ReplyInput, type ReplySent } from "@shared/dashboardReview";
+import { dashboardActions, requeueAction } from "./dashboardActions";
+import { linkedReady } from "./linkedReady";
 import { DashboardReviews } from "./dashboardReviews";
 import { ReadyMerges } from "./readyMerges";
 import { lastLook, latestReply } from "./dashboardPage";
@@ -193,6 +196,8 @@ import { type Awaitable, type BrowserHost } from "./browser";
 import { browserProfileOptions, type AssistantBrowserProfile } from "@shared/assistantBrowser";
 import { browserAccess, readAssistantBrowser, saveAssistantBrowser } from "./assistantBrowser";
 import { browserTools } from "./browserTools";
+import { viewedImageSource } from "@shared/localLink";
+import { readLocalImage } from "./localLink";
 import { ImageFiles } from "./images";
 import { Themes } from "./themes";
 import type { OutcomeReport } from "./prOutcomes";
@@ -803,6 +808,8 @@ type WatchTarget = { worker: string; pr?: string };
 type PendingMessage = Pick<Unanswered, "uuid" | "userMessages"> & {
   /** Saved file names since dispatch. A gap (null) makes numbering that source unsafe. */
   images?: { attachment: string[] | null; tool: string[] | null };
+  /** Original message IDs represented by a recovery turn. */
+  recovered?: string[];
   memory?: MemoryReceipt;
   watchTargets?: WatchTarget[];
   workNotice?: string | null;
@@ -1238,6 +1245,7 @@ export class Backend {
   private queuesAwaitingReport = new Set<string>();
 
   private images: ImageFiles | null;
+  private readingViews = 0;
   /** The user's themes, and which each device shows. */
   readonly themes: Themes;
   /** Sizes getStorage has measured (see storage.ts). */
@@ -3473,7 +3481,7 @@ export class Backend {
     return newThreadDefaults(this.getSettings(), project);
   }
 
-  updateProject(id: string, patch: Partial<Pick<Project, "name" | "setupScript" | "defaults">>): Project {
+  updateProject(id: string, patch: ProjectPatch): Project {
     if (id === NO_PROJECT) throw new Error("Unknown project.");
     this.store.updateProject(id, patch);
     this.emit({ type: "projects-changed" });
@@ -5187,13 +5195,34 @@ export class Backend {
     }
     const state = (id: string) => !this.store.getQueued(id) ? "sent" : this.queuePaused.has(threadId) ? "paused" : "queued";
     const quoted = this.dashboardQuote(thread, target, choice, viewing);
-    const key = JSON.stringify([target, viewing, text]);
+    const action = dashboardAction(threadId, { target, text });
+    const requests = this.dashboardActions();
+    if (action.ship) {
+      const targets = "stack" in target ? target.stack : "ref" in target ? [target] : [];
+      if (targets.some(pr => requests.editedShips.has(pr.ref) || requests.edits[pr.ref] !== pr.afterEdit)) {
+        throw new Error("The earlier Ship request was edited or removed. Review it again before sending.");
+      }
+      const current = requests.tracked.find(a => a.ship && a.reviews.some(pr => action.reviews.some(p => p.ref === pr.ref))
+        && ["queued", "paused", "sent", "unconfirmed"].includes(a.status));
+      if (current) {
+        if (current.threadId === threadId && current.reviews.length === action.reviews.length &&
+            current.reviews.every((pr, i) => pr.revision === action.reviews[i].revision) &&
+            (current.status === "queued" || current.status === "paused" || current.status === "sent")) return current.status;
+        throw new Error("Already asked to ship. Check the original thread before trying again.");
+      }
+    }
+    // After an edit or stop the active receipt may already be gone. Keep
+    // the double-tap guard until the review is explicitly marked again.
+    const key = JSON.stringify(action.ship ? [action.reviews, action.reviews.map(requests.mark), action.reviews.map(p => requests.edits[p.ref])] : [target, viewing, text]);
     const last = this.repliedFrom.get(threadId);
     const said = choice ?? text;
     const hold = holdsPrWork(said);
     if (stays && !hold && last?.key === key && Date.now() - last.at < 30_000) {
       // One a stop discarded unread isn't sent.
-      if (this.store.getQueued(last.id) || (this.store.userMessage(threadId, last.id) && !this.store.unreadMessages(threadId).has(last.id))) return state(last.id);
+      if (this.store.getQueued(last.id) || (this.store.userMessage(threadId, last.id) && !this.store.unreadMessages(threadId).has(last.id))) {
+        if (action.ship) throw new Error("Already asked to ship. Check the thread before trying again.");
+        return state(last.id);
+      }
     }
     // Honor "do not push" on receipt, even when queued. A choice is still the agent's wording:
     // send as a note so it can't run a slash command or resume paused conflict work.
@@ -5210,6 +5239,8 @@ export class Backend {
       ? this.deliverMessage(threadId, chosenStep(choice), { note: true, chosen: true, source: chosenSource(chosenStep(choice)), unsnooze: true })
       : this.deliverMessage(threadId, joinReply(quoted ? replyBlock(quoted, onPr) : "", text), { direct: true, fromUser: true, unsnooze: true });
     if (!id) throw new Error("Enter a message.");
+    requests.record(action, id);
+    if (!("outcome" in target)) this.dashboard.changed();
     if (stays) this.repliedFrom.set(threadId, { key, id, at: Date.now() });
     if ("outcome" in target) this.dashboard.dismiss(target.outcome);
     return state(id);
@@ -5238,7 +5269,12 @@ export class Backend {
     const said = target.report ? this.store.listMessageEvents(threadId, 20).findLast(({ event }) => event.kind === "reply") : undefined;
     if (target.report && said?.at !== target.report) throw new Error("The thread changed. Check its current state before sending.");
     // "Retry" alone wouldn't say what. Its row says this. A thread can have written something before it failed.
-    const conflict = !said && thread.links.find((link) => link.conflictGivenUp && link.pr?.conflicts);
+    const wanted = target.conflict;
+    const conflict = !said && thread.status !== "error" && thread.links.find(link => link.conflictGivenUp && link.pr?.conflicts && (!wanted || prIdentity(link.ref) === wanted.ref));
+    if ((conflict && (this.store.prs.wasMerged(prIdentity(conflict.ref)!) || !currentConflict(conflict, this.store.pollThreads()))) ||
+        (wanted && (!conflict || thread.status !== "idle" || wanted.threadId !== threadId || reviewTarget(threadId, conflict).revision !== wanted.revision))) {
+      throw new Error("The conflict changed. Check the thread before sending.");
+    }
     const text = thread.status === "error" ? thread.error && `This thread stopped on an error: ${thread.error}`
       : conflict && `${conflict.ref} still conflicts after three attempts to resolve it.`;
     if (text) return { threadId, seq: null, title, author: DASHBOARD_AUTHOR, sent: refTime(this.now()), text };
@@ -5274,8 +5310,9 @@ export class Backend {
     // As when they chose it (see dashboardReply).
     if (note) this.prInput(threadId, chosenWords(text), { direct: true });
     try {
-      this.deliverMessage(threadId, text, { attachments, resends: uuid, unsnooze: true, fromUser, directEdit, plainNames, note, source: fromUser ? undefined : resentSource(message),
+      const copy = this.deliverMessage(threadId, text, { attachments, resends: uuid, unsnooze: true, fromUser, directEdit, plainNames, note, source: fromUser ? undefined : resentSource(message),
         ...(delegatedBy && { fromThread: delegatedBy, delegated: true }) });
+      if (copy && requeueAction(this.store, threadId, uuid, copy)) this.dashboard.changed();
     } catch (err) {
       const copy = this.store.listEvents(threadId).findLast(({ seq, event }) => seq > before && event.kind === "user" && event.resends === uuid)?.event;
       if (copy?.kind === "user" && !this.inTurn(threadId)) this.resendUnstarted(threadId, copy.uuid!);
@@ -6421,10 +6458,23 @@ export class Backend {
       const access = this.options.browser && browserAccess(this.store, thread);
       const switches = this.switches.get(threadId);
       const keepsTools = this.idleClosed.get(threadId)?.refresh === false;
+      const savingViews = () => !this.quitting && this.runners.get(threadId) === created && thread.provider === "codex" &&
+        this.store.hasThread(threadId) && this.store.getProject(thread.projectId)?.saveCodexImages;
       const hooks: RunnerHooks = {
         onEvent: (event) => {
           if (event.type === "prompt-suggestion" && this.runners.get(threadId) !== created) return;
+          // Order-preserving delivery can wait on other reads. Recheck opt-in at the write.
+          if (event.type === "record" && event.viewedImage && event.event.kind === "tool-results" &&
+              event.event.results[0]?.images && !savingViews()) delete event.event.results[0].images;
           if (this.switches.get(threadId) === switches && (!thread.assistant || this.runners.get(threadId) === created)) this.onAgentEvent(threadId, event);
+        },
+        readViewedImage: (path) => {
+          const src = viewedImageSource(path);
+          // Never queue a stale read of a path that might already be overwritten.
+          if (!src || !this.images || this.readingViews >= 4 || !savingViews()) return;
+          this.readingViews++;
+          return readLocalImage(src, homedir(), thread.cwd)
+            .finally(() => this.readingViews--);
         },
         nimis: nimisMcp(this, threadId),
         note: (agentId, returned) => {
@@ -6587,6 +6637,7 @@ export class Backend {
     const command = !!stored?.fromUser && isSlashCommand(text);
     const dashboard = compact || command ? null : this.dashboard.context(threadId, !!stored?.fromUser);
     const pending: PendingMessage = { uuid, userMessages, workNotice, ...(dashboard?.kept.length && { keptChoices: dashboard.kept }), ...(running && { steered: true as const }) };
+    if (recovered?.length) pending.recovered = recovered.map(input => input.uuid);
     const earlier = this.pending.get(threadId) ?? [];
     // A resumed turn may stand for several reports. Older PR labels alone don't identify the scope.
     const updates = recovered?.length ? recovered.flatMap(input => {
@@ -9175,7 +9226,9 @@ export class Backend {
       const cached = this.pullFiles.get(key);
       if (cached) return cached;
       const data = await pull.read(file);
-      if (data.before.length + data.after.length < 512 * 1024) {
+      // Refresh retries an unavailable image, even on an immutable revision.
+      const complete = !data.binary || [data.before, data.after].every(side => !side || side.startsWith("data:"));
+      if (complete && data.before.length + data.after.length < 512 * 1024) {
         this.pullFiles.set(key, data);
         if (this.pullFiles.size > 32) this.pullFiles.delete(this.pullFiles.keys().next().value!);
       }
@@ -9189,6 +9242,12 @@ export class Backend {
       const result = await read();
       const stored = this.store.viewedText(id, reviewKey(request));
       const snapshot: { text: string; mode?: string } | null = stored ? JSON.parse(stored) : null;
+      // Working files poll every five seconds. Avoid resending megabytes to a
+      // phone when neither image changed. Still authorize and read both sides.
+      if (result.binary && request.source === "uncommitted") {
+        result.binaryVersion = createHash("sha256").update(result.before).update("\0").update(result.after).digest("hex");
+        if (result.binaryVersion === request.knownBinary) result.before = result.after = "";
+      }
       return { ...result, viewed: snapshot?.text ?? null, viewedMode: snapshot?.mode };
     } finally {
       const next = this.waitingReads.shift();
@@ -9626,7 +9685,10 @@ export class Backend {
       forgetReadyOwner: (linkId) => this.linkStatus.forgetReadyOwner(linkId),
       refreshLinks: (threadId) => this.refreshLinks(threadId),
       scopeChanged: (id) => this.noteScopeChange(id, true),
-      sawLink: (link) => this.sawPr(link),
+      sawLink: (link) => {
+        this.sawPr(link);
+        if (link.kind === "github-pr" && this.store.prs.wasMerged(prIdentity(link.ref)!)) this.dashboard.changed();
+      },
       tookOn: (link) => this.dashboard.tookOn(link),
       prDone: (id) => this.settling.prDone(id),
       appendEvent: (id, event) => void this.appendEvent(id, event),
@@ -9944,8 +10006,11 @@ export class Backend {
         const item = this.store.getQueued(id);
         return item && { threadId: item.threadId, paused: this.queuePaused.has(item.threadId), answers: item.origin?.dashboard ?? [], touched: this.queueTouched(item) };
       },
-      // A command it left running, a server say, does nothing about its items.
-      working: (id, message) => this.resumes.has(id) || this.agentsWorking(id) || !!this.pending.get(id)?.some((m) => m.uuid === message),
+      // A change can span turns and wait for background builds or checks.
+      // An answer to a question still belongs to the turn that heard it.
+      working: (id, message, changing) => this.resumes.has(id) || this.agentsWorking(id)
+        || (changing && (this.inTurn(id) || (this.hasActiveTasks(id) && this.store.getThread(id)?.status === "idle")))
+        || !!this.pending.get(id)?.some(m => m.uuid === message || (!!message && m.recovered?.includes(message))),
       idle: (id) => !this.inTurn(id) && !isBusy(this.mustThread(id).status) && !isSettingUp(this.mustThread(id).status),
       turnMessage: (id) => this.pending.get(id)?.at(-1)?.uuid ?? null,
       note: (id, text, keep) => {
@@ -10302,6 +10367,34 @@ export class Backend {
     return change;
   }
 
+  private dashboardActions() {
+    return dashboardActions(this.store, id => this.queuePaused.has(id),
+      (id, message) => !!this.pending.get(id)?.some(m => m.uuid === message || m.recovered?.includes(message)),
+      id => this.resumes.has(id) || this.agentsWorking(id),
+      id => this.lastTurnStopped.has(id) || this.store.stoppedSinceMessage(id) || this.store.lastTurnCutOff(id));
+  }
+
+  linkedReady(visible: Thread[], grant: string, control: boolean) {
+    return linkedReady(this.store, visible, grant, control, () => this.dashboardActions());
+  }
+
+  getDashboard() {
+    const snapshot = this.dashboard.snapshot();
+    const { actions, edits } = this.dashboardActions();
+    // A reviewer can switch to implementing without a new dashboard read.
+    // Suppress stale copies in both roles even after the merged link is gone.
+    const open = new Set<string>();
+    for (const thread of this.store.pollThreads()) {
+      if (!isOrdinary(thread) || thread.settledAt !== null) continue;
+      for (const link of thread.links) {
+        if (link.kind !== "github-pr" || link.state === "merged" || link.state === "closed") continue;
+        open.add(prIdentity(link.ref)!);
+      }
+    }
+    const stale = [...open].filter(ref => this.store.prs.wasMerged(ref));
+    return { ...snapshot, actions, edits, ...(stale.length && { stale }) };
+  }
+
   /** See NimisApi.dashboardLive. */
   dashboardLive(looking: boolean): DashboardLive {
     const since = lastLook(this.store, looking, this.now());
@@ -10530,6 +10623,7 @@ export class Backend {
     if (patch.settledAt || patch.status === "error") this.cancelPrRoutes(id, !patch.settledAt && patch.status === "error");
     this.emit({ type: "thread-updated", thread });
     if (patch.title !== undefined) this.dashboard.namesChanged();
+    if (patch.snoozedUntil !== undefined || patch.settledAt !== undefined) this.dashboard.changed();
     // Idle includes the last approval resolving and turns without a fresh context reading.
     if (patch.status === "idle" || patch.snoozedUntil === null || patch.sessionId !== undefined || patch.model !== undefined) {
       this.pokeRotation(id);

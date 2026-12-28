@@ -2,7 +2,7 @@ import { prIdentity } from "@shared/workDecision";
 import type { DesktopState } from "@shared/desktop";
 import { linkedPrs } from "./LinkedPrs";
 import { Coffee } from "lucide-react";
-import { type ReactNode, type RefObject, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { type ReactNode, type RefObject, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import type { Project, Settings, TaskCounts, Thread } from "@shared/types";
 import { count, isWorking, taskCount } from "../activity";
 import type { CardItem } from "../cardAnswer";
@@ -13,7 +13,7 @@ import { RoleReviewProviders } from "../Templates";
 import { projectLabels } from "../threadTree";
 import { useNow } from "../time";
 import { keptScroll, SCROLLER } from "./keep";
-import { dashboard, type WaitingItem } from "./model";
+import { dashboard, movedAnswer, type WaitingItem } from "./model";
 import { outcomes, suggestions } from "./notes";
 import { isQuestion, notesByPr } from "@shared/dashboard";
 import { Card } from "./parts";
@@ -23,6 +23,7 @@ import type { ReportContext } from "./Report";
 import { Done, InProgress } from "./Rest";
 import { Suggestions } from "./Suggestions";
 import { useDashboardLive } from "./useDashboardLive";
+import { submissions, subscribe } from "./submissions";
 import { Waiting } from "./Waiting";
 
 export interface DashboardProps {
@@ -58,22 +59,37 @@ export function DashboardPage({ projects, threads, waiting, saved, tasks, settin
   const { live, failed, retry } = useDashboardLive(useMemo(() => liveKey(threads, tasks), [threads, tasks]), loaded);
   const [reading, setReading] = useState<string | null>(null);
   const { cards, snapshot } = saved;
-  const { notes, shared, suggested, questions } = useMemo(() => {
+  const local = useSyncExternalStore(subscribe, submissions, submissions);
+  const requests = snapshot?.actions;
+  const { notes, shared, suggested, questions, itemTitles } = useMemo(() => {
     const items = snapshot?.items ?? [];
-    return { questions: items.filter(isQuestion), notes: snapshot && notesByPr(items), shared: outcomes(items), suggested: suggestions(items) };
-  }, [snapshot]);
+    const pending = new Set(requests?.map(a => a.item));
+    const available = items.filter(i => !pending.has(i.id));
+    const itemTitles = new Map([...items, ...snapshot?.closed ?? []].flatMap(i => "title" in i.body ? [[i.id, i.body.title] as const] : []));
+    return { questions: items.filter(isQuestion), notes: snapshot && notesByPr(items), shared: outcomes(available), suggested: suggestions(available), itemTitles };
+  }, [snapshot, requests]);
+  const starting = local.flatMap(a => {
+    if (a.status !== "sending") return [];
+    if ("card" in a) return [{ id: a.card.id, title: a.card.body.question, detail: a.detail }];
+    if (!("start" in a)) return [];
+    return suggested.filter(i => i.id === a.start).map(i => ({ id: i.id, title: i.body.title, detail: "Starting thread…" }));
+  });
+  const answers = useMemo(() => cards ? [...cards.withAgent, ...cards.closed, ...cards.waiting]
+    .filter(card => movedAnswer(card, threads)) : [], [cards, threads]);
   const { model, missing } = useMemo(() => {
     const { rows, missing, bases } = linkedPrs(peers, peerError);
-    const asking = new Set(cards?.waiting.flatMap((c) => (c.state.is === "open" && c.threadId) || []));
+    // Keep the report behind its question while the phone sends the answer.
+    const asking = new Set(questions.flatMap(q => q.state === "open" && !q.body.decided && q.threadId ? [q.threadId] : []));
     const elsewhere = new Map<string, boolean>();
     for (const key of snapshot?.dismissed ?? []) if (!notes?.has(key)) elsewhere.set(key, false);
     for (const peer of peers) for (const ref of peer.readyElsewhere ?? []) elsewhere.set(ref, false);
     for (const ref of bases) elsewhere.set(ref, true);
     for (const { row } of rows) elsewhere.set(prIdentity(row.ref)!, true);
-    return { missing, model: dashboard({ linked: rows, projects, threads, waiting, tasks, live, asking, notes, reading, elsewhere: peers.length || elsewhere.size ? elsewhere : undefined }) };
-  }, [projects, threads, waiting, tasks, live, cards, notes, reading, peers, peerError, snapshot]);
+    return { missing, model: dashboard({ linked: rows, elsewhere, projects, threads, waiting, tasks, live, asking, notes, reading, actions: requests, edits: snapshot?.edits, stale: snapshot?.stale, answers, itemTitles }) };
+  }, [projects, threads, waiting, tasks, live, questions, notes, reading, requests, snapshot, peers, peerError, answers, itemTitles]);
+  const moved = new Set(answers.map(card => card.id));
   const holding = useRef(new Set<string>());
-  const asked = useMemo(() => holdingFirst(cards?.waiting ?? [], threads, tasks, holding.current), [cards, threads, tasks]);
+  const asked = useMemo(() => holdingFirst(cards?.waiting ?? [], threads, tasks, holding.current), [cards, threads, tasks]).filter(c => !moved.has(c.id));
   const { nameOf, repoOf } = useMemo(() => {
     const labels = projectLabels(projects);
     const repos = new Map(projects.map((p) => [p.id, p.githubRepo]));
@@ -91,10 +107,10 @@ export function DashboardPage({ projects, threads, waiting, saved, tasks, settin
     if (visit) page.current?.querySelector("h1")?.focus({ preventScroll: true });
   }, [visit]);
 
-  const counts = { waiting: model.waiting.length + (cards?.waiting.length ?? 0), decided: cards?.decided.length ?? 0, ready: model.reviews.length + model.ready.filter(i => i.kind === "report").length + shared.length, stuck: model.stuck.length };
+  const counts = { waiting: model.waiting.length + asked.length, decided: cards?.decided.length ?? 0, ready: model.reviews.length + model.ready.filter(i => i.kind === "report").length + shared.length, stuck: model.stuck.length };
   const clear = !counts.waiting && !counts.decided && !counts.ready && !counts.stuck;
   const nothing = clear && !model.progress.some((p) => p.unread);
-  const answered = cards ? answeredCards(cards, live?.since ?? null) : [];
+  const answered = cards ? answeredCards(cards, live?.since ?? null).filter(c => !moved.has(c.id)) : [];
   const unknown = failed !== null || saved.failed !== null;
   return (
     <div ref={page} {...{ [SCROLLER]: "" }} className="overflow-y-auto pointer-coarse:overscroll-none">
@@ -111,16 +127,16 @@ export function DashboardPage({ projects, threads, waiting, saved, tasks, settin
           <>
             {failed && <LoadFailure text={`Couldn't check for finished work. Threads that just finished are in In progress. ${failed}`} retry={retry} />}
             {saved.failed && <LoadFailure text={`Couldn't load agents' latest questions, notes, results and suggestions.${snapshot ? "" : " Pull requests marked ready are in In progress."} ${saved.failed}`} retry={saved.retry} />}
-            {nothing && !unknown && <Nothing working={model.progress.filter((p) => p.working).length} linked={linked} />}
+            {nothing && !unknown && <Nothing working={new Set(model.progress.filter(p => p.working).map(p => p.thread.id)).size} linked={linked} />}
             <RoleReviewProviders.Provider value={settings?.providers}>
               <Waiting items={model.waiting} tasks={tasks} asked={asked} actions={actions} nameOf={nameOf} onOpen={onOpen} />
             </RoleReviewProviders.Provider>
             {cards && <DecidedForNow items={cards.decided} actions={actions} />}
-            <Ready questions={questions} reviews={model.reviews} paired={peers.length > 0} onPeer={onPeer} items={model.ready} stuck={model.stuck} outcomes={shared} threads={threads} nameOf={nameOf} reading={reading} setReading={setReading} context={context} />
-            <Suggestions items={suggested} threads={threads} nameOf={nameOf} onOpen={onOpen} />
-            {(model.progress.length > 0 || model.done.length > 0 || answered.length > 0) && (
+            <Ready actions={actions} questions={questions} reviews={model.reviews} paired={peers.length > 0} onPeer={onPeer} items={model.ready} stuck={model.stuck} outcomes={shared} threads={threads} nameOf={nameOf} reading={reading} setReading={setReading} context={context} />
+            <Suggestions items={suggested.filter(i => !local.some(a => "start" in a && a.start === i.id))} threads={threads} nameOf={nameOf} onOpen={onOpen} />
+            {(starting.length > 0 || model.progress.length > 0 || model.done.length > 0 || answered.length > 0) && (
               <Card>
-                <InProgress items={model.progress} nameOf={nameOf} tasks={tasks} reading={reading} setReading={setReading} context={context} />
+                <InProgress starting={starting} actions={actions} items={model.progress} nameOf={nameOf} tasks={tasks} reading={reading} setReading={setReading} context={context} />
                 {live && <Done items={model.done} since={live.since} nameOf={nameOf} context={context} />}
                 <Answered items={answered} actions={actions} />
               </Card>

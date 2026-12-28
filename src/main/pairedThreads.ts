@@ -211,9 +211,9 @@ export class PairedThreads {
         b.resumeQueue(id);
         break;
       case "replyReady": {
-        const { row, link } = b.desktops.resolveReady(this.grant, a.mark);
+        const { row, link, afterEdit } = b.desktops.resolveReady(this.grant, a.mark);
         if (row.threadId !== id) throw new Error(changed);
-        return { sent: b.dashboardReply(id, { target: reviewTarget(id, link), text: a.text }) };
+        return { sent: b.dashboardReply(id, { target: reviewTarget(id, link, afterEdit), text: a.text }) };
       }
       case "resend":
         b.resendMessage(id, a.uuid);

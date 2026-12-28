@@ -684,7 +684,7 @@ it("offers one shortcut per complete review, including collapsed stacks, and hol
   for (const t of threads) t.links[0].pr!.head = t.id.repeat(40);
   for (const reading of [null, STACK, "pr:acme/web#2"]) {
     const drawn = reviewsOpen(threads, reading);
-    expect(drawn.match(/<span role="status">Ship<\/span>/g)).toHaveLength(2);
+    expect(drawn.match(/>Ship<\/button>/g)).toHaveLength(2);
     expect(drawn.match(/aria-label="Ship[^"]+"/g)).toEqual(['aria-label="Ship, stack of 2 PRs · acme/web#1"', 'aria-label="Ship · acme/web#3"']);
     expect(drawn).toMatch(/aria-label="View #3 on GitHub".*aria-label="Ship · acme\/web#3".*aria-label="Open thread: Change 3"/s);
   }
@@ -702,4 +702,14 @@ it("offers one shortcut per complete review, including collapsed stacks, and hol
   const asked = page(threads, true, store([...notes, saved("q", { pr: "Acme/Web#2" }), saved("r", { threadId: "3" })]));
   expect(asked.match(/Question open/g)).toHaveLength(2);
   expect(asked).not.toContain('aria-label="Ship');
+});
+
+it("keeps the linked base available when a reply about its local child moves to In progress", () => {
+  const top = readyPr(2, 1);
+  const peer = { online: true, readyPrs: [{ ref: "acme/web#1", title: "Base", threadId: "linked", below: null }] } as unknown as import("@shared/desktop").DesktopState;
+  const result = dashboard({ projects: [], threads: [top], waiting: [], tasks: {}, live: live([top]),
+    notes: notesByPr([marked("acme/web#2", top.id)]), linked: linkedPrs([peer], false).rows, elsewhere: new Map([["acme/web#1", true]]),
+    actions: [{ threadId: top.id, reviews: [{ ref: "acme/web#2", revision: "v" }], ship: false, status: "sent" }] });
+  expect(result.reviews).toMatchObject([{ kind: "linked", prs: [{ id: "pr:acme/web#1" }] }]);
+  expect(result.progress).toMatchObject([{ action: true, thread: top, prTitle: "Change 2" }]);
 });

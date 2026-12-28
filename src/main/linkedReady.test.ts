@@ -500,3 +500,34 @@ it("keeps the elected reminder worker when both computers go offline before deli
   await Promise.all([a.backend.refreshLinks(), b.backend.refreshLinks()]);
   expect([a, b].flatMap(t => t.store.getValue<string>("readyReminder:" + ref + ":first") ?? [])).toEqual([[left.id, right.id].sort()[0]]);
 });
+
+it("withdraws a pending Ship from linked dashboards and rejects an old reply after removal", async () => {
+  const { b, x } = await setup();
+  const t = await worker(b);
+  await x.poll();
+  const peer = x.state().peers![0];
+  const base = { op: "thread" as const, trustId: peer.trustId!, device: peer.device!, grant: peer.directory!.grant };
+  const reply = async (mark: string) => {
+    const { conversation } = await x.ui({ ...base, request: { kind: "read", id: t.id, after: 0 } });
+    return x.ui({ ...base, request: { kind: "replyReady", id: t.id, revision: conversation!.revision,
+      mark, text: "Ship it", operation: crypto.randomUUID() } });
+  };
+  const first = peer.readyPrs![0].dismiss!;
+  b.backend.sendUserMessage(t.id, "question");
+  await waitFor(() => b.statusOf(t.id) === "awaiting-approval", "worker waits for input");
+  b.backend.pauseForUser(t.id);
+  expect((await reply(first)).sent).toBe("paused");
+  await x.poll();
+  expect(x.state().readyPrs).toEqual([]);
+  expect(b.backend.getDashboard().actions).toMatchObject([{ ship: true, status: "paused" }]);
+  const [message] = b.backend.getQueue(t.id).items;
+  b.backend.removeQueuedMessage(message.id);
+  await expect(reply(first)).rejects.toThrow(/changed/);
+  expect(b.backend.getQueue(t.id).items).toEqual([]);
+  await x.poll();
+  const fresh = x.state().readyPrs![0];
+  expect(fresh.dismiss).not.toBe(first);
+  expect(JSON.stringify(fresh)).not.toContain(message.id);
+  expect((await reply(fresh.dismiss!)).sent).toBe("paused");
+  expect(b.backend.getQueue(t.id).items).toHaveLength(1);
+});

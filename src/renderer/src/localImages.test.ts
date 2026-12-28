@@ -38,3 +38,35 @@ it("bounds simultaneous reads, skips abandoned requests and advances after error
   expect(notify).toHaveBeenCalledWith({ problem: "gone" });
   copies.forEach((stop) => stop());
 });
+
+it("shares the read limit with stored screenshots, releases bytes and rechecks mutable files separately from chat", async () => {
+  const { watchSavedImage } = await import("./localImages");
+  const file = vi.fn(async () => "saved");
+  const path = vi.fn(async () => "current");
+  vi.stubGlobal("window", { nimis: { toolImage: file, previewLocalImage: path } });
+  const notify = vi.fn();
+  const a = watchLocalImage("one", "test.png", notify);
+  const b = watchLocalImage("one", "test.png", notify, "gallery");
+  const c = watchSavedImage("one", "test.png", notify);
+  const d = watchSavedImage("one", "test.png", image => notify(image));
+  watchSavedImage("two", "test.png", notify)();
+  await vi.waitFor(() => expect(notify).toHaveBeenCalledTimes(4));
+  expect(file).toHaveBeenCalledTimes(1);
+  expect(path).toHaveBeenCalledTimes(2);
+  a(); b(); c(); d();
+  watchSavedImage("one", "test.png", notify)();
+  expect(file).toHaveBeenCalledTimes(2);
+});
+
+it("retries a failed thumbnail even while the original chat subscriber is mounted", async () => {
+  const { watchSavedImage } = await import("./localImages");
+  const read = vi.fn(async () => "online").mockRejectedValueOnce(new Error("offline"));
+  vi.stubGlobal("window", { nimis: { toolImage: read } });
+  const notify = vi.fn();
+  const chat = watchSavedImage("thread", "lost.png", notify);
+  await vi.waitFor(() => expect(notify).toHaveBeenCalledWith({ problem: "offline" }));
+  const retry = watchSavedImage("thread", "lost.png", notify);
+  chat();
+  await vi.waitFor(() => expect(notify).toHaveBeenCalledWith({ url: "online" }));
+  retry();
+});

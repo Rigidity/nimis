@@ -226,20 +226,25 @@ it("tries a Linux player that hung last from then on", async () => {
 it("doesn't take a hung Linux player that exits cleanly when stopped for one that played", async () => {
   const dir = tempDir();
   const log = join(dir, "log");
+  // Redirection can create an empty log before paplay writes its readiness marker.
+  writeFileSync(log, "");
   const script = (name: string, body: string) => writeFileSync(join(dir, name), `#!/bin/sh\n${body}\n`, { mode: 0o755 });
   script("pactl", "echo speakers");
   // As paplay does: exit 0 when asked to stop.
   script("paplay", `trap "exit 0" TERM; echo ready >> ${log}; while :; do sleep 0.05; done > /dev/null 2>&1`);
   script("pw-play", `echo "pw-play $1 $LC_ALL" >> ${log}`);
   const controller = new AbortController();
-  // The time limit passes once the script is ready, however slow this machine is.
+  let stopPlayer: () => void;
   const audio = linuxAlarmAudio(controller.signal, (file, args, options) => {
     const done = promisify(execFile)(join(dir, file), args, { ...options, timeout: 0 });
-    if (file === "paplay") void vi.waitFor(() => readFileSync(log), { timeout: 15_000 }).then(() => done.child.kill(options.killSignal));
+    if (file === "paplay") stopPlayer = () => done.child.kill(options.killSignal);
     return done;
   }, async () => new Uint8Array());
   try {
-    await audio.play("tones", 0.25);
+    await Promise.all([
+      audio.play("tones", 0.25),
+      vi.waitFor(() => expect(readFileSync(log, "utf8")).toBe("ready\n"), { timeout: 15_000 }).then(() => stopPlayer()),
+    ]);
     expect(readFileSync(log, "utf8")).toBe("ready\npw-play --volume=0.25 C\n");
   } finally {
     controller.abort();

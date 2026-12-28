@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { GITHUB_URL_TARGET } from "@shared/links";
 import { isOrdinary } from "@shared/privacy";
+import { isOpenPr } from "@shared/readyMerges";
 import { type BackendEvent, type ExplicitLink, type LinkRole, type LinkSource, NO_PROJECT, type Settings, type Thread, type ThreadEvent, type ThreadLink } from "@shared/types";
 import { publicLink, type Store } from "./db";
 import { errorMessage } from "./errorMessage";
@@ -148,6 +149,7 @@ export class ThreadLinks {
     this.host.forgetReadyOwner(linkId);
     this.conflicts.forgetConflict(linkId);
     this.host.emitThread(threadId);
+    if (isOpenPr(link)) this.host.emit({ type: "dashboard-changed" });
   }
 
   /** User opt-in per link. Pin the reviewing role against later automatic detection. */
@@ -180,6 +182,9 @@ export class ThreadLinks {
     if (role !== "implementing") this.conflicts.forgetConflict(linkId);
     this.store.saveLink({ ...link, role, source, reviewHead: role === "reviewing" ? link.reviewHead : undefined, updatedAt: Date.now() });
     this.host.emitThread(threadId);
+    // The last dashboard read may have hidden a settled worker's Ship request.
+    // The new implementer can't match it from thread-updated alone.
+    if (link.kind === "github-pr" && role !== link.role) this.host.emit({ type: "dashboard-changed" });
   }
 
   /**
@@ -213,6 +218,7 @@ export class ThreadLinks {
     if (!this.store.hasThread(threadId) || this.store.isLocalOnly(threadId)) return [];
     const now = Date.now();
     let changed = false;
+    let reviewsChanged = false;
     let done = false;
     let scope = false;
     const saved = found.flatMap((f) => {
@@ -224,6 +230,7 @@ export class ThreadLinks {
       if (change) {
         if (existing && (existing.dismissed || existing.role !== record.role)) this.host.forgetReadyOwner(record.id);
         this.store.saveLink(record);
+        if (isOpenPr(record) !== (!!existing && !existing.dismissed && isOpenPr(existing))) reviewsChanged = true;
         if (record.kind === "github-pr" && record.role === "implementing" &&
             (existing?.kind !== "github-pr" || existing.dismissed || existing.role !== "implementing")) {
           this.store.inheritConflictHold(threadId, record.ref);
@@ -250,6 +257,7 @@ export class ThreadLinks {
       return [publicLink(record)];
     });
     if (changed) this.host.emitThread(threadId);
+    if (reviewsChanged) this.host.emit({ type: "dashboard-changed" });
     if (scope) this.host.scopeChanged(threadId);
     if (done) {
       this.host.prDone(threadId);

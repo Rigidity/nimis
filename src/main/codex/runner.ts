@@ -543,6 +543,7 @@ export class CodexRunner implements AgentRunner {
 
   private exit(error: Error | null): void {
     if (this.exited) return;
+    this.flushImageRecords();
     this.exited = true;
     this.finishInterrupt();
     this.terminals?.close();
@@ -577,11 +578,54 @@ export class CodexRunner implements AgentRunner {
     void this.conn?.request("thread/inject_items", { threadId: this.threadId, items }).catch(() => {});
   }
 
-  private emitAll(events: AgentEvent[]): void {
-    for (const event of events) this.emit(event);
+  private imageReads = new Set<Promise<void>>();
+  private imageRecords: Extract<AgentEvent, { type: "record" }>[] = [];
+
+  /** Never let an image result overtake the final reply. A forced end keeps the
+   * original path-only records, even if a volume hasn't answered. */
+  private flushImageRecords() {
+    this.imageReads.clear();
+    for (const event of this.imageRecords.splice(0)) this.emit(event);
   }
 
-  private onNotification(method: string, params: unknown): void {
+  private emitAll(events: AgentEvent[]): void {
+    for (const event of events) {
+      // A queued reply would clear the next partial. Numbered screenshots and
+      // requests must see the preceding history immediately, even on slow disks.
+      if (this.imageReads.size && (event.type === "turn-start" ||
+          (event.type === "stream-start" && event.text && this.imageRecords.some(e => e.event.kind === "reply")) ||
+          (event.type === "record" && (event.event.kind === "turn-end" ||
+            (event.event.kind === "tool-results" && event.event.results.some(r => r.images?.length)) || this.imageRecords.length >= 64)))) this.flushImageRecords();
+      if (event.type === "record") {
+        // Bound completed copies too, while waiting for a slower read.
+        if (event.viewedImage && event.event.kind === "tool-results" &&
+            this.imageRecords.filter(e => e.viewedImage).length < 4) {
+          const read = this.hooks.readViewedImage?.(event.viewedImage);
+          if (read) {
+            const result = event.event.results[0];
+            let timeout: NodeJS.Timeout;
+            const limit = new Promise<null>(resolve => { timeout = setTimeout(() => resolve(null), 2000); });
+            const done = Promise.race([read, limit]).catch(() => null).then(image => {
+              clearTimeout(timeout);
+              if (!this.imageReads.delete(done)) return;
+              if (image) result.images = [image];
+              if (!this.imageReads.size) this.flushImageRecords();
+            });
+            this.imageReads.add(done);
+            // A user's local copy mustn't become an agent's numbered question preview.
+            event.lateImages = true;
+          }
+        }
+        if (this.imageReads.size) {
+          this.imageRecords.push(event);
+          continue;
+        }
+      }
+      this.emit(event);
+    }
+  }
+
+  private onNotification(method: string, params: unknown, replay = false): void {
     if (this.stopped || this.exited) return;
     if (this.threadId && isObj(params) && typeof params.threadId === "string" && params.threadId !== this.threadId) this.hadSubagents = true;
     // A provider-initiated turn can start during the final read. Keep its
@@ -595,7 +639,7 @@ export class CodexRunner implements AgentRunner {
           if (params.turn.id === this.deferredTurnId) this.deferredTurnId = null;
         }
       }
-      this.deferredTraffic.push(() => this.onNotification(method, params));
+      this.deferredTraffic.push(() => this.onNotification(method, params, true));
       return;
     }
     if (method === "turn/started" && isObj(params) && isObj(params.turn) && typeof params.turn.id === "string" && params.threadId === this.threadId) {
@@ -628,7 +672,7 @@ export class CodexRunner implements AgentRunner {
         this.emit({ type: "turn-settings" });
       }
       this.finalRead = this.terminals?.refresh(true);
-      void Promise.all([this.steered(), this.finalRead]).then(() => {
+      void Promise.all([this.steered(), this.finalRead, ...this.imageReads]).then(() => {
         if (this.held === params) this.endHeld();
       });
       return;
@@ -636,7 +680,9 @@ export class CodexRunner implements AgentRunner {
     if (method === "item/started" && isObj(params) && params.threadId === this.threadId &&
         isObj(params.item) && params.item.type === "commandExecution") this.terminals?.commandStarted();
     if (isObj(params) && (method === "item/started" || method === "item/completed" || method === "turn/started" || method === "turn/completed")) {
-      this.emitInOrder(params.threadId, () => this.events.notification(method, params));
+      // A replay may predate opt-in. Keep its ordinary Read reference only.
+      const capture = !replay && !this.held && params.threadId === this.threadId && params.turnId === this.turnId;
+      this.emitInOrder(params.threadId, () => this.events.notification(method, params, capture));
     } else this.emitAll(this.events.notification(method, params));
   }
 
@@ -749,6 +795,8 @@ export class CodexRunner implements AgentRunner {
         });
       });
     }
+    // Registration of a child's tool call (e.g. request_slot) precedes its dispatch.
+    if (this.imageReads.size) this.flushImageRecords();
     switch (method) {
       case "item/commandExecution/requestApproval":
         return this.approve(requestId, p, "Bash", { command: shellCommand(String(p.command ?? "")) }).then((d) => ({ decision: d.allow ? "accept" : "decline" }));

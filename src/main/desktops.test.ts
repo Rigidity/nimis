@@ -887,7 +887,7 @@ it("a paired user can pause the queue while the turn runs, whatever has moved on
 
 it("a paired user can pause and resume the queue while nothing can be sent yet", async () => {
   const { x, y, a } = await setup(true);
-  // Setup lasts until the end of the test. Once the first turn runs, a message can be queued.
+  // Hold setup through both queue operations. The first turn allows messages to be queued.
   const gate = join(a.dir, "ready");
   onTestFinished(() => writeFileSync(gate, ""));
   a.backend.updateProject(a.project.id, { setupScript: `while [ ! -f "${gate}" ]; do sleep 0.05; done` });
@@ -901,8 +901,10 @@ it("a paired user can pause and resume the queue while nothing can be sent yet",
   expect(paused.delivery).toBeNull();
   await call({ kind: "resume", id, revision: paused.revision, operation: randomUUID() });
   expect(a.backend.getQueue(id).paused).toBeNull();
+  expect((await read(id)).delivery).toBeNull();
   writeFileSync(gate, "");
   await waitFor(() => a.statusOf(id) === "running", "the first turn");
+  expect((await read(id)).delivery).toBe("queue");
 });
 
 it("a paired user sees which messages a stop left unread, and sends one again", async () => {

@@ -1,8 +1,8 @@
 import { type DashboardItem, isQuestion, notesByPr } from "@shared/dashboard";
-import type { Description, ReplyInput, ReviewTarget } from "@shared/dashboardReview";
+import { openReviews, type Description, type ReplyInput, type ReviewTarget } from "@shared/dashboardReview";
 import { parseGitHubRef } from "@shared/links";
 import { DASHBOARD_AUTHOR, type MessageRef, oneLine, refTime } from "@shared/messageRefs";
-import { implementations, latestLink, mergeRevision, prWorkers } from "@shared/readyMerges";
+import { latestLink, mergeRevision, prWorkers } from "@shared/readyMerges";
 import type { ThreadLink } from "@shared/types";
 import { prIdentity } from "@shared/workDecision";
 import type { Store } from "./db";
@@ -29,8 +29,8 @@ export class DashboardReviews {
   private resolve({ threadId, ref, revision }: ReviewTarget, sending: boolean, owner?: string | null) {
     const { repo, number } = identity(ref);
     this.thread(threadId);
-    const linked = implementations(this.store.pollThreads()).get(ref);
-    if (!linked?.some(i => i.thread.id === threadId)) throw stale();
+    const linked = openReviews(this.store.pollThreads()).get(ref);
+    if (!linked?.some(i => i.thread.id === threadId) || this.store.prs.wasMerged(ref)) throw stale();
     const link = latestLink(linked);
     if (mergeRevision(link) !== revision || !link.pr || !["open", "draft"].includes(link.state ?? "")) throw stale();
     const workers = prWorkers(linked, id => this.store.coordinatorsOf(id)).map(w => w.thread.id);

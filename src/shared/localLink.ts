@@ -26,3 +26,13 @@ export function localImageSource(src: unknown) {
   const path = localLinkPath("file:///" + src.replace(/^[~.]?\//, ""));
   return path ? { base, path } : null;
 }
+
+/** Codex reports a filesystem path, not Markdown. Preserve literal %, # and ? through preview decoding. */
+export function viewedImageSource(path: unknown): string | null {
+  if (typeof path !== "string" || !path || /^(?:[a-z][a-z0-9+.-]*:|\/\/)/i.test(path)) return null;
+  const src = path.replaceAll("%", "%25").replaceAll("#", "%23").replaceAll("?", "%3F");
+  return localImageSource(src) ? src : null;
+}
+
+/** Older Codex imageView completions carry just this result alongside the Read call. */
+export const VIEWED_IMAGE = "Viewed the image.";

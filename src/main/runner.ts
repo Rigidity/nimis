@@ -49,7 +49,7 @@ export type PlanUsageReport = Omit<Extract<AgentEvent, { type: "plan-usage" }>, 
  */
 export type AgentEvent =
   /** A deferred interrupt belongs to a later provider turn already on the wire. */
-  | { type: "record"; event: AgentRecord; deferInterrupt?: true; providerFailed?: true; unreadInput?: string; lateImages?: true }
+  | { type: "record"; event: AgentRecord; deferInterrupt?: true; providerFailed?: true; unreadInput?: string; lateImages?: true; viewedImage?: string }
   /** The session began a turn of the thread's own (not a sub-agent's): its first output is on its way. */
   | { type: "turn-start" }
   | { type: "turn-settings" }
@@ -132,6 +132,8 @@ export interface RunnerHooks {
   /** Starts a new session even for a fork without one: the thread moved here from another provider, with a handoff. */
   freshSession?: boolean;
   onEvent(event: AgentEvent): void;
+  /** Only for an actual live Codex imageView. Undefined when the project hasn't opted in. */
+  readViewedImage?(path: string): Promise<import("@shared/types").StoredImage | null> | undefined;
   /** Asks the user to approve a tool call; resolves with their decision. */
   requestApproval(
     toolName: string,
@@ -317,6 +319,14 @@ Ship only with the user's authorization. At merge time verify the live head matc
 Don't end your turn with assigned work left and nobody on it. Finish it, or ask for what you need. Stop early only to wait for something that will wake you, such as an answer, a background task or a thread you watch, and say what you're waiting for.`;
 /** Not for an assistant, whose replies aren't on the dashboard. */
 export const REPORT_NOTES = "Finished work is read on the dashboard from your last message. Unless they asked for detail, keep it short: what came of it, and what they need to know or do.";
+/** Applies even with blank or custom instructions. Ordinary workers already own their assignments. */
+export const ASSISTANT_ROUTING = `## Work in visible Nimis threads
+Unless the user explicitly asks you to do the work here, delegate these tasks to a visible Nimis thread from the start:
+- Substantial creative work or asset production, including standalone soundtrack samples. Hand off before making even a first sample, whether or not a repository edit is planned.
+- Every user-requested code or PR review, even a quick read-only review. A review request alone authorizes findings only. Keep it read-only without edits, posting or merging.
+Handle simple lookups and status checks here. Reuse a compatible worker with send_message or start one with create_thread in the right project (@no-project for general tasks). Pass along the user's limits.
+Native subagents cannot replace the visible thread. Have the worker run any independent review within its own session.`;
+
 /** How an assistant uses the dashboard. Its replies aren't listed there, since they're conversation. */
 export const ASSISTANT_DASHBOARD = `The user looks at the dashboard more than this chat. It already lists stopped threads, PRs marked ready, work in progress and merges, so add only what Nimis can't know, and don't repeat in chat what it shows. A turn with nothing to say can end quietly.
 Your replies aren't on the dashboard. When a result needs action, use share_outcome with the next steps they can choose and sum it up here. Otherwise leave it here.
@@ -328,7 +338,7 @@ If the user answers a worker's dashboard question in this chat, close it with cl
  * (see forkPrompt).
  */
 export function sessionPrompt(thread: Pick<SessionThread, "cwd" | "branch" | "forkedFrom" | "assistant" | "assistantInstructions" | "questionStep">): string {
-  const parts = [questionGuidance(thread.questionStep ?? "ask", thread.assistant), INTERFACE_NOTES, DASHBOARD_NOTES, ...(thread.assistant ? [thread.assistantInstructions ?? ASSISTANT_INSTRUCTIONS, ASSISTANT_DASHBOARD] : [REPORT_NOTES]), ...(thread.forkedFrom ? [forkPrompt(thread, thread.forkedFrom)] : [])];
+  const parts = [questionGuidance(thread.questionStep ?? "ask", thread.assistant), INTERFACE_NOTES, DASHBOARD_NOTES, ...(thread.assistant ? [thread.assistantInstructions ?? ASSISTANT_INSTRUCTIONS, ASSISTANT_ROUTING, ASSISTANT_DASHBOARD] : [REPORT_NOTES]), ...(thread.forkedFrom ? [forkPrompt(thread, thread.forkedFrom)] : [])];
   return parts.filter(Boolean).join("\n\n");
 }
 

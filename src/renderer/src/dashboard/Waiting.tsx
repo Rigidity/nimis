@@ -7,6 +7,7 @@ import type { CardItem } from "../cardAnswer";
 import type { CardActions } from "../QuestionCard";
 import { PendingApproval } from "../Timeline";
 import { visible } from "../ToolDetails";
+import { reviewTarget } from "@shared/dashboardReview";
 import { followUpVersion } from "@shared/dashboardPage";
 import { explained, Failure } from "./Failure";
 import { Reply } from "./Reply";
@@ -70,7 +71,7 @@ export function StoppedRow({ item, project, onOpen, reviewing, review, working }
           : <div className="flex flex-col gap-3 px-3.5 py-3">
             {item.kind === "failed" ? thread.error && <Failure error={thread.error} /> : <p className="text-sm wrap-anywhere">{note}</p>}
             {working ? <p className="text-sm">Background work is still running. You can reply when it finishes.</p>
-              : <div className="flex"><Reply thread={thread} target={{ version: followUpVersion(thread) }} placeholder="Say “retry”, or what to do instead…" /></div>}
+              : <div className="flex"><Reply thread={thread} target={{ version: followUpVersion(thread), ...(item.kind === "conflict" && { conflict: reviewTarget(thread.id, item.link) }) }} placeholder="Say “retry”, or what to do instead…" /></div>}
           </div>}
       </JustOpened>
     </Row>

@@ -3,7 +3,7 @@ import { isOrdinary } from "@shared/privacy";
 import { prIdentity, STALE_DECISION } from "@shared/workDecision";
 import { createHash, randomBytes, randomUUID, createHmac, timingSafeEqual } from "node:crypto";
 import { parseWatchLine } from "@shared/watchUpdate";
-import { linkedReady, readyStack } from "./linkedReady";
+import { readyStack } from "./linkedReady";
 import { desktopName, PAIRED_TEXT_MAX, PAIRED_TURN_NEWS, type DesktopDirectory, type ThreadAccess } from "@shared/desktop";
 import { PairedThreads } from "./pairedThreads";
 import { INSPECTION_UNAVAILABLE, type PAIRED_INSPECTIONS } from "./mcpInspection";
@@ -1299,7 +1299,7 @@ export class Desktops {
               const revision = this.inputChanges.get(t.id);
               if (revision) changes[t.id] = revision;
             }
-            const ready = body.ready === true ? linkedReady(this.store, directory.threads, host.grant, host.control) : undefined;
+            const ready = body.ready === true ? this.backend.linkedReady(directory.threads, host.grant, host.control) : undefined;
             // Never export a local duplicate through a third computer when
             // the elected home disconnects. The directory can be the first
             // reader after a fresh poll, before any window asks for state.
@@ -1929,7 +1929,7 @@ export class Desktops {
   /** Only after checking control. Bind both dismissal and reply to the current visible review. */
   resolveReady(grant: string, mark: string) {
     const visible = this.backend.desktopView.threads(this.backend.pollThreads());
-    const local = linkedReady(this.store, visible, grant, true);
+    const local = this.backend.linkedReady(visible, grant, true);
     const match = local.items.find(i => i.row.dismiss && i.row.dismiss === mark);
     if (match) {
       const { homes, stack } = this.readyHomes([...this.peers.values()].filter(peer => peer.online), visible, local);
@@ -1943,7 +1943,7 @@ export class Desktops {
   /** Older workarounds can leave two independent marks. Prefer an actual
    * worker over an assistant, then break ties by stable thread ID everywhere. */
   private readyHomes(peers: Peer[], here = this.backend.desktopView.threads(this.backend.pollThreads()),
-      local = linkedReady(this.store, here, "", false)) {
+      local = this.backend.linkedReady(here, "", false)) {
     const homes = new Map<string, Peer | undefined>();
 
     const ranks = new Map<string, string>();

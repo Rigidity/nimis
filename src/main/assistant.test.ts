@@ -9,7 +9,7 @@ import { replyHeadline } from "@shared/headline";
 import { replyText } from "@shared/types";
 import { ASSISTANT_BRIEFING, ASSISTANT_INSTRUCTIONS, FIRST_BRIEFING, GLASSES_PUSH_TITLE, glassesReply, refreshBriefing } from "./assistant";
 import { questionGuidance } from "@shared/questionGuidance";
-import { ASSISTANT_DASHBOARD, DASHBOARD_NOTES, INTERFACE_NOTES, sessionPrompt } from "./runner";
+import { ASSISTANT_DASHBOARD, ASSISTANT_ROUTING, DASHBOARD_NOTES, INTERFACE_NOTES, sessionPrompt } from "./runner";
 import { nimisMcp } from "./mcp";
 import { ASSISTANT_MESSAGES_ONLY } from "./mcpInspection";
 
@@ -79,6 +79,24 @@ describe("assistant guidance", () => {
     expect(guidance).toContain("Otherwise use search_code, read_code and git_log for those checks");
   });
 
+  it.each([undefined, "", "Custom instructions"])("routes creative work and requested reviews with instructions %s", assistantInstructions => {
+    const thread = { cwd: "/work", branch: null, forkedFrom: null, assistantInstructions };
+    const prompt = sessionPrompt({ ...thread, assistant: true });
+    for (const rule of [
+      "Unless the user explicitly asks you to do the work here",
+      "visible Nimis thread from the start",
+      "Substantial creative work or asset production, including standalone soundtrack samples",
+      "before making even a first sample, whether or not a repository edit is planned",
+      "Every user-requested code or PR review, even a quick read-only review",
+      "Keep it read-only without edits, posting or merging",
+      "Handle simple lookups and status checks here",
+      "Reuse a compatible worker with send_message or start one with create_thread",
+      "Native subagents cannot replace the visible thread",
+      "Have the worker run any independent review within its own session",
+    ]) expect(prompt).toContain(rule);
+    expect(sessionPrompt({ ...thread, assistant: false })).not.toContain("visible Nimis thread from the start");
+  });
+
   it("hands off substantial questions and escalating lookups with their read-only scope", () => {
     expect(guidance).toContain("Unless asked to investigate here, promptly delegate substantial investigations even for explanation alone");
     expect(guidance).toContain("tracing behavior across files or history, finding root causes");
@@ -93,7 +111,7 @@ describe("assistant guidance", () => {
     expect(guidance).toContain("Unless the user explicitly asks you to do it here, delegate every repository edit, commit and PR creation or update, however small, to a visible Nimis project thread, along with its worktree and tests");
     expect(guidance).toContain('changes approved by a follow-up like "Go ahead" and repositories not yet in Nimis (use add_project or a general task)');
     expect(guidance).toContain("Handle edits to your own notes and requested merges, releases, uploads and other GitHub actions on finished work yourself");
-    expect(guidance).toContain("Verify findings, then have the implementer fix and retest");
+    expect(guidance).toContain("For implementation work, verify findings, then have the implementer fix and retest");
     expect(guidance).toContain("Native review subagents cannot replace that worker");
     expect(guidance).toContain("Reuse a compatible worker with send_message or use create_thread in the target project");
     expect(guidance).toContain("use manage_thread to set its model and effort together to the current choice for the task's complexity");
@@ -321,7 +339,7 @@ describe("the assistant", () => {
     expect(t.backend.getAssistantPreferences().items).toEqual([]);
     t.backend.sendMessage(blank.id, "plan the garden");
     await waitFor(() => t.results(blank.id).length === 1 && t.idle(blank.id), "first message");
-    expect(sessionPrompt(t.runnerThreads.at(-1)!).trim()).toBe(`${questionGuidance("decide", true)}\n\n${INTERFACE_NOTES}\n\n${DASHBOARD_NOTES}\n\n${ASSISTANT_DASHBOARD}`);
+    expect(sessionPrompt(t.runnerThreads.at(-1)!).trim()).toBe(`${questionGuidance("decide", true)}\n\n${INTERFACE_NOTES}\n\n${DASHBOARD_NOTES}\n\n${ASSISTANT_ROUTING}\n\n${ASSISTANT_DASHBOARD}`);
     const view = await t.call(first.id, "get_thread", { threadId: blank.id });
     expect(JSON.parse(view.text).recentMessages[0]).toMatchObject({ from: "unattributed", text: "plan the garden" });
     t.store.appendEvent(blank.id, { kind: "reply", blocks: [{ type: "text", text: "Garden report. ".repeat(700) }] });
@@ -361,7 +379,7 @@ describe("the assistant", () => {
     expect(next.results(blank.id)).toHaveLength(4);
     await next.backend.startNewSession(blank.id, undefined, "");
     await waitFor(() => next.results(blank.id).length === 6, "restore blank");
-    expect(sessionPrompt(next.runnerThreads.at(-1)!).trim()).toBe(`${questionGuidance("decide", true)}\n\n${INTERFACE_NOTES}\n\n${DASHBOARD_NOTES}\n\n${ASSISTANT_DASHBOARD}`);
+    expect(sessionPrompt(next.runnerThreads.at(-1)!).trim()).toBe(`${questionGuidance("decide", true)}\n\n${INTERFACE_NOTES}\n\n${DASHBOARD_NOTES}\n\n${ASSISTANT_ROUTING}\n\n${ASSISTANT_DASHBOARD}`);
     await next.backend.shutdown();
   });
 

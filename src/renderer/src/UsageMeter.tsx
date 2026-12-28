@@ -125,13 +125,14 @@ function ProviderMeter({
             With more than one provider, the provider's logo says whose meter it is. On a phone, left out
             for room: the limit's name always, and with more than one provider, all but the logo and the
             percentage (colored by how close the limit is), so the meters fit beside each other. The card
-            has the rest.
+            has the rest. On small phones even a single provider's bar moves into the card to keep
+            the percentage and reset time beside the computer readings.
           */}
           {named ? <ProviderLogo provider={provider} /> : !stop && <Gauge className="size-3.5" />}
           {stop && <OctagonPause className="size-3.5 text-destructive" />}
           <span className="max-md:hidden">{usageWindowLabel(tightest.id)}</span>
-          <Bar window={tightest} pace={pace} className={cn("w-14", named && "max-md:hidden")} />
-          <span className={cn("w-8 text-right font-medium", named && "max-md:w-auto", tone(tightest).text)}>{formatPercent(tightest.utilization)}</span>
+          <Bar window={tightest} pace={pace} className={cn("w-14", named ? "max-md:hidden" : "max-[480px]:hidden")} />
+          <span className={cn("text-right font-medium md:w-8", tone(tightest).text)}>{formatPercent(tightest.utilization)}</span>
           {resets && (
             <span className={cn("flex items-center gap-1", named && "max-md:hidden")} title="Until the limit resets">
               <TimerReset className="size-3" />

@@ -1,6 +1,6 @@
 import { CLEANUP_QUEUED, NO_PROJECT, queueHeld, TURN_BOUNDARY_KINDS } from "@shared/types";
 import { useCodexModels } from "./codexModels";
-import { AlarmClock, AlarmClockOff, ArrowRightLeft, Bot, ChevronDown, CircleCheck, Cpu, Ellipsis, FileDiff, GitBranch, GitFork, GitPullRequestArrow, Globe, HardDrive, MessageCircleQuestion, MessageSquare, Pencil, Sparkles, Trash2, TriangleAlert, Undo2 } from "lucide-react";
+import { AlarmClock, AlarmClockOff, ArrowRightLeft, Bot, ChevronDown, CircleCheck, Cpu, Ellipsis, FileDiff, GitBranch, GitFork, GitPullRequestArrow, Globe, HardDrive, Images, MessageCircleQuestion, MessageSquare, Pencil, Sparkles, Trash2, TriangleAlert, Undo2 } from "lucide-react";
 import { memo, Profiler, type ReactNode, type RefObject, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
 import { useAsked } from "./dashboardItems";
 import { toast } from "sonner";
@@ -211,6 +211,8 @@ export const ThreadView = memo(function ThreadView({
   // Where Timeline renders the open sub-agent, once its panel is on screen.
   const [agentTargets, setAgentTargets] = useState<SubagentPanelTargets | null>(null);
   const [tab, setTab] = useThreadTab(thread.id);
+  const imagesButton = useRef<HTMLButtonElement>(null);
+  const [imagesOpen, setImagesOpen] = useState(false);
   // Without room beside the chat, as on a phone, the panels always open in tabs.
   const panelState = fitPanels({
     changesOpen,
@@ -335,7 +337,7 @@ export const ThreadView = memo(function ThreadView({
   const quotesKey = quotesDraftKey(thread.id);
   const [savedQuotes] = useDraft(quotesKey);
   const quotes = useMemo(() => readQuotes(savedQuotes), [savedQuotes]);
-  const asked = useAsked(thread.id);
+  const asked = useAsked(thread, tasks);
   const addQuotes = (added: DiffQuote[]) => drafts.save(quotesKey, { text: saveQuotes([...readQuotes(drafts.get(quotesKey)), ...added]) });
   const removeQuotes = useCallback((sent: DiffQuote[]) => {
     if (sent.length) drafts.save(quotesKey, { text: saveQuotes(withoutQuotes(readQuotes(drafts.get(quotesKey)), sent)) });
@@ -487,6 +489,10 @@ export const ThreadView = memo(function ThreadView({
                 <ChangeCounts totals={changeTotals} />
               </button>
             )}
+            <button type="button" className="no-drag touch-target relative flex items-center gap-1.5 hover:text-foreground"
+              ref={imagesButton} disabled={!loaded} aria-haspopup="dialog" onClick={() => setImagesOpen(true)}>
+              <Images /> Images
+            </button>
             <DevServerChips ports={thread.listeningPorts} onOpen={onOpenLocal} />
             {thread.model && (
               <span className="flex items-center gap-1.5" title="Model">
@@ -565,6 +571,12 @@ export const ThreadView = memo(function ThreadView({
             compacting={compacting}
             settingUp={settingUp}
             focus={focus}
+            gallery={imagesOpen ? (source) => {
+              setImagesOpen(false);
+              if (source?.agent) onOpenAgent(source.agent);
+              else if (source) setTab("chat");
+              else requestAnimationFrame(() => imagesButton.current?.focus());
+            } : undefined}
             forkSeqs={forkSeqs}
             forks={family?.forks ?? NO_FORKS}
             onFork={forkAt}

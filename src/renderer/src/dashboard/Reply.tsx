@@ -8,6 +8,7 @@ import { errorText, UNREACHABLE } from "../errors";
 import { ReplyField } from "../ReplyField";
 import { hasKeptDraft, useKeptDraft } from "./keep";
 import { cannotReply } from "./model";
+import { submit } from "./submissions";
 import { JustOpened } from "./parts";
 
 interface Draft { revision: string; text: string }
@@ -55,16 +56,15 @@ export function replyFailure(err: unknown) {
 
 /**
  * Says anything about an item to its thread, at once, as the user's own message: the agent works out whether that's
- * a question, a change or a merge. `choices` are the answers an agent offers, sent with one tap. `viewing` is the PR of a stack that's open while they write. `leaves`: its row goes once the agent starts on it.
+ * a question, a change or a merge. `choices` are the answers an agent offers, sent with one tap. `viewing` is the PR of a stack that's open while they write.
  */
-export function Reply({ thread, target, choices, viewing, leaves, placeholder, paired, member }: {
+export function Reply({ thread, target, choices, viewing, placeholder, paired, member }: {
   member?: boolean;
   paired?: { trust: string; device: string; send: (text: string) => Promise<import("@shared/dashboardReview").ReplySent> };
   thread: Thread;
   target: ReplyTarget;
   choices?: readonly string[];
   viewing?: string;
-  leaves?: boolean;
   placeholder: string;
 }) {
   // A pull request can change stacks, sections and threads while the user types.
@@ -88,11 +88,11 @@ export function Reply({ thread, target, choices, viewing, leaves, placeholder, p
     setBusy(true);
     setStatus(undefined);
     try {
-      const result = paired ? await paired.send(words.text) : await window.nimis.dashboardReply(thread.id, { target, ...words, ...(viewing && { viewing }) });
+      const result = paired ? await paired.send(words.text) : await submit(thread.id, { target, ...words, ...(viewing && { viewing }) });
+      if (!result) return;
       const sent = result === "sent" ? "Sent" : result === "queued" ? "Added to the agent’s queue" : "Added to the agent’s queue, which is paused until you resume it in the thread";
-      // Its row stays as it is, unlike another's, which moves or goes.
-      if (!leaves && ("ref" in target || "stack" in target || "suggestion" in target)) setStatus({ text: `${sent}: “${words.text}”` });
-      else toast.success(`${sent}.`);
+      toast.success(`${sent}.`);
+      if (paired) setStatus({ text: `${sent}: “${words.text}”` });
       write({ revision, text: "" });
     } catch (err) {
       // Without a connection, whether it was sent isn't known. Any other error is a refusal.
@@ -101,7 +101,10 @@ export function Reply({ thread, target, choices, viewing, leaves, placeholder, p
         const warning = `Delivery unconfirmed. Check ${paired.device} before trying again.`;
         toast.error(warning);
         setStatus({ failed: true, text: `${errorText(err)} · ${warning}` });
-      } else setStatus({ text: replyFailure(err), failed: true });
+      } else {
+        toast.error(replyFailure(err));
+        setStatus({ text: replyFailure(err), failed: true });
+      }
     } finally {
       setBusy(false);
     }

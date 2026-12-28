@@ -411,7 +411,7 @@ const TOOLS = {
 
   create_thread: def({
     description:
-      "Start a visible paid session for separate work and return its ID. Use native subagents for independent reviews. Defaults to the project's workspace (else a new worktree) and new-thread permissions capped by yours. Pass workspace \"worktree\" for isolation. Watch events arrive after your turn.",
+      "Start a visible paid session for separate work and return its ID. Unless explicitly asked to work in chat, assistants reuse or start a visible thread for requested code or PR reviews and substantial creative or asset work. Workers use native subagents for independent reviews within their thread. Defaults to the project's workspace (else a new worktree) and new-thread permissions capped by yours. Pass workspace \"worktree\" for isolation. Watch events arrive after your turn.",
     shape: {
       overrideUsageStop: overrideArg,
       roleId: roleArg,

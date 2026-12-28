@@ -1,7 +1,8 @@
 // A human dashboard gets only the ready PRs of visible workers. No thread history,
 // approval grants, dashboard answers or local item IDs travel with this list.
 import { createHash } from "node:crypto";
-import { implementations, latestLink, mergeRevision } from "@shared/readyMerges";
+import { openReviews, type DashboardAction } from "@shared/dashboardReview";
+import { latestLink, mergeRevision } from "@shared/readyMerges";
 import { notesByPr, prReady } from "@shared/dashboard";
 import type { LinkedReady } from "@shared/desktop";
 import type { Thread, ThreadLink } from "@shared/types";
@@ -15,7 +16,7 @@ function readyOwners(store: Store, visible: Thread[]) {
   const owners = new Map<string, string>();
   const latest = new Map<string, ThreadLink>();
   const links: ThreadLink[] = [];
-  for (const [key, linked] of implementations(visible)) {
+  for (const [key, linked] of openReviews(visible)) {
     latest.set(key, latestLink(linked));
     links.push(...linked.map(l => l.link));
     const mark = marks.get(key);
@@ -25,10 +26,17 @@ function readyOwners(store: Store, visible: Thread[]) {
   return { owners, marks, latest, links };
 }
 
-export function linkedReady(store: Store, visible: Thread[], grant: string, control: boolean) {
+export function linkedReady(store: Store, visible: Thread[], grant: string, control: boolean,
+    requests: () => { actions: DashboardAction[]; edits: Record<string, string> }) {
   const { owners, marks, latest, links } = readyOwners(store, visible);
-  const items: { row: LinkedReady; id: string }[] = [];
+  // Keep pending reviews out of Ready without sharing the request or its status.
+  // Bind the opaque row token to withdrawals so a delayed reply cannot undo one.
+  const current = owners.size ? requests() : undefined;
+  const pending = new Set(current?.actions.flatMap(a => a.reviews.map(r => r.ref)));
+  const items: { row: LinkedReady; id: string; afterEdit?: string }[] = [];
   for (const [key, id] of owners) {
+    if (pending.has(key) || store.prs.wasMerged(key)) continue;
+    const afterEdit = current?.edits[key];
     const thread = visible.find(t => t.id === id)!;
     const item = marks.get(key);
     if (!item || item.body.kind !== "ready" || item.body.notReady) continue;
@@ -42,9 +50,9 @@ export function linkedReady(store: Store, visible: Thread[], grant: string, cont
       noChecks: link.pr.checks === null, reviewRequired: link.pr.review === "review-required",
       snoozed: thread.snoozedUntil !== null || undefined,
       note: store.hasHiddenThreads() || thread.snoozedUntil !== null ? undefined : item.body,
-      dismiss: control && thread.snoozedUntil === null ? createHash("sha256").update(JSON.stringify([grant, item.id, item.revision, mergeRevision(link)])).digest("hex") : undefined,
+      dismiss: control && thread.snoozedUntil === null ? createHash("sha256").update(JSON.stringify([grant, item.id, item.revision, mergeRevision(link), afterEdit])).digest("hex") : undefined,
     };
-    items.push({ row, id: item.id });
+    items.push({ row, id: item.id, afterEdit });
   }
   return { owners: [...owners], items, marks, latest, links };
 }
