@@ -34,7 +34,9 @@ export function tryGroups(items: readonly Outcome[]) {
   const groups = new Map<string, Outcome[]>();
   for (const item of items) {
     const group = item.body.experience?.group;
-    const id = group && item.projectId ? JSON.stringify([item.projectId, group.toLowerCase()]) : item.id;
+    // No-project and assistant threads have no public project ID. Keep their groups within the thread.
+    const id = group && (item.projectId || item.threadId)
+      ? JSON.stringify([item.projectId, item.projectId ? null : item.threadId, group.toLowerCase()]) : item.id;
     const options = groups.get(id) ?? [];
     options.push(item);
     groups.set(id, options);

@@ -1,10 +1,12 @@
 import { Bookmark, FileText } from "lucide-react";
 import { useState } from "react";
 import { toast } from "sonner";
-import type { NimisApi, Thread } from "@shared/types";
+import type { OutcomeAction } from "@shared/dashboard";
+import type { Thread } from "@shared/types";
 import { Button } from "@/components/ui/button";
 import { showError } from "../errors";
 import { timeAgoPhrase } from "../time";
+import { cannotReply } from "./model";
 import type { Outcome } from "./notes";
 import { Row } from "./parts";
 import { putAway } from "./ReadyNote";
@@ -35,7 +37,7 @@ export function OutcomeRow({ item, project, thread, open, onToggle, context }: O
 
 const labels = { save: "Save for later", restore: "Restore", try: "Move to Things to try", ready: "Move to Ready" };
 
-export function Organize({ item, action }: { item: Outcome; action: Parameters<NimisApi["organizeOutcome"]>[2] }) {
+export function Organize({ item, action }: { item: Outcome; action: OutcomeAction }) {
   const [busy, setBusy] = useState(false);
   const change = async () => {
     if (busy) return;
@@ -62,7 +64,7 @@ export function OutcomeDetails({ item, thread, context, preview = false }: Outco
       <ReportText text={item.body.text} at={item.updatedAt} projectId={item.projectId} threadId={thread?.id ?? null} links={thread?.links} context={context} />
       {!thread && <p className="text-sm text-muted-foreground">The original thread is gone.</p>}
       {thread && <div className="space-y-2 wrap-anywhere">
-        {preview && <p className="text-xs text-muted-foreground">Send a message to {thread.title} to follow up. This can start work.</p>}
+        {preview && !cannotReply(thread) && <p className="text-xs text-muted-foreground">Sending a message to {thread.title} puts this result away and can start work.</p>}
         <Reply key={thread.id} thread={thread} target={{ outcome: item.id, revision: item.revision }} choices={item.body.choices} placeholder="Ask, or say what’s next…" />
       </div>}
       <div className="flex flex-wrap items-center gap-1">

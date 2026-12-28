@@ -88,6 +88,8 @@ export interface ReadyBody {
   stack?: { title: string; at: number };
 }
 
+export type OutcomeAction = "save" | "restore" | "try" | "ready";
+
 /** Something an agent finished or found out, in Markdown, to be read here instead of in its thread. */
 export interface OutcomeBody {
   kind: "outcome";

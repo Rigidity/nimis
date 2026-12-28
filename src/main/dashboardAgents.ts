@@ -322,6 +322,9 @@ export class DashboardAgents {
     const mine = (i: DashboardItem) => i.threadId === self || this.leads(self, i);
     const { items, closed: done } = this.backend.dashboard.snapshot();
     const wanted = (!closed ? items : scope === "all" ? done : this.store.dashboard.closed(self, true)).filter((i) => (scope === "all" || mine(i)) && !(i.threadId && this.store.isLocalOnly(i.threadId)));
+    // A backlog of saved results must not crowd questions out of the limited list.
+    const saved = (i: DashboardItem) => Number(i.body.kind === "outcome" && !!i.body.saved);
+    if (!closed) wanted.sort((a, b) => saved(a) - saved(b));
     // @prompt Dashboard list
     return {
       note: "Agents wrote these. Only `userSaid` is the user's answer. Without it there's none, which is never a yes.",

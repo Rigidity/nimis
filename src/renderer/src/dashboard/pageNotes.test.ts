@@ -13,12 +13,12 @@ import { InProgress } from "./Rest";
 import { SuggestionRow } from "./Suggestions";
 import { ThingsToTry } from "./ThingsToTry";
 
-// What agents wrote reaches its rows. Every fold is open, as static markup can't be clicked.
+// What agents wrote reaches its rows. Every fold except Show more is open, as static markup can't be clicked.
 let failed: string | null = null;
 const retry = vi.hoisted(() => ({ live: vi.fn(), saved: vi.fn() }));
 vi.mock("./useDashboardLive", () => ({ useDashboardLive: () => ({ live, failed: failed && "Timed out.", retry: retry.live }) }));
 vi.mock("./useReport", () => ({ useReport: () => ({ failed: null, reply: null, retry: vi.fn() }) }));
-vi.mock("./keep", async (original) => ({ ...await original<object>(), useKept: (key: string, initial: unknown) => [key.startsWith("fold:") || initial, vi.fn()] }));
+vi.mock("./keep", async (original) => ({ ...await original<object>(), useKept: (key: string, initial: unknown) => [(key.startsWith("fold:") && !key.endsWith("/rest")) || initial, vi.fn()] }));
 
 /** The page's buttons, by their label. */
 const buttons = new Map<string, () => void>();
@@ -172,9 +172,17 @@ it("counts only unsaved options, keeps older results in Ready and never launches
   expect(organizeOutcome).toHaveBeenLastCalledWith("old", 1, "try");
   const expanded = (list: Thread[]) => renderToStaticMarkup(createElement(ThingsToTry, { ...props, items: [flight], later: [], threads: list, reading: "preview:flight:1" }));
   expect(expanded([])).toContain("The original thread is gone");
-  expect(expanded(threads)).toMatch(/Fly over the ridge.*Send a message.*Start flight.*Check controls.*Open thread/s);
+  expect(expanded(threads)).toMatch(/Fly over the ridge.*Sending a message.*Start flight.*Check controls.*Open thread/s);
+  expect(expanded([{ ...threads[0], assistantDisabled: true }])).not.toContain("Sending a message");
   expect(dashboardReply).not.toHaveBeenCalled();
   buttons.get("Check controls")!();
   expect(dashboardReply).toHaveBeenCalledWith("t", { target: { outcome: "flight", revision: 1 }, text: "", choice: "Check controls" });
   vi.unstubAllGlobals();
+});
+
+it("counts hidden options in the same units as the Things to try heading", () => {
+  const options = Array.from({ length: 16 }, (_, i) => item({
+    kind: "outcome", title: String(i), text: "Try it", experience: { kind: "demo", group: i < 10 ? undefined : i < 13 ? "One" : "Two" },
+  }, { id: String(i), projectId: "web" }));
+  expect(page(options, [])).toMatch(/16 to try.*Show 6 more/s);
 });

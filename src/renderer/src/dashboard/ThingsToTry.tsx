@@ -35,12 +35,13 @@ interface Props {
 
 export function ThingsToTry({ items, later, threads, nameOf, reading, setReading, context }: Props) {
   const groups = tryGroups(items);
+  const { listed, rest } = shorten(groups);
   const projectOf = (item: Outcome) => item.projectId ? nameOf(item.projectId) : item.projectName;
   const group = ({ id, options }: (typeof groups)[number]) => {
     const first = options[0];
     const label = first.body.experience?.group;
     const project = threads.find(t => t.id === first.threadId)?.assistant ? "" : projectOf(first);
-    return <div key={id} className="@container/try divide-y">
+    return <div key={id} className={cn("@container/try divide-y", label && "not-last:border-b-8 not-last:border-b-background")}>
       {label && <h3 className="bg-muted px-3.5 py-2 text-sm font-medium wrap-anywhere">{label} <span className="font-normal text-muted-foreground">{project && ` · ${project}`}</span></h3>}
       {options.map(item => {
         const key = `preview:${item.id}:${item.revision}`;
@@ -52,7 +53,7 @@ export function ThingsToTry({ items, later, threads, nameOf, reading, setReading
   };
   return <>
     {!!items.length && <Section title="Things to try" count={items.length}>
-      <Items id="try" {...shorten(groups)}>{group}</Items>
+      <Items id="try" listed={listed} rest={rest} restCount={rest.reduce((n, g) => n + g.options.length, 0)}>{group}</Items>
     </Section>}
     {!!later.length && <Card>
       <Fold id="saved-outcomes" icon={<Bookmark />} heading="h2" title="Saved for later" count={later.length}>

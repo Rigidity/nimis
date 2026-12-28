@@ -596,3 +596,29 @@ it("keeps older saved results across a restart and past the closed item retentio
   again.backend.dashboard.organizeOutcome(id, 2, "restore");
   expect(again.store.dashboard.get(id)?.body).toEqual(body);
 });
+
+it("keeps a combined choice distinct from an individual one, sent immediately or queued", async () => {
+  const t = await setUp();
+  const share = (title: string, choice: string, combined = false) => t.call(t.lead, "share_outcome", {
+    title, text: "Compare controls", choices: [choice], experience: { kind: "playtest", group: "Flight", combined },
+  });
+  const first = await share("Lift", "Test lift");
+  await expect(share("Both", "Test  Lift", true)).rejects.toThrow(/same message/);
+  const both = await share("Both", "Test lift and steering", true);
+  const choose = (outcome: string, choice: string) => t.backend.dashboardReply(t.lead, { target: { outcome, revision: 1 }, text: "", choice });
+  expect(choose(first.itemId, "Test lift")).toBe("sent");
+  expect(choose(both.itemId, "Test lift and steering")).toBe("queued");
+  expect(t.store.listQueue(t.lead)).toMatchObject([{ origin: { fromNimis: true }, text: expect.stringContaining("Test lift and steering") }]);
+});
+
+it("keeps current questions visible when saved results fill list_dashboard", async () => {
+  const t = await setUp();
+  const about = t.backend.dashboard.about(t.thread(t.lead)!);
+  for (let i = 0; i < 40; i++) t.store.dashboard.add({ ...about, body: { kind: "outcome", saved: true, title: String(i), text: "Read later" } }, 1);
+  const { itemId } = await t.call(t.lead, "ask_user", {
+    question: "Keep both exports?", context: "Space is limited.", held: "Exports", userRequested: true,
+    options: [{ label: "Both", consequence: "More space" }, { label: "Just CSV", consequence: "Less space" }],
+    recommended: "Both", why: "Easier to compare.",
+  });
+  expect((await t.call(t.lead, "list_dashboard", {})).items[0].itemId).toBe(itemId);
+});

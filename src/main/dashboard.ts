@@ -5,7 +5,7 @@ import { randomUUID } from "node:crypto";
 import {
   DASHBOARD_LIMITS, isQuestion, QUESTION_MODES,
   type DashboardAnswer, type DashboardAnswerInput, type DashboardItem, type DashboardReply,
-  type DashboardResult, type DashboardSnapshot, type QuestionItem, type QuestionMode,
+  type DashboardResult, type DashboardSnapshot, type OutcomeAction, type QuestionItem, type QuestionMode,
 } from "@shared/dashboard";
 import { isUndone } from "@shared/rollback";
 import { NO_PROJECT, type BackendEvent, type Thread, type ThreadLink } from "@shared/types";
@@ -126,7 +126,7 @@ export class Dashboard {
 
   // What the user does
 
-  organizeOutcome(id: string, revision: number, action: "save" | "restore" | "try" | "ready"): void {
+  organizeOutcome(id: string, revision: number, action: OutcomeAction): void {
     const item = this.store.dashboard.get(id);
     if (item?.state !== "open" || item.body.kind !== "outcome" || item.revision !== revision) {
       throw new Error("That result changed or was put away. Check the dashboard again.");

@@ -41,3 +41,13 @@ it("only groups explicit options in the same project, keeping all choices includ
   expect(split.later.map(i => i.id)).toEqual(["saved"]);
   expect(tryGroups(split.trying).map(g => g.options.map(i => i.id))).toEqual([["both", "wings"], ["other"], ["gone"], ["gone2"], ["manual"]]);
 });
+
+it("groups no-project sessions by their originating thread, active or saved", () => {
+  for (const saved of [true, undefined]) {
+    const play = (id: string, threadId: string, combined = false) => item(id, {
+      kind: "outcome", saved, experience: { kind: "playtest", group: "Flight", combined },
+    }, { threadId, projectId: null });
+    const split = splitOutcomes([play("wings", "one"), play("engine", "two"), play("both", "one", true)]);
+    expect(tryGroups(saved ? split.later : split.trying).map(g => g.options.map(i => i.id))).toEqual([["both", "wings"], ["engine"]]);
+  }
+});
