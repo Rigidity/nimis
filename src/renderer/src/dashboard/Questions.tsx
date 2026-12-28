@@ -31,7 +31,8 @@ function line(item: CardItem, open: boolean) {
 export function SavedQuestion({ item, actions, open, onToggle, store }: {
   item: CardItem; open: boolean; onToggle: () => void;
 } & ({ store?: undefined; actions: CardActions } | { store: DraftStore; actions: Pick<CardActions, "answer" | "openThread"> })) {
-  const { state, body, threadId } = item;
+  const { state, body } = item;
+  const threadId = item.answer?.queuedOn ?? item.threadId;
   const { openThread } = actions;
   const [answer, setAnswer] = useDraft(item.id, beingChanged);
   const [raw] = useDraft(itemDraftKey(item.id), store);

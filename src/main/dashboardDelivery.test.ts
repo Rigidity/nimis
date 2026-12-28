@@ -477,6 +477,11 @@ Choices: Keep it (Their list gets longer.); Hide it (The email link stops workin
     const { id: replaces } = t.answer(item.id).item.answer!;
     t.answer(other.id);
     expect(t.queued(lead.id)).toEqual([expect.stringContaining("2 replies follow")]);
+    t.backend.pauseForUser(lead.id);
+    expect(t.backend.dashboard.snapshot().closed.find(i => i.id === item.id)).toMatchObject({
+      threadId: thread.id, answer: { delivery: "saved", queuedOn: lead.id },
+    });
+    t.backend.resumeQueue(lead.id);
     t.store.updateThread(thread.id, { cwd: thread.cwd });
     t.answer(item.id, "Keep it", "", replaces);
     expect(t.queued(lead.id)).toEqual([expect.not.stringContaining(item.id)]);
@@ -1151,6 +1156,34 @@ acme/harbor#1 is still open, so make the change on its branch.`);
     expect([choice, question].map(({ id }) => t.item(id).outdated)).toEqual([null, "Its PR was merged."]);
   });
 
+  function backgroundCommands(t: Awaited<ReturnType<typeof setup>>, thread: Thread) {
+    return (names: string[]) => t.backend["setTasks"](thread.id, new Map(names.map(description =>
+      [description, { type: "command", description, subagent: false, active: true, backgrounded: true, parent: null, directAt: null }])));
+  }
+
+  it("waits for both background commands and a resumed turn before returning two unconfirmed changes", async () => {
+    const t = await setup();
+    const thread = await t.start();
+    vi.spyOn(t.hooks().nimis, "call").mockResolvedValue({ content: [{ type: "text", text: "Refused" }], isError: true });
+    const commands = backgroundCommands(t, thread);
+    commands(["build", "CI"]);
+    const changes = ["Color?", "Size?"].map(question => t.add(thread, { ...decided, question }));
+    const flags = () => changes.map(c => t.item(c.id).unconfirmed);
+    for (const change of changes) t.answer(change.id);
+    await t.settled(thread.id);
+    expect(t.queued(thread.id)).toEqual([]);
+    expect(flags()).toEqual([false, false]);
+    commands(["CI"]);
+    expect(flags()).toEqual([false, false]);
+    const release = holdNextTurn(t.runners[0]);
+    t.backend.sendUserMessage(thread.id, "Continue both changes");
+    commands([]);
+    expect(flags()).toEqual([false, false]);
+    release();
+    await t.settled(thread.id);
+    expect(flags()).toEqual([true, true]);
+  });
+
   it("comes back to the user once the agents its thread left working are done", async () => {
     const t = await setup();
     const thread = await t.start();
@@ -1243,15 +1276,21 @@ acme/harbor#1 is still open, so make the change on its branch.`);
     expect(t.item(done.id)).toMatchObject({ state: "closed", closed: { reason: "changed", note: "Changed it. Nothing was left to undo." } });
   });
 
-  it("comes back to the user when the thread is done but for a command it left running", async () => {
+  it("returns unanswered questions at turn end and unconfirmed changes after the last command", async () => {
     const t = await setup();
     const thread = await t.start();
     vi.spyOn(t.hooks().nimis, "call").mockResolvedValue({ content: [{ type: "text", text: "Refused" }], isError: true });
     const [changing, asked] = [t.add(thread, decided), t.add(thread)];
-    vi.spyOn(t.backend as unknown as { hasActiveTasks: () => boolean }, "hasActiveTasks").mockReturnValue(true);
+    const commands = backgroundCommands(t, thread);
+    commands(["build"]);
     t.answer(changing.id);
     askBack(t.backend, asked.id, "Why?");
-    await waitFor(() => t.item(changing.id).unconfirmed && t.item(asked.id).state === "open", "both back");
+    await t.settled(thread.id);
+    expect(t.item(asked.id).state).toBe("open");
+    expect(t.item(changing.id).unconfirmed).toBe(false);
+    expect(() => t.backend.dashboard.dismiss(changing.id)).toThrow("Answer this question");
+    commands([]);
+    expect(t.item(changing.id).unconfirmed).toBe(true);
     // The user can put away a change nobody will confirm, and get it back as it was.
     t.backend.dashboard.dismiss(changing.id);
     expect(t.item(changing.id).closed!.reason).toBe("dismissed");

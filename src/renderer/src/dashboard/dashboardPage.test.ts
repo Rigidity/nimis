@@ -657,8 +657,11 @@ it("labels linked questions, counts them once and hides stale actions while disc
   const threads = [readyPr(1, null), readyPr(2, null)];
   for (const t of threads) t.links[0].pr!.head = t.id.repeat(40);
   Object.assign(state, { live: live(threads), failed: null });
-  const items = store([marked("acme/web#1"), marked("acme/web#2"), saved("local", { pr: "acme/web#1" })]);
+  const items = store([marked("acme/web#1"), marked("acme/web#2"), saved("local", { pr: "acme/web#1" })],
+    [notSent("delivery", { threadId: threads[0].id })]);
   const together = page(threads, true, items, undefined, 0, linked);
+  expect(together).toContain("2 waiting for you · 1 decided for now");
+  expect(together).toMatch(/Stuck.*Keep delivery.*Not sent/s);
   expect(together).toContain("Questions from Studio");
   expect(together).toContain("Question open");
   expect(together).not.toContain('aria-label="Ship · acme/web#1"');
@@ -672,7 +675,7 @@ it("offers one shortcut per complete review, including collapsed stacks, and hol
   for (const t of threads) t.links[0].pr!.head = t.id.repeat(40);
   for (const reading of [null, STACK, "pr:acme/web#2"]) {
     const drawn = reviewsOpen(threads, reading);
-    expect(drawn.match(/<span role="status">Ship<\/span>/g)).toHaveLength(2);
+    expect(drawn.match(/>Ship<\/button>/g)).toHaveLength(2);
     expect(drawn.match(/aria-label="Ship[^"]+"/g)).toEqual(['aria-label="Ship, stack of 2 PRs · acme/web#1"', 'aria-label="Ship · acme/web#3"']);
     expect(drawn).toMatch(/aria-label="View #3 on GitHub".*aria-label="Ship · acme\/web#3".*aria-label="Open thread: Change 3"/s);
   }

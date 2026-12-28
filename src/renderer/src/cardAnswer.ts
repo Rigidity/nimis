@@ -1,5 +1,7 @@
 // What a question card has to work out from its item and what's typed in it. Free of React, so it can be tested alone.
 import type { DashboardAnswer, DecidedForNow, QuestionBody, QuestionItem } from "@shared/dashboard";
+import type { TaskCounts, Thread } from "@shared/types";
+import { isWorking } from "./activity";
 import { DraftStore, drafts, itemDraftKey } from "./drafts";
 
 /** `elsewhere`: where it was given, when that wasn't here: a paired device's name, or "your computer". */
@@ -193,6 +195,17 @@ export function openCard(ids: readonly string[], before: readonly string[], open
   const at = open === null ? -1 : before.indexOf(open);
   if (at < 0) return ids[0] ?? null;
   return before.slice(at + 1).find((id) => ids.includes(id)) ?? before.slice(0, at).findLast((id) => ids.includes(id)) ?? ids[0] ?? null;
+}
+
+/** An earlier turn may have missed a change that a resumed turn can still
+ * confirm. Preserve the stored flag for recovery after all work ends. */
+export function currentCard(card: CardItem, thread: Thread, tasks?: TaskCounts): CardItem {
+  const { state } = card;
+  if (state.is === "changing" && state.unconfirmed && state.answer.delivery === "sent" && thread.status !== "error"
+      && (thread.status === "awaiting-approval" || isWorking(thread, tasks))) {
+    return { ...card, state: { ...state, unconfirmed: false } };
+  }
+  return card;
 }
 
 /** Whether the user, the thread or its queue still has something to do about it. */

@@ -208,9 +208,15 @@ export class MachineMonitor {
       }));
   }
 
-  /** Reuse a recent scheduler sample without triggering a scheduling decision. */
+  private displayMemory?: { at: number; reading: Promise<number> };
+
+  /** Reuse scheduler samples, or share one vm_stat call between the desktop and phones without affecting scheduling. */
   async availableForDisplay(): Promise<number> {
-    return this.lately(this.readAt, SAMPLE_MS) && !this.failed ? this.available : this.memory.available();
+    if (this.lately(this.readAt, SAMPLE_MS) && !this.failed) return this.available;
+    if (!this.displayMemory || !this.lately(this.displayMemory.at, 2500)) {
+      this.displayMemory = { at: this.clock(), reading: this.memory.available() };
+    }
+    return this.displayMemory.reading;
   }
 
   /** Notes whether the processors have been busy since the last look, if that was long enough ago to tell. */

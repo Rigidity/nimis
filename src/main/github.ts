@@ -6,6 +6,7 @@ import { execFile } from "node:child_process";
 import { existsSync } from "node:fs";
 import { homedir } from "node:os";
 import type { BranchPr, ChecksState, FailedCheck, GitHubState, PrStatus, ReviewState } from "@shared/types";
+import { MAX_REVIEW_IMAGE, reviewContent, reviewPair, TOO_LARGE, type ReviewSide } from "./reviewContent";
 import { findCommand } from "./commands";
 import type { Issue, IssuePage } from "@shared/issues";
 import { buildIssueQuery, buildIssuesQuery, type IssuesQuery, parseIssue, parseIssues } from "./githubIssues";
@@ -503,13 +504,13 @@ export class GhCli implements GitHub {
       }),
     );
     const [owner, name] = repo.split("/");
-    const blob = async (sha: string, path: string) => {
+    const blob = async (sha: string, path: string): Promise<ReviewSide> => {
       const result = JSON.parse(
         await this.graphql(
           {
             query: `query($owner:String!,$name:String!,$expression:String!,$directory:String!){
         repository(owner:$owner,name:$name){
-          object(expression:$expression){... on Blob {text isBinary isTruncated}}
+          object(expression:$expression){... on Blob {oid byteSize text isBinary isTruncated}}
           tree:object(expression:$directory){... on Tree {entries {name mode}}}
         }
       }`,
@@ -520,25 +521,41 @@ export class GhCli implements GitHub {
         ),
       );
       const object = result.data?.repository?.object;
-      if (object?.isBinary) return null;
-      if (typeof object?.text !== "string" || object.isTruncated) throw Error("GitHub didn't return the complete file.");
+      const completeText = typeof object?.text === "string" && !object.isTruncated;
+      // GitHub can leave isBinary unknown. Try a bounded blob for it only
+      // when the text is unavailable, and never accept truncated text.
+      const unknown = object?.isBinary === null && !completeText;
+      const incomplete = "GitHub didn't return the complete file.";
+      if (!object?.isBinary && !completeText && (!unknown || object.byteSize > MAX_REVIEW_IMAGE)) throw Error(incomplete);
       const entry = result.data.repository.tree?.entries?.find((e: {name: string}) => e.name === path.split("/").at(-1));
       if (!Number.isInteger(entry?.mode)) throw Error("GitHub didn't return the file mode.");
-      return { text: object.text as string, mode: entry.mode.toString(8) as string };
+      const mode = entry.mode.toString(8) as string;
+      if (!object.isBinary && completeText) return { text: object.text, mode };
+      if (object.byteSize > MAX_REVIEW_IMAGE) return { mode, text: "", preview: TOO_LARGE };
+      // Only fetch the immutable blob named by this comparison, never a download URL.
+      if (mode.startsWith("100") && /^[0-9a-f]{40}$/.test(object.oid) && Number.isSafeInteger(object.byteSize)) {
+        const data = await api("git/blobs/" + object.oid).catch(() => null);
+        if (data?.encoding === "base64" && typeof data.content === "string" && data.sha === object.oid) {
+          const bytes = Buffer.from(data.content, "base64");
+          if (bytes.length === object.byteSize) {
+            const side = reviewContent(mode, bytes, true);
+            if (!unknown || side.preview?.startsWith("data:")) return side;
+          }
+        }
+      }
+      if (unknown) throw Error(incomplete);
+      return { mode, text: "", preview: "GitHub image unavailable." };
     };
     return {
       files,
       revision: revision + "." + base,
       warning: pr.changed_files > files.length ? "GitHub returned only the first " + files.length + " files." : undefined,
       async read(file) {
-        const absent = { text: "", mode: "000000" };
-        const [before, after] = await Promise.all([
+        const absent = Promise.resolve({ text: "", mode: "000000" });
+        return reviewPair(
           file.status === "added" ? absent : blob(base, file.oldPath ?? file.path),
           file.status === "deleted" ? absent : blob(revision, file.path),
-        ]);
-        return before === null || after === null
-          ? { binary: true, before: "", after: "" }
-          : { before: before.text, after: after.text, oldMode: before.mode, mode: after.mode };
+        );
       },
     };
   }

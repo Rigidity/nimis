@@ -4,6 +4,8 @@ The assistant is a long-running thread with its own home folder, memory and coor
 
 Other threads on the same desktop, including other assistants, can [read and search its messages](agent-tools.md#reading-other-threads). Its memory, home folder, queue and approvals stay its own.
 
+Unless you explicitly ask to work in the assistant chat, Nimis tells every assistant to reuse or start a visible thread for substantial creative work (even a first soundtrack sample) and any code or PR review. A review alone is read-only. Workers can use native subagents for independent checks. Simple lookups stay in chat. This guidance applies to Claude and Codex and keeps existing linked desktop routing.
+
 ## Memory
 
 Open **Memory** in the assistant thread header. Use **Add note** for general context, or choose a project and optionally link a conversation. Search and filter all saved notes together. Older notes keep their links, dates and reasons. Its **Preferences** section says [how you like the assistant to work](#preferences). **Settings → Assistant** opens Memory too.
@@ -20,7 +22,7 @@ Nimis keeps notes and overrides with the assistant home project in its local dat
 
 ## Instructions
 
-**Settings → Assistant → Instructions** shows the full text an assistant gets. Start from **Blank** or the **Coding** preset, which improves with Nimis updates. Add your own lines after the preset and each new session gets the latest preset with your lines kept. If you edit the preset itself, your copy stays exactly as you saved it. After an update, Settings shows what the new preset would change so you can use it or keep yours. Copies saved by earlier versions of Nimis work the same way. If a new session is called off before it saves your changes, for example because you stopped it or Nimis restarted, the thread says so and Settings shows the changes again on the device you made them on, unless you saved others since.
+**Settings → Assistant → Instructions** shows the instructions you can customize. Start from **Blank** or the **Coding** preset, which improves with Nimis updates. Add your own lines after the preset and each new session gets the latest preset with your lines kept. If you edit the preset itself, your copy stays exactly as you saved it. After an update, Settings shows what the new preset would change so you can use it or keep yours. Copies saved by earlier versions of Nimis work the same way. If a new session is called off before it saves your changes, for example because you stopped it or Nimis restarted, the thread says so and Settings shows the changes again on the device you made them on, unless you saved others since.
 
 The path of the assistant's home folder is under the instructions. Its `CLAUDE.md` and `AGENTS.md` there also say how it works.
 

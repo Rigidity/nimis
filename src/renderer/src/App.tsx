@@ -1,3 +1,4 @@
+import { Checkbox } from "@/components/ui/checkbox";
 import { autoReadAllowed } from "@shared/attention";
 import { ASSISTANT_ORDER, foldedMacs, linkedNeeds, draftsKey, machines, macSection, ordered, remoteClient, searchMacs, sectionNeeds, useLayout, withAssistantOrder } from "./sidebarLayout";
 import { PrivateThreads } from "./PrivateThreads";
@@ -41,7 +42,7 @@ import { afterDeletion, reopened, START } from "./startView";
 import { DashboardButton, DashboardRow } from "./dashboard/DashboardButton";
 import { linkedQuestions } from "./dashboard/LinkedQuestions";
 import { DashboardPage } from "./dashboard/DashboardPage";
-import { needsYou } from "./dashboard/model";
+import { movedAnswer, needsYou, remainingWaiting } from "./dashboard/model";
 import { cardsNeeded, nothingOpen, useDashboardItems, useSavedFailure } from "./dashboardItems";
 import { useAttentionAlerts, useWindowFocused } from "./alerts";
 import { moveId } from "./reorder";
@@ -299,11 +300,13 @@ export function App() {
   const visits = useRef(0);
   const openDashboard = useCallback(() => setView({ kind: "dashboard", visit: ++visits.current }), []);
   const openFromDashboard = useCallback((threadId: string) => setView({ kind: "thread", threadId, from: "dashboard" }), []);
-  const waiting = useMemo(() => needsYou({ threads, approvals }), [threads, approvals]);
   const saved = useDashboardItems();
+  const stale = saved.snapshot?.stale;
+  const waiting = useMemo(() => needsYou({ threads, approvals, stale }), [threads, approvals, stale]);
   /** The one count of what waits for the user, on the top bar's button and the sidebar's row. */
   const questions = linkedQuestions(pair.state ? peers : undefined, !!pair.error, pair.refresh, p => bufferFor(draftsKey(p)).drafts);
-  const needs = waiting.length + questions.needs + (saved.cards ? cardsNeeded(saved.cards) : 0);
+  const needs = questions.needs + remainingWaiting(waiting, saved.snapshot?.actions ?? []).length
+    + (saved.cards ? cardsNeeded(saved.cards) - saved.cards.waiting.filter(c => movedAnswer(c, threads)).length : 0);
   // With nothing picked, a window wide enough for both shows the dashboard beside the sidebar.
   const atDashboard = view.kind === "dashboard" || (view.kind === "empty" && !narrow);
   /** Nothing to show there yet: how to start is more use. The dashboard is what says that saved items couldn't load. */
@@ -396,7 +399,8 @@ export function App() {
   const topStrip = (
     <>
       {/* On a phone the strip is over the sidebar, whose first row is the dashboard's. */}
-      {!narrow && pair.state && (remoteApp ? <DashboardButton needs={needs} current={atDashboard} onOpen={openDashboard} /> : <ComputerStats />)}
+      {!narrow && remoteApp && <DashboardButton needs={needs} current={atDashboard} onOpen={openDashboard} />}
+      {!narrow && <ComputerStats />}
       {activitySummary}
       <UsageMeter usage={usage} stopPercent={settings?.usageStopPercent ?? null} onOpenHistory={(provider) => setView({ kind: "usage-history", provider })} />
     </>
@@ -420,13 +424,15 @@ export function App() {
           On a phone the activity and usage strip is the top row of the thread list. iOS 26 blurs the
           top of a Home Screen web app unless a full-width, opaque fixed or sticky element sits at the
           top, whose background it then shows instead; hence sticky and bg-sidebar (as on the back
-          row in <main>). Nothing here scrolls vertically, so sticky doesn't move it. If the strip is
-          wider than the phone, it scrolls sideways: ml-auto (not justify-end, which would push the
-          overflow off the left edge, out of reach) keeps it to the right while it fits.
+          row in <main>). Keep the computer readings in sight. Activity and usage can wrap together
+          to a second line and still scroll sideways on the smallest phones.
         */}
         {narrow && (
-          <div className="sticky top-0 z-10 flex h-8 shrink-0 items-center gap-2 overflow-x-auto bg-sidebar pr-3 pl-3 whitespace-nowrap [scrollbar-width:none] *:shrink-0 [&>:first-child]:ml-auto">
-            {topStrip}
+          <div className="sticky top-0 z-10 flex min-h-8 shrink-0 flex-wrap items-center gap-x-1 bg-sidebar px-1.5 py-1 whitespace-nowrap">
+            {!showMain && <ComputerStats />}
+            <div className="ml-auto flex max-w-full items-center overflow-x-auto [scrollbar-width:none] *:shrink-0">
+              {topStrip}
+            </div>
           </div>
         )}
         {/* On a Mac the window's controls sit over the top of the sidebar, under the strip. */}
@@ -558,13 +564,16 @@ export function App() {
       <main ref={main} className={cn("relative flex min-w-0 flex-1 flex-col", !welcome && "page-panel", !showMain && "hidden")}>
         {narrow && view.kind !== "empty" && (
           // Sticky and opaque so iOS 26 shows its colour at the top rather than blurring (see the strip in the sidebar).
-          <div className="sticky top-0 z-10 flex shrink-0 items-center border-b bg-background px-1.5 py-1">
+          <div className="sticky top-0 z-10 flex shrink-0 flex-wrap items-center border-b bg-background px-1.5 py-1">
             <Button variant="ghost" size="sm" onClick={goBack}>
               <ChevronLeft /> {back.label}
             </Button>
-            <span className="flex-1" />
-            {view.kind === "dashboard" ? activitySummary
-              : back.to !== "dashboard" && <DashboardButton needs={needs} current={false} onOpen={openDashboard} className="mr-1 h-8" />}
+            {view.kind === "dashboard" ? (
+              <div className="ml-auto flex flex-wrap items-center justify-end gap-x-2">
+                <ComputerStats />
+                {activitySummary}
+              </div>
+            ) : back.to !== "dashboard" && <DashboardButton needs={needs} current={false} onOpen={openDashboard} className="mr-1 ml-auto h-8" />}
           </div>
         )}
         {onDashboard && (
@@ -790,6 +799,21 @@ function ProjectSettings({
   });
   const { patch } = useEdits(queue);
   useEffect(() => queue.flush, [queue]);
+  // Show only the confirmed privacy choice. A failed opt-out must never look like saving stopped.
+  const [savingImages, setSavingImages] = useState(false);
+  const [saveError, setSaveError] = useState(false);
+  const setImages = async (saveCodexImages: boolean) => {
+    setSavingImages(true);
+    setSaveError(false);
+    try {
+      await syncProject(project.id, { saveCodexImages });
+    } catch (error) {
+      setSaveError(true);
+      showError(error);
+    } finally {
+      setSavingImages(false);
+    }
+  };
   const set = <K extends "name" | "setupScript" | "defaults">(key: K, value: Project[K]) =>
     queue.edit(project, key, value, async change => {
       if (change.name !== undefined && !change.name.trim()) throw new Error("Enter a project name.");
@@ -828,6 +852,14 @@ function ProjectSettings({
             onChange={(e) => set("setupScript", e.target.value)}
           />
         </SettingRow>
+      </Card>
+      <Card className="gap-0 py-0">
+        <SettingRow compact id="save-codex-images" title="Save images viewed by Codex"
+          description={<span id="save-codex-images-description">Keep a copy when the main Codex agent views a local image in this project, including files outside the project. Applies to future views in all its threads. PNG, JPEG, GIF or WebP up to 8 MB. Copies stay with the thread until deletion, even if you turn this off.</span>}>
+          <Checkbox id="save-codex-images" aria-describedby="save-codex-images-description" disabled={savingImages} checked={project.saveCodexImages ?? false} onCheckedChange={v => void setImages(v === true)} />
+          {savingImages && <span role="status" className="ml-2 text-xs">Saving…</span>}
+        </SettingRow>
+        {saveError && <p role="alert" className="px-4 pb-3 text-sm text-destructive">Couldn’t confirm the change. Check your connection and try again.</p>}
       </Card>
       <Heading>New threads</Heading>
       <ProjectThreadDefaults value={patch.defaults ?? project.defaults ?? {}} settings={settings} onChange={value => set("defaults", value)} />

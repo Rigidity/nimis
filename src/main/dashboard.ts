@@ -49,7 +49,7 @@ export interface DashboardHost {
   /** Where the message waits, the answers in it, and whether it's out of reach: edited by the user, being edited, or being sent. */
   queued(messageId: string): { threadId: string; paused: boolean; answers: DashboardReply[]; touched: boolean } | undefined;
   /** Whether the thread still has work running, or this message to answer. */
-  working(threadId: string, messageId: string | null): boolean;
+  working(threadId: string, messageId: string | null, changing: boolean): boolean;
   /** Whether the thread is in no turn, nor about to be in one. */
   idle(threadId: string): boolean;
   /** The last message the thread's turn got, or null if it began by itself. */
@@ -115,8 +115,11 @@ export class Dashboard {
   private shown = (item: DashboardItem): DashboardItem => {
     if (isQuestion(item) && item.threadId && this.store.getValue(questionSource(item.threadId))) item.linkedOrigin = true;
     const { answer } = item;
-    return answer?.delivery === "queued" && answer.messageId && this.host.queued(answer.messageId)?.paused
-      ? { ...item, answer: { ...answer, delivery: "saved" } } : item;
+    if (answer?.delivery !== "queued" || !answer.messageId) return item;
+    const queue = this.host.queued(answer.messageId);
+    if (!queue) return item;
+    return { ...item, answer: { ...answer, delivery: queue.paused ? "saved" : "queued",
+      ...(queue.threadId === item.leadId && { queuedOn: queue.threadId }) } };
   };
 
   private question(id: string): QuestionItem {
@@ -506,7 +509,7 @@ export class Dashboard {
     let any = false;
     for (const { id, state, answer } of dashboard.open({ threadId }).filter(onAgent)) {
       if (answer?.delivery !== "sent") continue;
-      if (this.host.working(threadId, answer.messageId)) continue;
+      if (this.host.working(threadId, answer.messageId, state === "changing")) continue;
       if (state === "changing") dashboard.setUnconfirmed(id);
       else {
         dashboard.returnToUser(id);

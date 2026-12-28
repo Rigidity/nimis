@@ -223,7 +223,7 @@ describe("nimis MCP server", () => {
     expect(client.getInstructions()).toContain("Do not seek extra permission for work the user requested");
     expect(client.getInstructions()).toContain("Existing decisions need no reconfirmation");
     expect(client.getInstructions()).toContain("safety and sandbox checks follow Ask (default), Approve or Reject");
-    expect(tools.find((tool) => tool.name === "create_thread")?.description).toContain("Use native subagents for independent reviews");
+    expect(tools.find((tool) => tool.name === "create_thread")?.description).toContain("Unless explicitly asked to work in chat, assistants reuse or start a visible thread for requested code or PR reviews and substantial creative or asset work. Workers use native subagents for independent reviews within their thread");
 
     const ready = tools.find(tool => tool.name === "mark_ready")?.description;
     expect(ready).toContain("only after clean independent review covers the current changes and configured CI passes on the live head");

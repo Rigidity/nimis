@@ -159,6 +159,8 @@ export interface DashboardAnswer {
   replaces: string | null;
   at: number;
   delivery: AnswerDelivery;
+  /** A coordinating thread holding the answer for its original worker. Display only. */
+  queuedOn?: string;
   /** Why it isn't sent, for the user. */
   problem: string | null;
   /** The message that carried it. Several answers can share one. */
@@ -235,6 +237,11 @@ export type QuestionItem = DashboardItem<QuestionBody>;
 export const isQuestion = (item: DashboardItem): item is QuestionItem => item.body.kind === "question";
 
 export interface DashboardSnapshot {
+  /** Open copies of PRs already seen merged, shared with the sidebar count. */
+  stale?: string[];
+  actions?: import("./dashboardReview").DashboardAction[];
+  /** Last delivered Ship correction by PR, to invalidate older previews. */
+  edits?: Record<string, string>;
   /** Everything not closed, oldest first. */
   items: DashboardItem[];
   /** Closed ones, newest first, up to MAX_CLOSED_SHOWN and any older ones whose answer their thread hasn't got. */

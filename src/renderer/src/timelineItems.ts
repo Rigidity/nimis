@@ -19,10 +19,15 @@ import {
 } from "@shared/types";
 import { type ProviderId, providerLabel } from "@shared/providers";
 import { isPutOff, questionList } from "@shared/questions";
-import { resultItemId } from "@shared/dashboard";
+import { type QuestionItem, resultItemId } from "@shared/dashboard";
 import { isAgentTool, toolLabel, toolSummary } from "@shared/tools";
 import { sameDay } from "./time";
 import { inputSummary, type InputOrigin } from "./turnTrigger";
+
+export function onDashboard(item: Extract<Item, { kind: "assistant-text" }>, shown?: ReadonlyMap<string, Pick<QuestionItem, "revision" | "body">>) {
+  const card = item.dashboardQuestionId && shown?.get(item.dashboardQuestionId);
+  return !!card && (card.revision === 1 || item.text === questionList([{ title: card.body.question, options: card.body.options.map(o => o.label) }]));
+}
 
 /** `asleep`: the sleep mode older versions had allowed it. Else what the bypassAsks setting did. */
 export type AutoAnswer = "approved" | "rejected" | "asleep";
@@ -136,6 +141,7 @@ export type Subagent = {
   lastTool: ToolItem | null;
   /** The report it handed back, once finished: its last text, or the tool call's result. */
   report: string | null;
+  reportKey?: string;
   tokens: number | null;
   startedAt: number;
   /** When it ended, or when it was last heard from. */
@@ -437,7 +443,7 @@ export function buildTimeline(events: StoredEvent[], liveTasks?: ReadonlySet<str
             agent.items.splice(agent.liveAfter + 1 + i, 0, { kind: "user", key: id, text });
           } else addAgentUserText(agent, id, text);
         });
-        for (const result of event.results) {
+        for (const [index, result] of event.results.entries()) {
           const tool = tools.get(result.toolId);
           // Claude can only be told that a question was put off by refusing the call.
           if (tool) tool.result = { text: result.text, images: toolResultImages(result, threadId), isError: result.isError && !isPutOff(result.text), ...(result.leftOut && { leftOut: { seq } }) };
@@ -450,7 +456,10 @@ export function buildTimeline(events: StoredEvent[], liveTasks?: ReadonlySet<str
           } else {
             if (result.subagent?.tokens !== undefined) started.tokens = result.subagent.tokens;
             end(started, result.isError ? "failed" : "completed", at);
-            if (tool?.result && !started.report) started.report = tool.result.text;
+            if (tool?.result && !started.report) {
+              started.report = tool.result.text;
+              started.reportKey = `${key}.report${index}`;
+            }
           }
         }
         break;
@@ -625,7 +634,11 @@ export function agentChain(timeline: Pick<Timeline, "agents" | "toolOwner">, too
  * while the thread is busy, even if the user has sent a follow-up since.
  */
 export function currentTurnStart(items: Item[]): number {
-  return items.findLastIndex((i) => i.kind === "result" || i.kind === "resumed" || (i.kind === "error" && !i.setup) || (i.kind === "event" && i.imported));
+  return items.findLastIndex(endsTurn);
+}
+
+export function endsTurn(i: Item) {
+  return i.kind === "result" || i.kind === "resumed" || (i.kind === "error" && !i.setup) || (i.kind === "event" && i.imported);
 }
 
 /** A token count, compactly: "850", "6.3k", "142k", "1.2M". */
