@@ -204,11 +204,14 @@ it("shows pending results only in progress or stuck, keeping other options in th
   expect(page(items, shown)).toMatch(/1 ready to look at · 2 to try.*Report.*Things to try.*Combined session.*Both.*Lift.*Saved for later.*Steering/s);
 });
 
-it("counts hidden options in the same units as the Things to try heading", () => {
+it("counts hidden options and keeps the current preview visible if another group pushes it past the cutoff", () => {
   const options = Array.from({ length: 16 }, (_, i) => item({
     kind: "outcome", title: String(i), text: "Try it", experience: { kind: "demo", group: i < 10 ? undefined : i < 13 ? "One" : "Two" },
-  }, { id: String(i), projectId: "web" }));
+  }, { id: String(i), projectId: "web", revision: 1 }) as Outcome);
   expect(page(options, [])).toMatch(/16 to try.*Show 6 more/s);
+  const expanded = renderToStaticMarkup(createElement(ThingsToTry, { items: options, later: [], threads, context,
+    nameOf: () => "web", reading: "preview:11:1", setReading: vi.fn() }));
+  expect(expanded).toMatch(/One.*Try it.*Reply to Work.*Show less/s);
 });
 
 it("shows one submitted review, its current status and its original thread, including after a failure", () => {

@@ -595,6 +595,9 @@ it("keeps saved and restored siblings independent of replies in flight on deskto
   backend.pauseForUser(lead);
   expect(phone.getDashboard()).toMatchObject({ items: [], actions: [{ item: one, status: "paused" }, { item: both, status: "paused" }] });
   expect(backend.getQueue(lead).items).toHaveLength(2);
+  backend.resumeQueue(lead);
+  await waitFor(() => !desktop.getDashboard().actions.length, "both replies to complete");
+  expect(phone.getDashboard()).toMatchObject({ items: [], actions: [] });
 });
 
 it("accepts only explicit supported experiences, no arbitrary images or agent control over saving", async () => {
