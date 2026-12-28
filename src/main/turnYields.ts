@@ -23,8 +23,8 @@ export const slotYieldNote = (subagent: boolean) => subagent
   : "Don't run the command yet. A message is waiting for this turn to end. First do what this turn's own message asks, as far as you can without the slot. Then end your turn at a safe point, without asking again or starting other work. You keep your place in line. Call request_slot again once you go on, if you still need the slot.";
 /** Goes along with the last message waiting after a turn that was asked to end. */
 export const CONTINUE_NOTE = `${NIMIS_NOTE} You were asked to end an earlier turn because a message was waiting. Once you've dealt with this message, go on with the work you put off, unless something said since changes that.\n\n`;
-/** Sent when no message waits any more and none could take that along: it was withdrawn, or came from someone else. */
-export const GO_ON_NOTE = `${NIMIS_NOTE} You were asked to end an earlier turn because a message was waiting. None is now. Go on with the work you put off, if any is left, unless something said since changes that.`;
+/** Sent when none could take that along: it was withdrawn, came from someone else, or waits for a snooze to end. */
+export const GO_ON_NOTE = `${NIMIS_NOTE} You were asked to end an earlier turn because a message was waiting. Go on now with the work you put off, if any is left, unless something said since changes that.`;
 
 const PARTS = { direct: "what the user asked for in messages they wrote", other: "what the user didn't ask for in messages they wrote", conflict: "resolving the merge conflict" };
 /** The agent put off all of it, so it has to know which part isn't to be gone on with. */
@@ -62,6 +62,8 @@ export interface Yield {
   putOff?: Deferred;
   /** The running turn goes on with what was put off. */
   takenAlong?: true;
+  /** What the running turn, which has no other message, goes on with. */
+  goingOn?: Deferred;
 }
 
 /** Which threads' main agents have been told of a message that waits, and which have work to go back to. */
@@ -174,12 +176,16 @@ export class TurnYields {
     }
   }
 
-  /** The thread's turn, or its session, ended, on `work`. One that isn't `ok`, as it failed or was stopped, leaves what it was on to the user. */
-  turnEnded(threadId: string, ok: boolean, work: Deferred = {}): void {
-    const { told, calledOff } = this.threads[threadId] ?? {};
-    const left = this.deferredWork(threadId);
+  /**
+   * The thread's turn, or its session, ended, on `work`. One that isn't `ok`, as it failed or was stopped, leaves what it was on
+   * to the user. What it went on with comes back if it was `stopped`, as a message was sent now: any other stop has dealt with that.
+   */
+  turnEnded(threadId: string, ok: boolean, work: Deferred = {}, stopped = false): void {
+    const { told, calledOff, goingOn, putOff } = this.threads[threadId] ?? {};
+    // One that ended well all the same, without being asked to, is done with it.
+    const left = stopped && (!ok || told) ? { ...goingOn, ...putOff } : this.deferredWork(threadId);
     this.heard.delete(threadId);
-    this.set(threadId, { putOff: told && ok && !calledOff ? { ...left, ...work } : left });
+    this.set(threadId, { putOff: told && ok && !stopped && !calledOff ? { ...left, ...work } : left });
     this.ciWaits.delete(threadId);
   }
 
@@ -191,6 +197,12 @@ export class TurnYields {
   /** The thread's turn goes on with all it put off. */
   takeAlong(threadId: string): void {
     this.set(threadId, { ...this.threads[threadId], takenAlong: true });
+  }
+
+  /** The thread's turn, which has just started, goes on with this much of what it put off, and with nothing else. */
+  goOn(threadId: string, work: Deferred): void {
+    for (const part of ["direct", "other", "conflict"] as const) if (work[part]) this.without(threadId, part);
+    this.set(threadId, { ...this.threads[threadId], goingOn: work });
   }
 
   /** The turn that went on with what was put off doesn't any more: its message went back to the queue, say. */

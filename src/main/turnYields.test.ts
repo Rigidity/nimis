@@ -562,6 +562,143 @@ describe("what the turn put off", () => {
     expect(carried(t)).toEqual(["second"]);
   });
 
+  /** The thread is on work it had put off, in the turn of a message ("slow") or in one of its own, which runs for a while. */
+  const goingOn = async (how: string) => {
+    const t = await setUp();
+    t.backend.sendUserMessage(t.b, "slow");
+    expect(t.note()).toBe(YIELD_NOTE);
+    if (how === "by itself") {
+      t.backend.removeQueuedMessage(queued(t)[0].id);
+      // The fake agent takes its time only over a message that says so.
+      t.sent.mockImplementationOnce((input, ...rest) => FakeRunner.prototype.send.call(t.runner, { ...(input as AgentInput), text: "slow" }, ...rest));
+    }
+    t.end();
+    await waitFor(() => t.said().at(-1) === (how === "by itself" ? GO_ON_NOTE : "slow") && !!t.runner["cancelTurn"], "the turn that goes on with it");
+    expect(deferred(t)).toEqual([]);
+    return { ...t, before: carried(t).length, notes: () => t.said().filter((text) => text.startsWith(GO_ON_NOTE)).length };
+  };
+  const ways = ["with a message", "by itself"];
+
+  it.each(ways.flatMap((how) => [[how, true], [how, false]] as const))("comes back once with a message sent now over the turn that goes on with it %s (told of it: %s)", async (how, told) => {
+    const t = await goingOn(how);
+    const notes = t.notes();
+    t.backend.sendUserMessage(t.b, "second");
+    t.backend.sendUserMessage(t.b, "third");
+    if (told) expect(t.note()).toBe(YIELD_NOTE);
+    await t.backend.sendQueuedMessage(queued(t)[1].id, "now");
+    await t.idle();
+    // It goes with the last that waits, and only with that.
+    expect(t.said().slice(-2)).toEqual(["third", "second"]);
+    expect(carried(t).slice(t.before)).toEqual(["second"]);
+    expect(deferred(t)).toEqual([]);
+    await settle();
+    expect(t.notes()).toBe(notes);
+    t.backend.sendUserMessage(t.b, "later");
+    await t.idle();
+    expect(carried(t).slice(t.before)).toEqual(["second"]);
+  });
+
+  it.each(ways)("comes back again each time a message is sent now over it (%s)", async (how) => {
+    const t = await goingOn(how);
+    for (const text of ["slow 2", "last"]) {
+      t.backend.sendUserMessage(t.b, text);
+      await t.backend.sendQueuedMessage(queued(t)[0].id, "now");
+      await waitFor(() => t.said().at(-1) === text && !!t.runner["cancelTurn"], text);
+    }
+    await t.idle();
+    expect(carried(t).slice(t.before)).toEqual(["slow 2", "last"]);
+    expect(deferred(t)).toEqual([]);
+  });
+
+  it.each(ways)("isn't put off again if the turn was done before a message sent now could stop it (%s)", async (how) => {
+    const t = await goingOn(how);
+    const work = t.backend["yields"];
+    t.backend.sendUserMessage(t.b, "second");
+    vi.spyOn(t.runner, "interrupt").mockImplementationOnce(async () => feedSdk(t.backend, t.b, { type: "result", subtype: "success", is_error: false, result: "done", session_id: "s", uuid: crypto.randomUUID() }));
+    const ended = vi.spyOn(work, "turnEnded");
+    await t.backend.sendQueuedMessage(queued(t)[0].id, "now");
+    expect(ended.mock.calls[0]).toMatchObject([t.b, true, expect.anything(), true]);
+    await waitFor(() => t.said().at(-1) === "second", "the message");
+    expect(carried(t).slice(t.before)).toEqual([]);
+    expect(deferred(t)).toEqual([]);
+  });
+
+  it.each(ways)("waits for Resume if the message sent now over it is withdrawn (%s)", async (how) => {
+    const t = await goingOn(how);
+    const notes = t.notes();
+    t.backend.sendUserMessage(t.b, "second");
+    const [{ id }] = queued(t);
+    let stop!: () => void;
+    const interrupt = t.runner.interrupt.bind(t.runner);
+    vi.spyOn(t.runner, "interrupt").mockImplementationOnce((options) => new Promise<void>((resolve) => (stop = () => resolve(interrupt(options)))));
+    const sending = t.backend.sendQueuedMessage(id, "now");
+    t.backend.removeQueuedMessage(id);
+    stop();
+    await sending;
+    await waitFor(() => t.statusOf(t.b) === "idle", "the stop");
+    await settle();
+    expect(t.notes()).toBe(notes);
+    expect(t.backend.getQueue(t.b)).toMatchObject({ items: [], paused: expect.any(String), heldUpdates: true });
+    t.backend.resumeQueue(t.b);
+    await waitFor(() => t.notes() === notes + 1 && t.statusOf(t.b) === "idle", "the go-ahead");
+    expect(deferred(t)).toEqual([]);
+  });
+
+  it.each(ways.flatMap((how) => [[how, "stops the thread"], [how, "says to stop"], [how, "stops the thread as a message is sent now"]] as const))("is off for good once the user, while the turn goes on with it %s, %s", async (how, stop) => {
+    const t = await goingOn(how);
+    const notes = t.notes();
+    if (stop === "says to stop") {
+      t.backend.sendUserMessage(t.b, "Stop.");
+      await t.backend.sendQueuedMessage(queued(t)[0].id, "steer");
+    }
+    t.backend.sendUserMessage(t.b, "second");
+    const sending = stop === "stops the thread" ? undefined : t.backend.sendQueuedMessage(queued(t).at(-1)!.id, "now");
+    if (stop !== "says to stop") await t.backend.interruptThread(t.b);
+    await sending;
+    await waitFor(() => t.said().at(-1) === "second", "the message");
+    await t.idle();
+    await settle();
+    expect(carried(t).slice(t.before)).toEqual([]);
+    expect(t.notes()).toBe(notes);
+    expect(deferred(t)).toEqual([]);
+  });
+
+  it("stays behind the user's pause when a message is sent now over the turn that goes on with it", async () => {
+    const t = await goingOn("with a message");
+    t.backend.sendUserMessage(t.b, "second");
+    t.backend.sendUserMessage(t.b, "third");
+    t.backend.pauseForUser(t.b);
+    await t.backend.sendQueuedMessage(queued(t)[1].id, "now");
+    await waitFor(() => t.said().at(-1) === "third" && t.statusOf(t.b) === "idle", "the message");
+    await settle();
+    expect(queued(t).map(({ text }) => text)).toEqual(["second"]);
+    expect(deferred(t)).toEqual([t.b]);
+    expect(carried(t).slice(t.before)).toEqual([]);
+    t.backend.resumeQueue(t.b);
+    await t.idle();
+    expect(carried(t).slice(t.before)).toEqual(["second"]);
+  });
+
+  it("comes back in full, with what's off still left out, when a turn for one part of it is stopped for a message", () => {
+    const work = new TurnYields({}, () => {});
+    const end = () => work.turnEnded("t", false, { other: true }, true);
+    work["set"]("t", { putOff: { direct: 5, other: true, dropped: ["conflict"] } });
+    work.goOn("t", { direct: 5, dropped: ["conflict", "other"] });
+    expect(work.deferredWork("t")).toEqual({ other: true, dropped: ["conflict", "direct"] });
+    end();
+    expect(work.deferredWork("t")).toEqual({ direct: 5, other: true, dropped: ["conflict"] });
+    // Asked to end, it did so before the stop landed. The stop still leaves its own work to the user.
+    work.goOn("t", { direct: 5 });
+    work.tell("t");
+    work.turnEnded("t", true, { conflict: true }, true);
+    expect(work.deferredWork("t")).toEqual({ direct: 5, other: true, dropped: ["conflict"] });
+    // Only the turn that goes on with it brings it back.
+    work.goOn("t", { direct: 5, other: true });
+    work.turnStarted("t", []);
+    end();
+    expect(work.deferredWork("t")).toBeUndefined();
+  });
+
   it.each(["the user", "an agent"])("stays %s's for a watching assistant, whoever sent the message", async (whose) => {
     const t = await setUp();
     const lead = await t.backend.createAssistant({});
@@ -1138,6 +1275,54 @@ describe("what the turn put off", () => {
     t.end();
     await waitFor(() => t.said().at(-1) === GO_ON_NOTE && t.statusOf(t.b) === "idle", "the go-ahead");
     expect(queued(t)).toHaveLength(1);
+  });
+
+  it("goes with the message that waited for the thread to wake once it has, not ahead of it", async () => {
+    const t = await setUp();
+    t.backend.sendUserMessage(t.b, "news");
+    expect(t.note()).toBe(YIELD_NOTE);
+    t.backend.snoozeThread(t.b, 60);
+    t.store["db"].prepare("UPDATE queued_messages SET origin = json_set(COALESCE(origin, '{}'), '$.waitForWake', json('true')) WHERE id = ?").run(queued(t)[0].id);
+    t.backend.unsnoozeThread(t.b);
+    t.end();
+    await t.idle();
+    expect(carried(t)).toEqual(["news"]);
+    expect(t.said()).not.toContain(GO_ON_NOTE);
+  });
+
+  it.each(["the user's", "one held for the snooze too"])("doesn't start ahead of a message behind one that waits for the thread to wake (%s)", async (which) => {
+    const t = await setUp();
+    t.backend.sendUserMessage(t.b, "news");
+    expect(t.note()).toBe(YIELD_NOTE);
+    // The user's message wakes the thread, and they snooze it again before its turn ends.
+    t.backend.snoozeThread(t.b, 60);
+    t.backend.sendUserMessage(t.b, "Do not merge PR 2");
+    expect(t.store.getThread(t.b)!.snoozedUntil).toBeNull();
+    t.backend.sendUserMessage(t.b, "third");
+    t.backend.snoozeThread(t.b, 60);
+    const held = which === "the user's" ? queued(t).slice(0, 1) : queued(t);
+    for (const { id } of held) t.store["db"].prepare("UPDATE queued_messages SET origin = json_set(COALESCE(origin, '{}'), '$.waitForWake', json('true')) WHERE id = ?").run(id);
+    const before = t.said().length;
+    t.end();
+    if (which === "the user's") {
+      await waitFor(() => t.statusOf(t.b) === "idle", "the turn's end");
+      await settle();
+      t.backend["drainQueue"](t.b);
+      await settle();
+      expect(t.said().slice(before)).toEqual([]);
+      expect(deferred(t)).toEqual([t.b]);
+      t.backend.unsnoozeThread(t.b);
+      await t.idle();
+      expect(t.said().slice(-3)).toEqual(["news", "Do not merge PR 2", "third"]);
+      expect(carried(t)).toEqual(["third"]);
+      expect(t.said()).not.toContain(GO_ON_NOTE);
+      expect(deferred(t)).toEqual([]);
+    } else {
+      // All of them wait for that, so the work goes on, and isn't told that nothing waits.
+      await waitFor(() => t.said().at(-1) === GO_ON_NOTE && t.statusOf(t.b) === "idle", "the go-ahead");
+      expect(queued(t)).toHaveLength(3);
+      expect(GO_ON_NOTE).not.toContain("None is now");
+    }
   });
 
   it("waits for the report on a PR that an assistant is still to get", async () => {

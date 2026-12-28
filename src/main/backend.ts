@@ -6370,9 +6370,9 @@ export class Backend {
     const apart = work.direct && (work.other || work.conflict) && this.assistantHears(id);
     try {
       const others = (["other", "conflict"] as const).filter((part) => work[part]);
-      this.sendNow(id, goOnNote(apart ? { direct: work.direct, dropped: [...(work.dropped ?? []), ...others] } : work), [], { note: true, directReportAt: work.direct });
-      if (apart) this.yields.without(id, "direct");
-      else this.yields.forget(id);
+      const now = apart ? { direct: work.direct, dropped: [...(work.dropped ?? []), ...others] } : work;
+      this.sendNow(id, goOnNote(now), [], { note: true, directReportAt: work.direct });
+      this.yields.goOn(id, now);
     } catch (err) {
       this.failPrTurn(id, err);
       this.pauseQueue(id, errorMessage(err));
@@ -6405,13 +6405,15 @@ export class Backend {
     const queue = this.store.listQueue(threadId);
     // Ambiguous old check lists can contain arbitrary GitHub text. They
     // require inspection, never a paid replay. Leave direct work runnable.
-    const head = queue.find(canAutoSend);
+    const waiting = queue.filter(canAutoSend);
+    const head = waiting[0];
     if (!head && queue.length) {
       this.pauseQueue(threadId, "Inspect the older PR report. Edit or remove it before resuming.");
       return;
     }
-    // What the thread put off goes once nothing is ahead of it. A snooze holds some messages, but not work.
-    const work = !head || (head.origin?.waitForWake && thread.snoozedUntil !== null) ? this.workToResume(threadId) : undefined;
+    // What the thread put off goes once nothing is ahead of it. A snooze holds some messages, but not work. One behind
+    // those that it doesn't hold keeps its place ahead of the work.
+    const work = waiting.every((m) => m.origin?.waitForWake && thread.snoozedUntil !== null) ? this.workToResume(threadId) : undefined;
     if (work ? this.stopped(thread.provider) : !head || !this.canGo(thread, head)) return;
     // Preserve the automatic handoff before another watch report starts a turn.
     // The queue still needs resuming if delegation ends while tasks finish.
@@ -7353,7 +7355,7 @@ export class Backend {
     if (wasInterrupted && !end.ok) this.appendEvent(threadId, { kind: "interrupted" });
     if (wasInterrupted) this.lastTurnStopped.add(threadId);
     else this.lastTurnStopped.delete(threadId);
-    this.yields.turnEnded(threadId, end.ok && !wasInterrupted, this.turnWork(threadId));
+    this.yields.turnEnded(threadId, end.ok, this.turnWork(threadId), wasInterrupted);
     const stillBusy = this.answered(threadId, end.answers);
     if (!stillBusy && !this.hasActiveTasks(threadId) && !this.pendingReports.has(threadId)) this.deliveryLimits.delete(threadId);
     const error = !end.ok && !wasInterrupted ? (end.failure ?? "the turn failed") : null;
