@@ -108,7 +108,7 @@ it("keeps a marked PR ready across a restart, before GitHub answers again and wh
   t.link(t.worker, "acme/app#12");
   put(false);
   await t.backend.refreshLinks();
-  const { itemId } = await t.call(t.worker, "mark_ready", { ...note, pr: "acme/app#12", reviewedHead: "a".repeat(40) });
+  const { itemId } = await t.call(t.worker, "mark_ready", { ...note, pr: "acme/app#12" });
   await t.backend.shutdown();
 
   t.github.failWith = new Error("offline");
@@ -158,7 +158,7 @@ it("records a review while CI runs, which counts only for that commit's own pass
   put(first, "pending");
   // It looks at GitHub first, which hadn't said anything about the PR.
   const recorded = await review(first.toUpperCase());
-  expect(recorded.notListed).toBe("GitHub still shows checks or something else to do");
+  expect(recorded.notListed).toBe("checks running");
   expect(t.items()).toMatchObject([{ revision: 1, body: { ...note, notReady: null, reviewedHead: first } }]);
   expect((await t.call(t.worker, "list_dashboard", {})).items).toMatchObject([{ reviewedHead: first, notListed: recorded.notListed }]);
   const seen: boolean[] = [];

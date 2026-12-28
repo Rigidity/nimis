@@ -3,8 +3,10 @@
 // holds it up.
 
 import { z } from "zod";
-import { DASHBOARD_LIMITS, type DashboardItem, marksReady, type OutcomeBody, type ReadyBody, reviewGap, type SuggestionBody } from "@shared/dashboard";
+import { DASHBOARD_LIMITS, type DashboardItem, type OutcomeBody, prBlocker, type ReadyBody, reviewGap, type SuggestionBody } from "@shared/dashboard";
 import type { Project, Thread, ThreadLink } from "@shared/types";
+import { openReviews } from "@shared/dashboardReview";
+import { latestLink } from "@shared/readyMerges";
 import { prIdentity } from "@shared/workDecision";
 import { hasCredential } from "@shared/credentialMarkers";
 import { dashboardImage } from "./dashboardAgents";
@@ -84,15 +86,14 @@ export class DashboardNotes {
     if (args.notReady === undefined && missing.length) throw new Error(`Give ${missing.join(" and ")} for a PR that's ready, or notReady for one that isn't.`);
     if (args.notReady === undefined && !args.reviewedHead) throw new Error("Give reviewedHead, the full SHA of the commit that the clean review covers and you tested, or notReady for a PR that isn't ready.");
     if (args.notReady !== undefined && (args.reviewedHead || args.noCi)) throw new Error("Give reviewedHead for a clean review, or notReady for a PR that isn't ready, not both.");
+    const before = noteOn(link.ref);
     // A PR opened or pushed just now may not have been looked at yet, so it isn't known whether it's in a stack, or that it's at that commit.
     if (args.notReady === undefined && ((!args.stackTitle && link.pr?.below === undefined) || args.reviewedHead !== link.pr?.head)) {
-      const known = noteOn(link.ref);
       await Promise.race([this.backend.refreshLinks(thread.id), new Promise((resolve) => setTimeout(resolve, GITHUB_WAIT).unref())]);
       ({ thread, link } = find());
       const now = noteOn(link.ref);
-      if (now?.id !== known?.id || now?.revision !== known?.revision) throw new Error("This PR's note was changed or put away meanwhile. Check why before you mark it again.");
+      if (now?.id !== before?.id || now?.revision !== before?.revision) throw new Error("This PR's note was changed or put away meanwhile. Check why before you mark it again.");
     }
-    const before = noteOn(link.ref);
     const below = link.pr?.below ? noteOn(link.ref.replace(/\d+$/, String(link.pr.below))) : undefined;
     const stack = args.stackTitle ? { title: oneLine(args.stackTitle), at: this.now() } : before?.body.stack ?? below?.body.stack;
     if (args.notReady === undefined && link.pr?.below && !stack) throw new Error(`Give stackTitle too, a few words on what the whole stack does, like "CSV import". ${link.ref} is on top of #${link.pr.below}, and the user sees the stack under that title.`);
@@ -113,13 +114,12 @@ export class DashboardNotes {
       l.kind === "github-pr" && l.role === "implementing" && prIdentity(l.ref) === prIdentity(item.pr));
   }
 
-  /** Why a PR marked ready isn't listed as ready, as GitHub last had it. Leaves out what it may be stacked on. */
-  whyNotListed({ body, pr, threadId }: DashboardItem): string | null {
-    const link = this.backend.getThread(threadId ?? "")?.links.find((l) => l.kind === "github-pr" && prIdentity(l.ref) === prIdentity(pr));
-    if (body.kind !== "ready" || body.notReady || !link || marksReady(body, link)) return null;
-    // @prompt Why a reviewed PR isn't in Ready
-    return reviewGap(body, link.pr) ?? "GitHub still shows checks or something else to do";
-    // @endprompt
+  /** Why a PR marked ready isn't listed as ready, as GitHub last told any thread. Leaves out what it may be stacked on. */
+  whyNotListed({ body, pr }: DashboardItem): string | null {
+    const linked = body.kind === "ready" && !body.notReady && openReviews(this.backend.listThreads()).get(prIdentity(pr)!);
+    if (!linked) return null;
+    const link = latestLink(linked);
+    return reviewGap(body, link.pr) ?? prBlocker(link);
   }
 
   /** The open thread here that's doing the PR's work, and its link to it. */

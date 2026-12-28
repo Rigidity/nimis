@@ -6,7 +6,7 @@
 
 import type { DesktopState, LinkedReady } from "@shared/desktop";
 import { isOpenPr, latestLink, prWorkers } from "@shared/readyMerges";
-import { prReady, reviewGap } from "@shared/dashboard";
+import { prBlocker, prReady, reviewGap } from "@shared/dashboard";
 import { currentConflict, openReviews, type DashboardAction } from "@shared/dashboardReview";
 import { stackTitle } from "./notes";
 import type { DashboardLive } from "@shared/dashboardPage";
@@ -18,7 +18,7 @@ import { toolLabel } from "@shared/tools";
 import { prIdentity } from "@shared/workDecision";
 import { type CardItem, currentCard, unfinished } from "../cardAnswer";
 import { count, isWorking } from "../activity";
-import { CONFLICTS_LABEL, githubState, isDone, shortRef, unresolvedLabel } from "../linkView";
+import { isDone, shortRef } from "../linkView";
 import { STATUS, statusLabel, type TONE } from "../status";
 import { recentActivity } from "../threadTree";
 import { timeAgoPhrase } from "../time";
@@ -171,23 +171,6 @@ export interface DashboardInput {
   reading?: string | null;
 }
 
-/**
- * What GitHub shows is left to do on an open PR, in a few words; null when nothing is. Anything it has never said
- * counts against it. While it works out conflicts again, as after each merge, its last answer stands (see withKnownConflicts).
- */
-export function prBlocker(link: Pick<ThreadLink, "kind" | "state" | "pr">): string | null {
-  if (prReady(link)) return null;
-  const { pr } = link;
-  if (githubState(link) === "draft") return "draft";
-  if (!pr) return "checking GitHub";
-  if (pr.conflicts) return CONFLICTS_LABEL.toLowerCase();
-  if (pr.checks === "failing") return CHECKS_LABEL.failing.toLowerCase();
-  if (pr.review === "changes-requested") return REVIEW_LABEL["changes-requested"].toLowerCase();
-  if (pr.unresolved) return unresolvedLabel(pr.unresolved);
-  if (pr.checks === "pending" || pr.running) return CHECKS_LABEL.pending.toLowerCase();
-  return "checking for conflicts";
-}
-
 interface OpenPr {
   key: string;
   thread: Thread;
@@ -263,7 +246,7 @@ function openPrs(
     // Each thread keeps its own copy: the newest is what GitHub said last.
     const link = latestLink(linked);
     const lead = workers.map(w => handling(w.thread, key)).find(Boolean);
-    const doing = workers.map((w) => onIt(w.thread)).find(Boolean) ?? (lead && `coordinated by ${lead.title}`);
+    const doing = [thread, ...workers.map((w) => w.thread)].map(onIt).find(Boolean) ?? (lead && `coordinated by ${lead.title}`);
     const left = prBlocker(link) ?? unmarked(notes, note);
     const reviewed = note?.body.reviewedHead && !note.body.notReady && (reviewGap(note.body, link.pr) ?? (left && "agent review done"));
     return {
@@ -427,7 +410,7 @@ export function dashboard({ projects, threads, waiting, tasks, live, asking, not
     if (problem) {
       const blockers = members.flatMap(p => p.blocker ? [p.blocker] : []);
       stuck.push({ kind: "thread", id, thread, failed: status === "failed", unread: thread.attentionAt !== null,
-        prTitle, prs, notes: [], actionProblem: [asked?.at && shipping, problem, earlierShip && "Ship request and follow-up paused.", ...new Set(blockers)].filter(Boolean).join(" · ") });
+        prTitle, prs, notes: [], actionProblem: [shipping, problem, earlierShip && "Ship request and follow-up paused.", ...new Set(blockers)].filter(Boolean).join(" · ") });
       continue;
     }
     const approval = thread.status === "awaiting-approval" || stopped.has(threadId);
@@ -456,8 +439,7 @@ export function dashboard({ projects, threads, waiting, tasks, live, asking, not
     if (!request) return [left];
     return [{ ...left, rest: true, prs: rest.map(p => ({ ...p,
       blocker: p.blocker ? `${p.blocker} · not in your ${request}` : `marked ready, but not in your ${request}`,
-      // The thread that has the request works on that, not on these.
-      ...(represented.has(p.thread.id) && { doing: undefined }) })) }];
+      ...(p.doing && represented.has(p.thread.id) && { doing: "its agent is on your request" }) })) }];
   });
   const prs = listed.filter(pr => !covered.has(pr.key));
   const reviews = groups.filter((g) => "kind" in g || g.prs.some((p) => !p.blocker));
@@ -553,7 +535,7 @@ export function dashboard({ projects, threads, waiting, tasks, live, asking, not
       }
     }
     if (blockedReport && reports && (unread || reading === `stuck:${turn}`)) {
-      stuck.push({ kind: "thread", id: `stuck:${turn}`, thread, failed, unread, ...summary(reported), notes: notesOf(reported) });
+      stuck.push({ kind: "thread", id: `stuck:${turn}`, thread, failed, unread, ...summary(reported.filter(pr => !inRow(pr))), notes: notesOf(reported) });
     } else if (toRead && cutOff === false) {
       ready.push({ kind: "report", id: `report:${turn}`, thread, since: recentActivity(thread), unread, ...summary(reported.filter(pr => !inRow(pr))) });
     } else if (failed || (finished && cutOff) || left.some((pr) => pr.stuck)) {
@@ -563,7 +545,7 @@ export function dashboard({ projects, threads, waiting, tasks, live, asking, not
       else stuck.push({ kind: "thread", id: `stuck:${turn}`, thread, failed, unread, ...summary(left, !failed && !cutOff), notes: notesOf(left) });
     // Until it's known how it ended, it's in progress, so a failed refresh hides nothing.
     } else if (left.length || toRead || !finished) list(left);
-    else if (row) row.report = { unread: unread && !heard, prs: "", notes: [] };
+    else if (row) row.report = { unread: unread && !coordinator, prs: "", notes: [] };
     // The rest is done, and has been read or is reported by the thread that coordinates it.
   }
   const place = new Map(projects.map((p, i) => [p.id, i]));

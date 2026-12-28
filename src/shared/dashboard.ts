@@ -2,6 +2,7 @@
 // answers. Nimis derives the rest of the page (stopped threads, progress, merges) from live state. An item
 // is never permission for anything, and one without an answer never counts as a yes.
 
+import { CHECKS_LABEL, CONFLICTS_LABEL, REVIEW_LABEL, unresolvedLabel } from "./links";
 import type { PrStatus, Settings, Thread, ThreadLink } from "./types";
 import { prIdentity } from "./workDecision";
 
@@ -299,6 +300,23 @@ export function prReady(link: Pick<ThreadLink, "kind" | "state" | "pr">): boolea
   const { pr } = link;
   return link.kind === "github-pr" && link.state === "open" && !!pr && !pr.running
     && (pr.checks === null || pr.checks === "passing") && pr.conflicts === false && pr.review !== "changes-requested" && pr.unresolved === 0;
+}
+
+/**
+ * What GitHub shows is left to do on an open PR, in a few words; null when nothing is. Anything it has never said
+ * counts against it. While it works out conflicts again, as after each merge, its last answer stands.
+ */
+export function prBlocker(link: Pick<ThreadLink, "kind" | "state" | "pr">): string | null {
+  if (prReady(link)) return null;
+  const { pr } = link;
+  if (link.state === "draft") return "draft";
+  if (!pr) return "checking GitHub";
+  if (pr.conflicts) return CONFLICTS_LABEL.toLowerCase();
+  if (pr.checks === "failing") return CHECKS_LABEL.failing.toLowerCase();
+  if (pr.review === "changes-requested") return REVIEW_LABEL["changes-requested"].toLowerCase();
+  if (pr.unresolved) return unresolvedLabel(pr.unresolved);
+  if (pr.checks === "pending" || pr.running) return CHECKS_LABEL.pending.toLowerCase();
+  return "checking for conflicts";
 }
 
 /** Why the review a note records doesn't make the PR ready as GitHub has it now, in a few words. Null when it does, or when the note is from before notes named a commit. */

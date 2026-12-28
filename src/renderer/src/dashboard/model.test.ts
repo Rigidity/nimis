@@ -1,9 +1,9 @@
 import { describe, expect, it } from "vitest";
 import type { DashboardLive } from "@shared/dashboardPage";
 import type { ApprovalRequest, PrStatus, Project, TaskCounts, Thread, ThreadLink } from "@shared/types";
-import { byProject, dashboard, hasNewReport, type DashboardInput, type DashboardModel, needsYou, permissionTitle, prBlocker, projectSummary, type ReviewGroup, shorten, stillOpen } from "./model";
+import { byProject, dashboard, hasNewReport, type DashboardInput, type DashboardModel, needsYou, permissionTitle, projectSummary, type ReviewGroup, shorten, stillOpen } from "./model";
 import { STATUS } from "../status";
-import { type ReadyNote } from "@shared/dashboard";
+import { prBlocker, type ReadyNote } from "@shared/dashboard";
 import type { DashboardAction } from "@shared/dashboardReview";
 import { prIdentity } from "@shared/workDecision";
 
@@ -927,6 +927,19 @@ describe("a stack that isn't ready yet", () => {
     expect([page.held.length, page.stuck.length]).toEqual([1, 1]);
   });
 
+  it("isn't stuck, or listed twice, where two threads have the same PR", () => {
+    // Its coordinator wrote the note and works on it, whatever it's on top of.
+    const top = link("acme/web#2", { pr: pr({ below: 1 }) });
+    const threads = [thread("lead", { status: "running", links: [top] }), thread("worker", { parentId: "lead", links: [top] })];
+    const page = show({ threads, notes: new Map([["acme/web#2", { ...note(), threadId: "lead" }]]) });
+    expect([page.stuck, page.progress.length]).toEqual([[], 1]);
+    // One left out of a request, with two unread replies.
+    const red = link("acme/web#2", { pr: pr({ below: 1, checks: "failing" }) });
+    const both = show({ threads: [thread("a", { links: [link("acme/web#1"), red], attentionAt: 5 }), thread("b", { links: [red], attentionAt: 5 })], notes: new Map([["acme/web#1", note()]]),
+      actions: [{ threadId: "a", ship: true, status: "unconfirmed", reviews: [{ ref: "acme/web#1", revision: "v" }] }] });
+    expect(JSON.stringify(lines(both.stuck)).match(/#2/g)).toHaveLength(1);
+  });
+
   it("isn't stuck while someone is on any of it", () => {
     const [bottom, top] = links({});
     const notes = new Map([["acme/web#1", note("fixing review")], ["acme/web#2", note("waiting for #1")]]);
@@ -945,8 +958,15 @@ describe("a stack that isn't ready yet", () => {
   });
 
   it("leaves a coordinated worker's reply to its coordinator", () => {
-    const threads = [thread("a", { links: links({ checks: "pending" }), attentionAt: 5 }), thread("lead")];
-    expect(show({ threads, live: known(threads, { a: ["lead"] }) }).held[0].prs[0].report?.unread).toBe(false);
+    const unread = (status: Thread["status"], notes?: DashboardInput["notes"]) => {
+      const threads = [thread("a", { links: links({ checks: notes ? "passing" : "pending" }), attentionAt: 5 }), thread("lead", { status })];
+      const live = known(threads, { a: ["lead"] });
+      live.open.a.attendedBy = [{ id: "lead", activityAt: threads[1].activityAt }] as never;
+      const { held, stuck } = show({ threads, live, ...(notes && { notes }) });
+      return ([...held, ...stuck] as ReviewGroup[])[0].prs[0].report?.unread;
+    };
+    // An idle one doesn't see to it.
+    expect([unread("running"), unread("idle"), unread("idle", new Map([["acme/web#1", note("untested")]]))]).toEqual([false, true, true]);
   });
 
   it("carries its thread's unread reply", () => {
@@ -1050,8 +1070,8 @@ describe("submitted dashboard actions", () => {
       expect([lines(stuck), lines(held), reviews], status).toEqual([["Stopped #1, #2".replace("Stopped", status === "failed" ? "Failed" : "Stopped")], ["#3 marked ready, but not in your Ship request"], []]);
     }
     // The thread that has the request isn't on this one, even if it owns it.
-    const own = show({ threads: [thread("a", { status: "running", links: [...links, ...added({}).links] })], actions: [action] });
-    expect(own.held.map((g) => [g.rest, g.prs.map((p) => p.doing)])).toEqual([[true, [undefined]]]);
+    const own = show({ threads: [thread("a", { status: "running", links: [...links, ...added({ checks: "failing" }).links] })], actions: [action] });
+    expect(own.held.map((g) => [g.rest, g.prs.map((p) => p.doing)])).toEqual([[true, ["its agent is on your request"]]]);
     // A reply about it is a request of its own.
     const reply = view({}, "queued", { threadId: "c", reviews: [{ ref: "acme/web#3", revision: "v" }], ship: false, status: "queued" });
     expect([reply.held, reply.progress.map(p => p.text)]).toEqual([[], ["Queued · #3", "Queued · Ship request · #1, #2"]]);
