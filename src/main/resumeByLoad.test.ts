@@ -283,11 +283,14 @@ describe("after Nimis stopped unexpectedly", () => {
   });
 
   it.each([
-    [true, "idle", true],
-    [false, "idle", false],
-    [false, "running", false],
-  ] as const)("goes on with work a thread put off, with nothing queued, only if threads are resumed (%s, %s)", async (resumeOnLaunch, status, goesOn) => {
-    const t = await start([{ id: "a", status }], { crashed: true }, (store) => {
+    [true, "idle", "", true],
+    [false, "idle", "", false],
+    [false, "running", "", false],
+    [true, "running", ", resumed once already", false],
+    [true, "idle", ", after a second crash", false],
+  ] as const)("goes on with work a thread put off, with nothing queued, only if threads are resumed (%s, %s%s)", async (resumeOnLaunch, status, how, goesOn) => {
+    const t = await start([{ id: "a", status }], { crashed: true, before: how.includes("second") ? [30] : [] }, (store) => {
+      if (how.includes("once")) store.setSetting("autoResumed", ["a"]);
       store.setSetting("sessionProcesses", [{ launch: "before", pid: 100, started: T0, threadId: "a", provider: "claude" }]);
       store.setSetting("resumeOnLaunch", resumeOnLaunch);
       store.setSetting("deferredWork", { a: { putOff: { direct: 5 } } });

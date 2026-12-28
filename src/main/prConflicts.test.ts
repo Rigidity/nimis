@@ -1397,6 +1397,17 @@ describe("PR conflicts", () => {
     await t.backend.shutdown();
   });
 
+  it("leaves a conflict that's put off to the user once they stop the idle thread", async () => {
+    const t = await putOffConflict();
+    t.backend.pauseForUser(t.id);
+    t.next();
+    await waitFor(() => t.statusOf(t.id) === "idle", "the message");
+    expect(t.backend["conflicts"].attempting(t.id)).toBe(true);
+    await t.backend.interruptThread(t.id);
+    expect(t.link(t.id, t.ref)!.conflictResolution).toMatchObject({ attempts: 1, blocked: true });
+    await t.backend.shutdown();
+  });
+
   it("lets a turn that was asked to end still ask for another attempt", async () => {
     const t = await putOffConflict("ship it", "CONFLICT_RETRY");
     expect(t.link(t.id, t.ref)!.conflictResolution).toMatchObject({ attempts: 1, blocked: false });

@@ -2409,6 +2409,14 @@ it("keeps the user's work and a paired lead's apart when one puts off the other"
   expect(b.backend["yields"].deferredWork(worker.id)).toEqual({ other: true });
   end();
   await waitFor(() => said().at(-1) === GO_ON_NOTE, "the lead's work");
+  // The user's own work, gone on with, isn't the lead's to see.
+  const receipt = { thread: worker.id, messages: b.backend.getEvents(worker.id).flatMap(({ event }) => event.kind === "user" ? [event.uuid!] : []) };
+  const owns = () => (b.backend.desktops as unknown as { ownsTurn(r: object): boolean }).ownsTurn(receipt);
+  b.store.appendEvent(worker.id, { kind: "user", text: "the lead's", uuid: receipt.messages[0] });
+  b.store.appendEvent(worker.id, { kind: "user", text: GO_ON_NOTE, uuid: randomUUID(), fromNimis: true });
+  expect(owns()).toBe(true);
+  b.store.appendEvent(worker.id, { kind: "user", text: GO_ON_NOTE, uuid: randomUUID(), fromNimis: true, directReportAt: 5 });
+  expect(owns()).toBe(false);
 });
 
 it("still shows a lead its paired worker's result, and lets it stop that, once the worker goes on with work it put off", async () => {

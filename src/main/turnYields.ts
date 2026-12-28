@@ -1,7 +1,7 @@
 // Queued messages go when the thread's turn ends, so a turn held open to wait for CI or a build slot holds
 // them all up, a request to ship included. This asks the agent to end its turn once a message arrives, and
 // has it pick up afterwards what it put off. A message that waited before the turn began cuts only waits
-// short: the turn is on the one ahead of it, such as that request. Messages stay in the queue, where order,
+// short, as the turn may be on an earlier one, such as that request. Messages stay in the queue, where order,
 // edits, removal and pauses work as ever, so the agent is told only that there is one.
 //
 // Nothing is interrupted for it but waits: a call that waits for a slot returns (see SlotQueue.interrupt), and
@@ -12,7 +12,7 @@ import { NIMIS_NOTE } from "@shared/watchNote";
 import type { AgentRecord } from "./runner";
 import type { ReturnedCall } from "./slotRuns";
 
-const YIELD = "A message is waiting for this turn to end. First do what this turn's own message asks, as far as you can without waiting. Then end your turn at a safe point. Don't start other work or stay to wait for CI, a build slot or a review. To hear about CI, use watch_thread with checks. Nimis tells you when to go on with the rest. Ignore this if that message has already reached you.";
+const YIELD = "A message is waiting for this turn to end. First do what this turn's own message asks, as far as you can without waiting. Then end your turn at a safe point. Don't start other work or stay to wait for CI, a build slot or a review. To hear about CI, use watch_thread with checks. Nimis tells you when to go on with the rest. Ignore this if the waiting message has already reached you.";
 /** Tells the main agent, mid-turn, that a message waits. */
 export const YIELD_NOTE = `${NIMIS_NOTE} ${YIELD}`;
 /** Follows the result of a CI watch that Nimis moved to the background, which Claude Code says the user did. */
@@ -179,7 +179,7 @@ export class TurnYields {
     this.set(threadId, { ...this.threads[threadId], takenAlong: true });
   }
 
-  /** The message that was to have the thread go on went back to the queue. */
+  /** The turn that went on with what was put off doesn't any more: its message went back to the queue, say. */
   putBack(threadId: string): void {
     this.set(threadId, { ...this.threads[threadId], takenAlong: undefined });
   }
@@ -200,7 +200,7 @@ export class TurnYields {
     this.set(threadId, { putOff: this.deferredWork(threadId) });
   }
 
-  /** The thread is told to go on with what it put off, or isn't to any more, apart from what's `left` of it. */
+  /** Clears what the thread put off, except `left`, and that it was told of a message. */
   forget(threadId: string, left?: Deferred): void {
     this.heard.delete(threadId);
     this.set(threadId, { behind: this.threads[threadId]?.behind, putOff: left });

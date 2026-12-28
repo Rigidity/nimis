@@ -3,6 +3,7 @@ import { holdNextTurn, makeBackend, makeProject, waitFor } from "../test/helpers
 import { FakeRunner } from "../sandbox/fakeRunner";
 import { feedSdk } from "../test/sdkEvents";
 import { nimisMcp } from "./mcp";
+import { SLOT_WAIT_MS } from "./slots";
 import { FakeCodexServer } from "./codex/fakeServer";
 import { CodexRunner } from "./codex/runner";
 import type { AgentInput, RunnerHooks } from "./runner";
@@ -121,7 +122,12 @@ describe("a wait for a build slot", () => {
     waiter.answer!(false);
     expect((await answer).note).toBe(slotYieldNote(false));
     // The next is brief too, however often it asks.
-    expect(waiter.brief).toBe(true);
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    onTestFinished(() => void vi.useRealTimers());
+    const again = t.ask(t.b);
+    await vi.advanceTimersByTimeAsync(SLOT_WAIT_MS);
+    expect((await again).note).toBe(slotYieldNote(false));
+    vi.useRealTimers();
     t.backend.slots.release(t.a, t.held.slotId);
     const granted = await t.ask(t.b);
     expect(granted.granted).toBeUndefined();
@@ -253,6 +259,29 @@ describe("a wait for a build slot", () => {
     await waitFor(() => t.said().at(-1) === "ship it", "the message");
     expect(t.waiting().map((w) => w.slotId)).toEqual([slotId]);
     next();
+    await t.idle();
+  });
+
+  it.each(["before", "after"])("is short for the main agent though a background sub-agent left the place, with a message from %s its call", async (when) => {
+    const t = await setUp();
+    const asked = vi.spyOn(t.backend["slotRuns"], "askedBy").mockReturnValue("toolu_agent");
+    const first = t.ask(t.b, "toolu_ask");
+    await waitFor(() => t.waits(t.b), "the sub-agent's call");
+    t.backend.slots["waiting"][0].answer!(false);
+    await first;
+    asked.mockRestore();
+    if (when === "before") t.backend.sendUserMessage(t.b, "ship it");
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    onTestFinished(() => void vi.useRealTimers());
+    const answer = t.ask(t.b);
+    if (when === "before") await vi.advanceTimersByTimeAsync(SLOT_WAIT_MS);
+    else {
+      await vi.advanceTimersByTimeAsync(1);
+      t.backend.sendUserMessage(t.b, "ship it");
+    }
+    expect((await answer).note).toBe(slotYieldNote(false));
+    vi.useRealTimers();
+    t.end();
     await t.idle();
   });
 
@@ -747,7 +776,98 @@ describe("what the turn put off", () => {
     expect(work.deferredWork(t.b)).toEqual({ direct });
   });
 
-  it("goes on after an agent stops the turn of its own message", async () => {
+  it.each([true, false])("goes on after an agent stops the turn of its own message (an assistant watches: %s)", async (watched) => {
+    const t = await setUp();
+    if (watched) {
+      const lead = await t.backend.createAssistant({});
+      await waitFor(() => t.statusOf(lead.id) === "idle", "the assistant");
+      t.backend.watchThread(lead.id, t.b, ["finished"]);
+    }
+    t.backend.sendMessage(t.b, "slow", t.a);
+    expect(t.note()).toBe(YIELD_NOTE);
+    t.end();
+    await waitFor(() => t.said().at(-1)!.includes("slow") && t.statusOf(t.b) === "running", "the agent's message");
+    const answer = await nimisMcp(t.backend, t.a).call("interrupt_thread", { threadId: t.b, pauseQueue: false });
+    expect(answer.isError).toBeFalsy();
+    await waitFor(() => t.said().at(-1) === GO_ON_NOTE && t.statusOf(t.b) === "idle", "the user's work");
+  });
+
+  it("is off once the user says so while it's idle", async () => {
+    const t = await heldBack();
+    t.backend.sendUserMessage(t.b, "Stop. Don't do anything else.");
+    await waitFor(() => t.said().at(-1)!.startsWith("Stop.") && t.statusOf(t.b) === "idle", "the message");
+    t.backend.resumeQueue(t.b);
+    await t.idle();
+    expect(t.said().at(-1)).toBe("ship it");
+    expect(carried(t)).toEqual([]);
+    expect(deferred(t)).toEqual([]);
+  });
+
+  it("isn't gone on with by itself after a turn in between failed", async () => {
+    const t = await setUp();
+    for (const text of ["fail", "second"]) t.backend.sendUserMessage(t.b, text);
+    expect(t.note()).toBe(YIELD_NOTE);
+    t.end();
+    await waitFor(() => t.statusOf(t.b) === "error", "the failure");
+    t.backend.removeQueuedMessage(queued(t)[0].id);
+    await settle();
+    expect(t.said()).not.toContain(GO_ON_NOTE);
+    expect(deferred(t)).toEqual([t.b]);
+  });
+
+  it("goes on once an agent withdraws the last message of a queue it paused", async () => {
+    const t = await setUp();
+    const mcp = nimisMcp(t.backend, t.a);
+    for (const text of ["slow", "second"]) t.backend.sendMessage(t.b, text, t.a);
+    expect(t.note()).toBe(YIELD_NOTE);
+    t.end();
+    await waitFor(() => t.said().at(-1)!.includes("slow") && t.statusOf(t.b) === "running", "the first");
+    await mcp.call("interrupt_thread", { threadId: t.b, pauseQueue: true });
+    await waitFor(() => t.statusOf(t.b) === "idle", "the stop");
+    const { revision, items } = JSON.parse((await mcp.call("get_queue", { threadId: t.b })).content[0].text) as { revision: string; items: { id: string }[] };
+    const removed = await mcp.call("remove_queued", { threadId: t.b, messageId: items[0].id, revision });
+    expect(removed.isError, removed.content[0].text).toBeFalsy();
+    await waitFor(() => t.said().at(-1) === GO_ON_NOTE && t.statusOf(t.b) === "idle", "the user's work");
+  });
+
+  it("is work an agent can't settle the thread over, and says nothing of an assistant's", async () => {
+    const t = await heldBack();
+    vi.spyOn(t.store, "listQueue").mockReturnValue([]);
+    expect(t.backend["activeWork"](t.store.getThread(t.b)!)).toBe(true);
+    t.store["db"].prepare("UPDATE threads SET assistant = 1 WHERE id = ?").run(t.b);
+    t.backend["yields"]["threads"][t.b].putOff = { direct: 1, other: true };
+    expect(t.backend.interruptIdle(t.b, false)).toBe("Nothing to stop: the thread is idle.");
+    t.backend["yields"].forget(t.b);
+    expect(t.backend["activeWork"](t.store.getThread(t.b)!)).toBe(false);
+  });
+
+  it("isn't dropped by pausing and resuming the queue during another message's turn", async () => {
+    const t = await setUp();
+    for (const text of ["slow", "second"]) t.backend.sendUserMessage(t.b, text);
+    expect(t.note()).toBe(YIELD_NOTE);
+    t.end();
+    await waitFor(() => t.said().at(-1) === "slow", "the first");
+    t.backend.removeQueuedMessage(queued(t)[0].id);
+    t.backend.pauseForUser(t.b);
+    t.backend.resumeQueue(t.b);
+    await waitFor(() => t.said().at(-1) === GO_ON_NOTE && t.statusOf(t.b) === "idle", "the go-ahead");
+  });
+
+  it("goes on while a schedule's desktop is away, whose message waits", async () => {
+    const t = await setUp();
+    t.backend.sendUserMessage(t.b, "scheduled");
+    expect(t.note()).toBe(YIELD_NOTE);
+    const [{ id }] = queued(t);
+    t.backend["retryingSchedules"].add(id);
+    t.end();
+    await waitFor(() => t.said().at(-1) === GO_ON_NOTE && t.statusOf(t.b) === "idle", "the go-ahead");
+    expect(t.backend["messageWaits"](t.b)).toBe(false);
+    expect(queued(t)).toHaveLength(1);
+    t.backend["retryingSchedules"].delete(id);
+    expect(t.backend["messageWaits"](t.b)).toBe(true);
+  });
+
+  it("still lets an assistant hear of its own once a snooze ends", async () => {
     const t = await setUp();
     const lead = await t.backend.createAssistant({});
     await waitFor(() => t.statusOf(lead.id) === "idle", "the assistant");
@@ -756,9 +876,13 @@ describe("what the turn put off", () => {
     expect(t.note()).toBe(YIELD_NOTE);
     t.end();
     await waitFor(() => t.said().at(-1)!.includes("slow") && t.statusOf(t.b) === "running", "the agent's message");
-    const answer = await nimisMcp(t.backend, t.a).call("interrupt_thread", { threadId: t.b, pauseQueue: false });
-    expect(answer.isError).toBeFalsy();
+    t.backend.snoozeThread(t.b, 60);
     await waitFor(() => t.said().at(-1) === GO_ON_NOTE && t.statusOf(t.b) === "idle", "the user's work");
+    await settle();
+    const heard = () => t.backend.getEvents(lead.id).filter(({ event }) => event.kind === "user" && event.watchUpdates?.length).length;
+    expect(heard()).toBe(0);
+    t.backend.unsnoozeThread(t.b);
+    await waitFor(() => heard() === 1, "the report");
   });
 
   it("counts as running for a lead on a linked desktop", async () => {
@@ -921,6 +1045,19 @@ it("tells Codex once while its command watches CI, and sends the messages in ord
   expect(t.backend.getQueue(id).items.map((m) => m.text)).toEqual(["then this"]);
 });
 
+it("doesn't ask a turn to end for a message that a usage stop holds", async () => {
+  const t = await setUp();
+  const stopped = vi.spyOn(t.backend as unknown as { stopped(): unknown }, "stopped").mockReturnValue(true);
+  t.backend["watchDelivery"].deliverWatchNews(t.b, ["checks passed"]);
+  expect(queued(t)).toHaveLength(1);
+  expect(t.note()).toBeUndefined();
+  stopped.mockRestore();
+  t.backend.resumeQueue(t.b);
+  expect(t.note()).toBe(YIELD_NOTE);
+  t.end();
+  await t.idle();
+});
+
 describe("a turn that isn't asked to end", () => {
   it("is one that a stop is on its way to", async () => {
     const t = await setUp();
@@ -1046,7 +1183,7 @@ describe("a command that waits for CI", () => {
 
   it("goes on in the background once a message waits, whichever comes first", async () => {
     const t = await setUp();
-    const move = vi.spyOn(t.runner, "backgroundTask").mockResolvedValue(false);
+    const move = vi.spyOn(t.runner, "backgroundTask").mockResolvedValue(false).mockRejectedValueOnce(new Error("gone"));
     const stop = vi.spyOn(t.runner, "interrupt");
     const stopTask = vi.spyOn(t.runner, "stopTask");
     t.tool("watch", "gh pr checks 781 --watch");

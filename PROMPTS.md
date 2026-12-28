@@ -645,7 +645,7 @@ Claude and Codex receive shared instructions plus role and session context. Exam
 
 [`src/main/turnYields.ts`](src/main/turnYields.ts)
 
-> From Nimis: A message is waiting for this turn to end. First do what this turn's own message asks, as far as you can without waiting. Then end your turn at a safe point. Don't start other work or stay to wait for CI, a build slot or a review. To hear about CI, use watch_thread with checks. Nimis tells you when to go on with the rest. Ignore this if that message has already reached you.
+> From Nimis: A message is waiting for this turn to end. First do what this turn's own message asks, as far as you can without waiting. Then end your turn at a safe point. Don't start other work or stay to wait for CI, a build slot or a review. To hear about CI, use watch_thread with checks. Nimis tells you when to go on with the rest. Ignore this if the waiting message has already reached you.
 
 > From Nimis: Nimis, not the user, moved this command to the background, where it goes on.
 
