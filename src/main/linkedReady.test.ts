@@ -4,7 +4,7 @@ import type { DesktopAction } from "@shared/desktop";
 import { call, freePort, pair } from "../test/pairedClient";
 import { setup, unpaired } from "../test/pairedDesktops";
 import { legacyPair } from "../test/legacyPair";
-import { waitFor } from "../test/helpers";
+import { waitFor, liveHead } from "../test/helpers";
 import { FakeSpeech } from "../sandbox/fakeSpeech";
 import { createHandlers } from "./api";
 import { RemoteAccess, type CallTable } from "./remote";
@@ -21,7 +21,7 @@ async function worker(b: Awaited<ReturnType<typeof setup>>["b"], number = 12, be
   const pr = "acme/app#" + number;
   await backend.addLink(id, pr, "implementing");
   await backend.refreshLinks(id);
-  const mark = (notReady?: string) => backend.notes.markReady(id, { pr, ...note, notReady, ...(below && { stackTitle: "Receipts" }) });
+  const mark = (notReady?: string) => backend.notes.markReady(id, { pr, ...note, ...(notReady ? { notReady } : { reviewedHead: liveHead(backend, id, pr) }), ...(below && { stackTitle: "Receipts" }) });
   return { id, mark, item: await mark() };
 }
 

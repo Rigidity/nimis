@@ -797,7 +797,10 @@ describe("a review recorded for a commit", () => {
   });
 
   it("takes no checks for a pass only without a commit, as an agent marks a repository without CI", () => {
-    expect(view({ checks: null })).toEqual([[], ["no checks reported yet"], []]);
+    const since = (minutes: number) => view({ checks: null }, { notes: new Map([["acme/web#1", { body: { kind: "ready", notReady: null, reviewedHead: "one" }, updatedAt: Date.now() - minutes * 60_000 } as ReadyNote]]) });
+    // They can take a moment after a push.
+    expect(since(1)).toEqual([[], [], ["Waiting · #1 no checks reported yet"]]);
+    expect(since(15)).toEqual([[], ["#1 no checks reported yet"], []]);
     expect(view({ checks: null }, { notes: new Map([["acme/web#1", note()]]) })[0]).toEqual(["pr:acme/web#1"]);
   });
 
@@ -832,6 +835,62 @@ describe("a stack that isn't ready yet", () => {
     expect([lines(asked.held), asked.stuck, asked.progress]).toEqual([[row], [], []]);
     const idle = show({ threads: [own], notes });
     expect([idle.held, lines(idle.stuck), idle.progress]).toEqual([[], [row], []]);
+  });
+
+  it("shows a hold beside what GitHub says, whatever its thread does", () => {
+    const own = thread("a", { links: links({ checks: "pending" }) });
+    const notes = new Map([["acme/web#1", note("needs your decision")], ["acme/web#2", note()], ["acme/web#3", note()]]);
+    for (const [status, asking] of [["idle", ["a"]], ["running", []]] as const) {
+      expect(lines(show({ threads: [{ ...own, status }], notes, asking: new Set(asking) }).held)[0]).toMatch(/^#1 checks running · not ready: needs your decision, /);
+    }
+  });
+
+  it("lists one that agents only held back", () => {
+    const notes = new Map([1, 2, 3].map((n) => [`acme/web#${n}`, note("untested")]));
+    const row = [1, 2, 3].map((n) => `#${n} not ready: untested`).join(", ");
+    const view = (asking: string[]) => show({ threads: [thread("a", { links: links({}) })], notes, asking: new Set(asking) });
+    expect([lines(view(["a"]).held), view(["a"]).stuck]).toEqual([[row], []]);
+    expect([view([]).held, lines(view([]).stuck)]).toEqual([[], [row]]);
+  });
+
+  it("lists one no agent has marked yet in merge order while it only waits, and leaves the rest to its thread's row", () => {
+    const own = thread("a", { links: links({ checks: "pending" }).reverse() });
+    const view = (extra: Partial<Thread> = {}, asking: string[] = []) => show({ threads: [{ ...own, ...extra }], notes: new Map(), asking: new Set(asking) });
+    const row = "#1 checks running, #2 not marked ready, #3 not marked ready";
+    const asked = view({}, ["a"]);
+    expect([lines(asked.held), asked.ready, asked.stuck, asked.progress]).toEqual([[row], [], [], []]);
+    const green = view({ links: links({}) }, ["a"]);
+    expect(lines(green.held)).toEqual([row.replace("checks running", "not marked ready")]);
+    const working = view({ status: "running" });
+    expect([working.held, working.progress]).toMatchObject([[], [{ text: expect.stringContaining("#1 checks running") }]]);
+    // Finished work is still there to read once, and then stuck.
+    const finished = view({ links: links({}), attentionAt: 5 });
+    expect([finished.held, ids(finished.ready)]).toEqual([[], ["report:a:0"]]);
+  });
+
+  it("says who is on it", () => {
+    const own = thread("a", { links: links({ checks: "failing" }) });
+    expect(show({ threads: [{ ...own, status: "running" }] }).held[0].prs[0].doing).toBe("being worked on");
+    const threads = [own, thread("lead", { status: "running" })];
+    const live = known(threads, { a: ["lead"] });
+    live.open.a.attendedBy = [{ id: "lead", activityAt: threads[1].activityAt }] as never;
+    expect(show({ threads, live }).held[0]?.prs[0].doing).toBe("coordinated by Title lead");
+  });
+
+  it("isn't also reported in Ready while its thread's reply is unread", () => {
+    const pending = links({ checks: "pending" });
+    const some = new Map([["acme/web#1", note()]]);
+    const own = show({ threads: [thread("a", { links: pending, attentionAt: 5 })], notes: some });
+    expect([own.ready, own.held[0].prs[0].report?.unread]).toEqual([[], true]);
+    // Another thread's reply can't be on it, so that has a row without the PRs.
+    const both = show({ threads: [thread("a", { links: pending.slice(0, 1) }), thread("b", { links: pending.slice(1), attentionAt: 5 }), thread("c", { links: [pending[1]], attentionAt: 5, updatedAt: -1 })], notes: some });
+    expect(both.held).toHaveLength(1);
+    expect(both.ready.every((i) => i.kind === "report" && i.prs === "")).toBe(true);
+  });
+
+  it("leaves a coordinated worker's reply to its coordinator", () => {
+    const threads = [thread("a", { links: links({ checks: "pending" }), attentionAt: 5 }), thread("lead")];
+    expect(show({ threads, live: known(threads, { a: ["lead"] }) }).held[0].prs[0].report?.unread).toBe(false);
   });
 
   it("carries its thread's unread reply", () => {
@@ -939,6 +998,13 @@ describe("submitted dashboard actions", () => {
     expect([reply.held, reply.progress.map(p => p.text)]).toEqual([[], ["Queued · #3", "Queued · Ship request · #1, #2"]]);
     // The whole stack is one review again after that.
     expect(show({ threads: [...threads, added({})], actions: [] }).reviews[0].prs).toHaveLength(3);
+  });
+
+  it("keeps a PR of an older Ship apart from those in no request when a newer reply takes its bottom one", () => {
+    const three = thread("c", { links: [link("acme/web#3", { pr: pr({ below: 2 }) })] });
+    const { progress, held } = show({ threads: [...threads, three], actions: [{ ...action, status: "queued" }, { ...action, ship: false, status: "queued", reviews: [reviews[0]] }] });
+    expect(progress.map((p) => p.prs).sort()).toEqual(["#1", "#2"]);
+    expect(lines(held)).toEqual(["#3 not in the Ship request for #1, #2"]);
   });
 
   it("says when Ship was asked for and only what's known of it since", () => {

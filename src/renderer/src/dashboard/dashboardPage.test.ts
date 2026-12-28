@@ -143,6 +143,7 @@ it("shows nothing for an empty part", () => {
 it("sums up the page, naming linked computers only when something waits there", () => {
   const nothing = { waiting: 0, decided: 0, ready: 0, stuck: 0 };
   expect(summary({ waiting: 2, decided: 3, ready: 1, stuck: 4 }, null)).toBe("2 waiting for you · 3 decided for now · 1 ready to look at · 4 stuck");
+  expect(summary({ ...nothing, held: 2 }, null)).toBe("2 not ready yet");
   expect(summary(nothing, 3)).toBe("3 on linked computers, in the sidebar");
   expect(summary(nothing, 0)).toBe("All caught up on this computer.");
   expect(summary(nothing, null)).toBe("All caught up.");

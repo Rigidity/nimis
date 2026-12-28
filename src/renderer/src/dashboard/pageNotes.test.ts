@@ -168,6 +168,8 @@ it("shows a stack that isn't ready apart from Ready, with why, its order and an 
   const html = page([note({ stack: { title: "Receipts", at: 1 } }), { ...note({}), id: "two", pr: "acme/web#2" }, question], stack);
   expect(html).toMatch(/Not ready yet <span[^>]*>1<.*Receipts <span[^>]*>stack of 2<.*2 blocked · #1 checks running.*question open.*web #1, #2/s);
   expect(html).not.toMatch(/Ready to look at|>Ship<|>Stuck |stopped/);
+  expect(html).toContain("1 not ready yet");
+  expect(html).not.toContain("Nothing needs you");
   const { held } = dashboard({ projects, threads: stack, waiting: [], tasks: {}, live, notes: notesByPr([note({}), { ...note({}), id: "two", pr: "acme/web#2" }]) });
   const open = renderToStaticMarkup(createElement(Ready, { setReading: vi.fn(), context, nameOf: () => "web", reviews: [], items: [], held, stuck: [], outcomes: [], threads: stack, reading: held[0].id }));
   expect(open).toMatch(/Tax line.*Checks running.*Totals.*Waiting for #1 below it to be ready.*Ask anything…/s);

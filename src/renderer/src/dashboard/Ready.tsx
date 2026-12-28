@@ -104,11 +104,14 @@ export function Ready({ actions, questions = [], reviews, paired = false, onPeer
     const action = shipAction(prs, questions, viewing, conflicts);
     if (prs.length === 1) return show(first, action);
     const issues = prs.filter(p => p.blocker);
-    const summary = dotted(issues.length > 0 && <Problem>{issues.length} blocked{issues.length < prs.length && " · Ship waits for all PRs"} · {shortRef(issues[0].link.ref, context.repoOf(issues[0].thread.projectId))} {issues[0].blocker}</Problem>,
-      issues.length > 0 && questionOpen(prs, questions) && <Problem>question open</Problem>, `${nameOf(first.thread.projectId)} ${prList(prs, context.repoOf)}`, ...stackDetail(prs), prAge(prs), prs.some(p => p.report?.unread) && "not read yet");
     const title = stackTitle(prs.map(p => p.note));
     // Opening anything else closes it, as it does a row.
     const open = reading === id || prs.some(p => p.id === reading);
+    // What someone can act on comes before what only waits. Open, each PR gives its own.
+    const why = !open && (issues.find(p => p.stuck) ?? issues[0]);
+    const doing = prs.map(p => p.doing).find(Boolean);
+    const summary = dotted(issues.length > 0 && <Problem>{issues.length} blocked{issues.length < prs.length && " · Ship waits for all PRs"}{why && ` · ${shortRef(why.link.ref, context.repoOf(why.thread.projectId))} ${why.blocker}`}</Problem>,
+      issues.length > 0 && questionOpen(prs, questions) && <Problem>question open</Problem>, doing, `${nameOf(first.thread.projectId)} ${prList(prs, context.repoOf)}`, ...stackDetail(prs), prAge(prs), prs.some(p => p.report?.unread) && "not read yet");
     return <Fold action={action} threadTitle={first.thread.title} key={id} id={id} icon={<Layers className={isReady(prs) ? "text-info" : "text-muted-foreground"} />} title={title ?? "Stack"} count={`${title ? "stack " : ""}of ${prs.length}`}
       open={open} onToggle={() => setReading(open ? null : id)} summary={summary} onOpen={() => context.onOpen(first.thread.id)}>
       {prs.map(pr => show(pr, null, prs, id))}
@@ -140,8 +143,8 @@ const FIX = "Say “fix it”, or ask anything…";
 const isReady = (prs: readonly (ReviewPr | LinkedPr)[]) => prs.some(p => p.kind === "linked" || !p.blocker);
 
 /** Since when it's been ready, or nobody has worked on it. Nothing for one that's only waiting. */
-function prAge(prs: readonly ReviewPr[], stack: readonly (ReviewPr | LinkedPr)[] = prs): string {
-  if (!isReady(prs)) return stack.some(p => p.kind === "pr" && p.stuck) ? `stopped ${timeAgoPhrase(stoppedAt(prs.map(p => p.thread)))}` : "";
+function prAge(prs: readonly ReviewPr[]): string {
+  if (!isReady(prs)) return prs.some(p => p.stuck) ? `stopped ${timeAgoPhrase(stoppedAt(prs.map(p => p.thread)))}` : "";
   return `ready ${timeAgoPhrase(Math.max(...prs.flatMap(p => p.blocker || !p.note ? [] : p.note.updatedAt)))}`;
 }
 
@@ -217,7 +220,7 @@ function ReadyRow({ paired, item, stack, project, open, onToggle, context, actio
   const afterAbove = !!basedOn && above?.id === `pr:${basedOn}`;
   const after = basedOn && !afterAbove && shortRef(basedOn, repo);
   const detail = prDetail(item);
-  const age = (!item.blocker || !stack.length || !isReady(stack)) && prAge([item], stack.length ? stack : undefined);
+  const age = (!item.blocker || !stack.length || !isReady(stack)) && prAge([item]);
   return (
     <Row
       action={action}
@@ -228,7 +231,7 @@ function ReadyRow({ paired, item, stack, project, open, onToggle, context, actio
         <span className="block">
           {paired && "This computer · "}{project} {ref}
           {branch && <span className={compact ? "@max-md/ready:hidden" : undefined}> · <span className="font-mono"><bdi>{branch.branch}</bdi>{!afterAbove && <> → <bdi>{branch.base}</bdi></>}</span></span>}
-          {detail && ` · ${detail}`}{age && ` · ${age}`}
+          {detail && ` · ${detail}`}{item.doing && ` · ${item.doing}`}{age && ` · ${age}`}
           {item.report?.unread && " · not read yet"}
         </span>
         {item.report?.prs && <span className="block">{item.report.prs}</span>}
@@ -262,7 +265,7 @@ function Review({ item, member, inStack, context }: { item: ReviewPr; member: bo
     <PrDescription key={JSON.stringify(target)} target={target} auto={context.loadRemoteImages} empty={note && !note.body.notReady && <NoteLines note={note} />} />
     {(!inStack || member) && <>
       <ReviewReport key={thread.id} item={item} context={context} refs={[target.ref]} />
-      <div className="flex p-3"><Reply key={thread.id} member={member} target={target} thread={thread} placeholder={item.blocker || item.basedOn ? FIX : "Ship it, or ask anything…"} /></div>
+      <div className="flex p-3"><Reply key={thread.id} member={member} target={target} thread={thread} placeholder={item.stuck ? FIX : item.blocker || item.basedOn ? "Ask anything…" : "Ship it, or ask anything…"} /></div>
     </>}
   </>;
 }

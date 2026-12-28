@@ -108,9 +108,9 @@ export function DashboardPage({ projects, threads, waiting, saved, tasks, settin
     if (visit) page.current?.querySelector("h1")?.focus({ preventScroll: true });
   }, [visit]);
 
-  const counts = { waiting: model.waiting.length + asked.length, decided: cards?.decided.length ?? 0, ready: model.reviews.length + model.ready.filter(i => i.kind === "report").length + shared.ready.length, trying: shared.trying.length, stuck: model.stuck.length };
-  const clear = !counts.waiting && !counts.decided && !counts.ready && !counts.stuck && !counts.trying;
-  const nothing = clear && !model.progress.some((p) => p.unread) && !model.held.some((g) => g.prs.some((p) => p.report?.unread));
+  const counts = { waiting: model.waiting.length + asked.length, decided: cards?.decided.length ?? 0, ready: model.reviews.length + model.ready.filter(i => i.kind === "report").length + shared.ready.length, trying: shared.trying.length, stuck: model.stuck.length, held: model.held.length };
+  const clear = !counts.waiting && !counts.decided && !counts.ready && !counts.stuck && !counts.trying && !counts.held;
+  const nothing = clear && !model.progress.some((p) => p.unread);
   const answered = cards ? answeredCards(cards, live?.since ?? null).filter(c => !moved.has(c.id)) : [];
   const unknown = failed !== null || saved.failed !== null;
   return (
@@ -170,8 +170,8 @@ export function liveKey(threads: readonly Thread[], tasks: DashboardProps["tasks
 }
 
 /** The line under the title, with what needs the user: "4 waiting for you · 2 decided for now · 5 ready to look at · 1 stuck". */
-export function summary({ waiting, decided, ready, stuck, trying }: { waiting: number; decided: number; ready: number; stuck: number; trying?: number }, linked: number | null): string {
-  const parts = [waiting ? `${waiting} waiting for you` : "", decided ? `${decided} decided for now` : "", ready ? `${ready} ready to look at` : "", stuck ? `${stuck} stuck` : "", trying ? `${trying} to try` : ""];
+export function summary({ waiting, decided, ready, held, stuck, trying }: { waiting: number; decided: number; ready: number; held?: number; stuck: number; trying?: number }, linked: number | null): string {
+  const parts = [waiting ? `${waiting} waiting for you` : "", decided ? `${decided} decided for now` : "", ready ? `${ready} ready to look at` : "", held ? `${held} not ready yet` : "", stuck ? `${stuck} stuck` : "", trying ? `${trying} to try` : ""];
   if (linked) parts.push(`${linked} on linked computers, in the sidebar`);
   return parts.filter(Boolean).join(" · ") || (linked === null ? "All caught up." : "All caught up on this computer.");
 }

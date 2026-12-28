@@ -1,7 +1,7 @@
 import { expect, it, vi } from "vitest";
 import { linksInToolCall } from "./links";
 import { busyWith, ghProject } from "../test/ghProject";
-import { makeBackend, waitFor } from "../test/helpers";
+import { makeBackend, waitFor, liveHead } from "../test/helpers";
 
 async function fixture() {
   let now = Date.now();
@@ -98,7 +98,7 @@ it("respects pauses, missing authority, either decision and a dismissal even aft
   store["db"].prepare("DELETE FROM dashboard_holds WHERE target = ?").run("pr:" + ref);
   const { id } = await backend.notes.markReady(worker, { pr: ref, notReady: "Reviewing" });
   await t.refresh();
-  await backend.notes.markReady(worker, { pr: ref, changed: "New feature", tested: "Tests" });
+  await backend.notes.markReady(worker, { pr: ref, changed: "New feature", tested: "Tests", reviewedHead: liveHead(backend, worker, ref) });
   await t.refresh();
   backend.dashboard.dismiss(id);
   store.dashboard.prune(t.now() + 1);
@@ -111,7 +111,8 @@ it("respects pauses, missing authority, either decision and a dismissal even aft
 it("keeps the newest legacy note and honors a prior dismissal after history expires", async () => {
   const t = await fixture();
   const { dashboard } = t.store;
-  const first = await t.backend.notes.markReady(t.worker, { pr: t.ref, changed: "Feature", tested: "Tests" });
+  await t.refresh();
+  const first = await t.backend.notes.markReady(t.worker, { pr: t.ref, changed: "Feature", tested: "Tests", reviewedHead: liveHead(t.backend, t.worker, t.ref) });
   dashboard.close(first.id, "dismissed", t.now());
   expect(t.store.getValue("dismissedReady:" + t.ref)).toBeFalsy();
   const other = { ...first, pr: "acme/app#88", threadId: t.worker };

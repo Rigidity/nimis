@@ -343,11 +343,12 @@ export class DashboardAgents {
     const { id, body, state, threadId, threadTitle, projectName, pr, closed, outdated, unconfirmed, stage } = item;
     // The latest answer can be to an earlier wording.
     const answer = item.answer && (state === "asked-back" || (item.answer.kind !== "ask-back" && item.answer.revision === item.revision)) ? item.answer : null;
+    const notListed = this.backend.notes.whyNotListed(item);
     const about = body.kind === "question" ? {
       question: body.question, options: body.options.map((o) => o.label), recommended: body.recommended,
       ...(body.held && { waitsForIt: body.held }),
       ...(body.decided && { decidedForNow: { costNow: body.decided.costNow, costLater: body.decided.costLater, until: body.decided.step ?? body.decided.until, toChange: stage } }),
-    } : body.kind === "ready" ? { ...(body.changed && { changed: body.changed }), ...(body.reviewedHead && { reviewedHead: body.reviewedHead }), ...(body.notReady && { notReady: body.notReady }) } : { title: body.title };
+    } : body.kind === "ready" ? { ...(body.changed && { changed: body.changed }), ...(body.reviewedHead && { reviewedHead: body.reviewedHead }), ...(body.notReady && { notReady: body.notReady }), ...(!closed && notListed && { notListed }) } : { title: body.title };
     return {
       itemId: id, kind: body.kind, state, ...about, ...(pr && { pr }), project: projectName,
       ...(threadId === self ? { yours: true } : { thread: threadTitle, threadId }),

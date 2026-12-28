@@ -104,11 +104,11 @@ it("looks at GitHub before marking a PR it hasn't seen, and marks it anyway if t
 it("keeps a marked PR ready across a restart, before GitHub answers again and while it works out conflicts", async () => {
   const t = await setUp();
   const put = (conflicts: boolean | null) => t.github.put("acme/app", { kind: "github-pr", number: 12, title: "Tax line", state: "open",
-    status: { head: "first", checks: "passing", failed: [], running: 0, review: null, unresolved: 0, conflicts, below: null } });
+    status: { head: "a".repeat(40), checks: "passing", failed: [], running: 0, review: null, unresolved: 0, conflicts, below: null } });
   t.link(t.worker, "acme/app#12");
   put(false);
   await t.backend.refreshLinks();
-  const { itemId } = await t.call(t.worker, "mark_ready", { ...note, pr: "acme/app#12" });
+  const { itemId } = await t.call(t.worker, "mark_ready", { ...note, pr: "acme/app#12", reviewedHead: "a".repeat(40) });
   await t.backend.shutdown();
 
   t.github.failWith = new Error("offline");
@@ -158,9 +158,11 @@ it("records a review while CI runs, which counts only for that commit's own pass
   put(first, "pending");
   // It looks at GitHub first, which hadn't said anything about the PR.
   const recorded = await review(first.toUpperCase());
-  expect(recorded.note).toBe("Review recorded, not CI. Not in Ready yet: GitHub still shows checks or something else to do.");
+  expect(recorded.notListed).toBe("GitHub still shows checks or something else to do");
   expect(t.items()).toMatchObject([{ revision: 1, body: { ...note, notReady: null, reviewedHead: first } }]);
-  expect((await t.call(t.worker, "list_dashboard", {})).items).toMatchObject([{ reviewedHead: first }]);
+  expect((await t.call(t.worker, "list_dashboard", {})).items).toMatchObject([{ reviewedHead: first, notListed: recorded.notListed }]);
+  // With checks around, a mark has to say which commit it's for.
+  await expect(t.call(t.worker, "mark_ready", { ...note, pr: "#12" })).rejects.toThrow(/has checks, so give reviewedHead/);
   const seen: boolean[] = [];
   for (const checks of ["pending", "failing", "pending", "passing"] as const) {
     put(first, checks);
@@ -173,8 +175,9 @@ it("records a review while CI runs, which counts only for that commit's own pass
   // Another commit needs its own review, though its checks pass.
   put(second, "passing");
   expect(await listed()).toBe(false);
-  expect((await review(first)).note).toContain("review is for another commit");
-  expect((await review(second)).note).toBe("Review recorded. GitHub shows that commit's checks passed.");
+  expect((await review(first)).notListed).toBe("review is for another commit");
+  expect(await review(second)).not.toHaveProperty("notListed");
+  expect((await t.call(t.worker, "list_dashboard", {})).items[0]).not.toHaveProperty("notListed");
   // Taken back by a hold, which no check lifts.
   await t.call(t.worker, "mark_ready", { pr: "#12", notReady: "CI is still running" });
   expect(t.items()[0].body).not.toHaveProperty("reviewedHead");
@@ -182,7 +185,7 @@ it("records a review while CI runs, which counts only for that commit's own pass
   await review(second);
   put(second, null);
   expect(await listed()).toBe(false);
-  expect((await review(second)).note).toContain("If you check that the repository has no CI, call this again without reviewedHead");
+  expect((await review(second)).notListed).toBe("no checks reported yet");
   await t.call(t.worker, "mark_ready", { ...note, pr: "#12" });
   expect(await listed()).toBe(true);
   // It's kept over a restart, and still goes by what GitHub says then.

@@ -828,11 +828,13 @@ export class FakeRunner implements AgentRunner {
         steps++;
         const [, word, rest] = /\b(recordpr|markready|notready|suggest|shareresult)\b\s*(.*)/i.exec(text)!;
         const pr = rest.split(/\s/)[0];
+        // The commit given after the PR, or the one it's at.
+        const head = /^\S+ ([0-9a-f]{40})\b/.exec(rest)?.[1] ?? this.github?.get("octo/demo", Number(pr.split("#")[1]))?.status?.head;
         // "recordpr octo/demo#30 3 fixes octo/demo#12": its review rounds and the PR whose bug it fixes, either left out.
         const [, rounds, fixes] = /^\S+(?: (\d+))?(?: fixes (\S+))?/i.exec(rest) ?? [];
         const calls: Record<string, [NimisToolName, Record<string, unknown>]> = {
           recordpr: ["record_pr_outcome", { pr, ...(rounds && { reviewRounds: Number(rounds) }), ...(fixes && { fixes: [fixes] }) }],
-          markready: ["mark_ready", { pr, changed: "Adds a line to the README.", tested: "The unit tests. Nothing in a browser.", lookClosely: "the new line's wording", stackTitle: "CSV import", ...(/^[0-9a-f]{40}$/.test(rest.split(/\s/)[1]) && { reviewedHead: rest.split(/\s/)[1] }) }],
+          markready: ["mark_ready", { pr, changed: "Adds a line to the README.", tested: "The unit tests. Nothing in a browser.", lookClosely: "the new line's wording", stackTitle: "CSV import", ...(head && { reviewedHead: head }) }],
           notready: ["mark_ready", { pr, notReady: "the last test is still missing" }],
           suggest: ["suggest_work", { project: "demo", title: rest || "Speed up the first run", why: "it reads every file twice", prompt: "Read each file once on the first run, then measure it." }],
           shareresult: ["share_outcome", { choices: ["Add CSV export", "Compare Excel support"], title: rest || "Export formats compared", text: "Use **CSV**. Every tool we tried reads it, and JSON files came out three times larger." }],
@@ -1339,7 +1341,7 @@ const PR_TRIGGERS = {
 } as const;
 
 /** A commit after `head`, for checks that ran again on a new push. */
-const nextCommit = (head: string | null) => `c${Number(head?.slice(1) || 0) + 1}`;
+const nextCommit = (head: string | null) => `c${String((Number(head?.slice(1)) || 0) + 1).padStart(39, "0")}`;
 
 /** The fake agent's CI and review triggers: what each does to the thread's open PR in the fake GitHub. */
 const CI_TRIGGERS: Record<"redci" | "greenci" | "changesreq" | "approvepr" | "conflictpr" | "resolvepr" | "stackpr", { say: string; change: (s: PrStatus, number: number) => Partial<PrStatus> }> = {

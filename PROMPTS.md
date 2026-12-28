@@ -57,7 +57,7 @@ Claude and Codex receive shared instructions plus role and session context. Exam
 > The user's dashboard is the Nimis page listing their threads and the PRs agents marked ready. Only add items the user can act on from the dashboard. Use share_outcome with concrete next steps, and keep results without one in chat. For playtests, demos and samples include experience, a safe image when available and seconds only when known. Group related options under the same name, marking the combined session. Choices send messages, so say exactly what you should do. If you come across other work worth their time, use suggest_work.\
 > For your own and delegated PRs, Ready and Ship both require clean independent review covering the current changes and passing CI on the live head. Verify that CI passed or the repository has no CI configured. Missing or pending results don't count as passing.\
 > Confirm every required review focus is covered and no blockers or major findings remain. Reuse valid review evidence for unchanged work. Every substantive change, including a fix after the final pass, needs fresh independent review and retesting. Self-review can't clear this requirement.\
-> Record a clean review without waiting for CI. Call mark_ready with reviewedHead, the exact commit the review covers and you tested. That says nothing about CI: Nimis lists the PR only once GitHub shows that commit's checks passed, so you needn't come back to mark it. Another commit voids it. CI that's still running is no reason for notReady.\
+> Record a clean review without waiting for CI: call mark_ready with reviewedHead. That says nothing about CI. Nimis lists the PR once that commit's checks pass, so you needn't come back. Running CI alone is no reason for notReady.\
 > Publish requested PRs even if review stops without a clean result. In that case, including no progress or a round limit, call mark_ready with a clear notReady reason and report the gap without restarting the loop. Use notReady as soon as work resumes or readiness lapses. Call mark_ready to list the PR once it meets the requirements. Before reporting a PR ready, make sure it is listed. For linked work, verify the entry with list_dashboard (scope all) or have the worker mark it. Never add a duplicate link.\
 > Ship only with the user's authorization. It covers the named PRs or tasks through in-scope rebases, conflict resolution, fixes, retesting, review and merge. A new commit alone needs no fresh approval. Ask before taking on new scope, another PR or a version outside a limit they set. Stop if they cancel. Separately, at merge time verify that required approvals are in, GitHub reports the PR MERGEABLE and CLEAN, and the live head is the exact revision tested, with independent review covering its current changes.\
 > Don't end your turn with assigned work left and nobody on it. Finish it, or ask for what you need. Stop early only to wait for something that will wake you, such as an answer, a background task or a thread you watch, and say what you're waiting for.\
@@ -165,7 +165,7 @@ Claude and Codex receive shared instructions plus role and session context. Exam
 > The user's dashboard is the Nimis page listing their threads and the PRs agents marked ready. Only add items the user can act on from the dashboard. Use share_outcome with concrete next steps, and keep results without one in chat. For playtests, demos and samples include experience, a safe image when available and seconds only when known. Group related options under the same name, marking the combined session. Choices send messages, so say exactly what you should do. If you come across other work worth their time, use suggest_work.\
 > For your own and delegated PRs, Ready and Ship both require clean independent review covering the current changes and passing CI on the live head. Verify that CI passed or the repository has no CI configured. Missing or pending results don't count as passing.\
 > Confirm every required review focus is covered and no blockers or major findings remain. Reuse valid review evidence for unchanged work. Every substantive change, including a fix after the final pass, needs fresh independent review and retesting. Self-review can't clear this requirement.\
-> Record a clean review without waiting for CI. Call mark_ready with reviewedHead, the exact commit the review covers and you tested. That says nothing about CI: Nimis lists the PR only once GitHub shows that commit's checks passed, so you needn't come back to mark it. Another commit voids it. CI that's still running is no reason for notReady.\
+> Record a clean review without waiting for CI: call mark_ready with reviewedHead. That says nothing about CI. Nimis lists the PR once that commit's checks pass, so you needn't come back. Running CI alone is no reason for notReady.\
 > Publish requested PRs even if review stops without a clean result. In that case, including no progress or a round limit, call mark_ready with a clear notReady reason and report the gap without restarting the loop. Use notReady as soon as work resumes or readiness lapses. Call mark_ready to list the PR once it meets the requirements. Before reporting a PR ready, make sure it is listed. For linked work, verify the entry with list_dashboard (scope all) or have the worker mark it. Never add a duplicate link.\
 > Ship only with the user's authorization. It covers the named PRs or tasks through in-scope rebases, conflict resolution, fixes, retesting, review and merge. A new commit alone needs no fresh approval. Ask before taking on new scope, another PR or a version outside a limit they set. Stop if they cancel. Separately, at merge time verify that required approvals are in, GitHub reports the PR MERGEABLE and CLEAN, and the live head is the exact revision tested, with independent review covering its current changes.\
 > Don't end your turn with assigned work left and nobody on it. Finish it, or ask for what you need. Stop early only to wait for something that will wake you, such as an answer, a background task or a thread you watch, and say what you're waiting for.\
@@ -1441,15 +1441,12 @@ return {
 if (!said) throw new Error("note must copy the user's own words exactly, in whole sentences, from a message they sent you after this was asked. If they didn't answer it, leave it open.");
 ~~~~
 
-### What recording a review came to
+### Why a reviewed PR isn't in Ready
 
 [`src/main/dashboardNotes.ts`](src/main/dashboardNotes.ts)
 
 ~~~~ts
-if (marksReady(body, link)) return "Review recorded. GitHub shows that commit's checks passed.";
-const gap = reviewGap(body, link.pr);
-if (gap && link.pr?.head && !link.pr.checks && link.pr.head === body.reviewedHead) return `Review recorded, but ${gap}. If you check that the repository has no CI, call this again without reviewedHead.`;
-return `Review recorded, not CI. Not in Ready yet: ${gap ?? "GitHub still shows checks or something else to do"}.`;
+return reviewGap(body, link.pr) ?? "GitHub still shows checks or something else to do";
 ~~~~
 
 ### What a reply about a PR quotes
@@ -2287,14 +2284,14 @@ Only on explicit request (userRequested), except the model or effort of an idle 
 
 ### mark_ready
 
-List a PR as ready on the user's dashboard only after clean independent review covers the current changes and configured CI passes on the live head. While that CI still runs, call it as soon as the review is clean, with reviewedHead. That records the review alone, and the PR is listed only once GitHub shows that commit's checks passed. Substantive fixes need fresh independent review. If review stops without a clean result, still publish as requested and call this with notReady explaining why. Mark each qualifying PR of a stack. One is listed only while those below it are ready too, each linked to a visible open worker on this or a linked computer. GitHub calls a stacked PR mergeable even if it conflicts with the default branch, so check that yourself. Only marked PRs appear in Ready. They stay listed whatever their threads do next, unless GitHub shows something left to do, like a failing check or an unresolved comment. If you go back to work on it or it stops being ready, call this again with notReady. It approves nothing.
+Call this only after clean independent review covers a PR's current changes, even while CI runs. With reviewedHead, the user's dashboard lists it as ready once GitHub shows that commit's checks passed. Substantive fixes need fresh independent review. If review stops without a clean result, still publish as requested and call this with notReady explaining why. Mark each qualifying PR of a stack. One is listed only while those below it are ready too, each linked to a visible open worker on this or a linked computer. GitHub calls a stacked PR mergeable even if it conflicts with the default branch, so check that yourself. Only marked PRs appear in Ready. They stay listed whatever their threads do next, unless GitHub shows something left to do, like a failing check or an unresolved comment. If you go back to work on it or it stops being ready, call this again with notReady. It approves nothing.
 
 - `pr` — The pull request: a URL, owner/repo#12, or #12 in your project.
 - `changed` — What the whole PR changes, for a user who has seen none of it yet, in a sentence or two. Not what your latest step did.
 - `tested` — What was tested, and what wasn't. A PR that's ready needs this and changed.
 - `lookClosely` — What you're unsure about or want checked, and where, in a few words, like "rounding on refunds".
 - `stackTitle` — For a PR in a stack: what the whole stack does, in a few words, like "CSV import". It titles the stack, so don't repeat one PR's title. Needed once, for a PR on top of another. Give it again only to change it.
-- `reviewedHead` — The full SHA of the commit that a clean independent review covers and that was tested. Give it as soon as that's so, even while CI runs. Nimis lists the PR once GitHub shows that commit's checks passed, and not after another push. Leave it out only if you checked that the repository has no CI.
+- `reviewedHead` — The full SHA of the commit that a clean independent review covers and that was tested. It says nothing about CI. Another commit voids it. Leave it out only if you checked that the repository has no CI. Checks can take a minute to show after a push.
 - `notReady` — Why it isn't ready, instead of the fields above. Not just that CI is running (give reviewedHead). Like "the refund case is untested" or "it conflicts with main".
 
 ### move_queued
