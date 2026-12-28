@@ -160,8 +160,8 @@ export class TurnYields {
     }
   }
 
-  /** The thread's turn ended, on `work`. One that isn't `ok`, as it failed or was stopped, leaves what it was on to the user. */
-  turnEnded(threadId: string, ok: boolean, work: Deferred): void {
+  /** The thread's turn, or its session, ended, on `work`. One that isn't `ok`, as it failed or was stopped, leaves what it was on to the user. */
+  turnEnded(threadId: string, ok: boolean, work: Deferred = {}): void {
     const { told, calledOff } = this.threads[threadId] ?? {};
     const left = this.deferredWork(threadId);
     this.heard.delete(threadId);
@@ -192,12 +192,6 @@ export class TurnYields {
   /** One part of what the thread put off is no longer to go on with: it's on it, or it's off. */
   without(threadId: string, part: keyof Deferred): void {
     this.set(threadId, { ...this.threads[threadId], putOff: { ...this.threads[threadId]?.putOff, [part]: undefined } });
-  }
-
-  sessionEnded(threadId: string): void {
-    this.heard.delete(threadId);
-    this.ciWaits.delete(threadId);
-    this.set(threadId, { putOff: this.deferredWork(threadId) });
   }
 
   /** Clears what the thread put off, except `left`, and that it was told of a message. */

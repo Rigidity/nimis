@@ -3,7 +3,7 @@
 
 import { join } from "node:path";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
-import type { BackendEvent, Thread } from "@shared/types";
+import { USER_PAUSE, type BackendEvent, type Thread } from "@shared/types";
 import { FakeProcesses, processRow } from "../test/fakeProcesses";
 import { makeBackend, tempDir, waitFor } from "../test/helpers";
 import { type BackendOptions } from "./backend";
@@ -303,6 +303,19 @@ describe("after Nimis stopped unexpectedly", () => {
       expect(t.started()).toEqual([]);
       expect(t.store.getValue("deferredWork")).toEqual({});
     }
+  });
+
+  it("still holds work for Resume in a paused queue without messages after a second crash", async () => {
+    const t = await start([{ id: "a", status: "idle" }], { crashed: true, before: [30] }, (store) => {
+      store.setSetting("sessionProcesses", [{ launch: "before", pid: 100, started: T0, threadId: "a", provider: "claude" }]);
+      store.setSetting("queuePauses", { reasons: { a: USER_PAUSE }, stopping: [], failuresLift: true, agents: {} });
+      store.setSetting("deferredWork", { a: { putOff: { direct: 5 } } });
+    });
+    await t.backend.resumeInterrupted();
+    expect(t.started()).toEqual([]);
+    expect(t.backend.getQueue("a")).toMatchObject({ paused: USER_PAUSE, heldUpdates: true });
+    t.backend.resumeQueue("a");
+    await waitFor(() => t.started().length === 1, "explicit Resume");
   });
 
   it("counts messages from before a turn that only hears of lost background tasks as old", async () => {

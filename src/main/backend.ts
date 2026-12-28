@@ -6264,13 +6264,13 @@ export class Backend {
   }
 
   /** The queued messages that go by themselves once the thread's turn ends, in order. */
-  private waitingMessages(threadId: string, except?: string): string[] {
+  private waitingMessages(threadId: string): string[] {
     const thread = this.store.getThread(threadId);
     if (!thread || this.queueHeld(thread) || thread.settledAt !== null || this.pendingStops.has(threadId) || this.interrupted.has(threadId)
       || this.resumes.has(threadId) || this.deleting.has(threadId)
       // Its reply is the report on its PR, and news waits for that (see awaitingPrReport). Direct input takes the turn over.
       || this.followUps.get(threadId)?.automatic) return [];
-    const queue = this.store.listQueue(threadId).filter((m) => canAutoSend(m) && m.id !== except);
+    const queue = this.store.listQueue(threadId).filter(canAutoSend);
     return queue.length && this.canGo(thread, queue[0]) ? queue.map((m) => m.id) : [];
   }
 
@@ -6333,33 +6333,21 @@ export class Backend {
   }
 
   /**
-   * What the thread put off, if this queued message can take that along: it's the last that waits, and an assistant
+   * What the thread put off, if this queued message can take that along: it's the last in the queue, and an assistant
    * neither hears of the user's own work with it nor misses its own. Otherwise that gets a turn of its own (see goOn).
+   * An answer can go past a pause, which still holds the work.
    */
   private workToTakeAlong(item: StoredQueuedMessage): Deferred | undefined {
     const { threadId } = item;
-    if (this.inTurn(threadId) || (item.fromUser && isSlashCommand(item.text)) || this.waitingMessages(threadId, item.id).length) return;
+    if (this.inTurn(threadId) || (item.fromUser && isSlashCommand(item.text)) || (item.origin?.dashboard && this.queuePaused.has(threadId))
+      || this.store.listQueue(threadId).some((m) => canAutoSend(m) && m.id !== item.id)) return;
     const work = this.workToResume(threadId);
     const mixed = work && (item.fromUser || item.directEdit || item.origin?.directReportAt ? work.other || work.conflict : work.direct);
     return mixed && this.assistantHears(threadId) ? undefined : work;
   }
 
-  /** Has an idle thread go on with the work it put off, once no message can take that along. A snooze doesn't stop work, so it doesn't stop this. */
-  private goOn(thread: Thread): void {
-    const { id } = thread;
-    if (thread.status === "error" || this.stopped(thread.provider)) return;
-    const work = this.workToResume(id);
-    if (!work) return;
-    try {
-      this.checkCanSend(thread);
-    } catch {
-      return;
-    }
-    // As for a queued message (see drainQueue).
-    if (this.awaitingPrReport(id)) {
-      this.queuesAwaitingReport.add(id);
-      return;
-    }
+  /** Has an idle thread go on with the work it put off, once no message can take that along. */
+  private goOn(id: string, work: Deferred): void {
     if (work.direct) this.tellAssistantFirst(id);
     // The user's own first: its report stays out of the one on the rest.
     const apart = work.direct && (work.other || work.conflict) && this.assistantHears(id);
@@ -6403,9 +6391,9 @@ export class Backend {
       this.pauseQueue(threadId, "Inspect the older PR report. Edit or remove it before resuming.");
       return;
     }
-    // A snooze holds some messages, but not work.
-    if (!head || (head.origin?.waitForWake && thread.snoozedUntil !== null)) return this.goOn(thread);
-    if (!this.canGo(thread, head)) return;
+    // What the thread put off goes once nothing is ahead of it. A snooze holds some messages, but not work.
+    const work = !head || (head.origin?.waitForWake && thread.snoozedUntil !== null) ? this.workToResume(threadId) : undefined;
+    if (work ? this.stopped(thread.provider) : !head || !this.canGo(thread, head)) return;
     // Preserve the automatic handoff before another watch report starts a turn.
     // The queue still needs resuming if delegation ends while tasks finish.
     if (this.awaitingPrReport(threadId)) {
@@ -6419,6 +6407,8 @@ export class Backend {
       this.pauseQueue(threadId, errorMessage(err));
       return;
     }
+    if (work) return this.goOn(threadId, work);
+    if (!head) return;
     // Paired authority lasts only for this synchronous dispatch. After the lookup, check
     // the queue head, pause state and live thread again before consuming the message.
     const schedule = this.pairedQueuedSchedule(head);
@@ -10612,7 +10602,7 @@ export class Backend {
     this.pendingReports.delete(threadId);
     this.slotRuns.ended(threadId);
     // The turn goes on after a restart.
-    if (!this.quitting) this.yields.sessionEnded(threadId);
+    if (!this.quitting) this.yields.turnEnded(threadId, false);
     this.continuityMessage.delete(threadId);
     this.unreadAnswers(threadId);
     this.pending.delete(threadId);
@@ -10651,7 +10641,10 @@ export class Backend {
     if (!thread) return;
     if (patch.attentionAt === null && thread.status !== "awaiting-approval") this.attention.clear(id);
     if (patch.settledAt) this.forgetDeferred(id);
-    if (patch.settledAt || patch.status === "error") this.conflicts.finishConflict(id, false);
+    if (patch.settledAt || patch.status === "error") {
+      this.conflicts.finishConflict(id, false);
+      this.yields.without(id, "conflict");
+    }
     if (patch.settledAt || patch.status === "error") this.cancelPrRoutes(id, !patch.settledAt && patch.status === "error");
     this.emit({ type: "thread-updated", thread });
     if (patch.title !== undefined) this.dashboard.namesChanged();

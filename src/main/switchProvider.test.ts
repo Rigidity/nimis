@@ -1,6 +1,7 @@
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
+import { GO_ON_NOTE } from "./turnYields";
 import type { Thread } from "@shared/types";
 import { FakeRunner, resetFakeUsage } from "../sandbox/fakeRunner";
 import { type BackendTestOptions, commit, holdNextTurn, makeBackend, makeProject, sh, waitFor } from "../test/helpers";
@@ -245,6 +246,16 @@ describe("continuing a thread on another provider", { timeout: 60_000 }, () => {
     await switching;
     await t.done(id, 2);
     expect(last(t.sent)).toMatchObject({ provider: "codex", text: expect.stringMatching(/meanwhile$/) });
+  });
+
+  it("still knows whose work a note was to go on with when it goes back to the queue", async () => {
+    const t = await setup();
+    const id = await t.start();
+    t.state.broken = "codex";
+    await t.backend.switchProvider(id, { provider: "codex", model: CODEX });
+    t.backend["sendNow"](id, GO_ON_NOTE, [], { note: true, directReportAt: 5 });
+    await waitFor(() => t.thread(id)!.provider === "claude" && t.queued(id).length === 1, "the return");
+    expect(t.store.listQueue(id)[0].origin).toMatchObject({ fromNimis: true, directReportAt: 5 });
   });
 
   it("goes back to the old session, with the messages queued, when the new one can't start", async () => {

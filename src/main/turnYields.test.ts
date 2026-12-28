@@ -3,7 +3,7 @@ import { holdNextTurn, makeBackend, makeProject, waitFor } from "../test/helpers
 import { FakeRunner } from "../sandbox/fakeRunner";
 import { feedSdk } from "../test/sdkEvents";
 import { nimisMcp } from "./mcp";
-import { hasQueueActions } from "@shared/types";
+import { hasQueueActions, USER_PAUSE } from "@shared/types";
 import { CreatorOffline } from "./schedules";
 import { SLOT_WAIT_MS } from "./slots";
 import { FakeCodexServer } from "./codex/fakeServer";
@@ -887,6 +887,75 @@ describe("what the turn put off", () => {
     await settle();
     expect(t.said()).not.toContain(GO_ON_NOTE);
     expect(deferred(t)).toEqual([t.b]);
+    expect(t.backend.getQueue(t.b)).toMatchObject({ items: [], paused: expect.any(String), heldUpdates: true });
+    t.backend.resumeQueue(t.b);
+    await waitFor(() => t.said().at(-1) === GO_ON_NOTE && t.statusOf(t.b) === "idle", "the go-ahead");
+  });
+
+  it("says why it can't go on in a thread whose folder is gone, and waits for Resume", async () => {
+    const t = await setUp();
+    t.backend.sendUserMessage(t.b, "never mind");
+    expect(t.note()).toBe(YIELD_NOTE);
+    t.backend.removeQueuedMessage(queued(t)[0].id);
+    const { cwd } = t.store.getThread(t.b)!;
+    t.store.updateThread(t.b, { cwd: `${cwd}/gone` });
+    t.end();
+    await waitFor(() => !!t.backend.getQueue(t.b).paused, "the pause");
+    expect(t.backend.getQueue(t.b)).toMatchObject({ paused: expect.stringContaining("gone"), heldUpdates: true });
+    expect(t.said()).not.toContain(GO_ON_NOTE);
+    t.store.updateThread(t.b, { cwd });
+    t.backend.resumeQueue(t.b);
+    await waitFor(() => t.said().at(-1) === GO_ON_NOTE && t.statusOf(t.b) === "idle", "the go-ahead");
+  });
+
+  it.each(["ship it", null])("stays held by a pause that an answer from the dashboard goes past (waiting: %s)", async (waiting) => {
+    const t = await heldBack();
+    if (!waiting) t.backend.removeQueuedMessage(queued(t)[0].id);
+    t.backend["sendAnswers"](t.b, "answer", "Blue.", []);
+    await waitFor(() => t.said().at(-1)!.includes("Blue.") && t.statusOf(t.b) === "idle", "the answer");
+    await settle();
+    expect(carried(t)).toEqual([]);
+    expect(t.said()).not.toContain(GO_ON_NOTE);
+    expect(deferred(t)).toEqual([t.b]);
+    expect(t.backend.getQueue(t.b)).toMatchObject({ items: waiting ? [{ text: waiting }] : [], paused: USER_PAUSE, heldUpdates: true });
+  });
+
+  it("stays behind the messages that wait when an earlier one is sent now from a paused queue", async () => {
+    const t = await heldBack();
+    t.store.enqueue({ id: "second", threadId: t.b, text: "second", attachments: [], createdAt: Date.now() });
+    await t.backend.sendQueuedMessage(queued(t)[0].id, "now");
+    await waitFor(() => t.said().at(-1) === "ship it" && t.statusOf(t.b) === "idle", "the first");
+    expect(carried(t)).toEqual([]);
+    t.backend.resumeQueue(t.b);
+    await waitFor(() => t.said().at(-1) === "second" && t.statusOf(t.b) === "idle", "the last");
+    expect(carried(t)).toEqual(["second"]);
+  });
+
+  it("no longer counts a conflict once its attempt ended with a failed turn in between", async () => {
+    const t = await setUp();
+    t.end();
+    await t.idle();
+    t.store.setSetting("deferredWork", {});
+    t.backend["yields"]["set"](t.b, { putOff: { conflict: true } });
+    t.backend.sendUserMessage(t.b, "fail");
+    await waitFor(() => t.statusOf(t.b) === "error", "the failure");
+    expect(deferred(t)).toEqual([]);
+    expect(t.backend.getQueue(t.b)).toMatchObject({ items: [], paused: null });
+  });
+
+  it("goes on only once an approval that outlives the turn is answered", async () => {
+    const t = await setUp();
+    t.backend.sendUserMessage(t.b, "never mind");
+    expect(t.note()).toBe(YIELD_NOTE);
+    t.backend.removeQueuedMessage(queued(t)[0].id);
+    const asks = vi.spyOn(t.backend as unknown as { hasPendingApproval(id: string): boolean }, "hasPendingApproval").mockReturnValue(true);
+    t.end();
+    await settle();
+    expect(t.said()).not.toContain(GO_ON_NOTE);
+    asks.mockRestore();
+    t.backend["update"](t.b, { status: "idle" });
+    t.backend["drainQueue"](t.b);
+    await waitFor(() => t.said().at(-1) === GO_ON_NOTE && t.statusOf(t.b) === "idle", "the go-ahead");
   });
 
   it("is work an agent can't settle the thread over, and says nothing of an assistant's", async () => {
