@@ -1011,7 +1011,9 @@ describe("automatic assistant handoff", () => {
       // On the old session: nothing waited for the handoff.
       expect(u.runnerThreads.filter(r => r.assistant)).toHaveLength(1);
       expect(u.heard[1]).toBe(last);
-      // The news it overtook is held again behind it, and reaches the new session.
+      // The news it overtook is held again behind it, and reaches the new session. No turn is asked to end for it.
+      expect(u.backend.getQueue(u.id).items).toHaveLength(1);
+      expect(u.backend["messageWaits"](u.id)).toBe(false);
       u.finishBackground();
       await waitFor(() => u.heard.length === 3, "news after it");
       expect(u.heard[2]).toMatch(/Automatic handoff[\s\S]*Incoming message:\nFrom Nimis: Updates[\s\S]*said: step one/);

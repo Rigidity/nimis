@@ -1,14 +1,10 @@
 // Queued messages go when the thread's turn ends, so a turn held open to wait for CI or a build slot holds
 // them all up, a request to ship included. This asks the agent to end its turn once a message arrives, and
-// reminds it of the rest with the last message that waits. A message that waited before the turn began cuts
-// only waits short, as the turn may be on an earlier one, such as that request. Messages stay in the queue,
-// where order, edits, removal and pauses work as ever, so the agent is told only that there is one.
+// reminds it of the rest with the last message that waits. One from before the turn cuts only waits short, as
+// the turn may be on an earlier one, such as that request. The agent is told only that there is a message.
 //
-// Nothing is interrupted for it but waits: a call that waits for a slot returns (see SlotQueue.interrupt), and
-// a Claude command that only watches CI goes on in the background. Codex can be told while a command runs.
-// Any other command the agent waits for runs its course first.
-//
-// All of this lives only in memory. A reminder that's lost leaves the rest to the user, as a stop does.
+// Nothing is interrupted but waits: a call for a slot returns (see SlotQueue.interrupt), and a Claude command
+// that only watches CI goes on in the background. All of this lives only in memory.
 
 import { NIMIS_NOTE } from "@shared/watchNote";
 import type { AgentRecord } from "./runner";
@@ -29,7 +25,7 @@ export const CONTINUE_NOTE = `${NIMIS_NOTE} You were asked to end an earlier tur
 const ARGS = String.raw`(?: +[\w./:=#@,-]+)*`;
 /** Commands that do nothing but wait for GitHub's checks. Anything more, such as a merge after them, isn't one. */
 const CI_WAIT = new RegExp(String.raw`^(?:cd +[\w./~-]+ *&& *)?gh +(?:run +watch${ARGS}|pr +checks(?=[^|;&]* --watch(?: |$))${ARGS})(?: +2>&1)?(?: *\| *(?:tail|head)(?: +-[\w]+(?: +\d+)?)?)?(?: *\|\| *true)?$`);
-export const waitsForCi = (command: unknown): boolean => typeof command === "string" && command.length < 1000 && CI_WAIT.test(command.trim());
+export const waitsForCi = (command: unknown): boolean => typeof command === "string" && CI_WAIT.test(command.trim());
 
 /** Work that a turn left as it was asked to end: when the user directly gave it, if they did. */
 export interface Left {
@@ -47,9 +43,8 @@ export class TurnYields {
 
   /** A turn starts, with these messages in the queue. Only others are news to it. */
   turnStarted(threadId: string, behind: string[]): void {
-    this.told.delete(threadId);
     this.behind.set(threadId, behind);
-    // The message to go with the reminder was withdrawn, say.
+    // The last message went without the reminder, as a slash command does.
     if (!behind.length) this.left.delete(threadId);
   }
 
@@ -113,8 +108,9 @@ export class TurnYields {
     return left;
   }
 
-  /** The thread was stopped, rolled back or removed, so there's nothing to remind its agent of. */
+  /** The thread was stopped, say, so there's nothing to remind its agent of. That goes for its running turn too, which can still end well. */
   forget(threadId: string): void {
+    this.told.delete(threadId);
     this.left.delete(threadId);
   }
 }

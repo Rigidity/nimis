@@ -123,10 +123,10 @@ export class SlotQueue {
   /**
    * Asks for a slot, at the thread's old place if it asked before. Resolves once the thread holds it.
    * It resolves without it, the thread keeping its place, when `signal` aborts, at `interrupt`, or after
-   * SLOT_WAIT_MS if it's the first, follows an interrupt or is to be `brief`. Rejects when slots are off, when the thread already holds
+   * SLOT_WAIT_MS if the call is to be brief. Rejects when slots are off, when the thread already holds
    * one or has a call waiting, or when the request is withdrawn.
    */
-  request(threadId: string, ask: SlotAsk, signal?: AbortSignal, brief = false): Promise<SlotAnswer> {
+  request(threadId: string, ask: SlotAsk, signal?: AbortSignal): Promise<SlotAnswer> {
     if (this.limit() === null) return Promise.reject(new Error("Build slots are off. The user can turn them on in Settings → Limits and approvals; until then, run the command without one."));
     if (signal?.aborted) return Promise.reject(new Error("Slot request withdrawn."));
     const place = this.waiting.find((w) => w.threadId === threadId);
@@ -138,7 +138,7 @@ export class SlotQueue {
     else this.waiting.push(waiter);
     return new Promise((resolve, reject) => {
       const giveUp = () => waiter.answer?.(false);
-      const timer = waiter.brief || brief ? setTimeout(giveUp, SLOT_WAIT_MS) : undefined;
+      const timer = waiter.brief ? setTimeout(giveUp, SLOT_WAIT_MS) : undefined;
       waiter.brief = false;
       timer?.unref();
       signal?.addEventListener("abort", giveUp, { once: true });

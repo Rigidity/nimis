@@ -5460,17 +5460,16 @@ export class Backend {
     return uuid;
   }
 
-  private sendRecorded(threadId: string, text: string, attachments: MessageAttachment[], uuid: string, steer: boolean, source?: string, overrideUsageStop = false, onSteerRefused?: () => void, left?: Left): void {
+  private sendRecorded(threadId: string, text: string, attachments: MessageAttachment[], uuid: string, steer: boolean, source?: string, overrideUsageStop = false, onSteerRefused?: () => void, remind = false): void {
     // A message mentions work as often as it asks for it, so it links nothing (see linksInPrompt); it
     // can still teach nimis the Jira site. nimis's own notes quote CI output, which can name anything.
     if (!isNimisNote(text) && this.getSettings().autoLink) this.threadLinks.learnJiraSite(findJiraSite(text));
     if (asksForWork(text)) this.noteScopeChange(threadId, false);
-    const off = callsOffWork(text);
-    if (off) this.yields.forget(threadId);
+    if (callsOffWork(text)) this.yields.forget(threadId);
     // Waiting to be resumed after a restart: the resume sends it along with the rest.
     const held = this.resumes.get(threadId)?.held;
     if (held) held.push({ text, uuid, ...withAttachments(attachments) });
-    else this.startTurn(threadId, text, uuid, 1, steer, attachments, undefined, source, overrideUsageStop, onSteerRefused, off ? undefined : left);
+    else this.startTurn(threadId, text, uuid, 1, steer, attachments, undefined, source, overrideUsageStop, onSteerRefused, remind);
   }
 
   // Read-only MCP inspection
@@ -5898,6 +5897,7 @@ export class Backend {
       const answers = this.store.getQueued(messageId)?.origin?.dashboard;
       this.store.dequeue(messageId);
       this.forgetQueuedItem(queue.items[index]);
+      this.queuedWithdrawn(threadId);
       if (answers) this.dashboard.removed(answers);
     } else {
       const neighbor = ownedIndex(change.neighborId);
@@ -5996,9 +5996,15 @@ export class Backend {
     this.store.dequeue(item.id);
     this.watchDelivery.finishHeldEdit(id, false);
     this.forgetQueuedItem(item);
+    this.queuedWithdrawn(item.threadId);
     if (item.origin?.dashboard) this.dashboard.removed(item.origin.dashboard);
     this.emitQueue(item.threadId);
     this.drainQueue(item.threadId);
+  }
+
+  /** With no message left to go with, the reminder of what a turn left is dropped. */
+  private queuedWithdrawn(threadId: string): void {
+    if (!this.store.listQueue(threadId).some(canAutoSend)) this.yields.forget(threadId);
   }
 
   /** After removal, forget the editor and any pause on a now empty queue. */
@@ -6212,7 +6218,7 @@ export class Backend {
     this.publishEvent(stored);
     // The last message that waited for a turn's end comes with a reminder of what that turn left.
     const last = !this.inTurn(threadId) && !(item.fromUser && isSlashCommand(text)) && !this.store.listQueue(threadId).some(canAutoSend);
-    this.sendRecorded(threadId, text, attachments, id, steer, source, false, undefined, last ? this.yields.takeLeft(threadId) : undefined);
+    this.sendRecorded(threadId, text, attachments, id, steer, source, false, undefined, last);
   }
 
   /**
@@ -6254,8 +6260,8 @@ export class Backend {
   /** The queued messages that go by themselves once the thread's turn ends, in order. */
   private waitingMessages(threadId: string): string[] {
     const thread = this.store.getThread(threadId);
-    if (!thread || this.queueHeld(thread) || thread.settledAt !== null || this.pendingStops.has(threadId) || this.interrupted.has(threadId)
-      || this.resumes.has(threadId) || this.deleting.has(threadId) || this.newsAwaitsHandoff(threadId)
+    if (!thread || this.queueHeld(thread) || this.pendingStops.has(threadId) || this.interrupted.has(threadId)
+      || this.newsAwaitsHandoff(threadId)
       // An attempt at a conflict that ends early counts as given up.
       || this.conflicts.attempting(threadId)
       // Its reply is the report on its PR, and news waits for that (see awaitingPrReport). Direct input takes the turn over.
@@ -6465,12 +6471,13 @@ export class Backend {
    * Sends a message to the thread's session, starting the session if it isn't running.
    * `userMessages` is how many of the user's messages it stands for (see `pending`).
    */
-  private startTurn(threadId: string, text: string, uuid: string, userMessages = 1, steer = false, attachments?: MessageAttachment[], recovered?: ReturnType<typeof coveredInputs>, source?: string, overrideUsageStop = false, onSteerRefused?: () => void, left?: Left): void {
+  private startTurn(threadId: string, text: string, uuid: string, userMessages = 1, steer = false, attachments?: MessageAttachment[], recovered?: ReturnType<typeof coveredInputs>, source?: string, overrideUsageStop = false, onSteerRefused?: () => void, remind = false): void {
     // Its queue goes on after this turn, not once the thread's turn to be resumed comes.
     this.startupQueues.delete(threadId);
     // A steer can be folded into an outstanding turn. A later delegated
     // steer cannot make a mixed reply or question safe to forward.
     const mixed = this.inTurn(threadId) && this.turnOrigin(threadId).directAt;
+    const left = remind ? this.yields.takeLeft(threadId) : undefined;
     if (mixed) this.reportOrigins.set(threadId, { directAt: mixed });
     // Likewise for one that goes on with the user's own work.
     else if (left?.directAt) this.reportOrigins.set(threadId, { directAt: this.store.directInputAt(threadId, [{ uuid }]) ?? left.directAt });
@@ -6784,7 +6791,7 @@ export class Backend {
         readiness += prompt.text;
         readyReceipts.set(prompt.receipt, row.id);
       }
-      input.preferences = ((left ? CONTINUE_NOTE + "\n\n" : "") + withdrawal + questions + personal + (dashboard?.text ?? "") + readiness) || undefined;
+      input.preferences = (withdrawal + questions + personal + (dashboard?.text ?? "") + readiness + (left ? CONTINUE_NOTE + "\n\n" : "")) || undefined;
     }
     this.idleSessions.used(runner);
     if (onSteerRefused) input.onSteerRefused = onSteerRefused;
@@ -7317,7 +7324,9 @@ export class Backend {
     const interactive = thread.parentId === null || this.userMessagesInTurn(threadId).length > 0;
     const agent = this.slotRuns.askedBy(toolUseId);
     const yields = () => this.inTurn(threadId) && this.slotWaitHoldsTurn(threadId, agent) && this.messageWaits(threadId);
-    const answer = await this.slots.request(threadId, { label, resource, interactive, agent }, signal, yields());
+    // Its place may allow a long wait.
+    if (yields() && !this.slots.has(threadId)) this.slots.interrupt(threadId);
+    const answer = await this.slots.request(threadId, { label, resource, interactive, agent }, signal);
     if (answer.granted) this.slotRuns.granted(threadId, answer.slotId, thread.provider === "claude", toolUseId);
     if (answer.granted || !yields()) return answer;
     if (!agent) this.yields.tell(threadId);

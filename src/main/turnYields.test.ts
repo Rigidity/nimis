@@ -51,8 +51,8 @@ async function setUp(provider: Provider = "claude") {
   const said = (from = 0) => t.backend.getEvents(b).slice(from).flatMap(({ event }) => event.kind === "user" ? [event.text] : []);
   const sent = vi.spyOn(runner, "send");
   const inputs = () => sent.mock.calls.map(([input]) => input as AgentInput);
-  const tool = (id: string, command: string, parent: string | null = null) =>
-    feedSdk(t.backend, b, { type: "assistant", uuid: `${id}-u`, session_id: "s", parent_tool_use_id: parent, message: { content: [{ type: "tool_use", id, name: parent ? "mcp__nimis__request_slot" : "Bash", input: { command } }] } });
+  const tool = (id: string, command: string, parent: string | null = null, name = "Bash") =>
+    feedSdk(t.backend, b, { type: "assistant", uuid: `${id}-u`, session_id: "s", parent_tool_use_id: parent, message: { content: [{ type: "tool_use", id, name, input: { command } }] } });
   const system = (message: Record<string, unknown>) => feedSdk(t.backend, b, { type: "system", uuid: crypto.randomUUID(), session_id: "s", ...message });
   const started = (id: string, background = false) =>
     system({ subtype: "task_started", task_id: `task_${id}`, tool_use_id: id, description: "Watch", task_type: "local_bash", is_backgrounded: background });
@@ -63,8 +63,8 @@ const queued = (t: { backend: { getQueue(id: string): { items: { id: string; tex
 const settle = () => new Promise((r) => setTimeout(r, 30));
 
 describe("a wait for a build slot", () => {
-  it.each(providers)("ends for CI news and the user's messages, which go in order, and keeps its place (%s)", async (provider) => {
-    const t = await setUp(provider);
+  it("ends for CI news and the user's messages, which go in order, and keeps its place", async () => {
+    const t = await setUp();
     const { slotId, answer } = await t.wait();
     const c = await t.thread("three");
     void t.ask(c).catch(() => {});
@@ -177,7 +177,7 @@ describe("a wait for a build slot", () => {
   it.each([true, false])("of a sub-agent ends only if the turn waits for the sub-agent (in the background: %s)", async (background) => {
     const t = await setUp();
     t.system({ subtype: "task_started", task_id: "agent", tool_use_id: "toolu_agent", description: "review", task_type: "local_agent", is_backgrounded: background });
-    t.tool("toolu_ask", "", "toolu_agent");
+    t.tool("toolu_ask", "", "toolu_agent", "mcp__nimis__request_slot");
     const { answer } = await t.wait(t.b, "toolu_ask");
     let over = false;
     void answer.then(() => (over = true));
@@ -193,8 +193,8 @@ describe("a wait for a build slot", () => {
     t.end();
   });
 
-  it.each(providers)("of a background sub-agent goes on for a message from before the turn, which stays no news (%s)", async (provider) => {
-    const t = await setUp(provider);
+  it("of a background sub-agent goes on for a message from before the turn, which stays no news", async () => {
+    const t = await setUp();
     for (const text of ["ship it", "second"]) t.backend.sendUserMessage(t.b, text);
     const next = holdNextTurn(t.runner);
     t.end();
@@ -339,7 +339,8 @@ describe("the notice that a message waits", () => {
 });
 
 describe("the reminder of what the turn left", () => {
-  const reminded = (t: Awaited<ReturnType<typeof setUp>>) => t.inputs().filter((i) => i.preferences?.includes(CONTINUE_NOTE)).map((i) => i.text);
+  const withNote = (inputs: AgentInput[]) => inputs.filter((i) => i.preferences?.includes(CONTINUE_NOTE)).map((i) => i.text);
+  const reminded = (t: Awaited<ReturnType<typeof setUp>>) => withNote(t.inputs());
   /** The agent was told, and its turn ended with the message still there, as the user holds the queue. */
   const heldBack = async (...texts: string[]) => {
     const t = await setUp();
@@ -374,6 +375,41 @@ describe("the reminder of what the turn left", () => {
     t.backend.sendUserMessage(t.b, "something else");
     t.backend.sendUserMessage(t.b, "and more");
     await t.idle();
+    expect(reminded(t)).toEqual([]);
+  });
+
+  it.each(["user", "agent"])("doesn't go with a message queued after the %s withdrew the last one", async (who) => {
+    const t = await setUp();
+    t.backend.sendMessage(t.b, "ship it", t.a);
+    expect(t.note()).toBe(YIELD_NOTE);
+    t.backend.pauseForUser(t.b);
+    t.end();
+    await waitFor(() => t.statusOf(t.b) === "idle", "the turn's end");
+    const [{ id: messageId }] = queued(t);
+    if (who === "user") t.backend.removeQueuedMessage(messageId);
+    else {
+      const { revision } = t.backend.inspectQueue(t.b, 1, 0);
+      await nimisMcp(t.backend, t.a).call("remove_queued", { threadId: t.b, messageId, revision });
+    }
+    expect(queued(t)).toEqual([]);
+    t.backend.sendMessage(t.b, "something else", t.a);
+    expect(queued(t)).toHaveLength(1);
+    t.backend.resumeQueue(t.b);
+    await t.idle();
+    expect(t.said().at(-1)).toContain("something else");
+    expect(reminded(t)).toEqual([]);
+  });
+
+  it("isn't given if the user's stop lands as the turn ends well", async () => {
+    const t = await setUp();
+    vi.spyOn(t.runner, "interrupt").mockResolvedValue(undefined as never);
+    t.backend.sendUserMessage(t.b, "next");
+    expect(t.note()).toBe(YIELD_NOTE);
+    const stop = t.backend.interruptThread(t.b);
+    t.end();
+    await stop;
+    await t.idle();
+    expect(t.said().at(-1)).toBe("next");
     expect(reminded(t)).toEqual([]);
   });
 
@@ -436,25 +472,35 @@ describe("the reminder of what the turn left", () => {
 
   it.each(["the user stops the thread", "an agent stops the thread", "a linked desktop stops it", "the thread is rolled back"])("isn't given once %s", async (how) => {
     const t = await heldBack("ship it");
+    // A stop can end the session, so another takes the message.
+    const sent = vi.spyOn(FakeRunner.prototype, "send");
+    onTestFinished(() => sent.mockRestore());
     if (how.startsWith("the user")) await t.backend.interruptThread(t.b).catch(() => {});
     else if (how.startsWith("an agent")) t.backend.interruptIdle(t.b, false);
     else if (how.startsWith("a linked")) await t.backend.stopDesktopWorker(t.b);
     else t.backend["rollbackHost"]().published(t.b, t.store.appendEvent(t.b, { kind: "error", text: "rolled back" }), "why", t.store.lastEventSequence(t.b));
     t.backend.resumeQueue(t.b);
     await t.idle();
-    expect(t.said().at(-1)).toBe("ship it");
-    expect(reminded(t)).toEqual([]);
+    const inputs = [...t.inputs(), ...sent.mock.calls.map(([input]) => input)];
+    expect(inputs.at(-1)!.text).toBe("ship it");
+    expect(withNote(inputs)).toEqual([]);
   });
 
-  it.each(["fails", "is stopped to send a message now"])("isn't given for a turn that %s", async (how) => {
+  it.each(["fails", "is stopped to send a message now", "ends well as it's stopped to send one now"])("isn't given for a turn that %s", async (how) => {
     const t = await setUp();
     t.end();
     await t.idle();
     const end = t.begin(how === "fails" ? "please fail" : "slow");
     for (const text of ["next", "last"]) t.backend.sendUserMessage(t.b, text);
     expect(t.note()).toBe(YIELD_NOTE);
+    if (how.startsWith("ends well")) {
+      vi.spyOn(t.runner, "interrupt").mockResolvedValue(undefined as never);
+      await t.backend.sendQueuedMessage(queued(t)[0].id, "now");
+    }
     end();
-    if (how === "fails") {
+    if (how.startsWith("ends well")) {
+      // It's on its way already.
+    } else if (how === "fails") {
       await waitFor(() => t.statusOf(t.b) === "error", "the failure");
       t.backend.resumeQueue(t.b);
     } else {
@@ -474,6 +520,12 @@ describe("the reminder of what the turn left", () => {
     await t.idle();
     expect(t.inputs().at(-1)).toMatchObject({ text: "/review" });
     expect(t.inputs().at(-1)!.preferences).toBeUndefined();
+    // Nor does it come later, with a message that another turn wasn't told of.
+    const end = t.begin();
+    t.backend.sendMessage(t.b, "news", t.a);
+    end();
+    await t.idle();
+    expect(reminded(t)).toEqual([]);
   });
 
   it("keeps the user's own work from an assistant when another agent's message comes with it", async () => {
@@ -628,8 +680,8 @@ describe("a turn that isn't asked to end", () => {
     await t.idle();
   });
 
-  it.each(providers)("works through a backlog that was there as it began, a turn for each message, before it goes back (%s)", async (provider) => {
-    const t = await setUp(provider);
+  it("works through a backlog that was there as it began, a turn for each message, before it goes back", async () => {
+    const t = await setUp();
     const backlog = Array.from({ length: 27 }, (_, i) => `message ${i + 1}`);
     for (const text of backlog) t.backend.sendUserMessage(t.b, text);
     const before = t.inputs().length;
@@ -693,6 +745,19 @@ describe("a turn that isn't asked to end", () => {
     expect(queued(t)).toHaveLength(1);
     expect(t.backend["messageWaits"](t.b)).toBe(true);
     expect(t.note()).toBeUndefined();
+  });
+
+  it("is one for a message that was steered in too late, with others waiting already", async () => {
+    const t = await setUp();
+    for (const text of ["ship it", "second"]) t.backend.sendUserMessage(t.b, text);
+    await t.backend.sendQueuedMessage(queued(t)[0].id, "steer");
+    const [first] = t.backend["pending"].get(t.b)!;
+    t.backend["onRecord"](t.b, { kind: "turn-end", ok: true, answers: [first.uuid], sessionCostUsd: null } as never);
+    expect(t.backend["pending"].get(t.b)).toHaveLength(1);
+    expect(queued(t).map((m) => m.text)).toEqual(["second"]);
+    expect(t.note()).toBeUndefined();
+    t.end();
+    await t.idle();
   });
 
   it("is told once of one that arrives while others wait behind it", async () => {
@@ -759,6 +824,7 @@ describe("a command that waits for CI", () => {
   it("stays put while the queue is paused, or if a sub-agent runs it", async () => {
     const t = await setUp();
     const move = vi.spyOn(t.runner, "backgroundTask");
+    t.started("toolu_agent");
     t.tool("sub", "gh run watch 5", "toolu_agent");
     t.tool("watch", "gh run watch 5");
     t.started("sub");
