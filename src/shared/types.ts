@@ -1005,7 +1005,7 @@ export interface ThreadQueue {
   paused: string | null;
   /** The pause ends by itself once a turn succeeds, so the user can still choose to pause the queue. */
   lifts?: true;
-  /** Pending watch updates can keep a pause alive without visible message rows. */
+  /** Pending watch updates, or work the thread put off, can keep a pause alive without visible message rows. */
   heldUpdates?: boolean;
   /** Its thread updates wait for the assistant's background work, to reach a fresh session (see Backend.holdingForHandoff). */
   holdingForHandoff?: boolean;

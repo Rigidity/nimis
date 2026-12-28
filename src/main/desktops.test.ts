@@ -1783,7 +1783,7 @@ it("steers and interrupts a running paired thread, holds news for a snoozed watc
 
   const interrupt = vi.spyOn(FakeRunner.prototype, "interrupt");
   try {
-    expect(await call("interrupt_thread", { pauseQueue: false, threadId: worker.id })).toMatchObject({ error: false, text: "Requested a stop for the current turn. Waiting messages may start paid work immediately." });
+    expect(await call("interrupt_thread", { pauseQueue: false, threadId: worker.id })).toMatchObject({ error: false, text: "Requested a stop for the current turn. Waiting messages, or work put off for one, may start paid work immediately." });
     expect(interrupt).toHaveBeenCalledTimes(1);
   } finally {
     interrupt.mockRestore();
@@ -1830,7 +1830,7 @@ describe("news after a watcher stops a paired thread", () => {
 
   it.each([true, false])("leaves out the stop itself but reports the work after it (stop seen by a poll: %s)", async (seen) => {
     const t = await scene();
-    expect(await t.stop()).toEqual({ error: false, text: "Requested a stop for the current turn. Waiting messages may start paid work immediately." });
+    expect(await t.stop()).toEqual({ error: false, text: "Requested a stop for the current turn. Waiting messages, or work put off for one, may start paid work immediately." });
     await t.end(false);
     if (seen) await t.x.poll();
     expect(t.news()).toBe(0);
@@ -1853,7 +1853,7 @@ describe("news after a watcher stops a paired thread", () => {
     const t = await scene();
     await t.stop();
     await t.end(false);
-    expect((await t.stop()).text).not.toBe("Requested a stop for the current turn. Waiting messages may start paid work immediately.");
+    expect((await t.stop()).text).not.toBe("Requested a stop for the current turn. Waiting messages, or work put off for one, may start paid work immediately.");
     await t.x.poll();
     expect(t.news()).toBe(0);
   });

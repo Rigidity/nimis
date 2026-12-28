@@ -3,6 +3,8 @@ import { holdNextTurn, makeBackend, makeProject, waitFor } from "../test/helpers
 import { FakeRunner } from "../sandbox/fakeRunner";
 import { feedSdk } from "../test/sdkEvents";
 import { nimisMcp } from "./mcp";
+import { hasQueueActions } from "@shared/types";
+import { CreatorOffline } from "./schedules";
 import { SLOT_WAIT_MS } from "./slots";
 import { FakeCodexServer } from "./codex/fakeServer";
 import { CodexRunner } from "./codex/runner";
@@ -151,6 +153,7 @@ describe("a wait for a build slot", () => {
       await answer;
       t.backend.sendUserMessage(t.b, "draft");
       t.backend.updateQueuedMessage(queued(t)[0].id, { editing: true, editor: "w" });
+      t.backend.sendUserMessage(t.b, "behind it");
       const again = t.ask(t.b);
       await waitFor(() => t.waits(t.b), "the call");
       t.backend["yieldTurn"](t.b);
@@ -439,13 +442,84 @@ describe("what the turn put off", () => {
     expect(deferred(t)).toEqual([]);
   });
 
-  it("isn't started by resuming a queue the user paused and emptied", async () => {
+  it("waits for Resume with the queue the user paused, though that has no messages any more", async () => {
     const t = await heldBack();
     t.backend.removeQueuedMessage(queued(t)[0].id);
-    t.backend.resumeQueue(t.b);
     await settle();
     expect(t.said()).not.toContain(GO_ON_NOTE);
-    expect(deferred(t)).toEqual([]);
+    expect(t.backend.getQueue(t.b)).toMatchObject({ items: [], heldUpdates: true });
+    t.backend.resumeQueue(t.b);
+    await waitFor(() => t.said().at(-1) === GO_ON_NOTE && t.statusOf(t.b) === "idle", "the go-ahead");
+    expect(t.backend.getQueue(t.b)).toMatchObject({ items: [], paused: null });
+  });
+
+  it.each(["the user", "an agent"])("waits for the user under a pause that isn't theirs once %s withdraws the last message", async (who) => {
+    const t = await setUp();
+    const mcp = nimisMcp(t.backend, t.a);
+    t.backend.sendMessage(t.b, "never mind", t.a);
+    expect(t.note()).toBe(YIELD_NOTE);
+    t.backend["pauseQueue"](t.b, "Nimis stopped Claude Code's threads at the weekly usage limit set in Settings.");
+    t.end();
+    await waitFor(() => t.statusOf(t.b) === "idle", "the turn's end");
+    const { revision, items } = JSON.parse((await mcp.call("get_queue", { threadId: t.b })).content[0].text) as { revision: string; items: { id: string }[] };
+    expect((await mcp.call("resume_queue", { threadId: t.b, revision })).isError).toBe(true);
+    if (who === "the user") t.backend.removeQueuedMessage(items[0].id);
+    else expect((await mcp.call("remove_queued", { threadId: t.b, messageId: items[0].id, revision })).isError).toBeFalsy();
+    await settle();
+    expect(t.said()).not.toContain(GO_ON_NOTE);
+    const queue = t.backend.getQueue(t.b);
+    expect(queue).toMatchObject({ items: [], paused: expect.stringContaining("usage limit"), heldUpdates: true });
+    expect(hasQueueActions(queue)).toBe(true);
+    // Nor does a restart lift it.
+    await t.backend.shutdown();
+    const again = await makeBackend(t.dir);
+    onTestFinished(() => again.backend.shutdown());
+    await again.backend.resumeInterrupted();
+    await settle();
+    expect(again.backend.getQueue(t.b)).toMatchObject({ items: [], paused: expect.stringContaining("usage limit"), heldUpdates: true });
+    expect(again.statusOf(t.b)).toBe("idle");
+    again.backend.resumeQueue(t.b);
+    await waitFor(() => again.backend.getEvents(t.b).some(({ event }) => event.kind === "user" && event.text === GO_ON_NOTE), "the go-ahead");
+    await waitFor(() => again.statusOf(t.b) === "idle", "the end");
+  });
+
+  it.each(["stops the thread", "settles it", "sends it with the last message"])("leaves no pause behind once the user %s", async (how) => {
+    const t = await setUp();
+    t.backend.sendUserMessage(t.b, "ship it");
+    expect(t.note()).toBe(YIELD_NOTE);
+    t.backend["pauseQueue"](t.b, "Held.");
+    t.end();
+    await waitFor(() => t.statusOf(t.b) === "idle", "the turn's end");
+    const [{ id }] = queued(t);
+    if (how.startsWith("sends")) await t.backend.sendQueuedMessage(id, "now");
+    else {
+      t.backend.removeQueuedMessage(id);
+      expect(t.backend.getQueue(t.b).paused).toBe("Held.");
+      if (how === "settles it") await t.backend.settleThread(t.b);
+      else await t.backend.interruptThread(t.b);
+    }
+    await waitFor(() => t.statusOf(t.b) === "idle", "the end");
+    expect(t.backend.getQueue(t.b).paused).toBeNull();
+    expect(carried(t)).toEqual(how.startsWith("sends") ? ["ship it"] : []);
+  });
+
+  it("waits for Resume once an agent stops and pauses the turn that took it along", async () => {
+    const t = await setUp();
+    const mcp = nimisMcp(t.backend, t.a);
+    t.backend.sendMessage(t.b, "slow", t.a);
+    expect(t.note()).toBe(YIELD_NOTE);
+    t.end();
+    await waitFor(() => t.said().at(-1)!.includes("slow") && t.statusOf(t.b) === "running", "the agent's message");
+    const answer = await mcp.call("interrupt_thread", { threadId: t.b, pauseQueue: true });
+    expect(answer.content[0].text).toMatch(/The queue is paused\..*It can still go on with other work it had put off\./);
+    await waitFor(() => t.statusOf(t.b) === "idle", "the stop");
+    await settle();
+    expect(t.said()).not.toContain(GO_ON_NOTE);
+    expect(t.backend.getQueue(t.b)).toMatchObject({ items: [], paused: expect.any(String), heldUpdates: true });
+    const { revision } = JSON.parse((await mcp.call("get_queue", { threadId: t.b })).content[0].text) as { revision: string };
+    const resumed = await mcp.call("resume_queue", { threadId: t.b, revision });
+    expect(resumed.isError, resumed.content[0].text).toBeFalsy();
+    await waitFor(() => t.said().at(-1) === GO_ON_NOTE && t.statusOf(t.b) === "idle", "the user's work");
   });
 
   it("isn't lost to a usage stop", async () => {
@@ -815,21 +889,6 @@ describe("what the turn put off", () => {
     expect(deferred(t)).toEqual([t.b]);
   });
 
-  it("goes on once an agent withdraws the last message of a queue it paused", async () => {
-    const t = await setUp();
-    const mcp = nimisMcp(t.backend, t.a);
-    for (const text of ["slow", "second"]) t.backend.sendMessage(t.b, text, t.a);
-    expect(t.note()).toBe(YIELD_NOTE);
-    t.end();
-    await waitFor(() => t.said().at(-1)!.includes("slow") && t.statusOf(t.b) === "running", "the first");
-    await mcp.call("interrupt_thread", { threadId: t.b, pauseQueue: true });
-    await waitFor(() => t.statusOf(t.b) === "idle", "the stop");
-    const { revision, items } = JSON.parse((await mcp.call("get_queue", { threadId: t.b })).content[0].text) as { revision: string; items: { id: string }[] };
-    const removed = await mcp.call("remove_queued", { threadId: t.b, messageId: items[0].id, revision });
-    expect(removed.isError, removed.content[0].text).toBeFalsy();
-    await waitFor(() => t.said().at(-1) === GO_ON_NOTE && t.statusOf(t.b) === "idle", "the user's work");
-  });
-
   it("is work an agent can't settle the thread over, and says nothing of an assistant's", async () => {
     const t = await heldBack();
     vi.spyOn(t.store, "listQueue").mockReturnValue([]);
@@ -853,18 +912,38 @@ describe("what the turn put off", () => {
     await waitFor(() => t.said().at(-1) === GO_ON_NOTE && t.statusOf(t.b) === "idle", "the go-ahead");
   });
 
-  it("goes on while a schedule's desktop is away, whose message waits", async () => {
+  it("waits behind a schedule's message whose desktop is away, starting no turns meanwhile", async () => {
     const t = await setUp();
     t.backend.sendUserMessage(t.b, "scheduled");
     expect(t.note()).toBe(YIELD_NOTE);
     const [{ id }] = queued(t);
-    t.backend["retryingSchedules"].add(id);
+    const lookup = vi.spyOn(t.backend["scheduler"], "refreshCreator").mockRejectedValue(new CreatorOffline());
+    const scheduled = vi.spyOn(t.backend as unknown as { pairedQueuedSchedule(m: { id: string }): unknown }, "pairedQueuedSchedule").mockImplementation((m) => m.id === id ? { owner: "away" } : undefined);
     t.end();
-    await waitFor(() => t.said().at(-1) === GO_ON_NOTE && t.statusOf(t.b) === "idle", "the go-ahead");
-    expect(t.backend["messageWaits"](t.b)).toBe(false);
-    expect(queued(t)).toHaveLength(1);
+    await waitFor(() => t.backend.getQueue(t.b).waitingForCreator === true, "the lookup");
+    t.backend["drainQueue"](t.b);
+    // The retry's timer.
     t.backend["retryingSchedules"].delete(id);
-    expect(t.backend["messageWaits"](t.b)).toBe(true);
+    t.backend["drainQueue"](t.b);
+    await settle();
+    expect(lookup).toHaveBeenCalledTimes(2);
+    expect(t.said()).not.toContain(GO_ON_NOTE);
+    expect(deferred(t)).toEqual([t.b]);
+    scheduled.mockRestore();
+    t.backend.removeQueuedMessage(id);
+    await waitFor(() => t.said().at(-1) === GO_ON_NOTE && t.statusOf(t.b) === "idle", "the go-ahead");
+  });
+
+  it("isn't mentioned with the last message if that is added to the running turn", async () => {
+    const t = await setUp();
+    for (const text of ["slow", "an aside"]) t.backend.sendUserMessage(t.b, text);
+    expect(t.note()).toBe(YIELD_NOTE);
+    t.end();
+    await waitFor(() => t.said().at(-1) === "slow" && t.statusOf(t.b) === "running", "the first");
+    expect(deferred(t)).toEqual([t.b]);
+    await t.backend.sendQueuedMessage(queued(t)[0].id, "steer");
+    expect(carried(t)).toEqual([]);
+    await waitFor(() => t.said().at(-1) === GO_ON_NOTE && t.statusOf(t.b) === "idle", "the go-ahead");
   });
 
   it("still lets an assistant hear of its own once a snooze ends", async () => {
@@ -1043,6 +1122,63 @@ it("tells Codex once while its command watches CI, and sends the messages in ord
   await waitFor(() => server.count("turn/start") === 2, "the next turn");
   expect(JSON.stringify(server.last("turn/start"))).toContain("ship it");
   expect(t.backend.getQueue(id).items.map((m) => m.text)).toEqual(["then this"]);
+});
+
+it("takes a Codex session through a backlog in order, ending only its waits, and tells it once of what arrives", async () => {
+  const server = new FakeCodexServer();
+  const t = await makeProject({ runner: (th, hooks) => new CodexRunner(th, hooks, () => server, async () => []), backend: { findAgent: () => "/opt/codex" } });
+  onTestFinished(() => t.backend.shutdown());
+  await t.backend.updateSettings({ providers: ["codex"], buildSlots: 1 });
+  void t.backend.slots.request("elsewhere", { label: "a build", resource: null, interactive: true });
+  const { id } = await t.backend.createThread({ projectId: t.project.id, prompt: "work", workspace: "local", provider: "codex" });
+  const threadId = "codex-thread";
+  const notes = () => server.count("thread/inject_items");
+  const begin = async (turn: number) => {
+    await waitFor(() => server.count("turn/start") === turn, `turn ${turn}`);
+    server.notify("turn/started", { threadId, turn: { id: `turn-${turn}` } });
+    server.notify("item/started", { threadId, turnId: `turn-${turn}`, item: { type: "userMessage", id: `input-${turn}`, clientId: server.last("turn/start")!.clientUserMessageId, content: [] } });
+    return JSON.stringify(server.last("turn/start"));
+  };
+  const step = async (turn: number, n: number) => {
+    const item = { type: "commandExecution", id: `step-${turn}-${n}`, command: `echo ${n}` };
+    server.notify("item/started", { threadId, turnId: `turn-${turn}`, item: { ...item, status: "inProgress" } });
+    server.notify("item/completed", { threadId, turnId: `turn-${turn}`, item: { ...item, status: "completed", aggregatedOutput: "", exitCode: 0 } });
+    await settle();
+  };
+  const end = (turn: number) => server.notify("turn/completed", { threadId, turn: { id: `turn-${turn}`, status: "completed" } });
+
+  await begin(1);
+  for (const text of ["ship it", "second", "third"]) t.backend.sendUserMessage(id, text);
+  await waitFor(() => notes() === 1, "the note");
+  end(1);
+  const ship = await begin(2);
+  expect(ship).toContain("ship it");
+  expect(ship).not.toContain(CONTINUE_NOTE);
+  for (let n = 0; n < 3; n++) await step(2, n);
+  const wait = t.backend.requestSlot(id, "npm test", null);
+  await waitFor(() => t.backend.slots.asker(id) === undefined && !!t.backend.slots["waiting"][0]?.answer, "the call");
+  t.backend.slots["waiting"][0].answer!(false);
+  expect((await wait).note).toBe(slotYieldNote(false));
+  await step(2, 3);
+  // Nothing in it was asked to stop for what waited before it.
+  expect(notes()).toBe(1);
+  end(2);
+  for (const [turn, text] of [[3, "second"], [4, "third"], [5, "fourth"]] as const) {
+    const start = await begin(turn);
+    expect(start).toContain(text);
+    expect(start.includes("go on with the work you put off")).toBe(turn === 5);
+    await step(turn, 0);
+    expect(notes()).toBe(turn === 3 ? 1 : 2);
+    if (turn === 3) {
+      t.backend.sendUserMessage(id, "fourth");
+      await waitFor(() => notes() === 2, "the note of what arrived");
+      await step(turn, 1);
+      expect(notes()).toBe(2);
+    }
+    end(turn);
+  }
+  await waitFor(() => t.statusOf(id) === "idle", "the end");
+  expect([server.count("turn/steer"), server.count("turn/interrupt"), server.count("turn/start")]).toEqual([0, 0, 5]);
 });
 
 it("doesn't ask a turn to end for a message that a usage stop holds", async () => {

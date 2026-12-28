@@ -320,7 +320,7 @@ export class PrConflicts {
 
   // Only an unambiguous final retry report permits another attempt. Decisions,
   // interruptions and unrecognized replies remain blocked until user action.
-  // One put off for a queued message (`yielded`) goes on after that, whatever comes of the turn in between.
+  // One put off for a queued message (`yielded`) goes on after that, unless the turn in between fails.
   finishConflict(id: string, ok: boolean, yielded = false): void {
     if (!this.conflictTurns.has(id)) return;
     const last = this.store.listMessageEvents(id, 1)[0];

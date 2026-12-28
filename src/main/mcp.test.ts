@@ -584,7 +584,7 @@ describe("steering threads", () => {
     const second = await t.other();
     expect(await t.call("interrupt_thread", { pauseQueue: false, threadId: second })).toMatch(/Nothing to stop: the thread is idle/);
     t.backend.sendMessage(second, "slow");
-    expect(await t.call("interrupt_thread", { pauseQueue: false, threadId: second })).toBe("Requested a stop for the current turn. Waiting messages may start paid work immediately.");
+    expect(await t.call("interrupt_thread", { pauseQueue: false, threadId: second })).toBe("Requested a stop for the current turn. Waiting messages, or work put off for one, may start paid work immediately.");
     await waitFor(() => t.statusOf(second) === "idle", "the stopped turn");
     expect(t.eventKinds(second)).toContain("interrupted");
   });

@@ -1438,7 +1438,7 @@ export class Backend {
     this.quitBefore = store.getValue<boolean>(QUITTING_KEY) === true;
     store.setSetting(QUITTING_KEY, false);
     // These hold even a queue with nothing in it.
-    const emptyHolds = startupThreads.filter(t => holdsEmptyQueue(pauses?.reasons[t.id])).map(t => t.id);
+    const emptyHolds = startupThreads.filter(t => holdsEmptyQueue(pauses?.reasons[t.id]) || (pauses?.reasons[t.id] && this.yields.deferredWork(t.id))).map(t => t.id);
     for (const id of new Set([...this.startupQueues, ...this.watchDelivery.held.map(r => r.watcher), ...emptyHolds])) {
       const thread = store.getThread(id);
       if (!thread) continue;
@@ -1466,7 +1466,8 @@ export class Backend {
       if (agent && !notResumed && reason !== QUEUE_PAUSED.uncleared) this.queuePausedBy.set(id, agent);
     }
     for (const id of this.yields.threadsWithWork()) {
-      if (this.startupQueues.has(id)) continue;
+      // Its queue, or the pause on that, says what comes of it.
+      if (this.startupQueues.has(id) || this.queuePaused.has(id)) continue;
       const { status } = store.getThread(id) ?? {};
       // Left to the user, like a cut-off turn that isn't resumed.
       if (!status || !resumeOnLaunch || (isBusy(status) && resumedBefore.has(id))) this.yields.forget(id);
@@ -1905,7 +1906,7 @@ export class Backend {
 
   /** After a second unexpected stop within an hour, leaves everything that was cut off for the user, and says so once. `uncleared`: those whose earlier session may still be running. */
   private leaveCutOff(uncleared: ReadonlySet<string>): void {
-    for (const id of this.yields.threadsWithWork()) if (!this.store.listQueue(id).length) this.yields.forget(id);
+    for (const id of this.yields.threadsWithWork()) if (!this.store.listQueue(id).length && !this.queuePaused.has(id)) this.yields.forget(id);
     const left: string[] = [];
     this.leavingCutOff = true;
     try {
@@ -4174,7 +4175,7 @@ export class Backend {
     // A manual reset is a hard conversation boundary, even if stopping
     // fails or nimis quits before the first message on the other side.
     this.continuityMessage.delete(threadId);
-    this.yields.forget(threadId);
+    this.forgetDeferred(threadId);
     this.nextRotation = 0;
     let divider: StoredEvent;
     try {
@@ -5517,7 +5518,7 @@ export class Backend {
   interruptResult(target: Thread | undefined): string {
     const result = "Requested a stop for the current turn.";
     if (!target || target.assistant) return result;
-    return result + " " + (this.pauseNotice(target.id) ?? "Waiting messages may start paid work immediately.") + this.goesOnRegardless(target.id);
+    return result + " " + (this.pauseNotice(target.id) ?? "Waiting messages, or work put off for one, may start paid work immediately.") + this.goesOnRegardless(target.id);
   }
 
   inspectQueue(threadId: string, limit: number, offset: number) {
@@ -5569,7 +5570,7 @@ export class Backend {
       })),
       paused: this.rollbacks.pauseReason(threadId, halfway ? HALF_ROLLED_BACK : reason),
       ...(reason && lifts(reason) && { lifts: true as const }),
-      ...(this.queuePaused.has(threadId) && this.hasWaitingUpdates(threadId) && { heldUpdates: true }),
+      ...(this.queuePaused.has(threadId) && (this.hasWaitingUpdates(threadId) || this.yields.deferredWork(threadId)) && { heldUpdates: true }),
       holdingForHandoff: this.holdingForHandoff(threadId),
     };
   }
@@ -5789,7 +5790,7 @@ export class Backend {
 
   /**
    * `paired` is the permission mode of a sender on a paired desktop, which checks its own side (see checkControlCaller).
-   * `anyPause` is for withdrawing a message, which sends nothing, so it doesn't matter who paused the queue.
+   * `anyPause` is for withdrawing a message, which sends nothing a pause holds, so it doesn't matter who paused the queue.
    */
   private agentQueue(self: string, threadId: string, revision: string, userRequested = false, paired?: PermissionMode, anyPause = false) {
     const target = this.controlTarget(self, threadId, false, { settledTarget: userRequested, anyPermission: userRequested }, paired);
@@ -6065,7 +6066,7 @@ export class Backend {
       this.checkUsageStop(thread.provider);
       if (thread.settledAt !== null) this.unsettleThread(threadId);
       if (thread.snoozedUntil !== null) this.unsnoozeThread(threadId);
-    } else if (!this.inTurn(threadId)) this.dropDeferred(threadId);
+    }
     this.startupQueues.delete(threadId);
     this.clearQueuePause(threadId);
     this.restorePrQueue(threadId);
@@ -6254,7 +6255,7 @@ export class Backend {
 
   /** Whether a queued message whose turn has come can go by itself. */
   private canGo(thread: Thread, item: StoredQueuedMessage): boolean {
-    return !(item.origin?.waitForWake && thread.snoozedUntil !== null) && !this.retryingSchedules.has(item.id) && !this.queueEditing.has(item.id) && !this.stopped(thread.provider);
+    return !(item.origin?.waitForWake && thread.snoozedUntil !== null) && !this.queueEditing.has(item.id) && !this.stopped(thread.provider);
   }
 
   /** Whether something other than a turn holds the whole queue. */
@@ -6286,6 +6287,12 @@ export class Backend {
     if (runner) this.yields.moveCiWaits(threadId, (toolUseId) => this.holdsTurn(threadId, toolUseId), (toolUseId) => runner.backgroundTask(toolUseId));
   }
 
+  /** Clears what the thread put off, except `left`, and a pause that held nothing else. */
+  private forgetDeferred(threadId: string, left?: Deferred): void {
+    this.yields.forget(threadId, left);
+    if (this.clearEmptyPause(threadId)) this.emitQueue(threadId);
+  }
+
   /**
    * What the thread put off is off: it was stopped, say. Not what the user gave it directly if an agent did that.
    * A conflict it put off is the user's to take up again. Returns whether anything was dropped.
@@ -6295,7 +6302,7 @@ export class Backend {
     if (byAgent) this.yields.putBack(threadId);
     const work = this.yields.deferredWork(threadId);
     const direct = byAgent ? work?.direct : undefined;
-    this.yields.forget(threadId, direct ? { direct } : undefined);
+    this.forgetDeferred(threadId, direct ? { direct } : undefined);
     if (work?.conflict && !this.inTurn(threadId)) this.conflicts.finishConflict(threadId, false);
     return !!work && (!direct || !!(work.other || work.conflict));
   }
@@ -6396,8 +6403,8 @@ export class Backend {
       this.pauseQueue(threadId, "Inspect the older PR report. Edit or remove it before resuming.");
       return;
     }
-    // A snooze, or a schedule's desktop being away, holds a message, but not work.
-    if (!head || (head.origin?.waitForWake && thread.snoozedUntil !== null) || this.retryingSchedules.has(head.id)) return this.goOn(thread);
+    // A snooze holds some messages, but not work.
+    if (!head || (head.origin?.waitForWake && thread.snoozedUntil !== null)) return this.goOn(thread);
     if (!this.canGo(thread, head)) return;
     // Preserve the automatic handoff before another watch report starts a turn.
     // The queue still needs resuming if delegation ends while tasks finish.
@@ -6416,6 +6423,7 @@ export class Backend {
     // the queue head, pause state and live thread again before consuming the message.
     const schedule = this.pairedQueuedSchedule(head);
     if (schedule && checked !== head.id) {
+      if (this.retryingSchedules.has(head.id)) return;
       // Recurrence can advance updatedAt during lookup. Recheck the task itself in dispatchQueued.
       void this.scheduler.refreshCreator(schedule.owner, () => this.drainQueue(threadId, head.id)).then(send => send()).catch(err => {
         if (this.quitting || this.queuePaused.has(threadId) || this.store.listQueue(threadId).find(canAutoSend)?.id !== head.id) return;
@@ -6425,7 +6433,6 @@ export class Backend {
         if (this.retryingSchedules.has(head.id)) return;
         this.retryingSchedules.add(head.id);
         this.emit({ type: "queue-updated", queue: this.getQueue(threadId) });
-        this.drainQueue(threadId);
         setTimeout(() => {
           this.retryingSchedules.delete(head.id);
           if (!this.quitting && this.store.getQueued(head.id)) this.drainQueue(threadId);
@@ -6492,7 +6499,7 @@ export class Backend {
   }
 
   private queueWaiting(id: string): boolean {
-    return this.hasWaitingUpdates(id) || !!this.store.listQueue(id).length;
+    return this.hasWaitingUpdates(id) || !!this.store.listQueue(id).length || !!this.yields.deferredWork(id);
   }
 
   /** A batch timer or a message arriving before the stop lands can still fill an empty queue. */
@@ -6853,6 +6860,7 @@ export class Backend {
       // Or it did before a restart, and never reached the session.
       if (goesOn || (!command && stored && recovered && this.yields.goesOn(threadId))) {
         this.yields.takeAlong(threadId);
+        if (this.clearEmptyPause(threadId)) this.emitQueue(threadId);
         turnNote = CONTINUE_NOTE;
       } else if (running && !command) {
         if (this.messageWaits(threadId)) this.yields.tellAgain(threadId);
@@ -10642,7 +10650,7 @@ export class Backend {
     const thread = this.store.updateThread(id, stopped && !resumedTask ? { activityAt: Date.now(), ...patch } : patch);
     if (!thread) return;
     if (patch.attentionAt === null && thread.status !== "awaiting-approval") this.attention.clear(id);
-    if (patch.settledAt) this.yields.forget(id);
+    if (patch.settledAt) this.forgetDeferred(id);
     if (patch.settledAt || patch.status === "error") this.conflicts.finishConflict(id, false);
     if (patch.settledAt || patch.status === "error") this.cancelPrRoutes(id, !patch.settledAt && patch.status === "error");
     this.emit({ type: "thread-updated", thread });
