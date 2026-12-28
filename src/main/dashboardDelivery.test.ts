@@ -1276,37 +1276,6 @@ acme/harbor#1 is still open, so make the change on its branch.`);
     expect(t.item(done.id)).toMatchObject({ state: "closed", closed: { reason: "changed", note: "Changed it. Nothing was left to undo." } });
   });
 
-  it.each(["change", "question back"].flatMap((what) => ["finishes without it", "is stopped by the user", "is settled"].map((how) => [what, how])))("stays on its way (a %s) while the thread has put it off for a message, until that %s", async (what, how) => {
-    const t = await setup();
-    const thread = await t.start();
-    vi.spyOn(t.hooks().nimis, "call").mockResolvedValue({ content: [{ type: "text", text: "Refused" }], isError: true });
-    const { id } = t.add(thread, what === "change" ? decided : waiting);
-    const onIt = () => what === "change" ? t.item(id).state === "changing" && !t.item(id).unconfirmed : t.item(id).state === "asked-back";
-    const end = holdNextTurn(t.runners[0]);
-    if (what === "change") t.answer(id);
-    else askBack(t.backend, id, "Why?");
-    t.backend.sendUserMessage(thread.id, "never mind");
-    expect(t.hooks().note!()).toContain("A message is waiting");
-    t.backend.pauseForUser(thread.id);
-    t.backend.removeQueuedMessage(t.store.listQueue(thread.id)[0].id);
-    end();
-    await waitFor(() => t.statusOf(thread.id) === "idle", "the turn's end");
-    expect(onIt()).toBe(true);
-    if (how === "finishes without it") {
-      const last = holdNextTurn(t.runners[0]);
-      t.backend.resumeQueue(thread.id);
-      await waitFor(() => t.statusOf(thread.id) === "running", "the go-ahead");
-      t.backend.dashboard.stopped(thread.id);
-      expect(onIt()).toBe(true);
-      last();
-      await t.settled(thread.id);
-    } else if (how === "is settled") await t.backend.settleThread(thread.id);
-    else await t.backend.interruptThread(thread.id);
-    await waitFor(() => !onIt(), "it to come back");
-    if (what === "change") expect(t.item(id)).toMatchObject({ state: "changing", unconfirmed: true });
-    else expect(t.item(id).state).toBe(how === "is settled" ? "closed" : "open");
-  });
-
   it("returns unanswered questions at turn end and unconfirmed changes after the last command", async () => {
     const t = await setup();
     const thread = await t.start();

@@ -243,7 +243,7 @@ import { DevServerWatch, lsofPorts, type PortLister } from "./devServers";
 import { commandOf, coveredInputs, LEFTOVER_NOTE, type RelaunchRecord, relaunchedNote, inOwnTurn, lostTaskResumesInARow, lostTasksNote, lastResultAt, onlyGoneWork, GONE_WORK, planResume, RESUME_NUDGE, type Transcript, type ResumePlan, type Unanswered, unansweredMessages, userMessageCount } from "./resume";
 import { type SlotAnswer, SlotQueue, SLOTS_RESUME_NOTE } from "./slots";
 import { SlotRuns } from "./slotRuns";
-import { continueNote, type Deferred, goOnNote, slotYieldNote, STAY_NOTE, TurnYields } from "./turnYields";
+import { CONTINUE_NOTE, type Left, slotYieldNote, TurnYields } from "./turnYields";
 import { applyPlanUsage, type Calibration, calibrate, claudeReadAgainst, estimateShares, turnCost, withoutReadings } from "./usage";
 
 
@@ -264,7 +264,6 @@ const SESSION_PROCESSES_KEY = "sessionProcesses";
 const SESSION_STOP_GRACE_MS = 1_500;
 /** Queue pauses survive both a clean quit and a backend crash. */
 const QUEUE_PAUSES_KEY = "queuePauses";
-const DEFERRED_WORK_KEY = "deferredWork";
 interface QueuePauses {
   reasons: Record<string, string>;
   /** Stop was requested but the worker hadn't acknowledged it yet. */
@@ -845,16 +844,16 @@ export class Backend {
 
   desktopStatus(t: Thread) {
     if (this.store.stoppedSinceMessage(t.id)) return "stopped";
-    return t.status === "idle" && (this.hasActiveTasks(t.id) || this.store.listQueue(t.id).length || this.yields.deferredWork(t.id)) ? "running" : t.status;
+    return t.status === "idle" && (this.hasActiveTasks(t.id) || this.store.listQueue(t.id).length) ? "running" : t.status;
   }
 
-  async stopDesktopWorker(id: string, byAgent = false) {
+  async stopDesktopWorker(id: string) {
     this.setupResumes.delete(id);
     if (this.setups.has(id)) await this.cancelSetup(id);
     if (isSettingUp(this.mustThread(id).status)) this.setupCutOff(id, "The paired desktop cancelled setup.");
     const t = this.mustThread(id);
     if (this.handoffs.has(id) || this.deleting.has(id)) throw new Error("Worker is changing. Check it before stopping.");
-    this.dropDeferred(id, byAgent);
+    this.yields.forget(id);
     this.conflicts.holdConflicts(id, false, Date.now());
     this.cancelPrRoutes(id);
     if (this.resumes.has(id)) this.stopResume(id, "Stopped by the paired desktop before resuming.", "peer");
@@ -1291,7 +1290,7 @@ export class Backend {
   /** The run each slot is for, whose end frees it. */
   private slotRuns = new SlotRuns(() => this.now(), (threadId) => this.tasksOf(threadId), (threadId, slotId) => this.slots.release(threadId, slotId));
   /** Asks agents to end their turns for messages that wait in the queue (see turnYields.ts). */
-  private yields: TurnYields;
+  private yields = new TurnYields();
 
   constructor(
     private store: Store,
@@ -1313,7 +1312,6 @@ export class Backend {
     this.snoozing = new Snoozing(store, this.snoozingHost());
     this.workerReviews = new WorkerReviews(store, this.workerReviewHost());
     this.watchDelivery = new WatchDelivery(store, this.watchDeliveryHost());
-    this.yields = new TurnYields(store.getValue(DEFERRED_WORK_KEY) ?? {}, (deferred) => store.setSetting(DEFERRED_WORK_KEY, deferred));
     this.followUps = new PrFollowUps(store, this.watchDelivery, this.prFollowUpsHost());
     this.watching = new Watching(store, this.followUps, this.watchDelivery, this.watchingHost());
     this.githubAsker = new GitHubAsker(github, () => this.now());
@@ -1438,7 +1436,7 @@ export class Backend {
     this.quitBefore = store.getValue<boolean>(QUITTING_KEY) === true;
     store.setSetting(QUITTING_KEY, false);
     // These hold even a queue with nothing in it.
-    const emptyHolds = startupThreads.filter(t => holdsEmptyQueue(pauses?.reasons[t.id]) || (pauses?.reasons[t.id] && this.yields.deferredWork(t.id))).map(t => t.id);
+    const emptyHolds = startupThreads.filter(t => holdsEmptyQueue(pauses?.reasons[t.id])).map(t => t.id);
     for (const id of new Set([...this.startupQueues, ...this.watchDelivery.held.map(r => r.watcher), ...emptyHolds])) {
       const thread = store.getThread(id);
       if (!thread) continue;
@@ -1464,14 +1462,6 @@ export class Backend {
       // An agent's pause stays its own, unless the turn isn't resumed either, which waits for the user.
       const agent = pauses?.agents?.[id];
       if (agent && !notResumed && reason !== QUEUE_PAUSED.uncleared) this.queuePausedBy.set(id, agent);
-    }
-    for (const id of this.yields.threadsWithWork()) {
-      // Its queue, or the pause on that, says what comes of it.
-      if (this.startupQueues.has(id) || this.queuePaused.has(id)) continue;
-      const { status } = store.getThread(id) ?? {};
-      // Left to the user, like a cut-off turn that isn't resumed.
-      if (!status || !resumeOnLaunch || (isBusy(status) && resumedBefore.has(id))) this.yields.forget(id);
-      else this.startupQueues.add(id);
     }
     // Even the first watch update to an empty queue must wait for the previous session to stop.
     for (const id of this.checkingSessions) this.startupQueues.add(id);
@@ -1719,7 +1709,6 @@ export class Backend {
    */
   private cutOff(threadId: string, text: string, keep: string[] = [], gone = false): void {
     this.endTurnWithError(threadId, this.conflictCutOff(threadId, text), keep, true, gone);
-    this.yields.leave(threadId);
     // A turn a quit cut off, and that wasn't resumed, never finished: like a stopped one, it needs a
     // look before the thread settles on its own (see Settling.autoSettle). Not one on something Nimis no
     // longer does: the thread's other work, such as its follow-ups, goes on.
@@ -1738,9 +1727,7 @@ export class Backend {
    * merge, gives up the attempt and holds the queue. Returns the error to show.
    */
   private conflictCutOff(threadId: string, text: string): string {
-    // One it put off isn't what the turn was on, but may have left the worktree like that too.
-    const putOff = !!this.yields.deferredWork(threadId)?.conflict;
-    const note = putOff ? "The merge conflict it had put off was given up, so check the worktree for an unfinished rebase or merge first." : this.conflicts.cutOffNote(threadId);
+    const note = this.conflicts.cutOffNote(threadId);
     if (!note) return text;
     const { provider } = this.mustThread(threadId);
     this.pauseQueue(threadId, this.stopped(provider) ? usagePaused(provider) : QUEUE_PAUSED.stopped, this.queuePausedBy.get(threadId));
@@ -1860,7 +1847,7 @@ export class Backend {
   /** Whether the thread's cut-off turn or setup, or its queue, hasn't been picked up yet since the start. */
   private awaitsResume(id: string): boolean {
     return id !== this.resumingNow && (this.resumes.has(id) || this.setupResumes.has(id)
-      || (this.startupQueues.has(id) && !this.queuePaused.has(id) && (this.store.listQueue(id).length > 0 || this.watchDelivery.holdsFor(id) || !!this.yields.deferredWork(id))));
+      || (this.startupQueues.has(id) && !this.queuePaused.has(id) && (this.store.listQueue(id).length > 0 || this.watchDelivery.holdsFor(id))));
   }
 
   /** The threads still to be picked up, setups and turns alike: those the user wrote to, then the assistants, then those the user started, then the rest. In sidebar order within each. */
@@ -1909,8 +1896,6 @@ export class Backend {
 
   /** After a second unexpected stop within an hour, leaves everything that was cut off for the user, and says so once. `uncleared`: those whose earlier session may still be running. */
   private leaveCutOff(uncleared: ReadonlySet<string>): void {
-    // What no pause will hold (see leave) would start by itself later, once the message that waits for a snooze is removed, say.
-    for (const id of this.yields.threadsWithWork()) if (!this.queuePaused.has(id) && (!this.store.listQueue(id).length || this.waitsForWake(id))) this.yields.forget(id);
     const left: string[] = [];
     this.leavingCutOff = true;
     try {
@@ -1931,17 +1916,12 @@ export class Backend {
     }
   }
 
-  /** Whether the thread's queue waits for its snooze to end. */
-  private waitsForWake(id: string): boolean {
-    return this.mustThread(id).snoozedUntil !== null && !!this.store.listQueue(id)[0]?.origin?.waitForWake;
-  }
-
   /** Closes the thread's cut-off turn or setup, or pauses its queue. Whether that leaves something for the user to pick up. */
   private leave(id: string, uncleared: boolean): boolean {
-    const { settledAt } = this.mustThread(id);
+    const { settledAt, snoozedUntil } = this.mustThread(id);
     const working = this.resumes.has(id) || this.setupResumes.has(id);
     // A queue that wouldn't have sent anything yet goes on waiting for what it waits for.
-    const queued = this.startupQueues.delete(id) && settledAt === null && !this.waitsForWake(id);
+    const queued = this.startupQueues.delete(id) && settledAt === null && !(snoozedUntil !== null && this.store.listQueue(id)[0]?.origin?.waitForWake);
     if (queued) this.pauseQueue(id, STOPPED_TWICE);
     if (this.setupResumes.delete(id)) this.setupCutOff(id, `${QUIT_MID_SETUP} ${STOPPED_TWICE}, so it wasn't set up again.${START_OVER}`);
     else if (this.resumes.has(id)) {
@@ -2032,8 +2012,7 @@ export class Backend {
         reason = errorMessage(err);
       }
     }
-    // One it put off isn't what the turn was on.
-    if (!this.yields.deferredWork(threadId)?.conflict) reason ??= this.conflicts.whyNotResumed(threadId);
+    reason ??= this.conflicts.whyNotResumed(threadId);
     // Read after the transcript, so messages sent meanwhile are included.
     const events = this.store.listEvents(threadId);
     let unanswered = reason ? null : unansweredMessages(events);
@@ -2104,8 +2083,6 @@ export class Backend {
           ? "Nimis couldn't verify delivery before restart. Remove any duplicates before resuming the queue."
           : "Review the queued messages before continuing the interrupted work.";
         const count = inputs.length;
-        // First, so that a pause holds what the turn went on with, though no message is left to.
-        this.yields.putBack(threadId);
         if (count) {
           this.queuePausedBy.delete(threadId);
           // The user's own pause stays theirs, even once these are removed. The notice below says this too.
@@ -2156,8 +2133,6 @@ export class Backend {
     // No turn was cut off when the session had received nothing it hadn't answered (a thread whose
     // background sub-agent was waiting for an approval, say): only its background tasks were lost.
     const turnEnded = !!lost && (lost.turnEnded || (!plan.covers.length && !ownTurn));
-    // What follows is a new turn then, not the one before the restart.
-    if (turnEnded) this.yields.turnStarted(threadId, this.store.listQueue(threadId).map((m) => m.id));
     const resends = plan.resend.map((m) => m.uuid);
     const leftover = this.stillRunning.has(threadId);
     const lostTasks = lost?.tasks.map(({ toolUseId, ...t }): LostTask => {
@@ -2176,7 +2151,7 @@ export class Backend {
     });
     let note = lostTasks ? lostTasksNote(lostTasks, turnEnded) : RESUME_NUDGE;
     if (leftover) note += `\n\n${LEFTOVER_NOTE}`;
-    const conflict = this.yields.deferredWork(threadId)?.conflict ? null : this.conflicts.resumeNote(threadId);
+    const conflict = this.conflicts.resumeNote(threadId);
     if (conflict) note += `\n\n${conflict}`;
     if (this.getSettings().buildSlots !== null) note += `\n\n${SLOTS_RESUME_NOTE}`;
     if (this.relaunched?.record.threadId === threadId) {
@@ -2310,7 +2285,7 @@ export class Backend {
     const originals = new Map<string, { seq: number; direct: boolean; unsentUser: boolean; report: boolean; origin?: QueuedOrigin }>();
     for (const { seq, event } of events) {
       if (event.kind !== "user" || !event.uuid || !wanted.has(event.uuid)) continue;
-      const origin = { ...(event.fromUser || event.plainNames ? { plainNames: event.plainNames ?? [] } : {}), ...(event.resends && { resends: event.resends }), ...(event.scheduled && { scheduled: event.scheduled }), ...(event.fromNimis && { fromNimis: event.fromNimis }), ...(event.dashboardAnswers && { dashboard: event.dashboardAnswers }), ...(event.editedAt && { editedAt: event.editedAt }), ...(event.directReportAt && { directReportAt: event.directReportAt }) };
+      const origin = { ...(event.fromUser || event.plainNames ? { plainNames: event.plainNames ?? [] } : {}), ...(event.resends && { resends: event.resends }), ...(event.scheduled && { scheduled: event.scheduled }), ...(event.fromNimis && { fromNimis: event.fromNimis }), ...(event.dashboardAnswers && { dashboard: event.dashboardAnswers }), ...(event.editedAt && { editedAt: event.editedAt }) };
       originals.set(event.uuid, { seq, direct: !!(event.fromUser || event.directEdit), unsentUser: unsent && !!event.fromUser,
         report: !!event.watchUpdates?.length, ...(Object.keys(origin).length && { origin }) });
     }
@@ -2320,7 +2295,6 @@ export class Backend {
   private holdResume(threadId: string, notice: string, closes: string[], restored: ReturnType<Backend["restoreInputs"]>): void {
     const event = this.store.holdInterrupted(threadId, this.conflictCutOff(threadId, notice), closes, restored);
     this.requeuedAnswers(threadId);
-    this.yields.putBack(threadId);
     this.dropResume(threadId);
     this.lastTurnStopped.add(threadId);
     this.publishEvent(event);
@@ -4186,7 +4160,7 @@ export class Backend {
     // A manual reset is a hard conversation boundary, even if stopping
     // fails or nimis quits before the first message on the other side.
     this.continuityMessage.delete(threadId);
-    this.forgetDeferred(threadId);
+    this.yields.forget(threadId);
     this.nextRotation = 0;
     let divider: StoredEvent;
     try {
@@ -4340,7 +4314,7 @@ export class Backend {
    * the news ahead of it.
    */
   private holdingForHandoff(id: string): boolean {
-    return this.store.getThread(id)?.status === "idle" && this.hasActiveTasks(id) && !this.yields.deferredWork(id) && this.newsAwaitsHandoff(id);
+    return this.store.getThread(id)?.status === "idle" && this.hasActiveTasks(id) && this.newsAwaitsHandoff(id);
   }
 
   /** Whether the queue has only news, for the session that a due handoff starts. */
@@ -4505,7 +4479,7 @@ export class Backend {
         else this.lastTurnStopped.delete(id);
         this.update(id, stopped ? { status: "error", error: stopped } : { status: "idle", error: null });
         this.repauseQueue(id, why);
-        this.dropDeferred(id);
+        this.yields.forget(id);
         this.dashboard.rolledBack(id);
         this.changes.schedule(id);
       },
@@ -5473,24 +5447,25 @@ export class Backend {
    * Records a new message and sends it to the session, or holds it for recovery.
    */
   private sendNow(threadId: string, text: string, attachments: MessageAttachment[],
-    { delegatedBy, source, welcome, directReportAt, fromUser, plainNames, note, watch, scheduled, resends, directEdit, steer = false, overrideUsageStop }: { resends?: string; directEdit?: boolean; overrideUsageStop?: boolean; delegatedBy?: string; source?: string; watch?: WatchItem[]; steer?: boolean; welcome?: boolean; directReportAt?: number; fromUser?: boolean; plainNames?: number[]; note?: boolean; scheduled?: ScheduledInput } = {}): string {
+    { delegatedBy, source, welcome, fromUser, plainNames, note, watch, scheduled, resends, directEdit, steer = false, overrideUsageStop }: { resends?: string; directEdit?: boolean; overrideUsageStop?: boolean; delegatedBy?: string; source?: string; watch?: WatchItem[]; steer?: boolean; welcome?: boolean; fromUser?: boolean; plainNames?: number[]; note?: boolean; scheduled?: ScheduledInput } = {}): string {
     const uuid = randomUUID();
     if (fromUser && givesWork(text)) this.conflicts.resumeStopped(threadId, Date.now());
-    this.callOff(threadId, text, !!(fromUser || directEdit));
-    this.appendEvent(threadId, { kind: "user", text, uuid, ...(resends && { resends }), ...(directEdit && { directEdit }), ...(delegatedBy && { delegatedBy }), ...watchFields(watch), ...(welcome && { welcome }), ...(directReportAt && { directReportAt }), ...(fromUser && { fromUser }), ...(plainNames && { plainNames }), ...(scheduled && { scheduled }), ...((note || watch || welcome) && { fromNimis: true as const }), ...withAttachments(attachments) });
+    this.appendEvent(threadId, { kind: "user", text, uuid, ...(resends && { resends }), ...(directEdit && { directEdit }), ...(delegatedBy && { delegatedBy }), ...watchFields(watch), ...(welcome && { welcome }), ...(fromUser && { fromUser }), ...(plainNames && { plainNames }), ...(scheduled && { scheduled }), ...((note || watch || welcome) && { fromNimis: true as const }), ...withAttachments(attachments) });
     this.sendRecorded(threadId, text, attachments, uuid, steer, source ?? (watch || note || welcome ? "Automated input." : undefined), overrideUsageStop);
     return uuid;
   }
 
-  private sendRecorded(threadId: string, text: string, attachments: MessageAttachment[], uuid: string, steer: boolean, source?: string, overrideUsageStop = false, goesOn = false): void {
+  private sendRecorded(threadId: string, text: string, attachments: MessageAttachment[], uuid: string, steer: boolean, source?: string, overrideUsageStop = false, left?: Left): void {
     // A message mentions work as often as it asks for it, so it links nothing (see linksInPrompt); it
     // can still teach nimis the Jira site. nimis's own notes quote CI output, which can name anything.
     if (!isNimisNote(text) && this.getSettings().autoLink) this.threadLinks.learnJiraSite(findJiraSite(text));
     if (asksForWork(text)) this.noteScopeChange(threadId, false);
+    const off = callsOffWork(text);
+    if (off) this.yields.forget(threadId);
     // Waiting to be resumed after a restart: the resume sends it along with the rest.
     const held = this.resumes.get(threadId)?.held;
     if (held) held.push({ text, uuid, ...withAttachments(attachments) });
-    else this.startTurn(threadId, text, uuid, 1, steer, attachments, undefined, source, overrideUsageStop, goesOn);
+    else this.startTurn(threadId, text, uuid, 1, steer, attachments, undefined, source, overrideUsageStop, off ? undefined : left);
   }
 
   // Read-only MCP inspection
@@ -5533,8 +5508,7 @@ export class Backend {
   interruptResult(target: Thread | undefined): string {
     const result = "Requested a stop for the current turn.";
     if (!target || target.assistant) return result;
-    const paused = this.pauseNotice(target.id);
-    return result + " " + (paused ? paused + this.goesOnRegardless(target.id) : "Waiting messages, or work put off for one, may start paid work immediately.");
+    return result + " " + (this.pauseNotice(target.id) ?? "Waiting messages may start paid work immediately.");
   }
 
   inspectQueue(threadId: string, limit: number, offset: number) {
@@ -5586,7 +5560,7 @@ export class Backend {
       })),
       paused: this.rollbacks.pauseReason(threadId, halfway ? HALF_ROLLED_BACK : reason),
       ...(reason && lifts(reason) && { lifts: true as const }),
-      ...(this.queuePaused.has(threadId) && (this.hasWaitingUpdates(threadId) || this.yields.deferredWork(threadId)) && { heldUpdates: true }),
+      ...(this.queuePaused.has(threadId) && this.hasWaitingUpdates(threadId) && { heldUpdates: true }),
       holdingForHandoff: this.holdingForHandoff(threadId),
     };
   }
@@ -5806,7 +5780,7 @@ export class Backend {
 
   /**
    * `paired` is the permission mode of a sender on a paired desktop, which checks its own side (see checkControlCaller).
-   * `anyPause` is for withdrawing a message, which sends nothing a pause holds, so it doesn't matter who paused the queue.
+   * `anyPause` is for withdrawing a message, which sends nothing, so it doesn't matter who paused the queue.
    */
   private agentQueue(self: string, threadId: string, revision: string, userRequested = false, paired?: PermissionMode, anyPause = false) {
     const target = this.controlTarget(self, threadId, false, { settledTarget: userRequested, anyPermission: userRequested }, paired);
@@ -5883,7 +5857,7 @@ export class Backend {
       return index;
     };
     const index = ownedIndex(messageId);
-    // Synchronous check and mutation. Unlike the UI, never release an editor or send another message.
+    // Synchronous check and mutation. Unlike the UI, never release an editor or trigger a drain.
     if (change.kind === "edit") {
       const { sentAt, waitForWake, targetPr, resends, dashboard } = this.store.getQueued(messageId)?.origin ?? {};
       const body = change.text.trim();
@@ -5928,8 +5902,6 @@ export class Backend {
       this.store.reorderQueue(threadId, ids);
     }
     this.emitQueue(threadId);
-    // Sends nothing, but lets the thread go on with work it put off for the message.
-    if (change.kind === "remove" && !this.store.listQueue(threadId).length) this.drainQueue(threadId);
     return { messageId, revision: this.queueRevisions.get(threadId) };
   }
 
@@ -6199,18 +6171,6 @@ export class Backend {
     this.scheduler.checkQueued(item, continuing);
   }
 
-  /**
-   * checkAttention normally coalesces consecutive turns. Before a direct
-   * follow-up takes over, preserve the assistant's preceding handoff.
-   */
-  private tellAssistantFirst(threadId: string): void {
-    if (!this.attentionChecks.has(threadId) || this.hasDelegatedTasks(threadId)) return;
-    const thread = this.mustThread(threadId);
-    if (thread.status !== "idle" && thread.status !== "error") return;
-    const news = this.watchDelivery.turnNews(thread, this.cutShort.has(threadId));
-    this.watchDelivery.tellWatchers(threadId, news, this.whoKnow(threadId, news, this.stoppedBy.get(threadId)), true);
-  }
-
   /** Takes a message off the queue and sends it (see sendNow). */
   private dispatchQueued(item: StoredQueuedMessage, steer = false, continuing?: string): void {
     const { threadId, text, attachments, id } = item;
@@ -6219,10 +6179,15 @@ export class Backend {
     if (this.queueAuthors.get(id) !== WATCH_AUTHOR && !this.onlyAnswers(item.origin, text)) this.prInput(threadId, text, { dispatch: true, direct: !!item.fromUser, sentAt });
     // One sent before a stop doesn't lift it.
     if (item.fromUser && givesWork(text)) this.conflicts.resumeStopped(threadId, sentAt);
-    if (item.fromUser || item.directEdit) this.tellAssistantFirst(threadId);
-    this.callOff(threadId, text, !!(item.fromUser || item.directEdit));
-    const work = this.workToTakeAlong(item);
-    const directReportAt = work?.direct ?? item.origin?.directReportAt;
+    // checkAttention normally coalesces consecutive turns. Before a direct
+    // follow-up takes over, preserve the assistant's preceding handoff.
+    if ((item.fromUser || item.directEdit) && this.attentionChecks.has(threadId) && !this.hasDelegatedTasks(threadId)) {
+      const thread = this.mustThread(threadId);
+      if (thread.status === "idle" || thread.status === "error") {
+        const news = this.watchDelivery.turnNews(thread, this.cutShort.has(threadId));
+        this.watchDelivery.tellWatchers(threadId, news, this.whoKnow(threadId, news, this.stoppedBy.get(threadId)), true);
+      }
+    }
     // Keep the queue id as the message uuid for recovery and askAssistant.
     const author = this.queuedAuthor(id);
     const reports = this.watchDelivery.note(id)?.reports;
@@ -6230,7 +6195,7 @@ export class Backend {
     const original = item.origin?.resends && !item.fromUser && !item.directEdit ? this.store.userEvent(threadId, item.origin.resends) : undefined;
     const resent = original?.text === text ? original : undefined;
     const sender = author?.agentMessage ? author.sender : resent?.delegatedBy;
-    const stored = this.store.beginQueuedTurn(threadId, { kind: "user", text, uuid: id, ...(item.origin?.resends && { resends: item.origin.resends }), ...(sender && { delegatedBy: sender }), ...watchFields(reports), ...(item.fromUser && { fromUser: true as const }), ...(item.origin?.plainNames && { plainNames: item.origin.plainNames }), sentAt, ...(item.directEdit && { directEdit: true as const }), ...(item.origin?.editedAt && { editedAt: item.origin.editedAt }), ...(!item.directEdit && item.origin?.scheduled && { scheduled: item.origin.scheduled }), ...(!item.directEdit && (item.origin?.fromNimis || reports) && { fromNimis: true as const }), ...(item.origin?.dashboard && { dashboardAnswers: item.origin.dashboard }), ...(directReportAt && { directReportAt }), ...withAttachments(attachments) });
+    const stored = this.store.beginQueuedTurn(threadId, { kind: "user", text, uuid: id, ...(item.origin?.resends && { resends: item.origin.resends }), ...(sender && { delegatedBy: sender }), ...watchFields(reports), ...(item.fromUser && { fromUser: true as const }), ...(item.origin?.plainNames && { plainNames: item.origin.plainNames }), sentAt, ...(item.directEdit && { directEdit: true as const }), ...(item.origin?.editedAt && { editedAt: item.origin.editedAt }), ...(!item.directEdit && item.origin?.scheduled && { scheduled: item.origin.scheduled }), ...(!item.directEdit && (item.origin?.fromNimis || reports) && { fromNimis: true as const }), ...(item.origin?.dashboard && { dashboardAnswers: item.origin.dashboard }), ...withAttachments(attachments) });
     // Keep live attribution only. A queue entry cannot carry immediate delivery authority.
     // @prompt Queued delivery
     // One put back after a restart may have been read by now.
@@ -6240,7 +6205,9 @@ export class Backend {
     if (item.origin?.dashboard) this.dashboard.delivered(item.origin.dashboard, id, threadId);
     this.emitQueue(threadId);
     this.publishEvent(stored);
-    this.sendRecorded(threadId, text, attachments, id, steer, source, false, !!work);
+    // The last message that waited for a turn's end comes with a reminder of what that turn left.
+    const last = !this.inTurn(threadId) && !(item.fromUser && isSlashCommand(text)) && !this.store.listQueue(threadId).some(canAutoSend);
+    this.sendRecorded(threadId, text, attachments, id, steer, source, false, last ? this.yields.takeLeft(threadId) : undefined);
   }
 
   /**
@@ -6283,12 +6250,11 @@ export class Backend {
   private waitingMessages(threadId: string): string[] {
     const thread = this.store.getThread(threadId);
     if (!thread || this.queueHeld(thread) || thread.settledAt !== null || this.pendingStops.has(threadId) || this.interrupted.has(threadId)
-      || this.resumes.has(threadId) || this.deleting.has(threadId)
+      || this.resumes.has(threadId) || this.deleting.has(threadId) || this.newsAwaitsHandoff(threadId)
+      // An attempt at a conflict that ends early counts as given up.
+      || this.conflicts.attempting(threadId)
       // Its reply is the report on its PR, and news waits for that (see awaitingPrReport). Direct input takes the turn over.
       || this.followUps.get(threadId)?.automatic) return [];
-    // Held at the turn's end too, while this runs (see holdingForHandoff).
-    const tasks = this.tasks.get(threadId);
-    if (tasks && [...tasks.values()].some((task) => inBackground(tasks, task)) && this.newsAwaitsHandoff(threadId)) return [];
     const queue = this.store.listQueue(threadId).filter(canAutoSend);
     return queue.length && this.canGo(thread, queue[0]) ? queue.map((m) => m.id) : [];
   }
@@ -6304,94 +6270,6 @@ export class Backend {
     const runner = this.runners.get(threadId);
     runner?.checkNotes?.();
     if (runner) this.yields.moveCiWaits(threadId, (toolUseId) => this.holdsTurn(threadId, toolUseId), (toolUseId) => runner.backgroundTask(toolUseId));
-  }
-
-  /** Clears what the thread put off (see TurnYields.forget), and a pause that held nothing else. */
-  private forgetDeferred(threadId: string, keepDirect = false): void {
-    const work = this.yields.putOff(threadId);
-    this.yields.forget(threadId, keepDirect);
-    if (this.clearEmptyPause(threadId)) this.emitQueue(threadId);
-    if (!work?.messages) return;
-    // What the user asked for on the dashboard may no longer be on its way.
-    this.dashboard.stopped(threadId);
-    this.dashboard.changed();
-  }
-
-  /** The conflict that the thread put off isn't to go on with any more, nor does it hold a pause. */
-  private forgetConflict(threadId: string): void {
-    if (!this.yields.putOff(threadId)?.conflict) return;
-    this.yields.without(threadId, "conflict");
-    if (this.clearEmptyPause(threadId)) this.emitQueue(threadId);
-  }
-
-  /**
-   * What the thread put off is off: it was stopped, say. Not what the user gave it directly if an agent did that.
-   * A conflict it put off is the user's to take up again. Returns whether anything was dropped.
-   */
-  private dropDeferred(threadId: string, byAgent = false): boolean {
-    // An agent stops its own message's turn, not the user's work that went along with it.
-    if (byAgent) this.yields.putBack(threadId);
-    const work = this.yields.deferredWork(threadId);
-    const direct = byAgent && work?.direct;
-    this.forgetDeferred(threadId, !!direct);
-    if (work?.conflict && !this.inTurn(threadId)) this.conflicts.finishConflict(threadId, false);
-    return !!work && (!direct || !!(work.other || work.conflict));
-  }
-
-  /** A message to stop calls off what the thread put off, or is on. Another thread's doesn't for what the user gave it directly. */
-  private callOff(threadId: string, text: string, direct: boolean): void {
-    const inTurn = this.inTurn(threadId);
-    // One waiting to be resumed goes on with that too, so putting it back would have it done twice.
-    if (!direct && (inTurn ? this.turnWork(threadId).direct : this.resumes.has(threadId) && this.yields.onDirect(threadId))) return;
-    const off = callsOffWork(text);
-    if (off) this.dropDeferred(threadId, !direct);
-    // The agent can be told again of another message that waits, so its turn's end has to know.
-    if (inTurn && (off || direct)) this.yields.callOff(threadId, off);
-  }
-
-  /** What the thread put off, if it's still to go on with it. */
-  private workToResume(threadId: string): Deferred | undefined {
-    const work = this.yields.deferredWork(threadId);
-    // Its attempt at a conflict was given up since, or conflicts were paused, say.
-    if (!work?.conflict || (this.conflicts.attempting(threadId) && !this.conflicts.whyNotResumed(threadId))) return work;
-    this.forgetConflict(threadId);
-    this.conflicts.finishConflict(threadId, false);
-    return this.yields.deferredWork(threadId);
-  }
-
-  /** Whether an assistant may hear how the thread's turns end, other than those the user started directly (see directTurn). */
-  private assistantHears(threadId: string): boolean {
-    return this.ledElsewhere(threadId) || this.store.watchersOf(threadId, true).some((w) => this.store.getThread(w.threadId)?.assistant);
-  }
-
-  /**
-   * What the thread put off, if this queued message can take that along: it's the last in the queue, and an assistant
-   * neither hears of the user's own work with it nor misses its own. Otherwise that gets a turn of its own (see goOn).
-   * An answer can go past a pause, which still holds the work.
-   */
-  private workToTakeAlong(item: StoredQueuedMessage): Deferred | undefined {
-    const { threadId } = item;
-    if (this.inTurn(threadId) || (item.fromUser && isSlashCommand(item.text)) || (item.origin?.dashboard && this.queuePaused.has(threadId))
-      || this.store.listQueue(threadId).some((m) => canAutoSend(m) && m.id !== item.id)) return;
-    const work = this.workToResume(threadId);
-    const mixed = work && (item.fromUser || item.directEdit || item.origin?.directReportAt ? work.other || work.conflict : work.direct);
-    return mixed && this.assistantHears(threadId) ? undefined : work;
-  }
-
-  /** Has an idle thread go on with the work it put off, once no message can take that along. */
-  private goOn(id: string, work: Deferred): void {
-    if (work.direct) this.tellAssistantFirst(id);
-    // The user's own first: its report stays out of the one on the rest.
-    const apart = work.direct && (work.other || work.conflict) && this.assistantHears(id);
-    try {
-      const others = (["other", "conflict"] as const).filter((part) => work[part]);
-      const now = apart ? { direct: work.direct, dropped: [...(work.dropped ?? []), ...others], messages: work.messages } : work;
-      this.sendNow(id, goOnNote(now), [], { note: true, directReportAt: work.direct });
-      this.yields.goOn(id, now);
-    } catch (err) {
-      this.failPrTurn(id, err);
-      this.pauseQueue(id, errorMessage(err));
-    }
   }
 
   /** Whether the call started a task that the turn waits for. */
@@ -6420,16 +6298,12 @@ export class Backend {
     const queue = this.store.listQueue(threadId);
     // Ambiguous old check lists can contain arbitrary GitHub text. They
     // require inspection, never a paid replay. Leave direct work runnable.
-    const waiting = queue.filter(canAutoSend);
-    const head = waiting[0];
+    const head = queue.find(canAutoSend);
     if (!head && queue.length) {
       this.pauseQueue(threadId, "Inspect the older PR report. Edit or remove it before resuming.");
       return;
     }
-    // What the thread put off goes once nothing is ahead of it. A snooze holds some messages, but not work. One behind
-    // those that it doesn't hold keeps its place ahead of the work.
-    const work = waiting.every((m) => m.origin?.waitForWake && thread.snoozedUntil !== null) ? this.workToResume(threadId) : undefined;
-    if (work ? this.stopped(thread.provider) : !head || !this.canGo(thread, head)) return;
+    if (!head || !this.canGo(thread, head)) return;
     // Preserve the automatic handoff before another watch report starts a turn.
     // The queue still needs resuming if delegation ends while tasks finish.
     if (this.awaitingPrReport(threadId)) {
@@ -6443,8 +6317,6 @@ export class Backend {
       this.pauseQueue(threadId, errorMessage(err));
       return;
     }
-    if (work) return this.goOn(threadId, work);
-    if (!head) return;
     // Paired authority lasts only for this synchronous dispatch. After the lookup, check
     // the queue head, pause state and live thread again before consuming the message.
     const schedule = this.pairedQueuedSchedule(head);
@@ -6525,7 +6397,7 @@ export class Backend {
   }
 
   private queueWaiting(id: string): boolean {
-    return this.hasWaitingUpdates(id) || !!this.store.listQueue(id).length || !!this.yields.deferredWork(id);
+    return this.hasWaitingUpdates(id) || !!this.store.listQueue(id).length;
   }
 
   /** A batch timer or a message arriving before the stop lands can still fill an empty queue. */
@@ -6588,13 +6460,15 @@ export class Backend {
    * Sends a message to the thread's session, starting the session if it isn't running.
    * `userMessages` is how many of the user's messages it stands for (see `pending`).
    */
-  private startTurn(threadId: string, text: string, uuid: string, userMessages = 1, steer = false, attachments?: MessageAttachment[], recovered?: ReturnType<typeof coveredInputs>, source?: string, overrideUsageStop = false, goesOn = false): void {
+  private startTurn(threadId: string, text: string, uuid: string, userMessages = 1, steer = false, attachments?: MessageAttachment[], recovered?: ReturnType<typeof coveredInputs>, source?: string, overrideUsageStop = false, left?: Left): void {
     // Its queue goes on after this turn, not once the thread's turn to be resumed comes.
     this.startupQueues.delete(threadId);
     // A steer can be folded into an outstanding turn. A later delegated
     // steer cannot make a mixed reply or question safe to forward.
     const mixed = this.inTurn(threadId) && this.turnOrigin(threadId).directAt;
     if (mixed) this.reportOrigins.set(threadId, { directAt: mixed });
+    // Likewise for one that goes on with the user's own work.
+    else if (left?.directAt) this.reportOrigins.set(threadId, { directAt: this.store.directInputAt(threadId, [{ uuid }]) ?? left.directAt });
     else this.reportOrigins.delete(threadId);
     if (this.stoppedWithTasks.delete(threadId) && this.hasActiveTasks(threadId)) this.recordBackgroundTasks();
     let currentThread = this.mustThread(threadId);
@@ -6823,7 +6697,7 @@ export class Backend {
       // A later report cannot be attributed to this input if older tasks may still report.
       const canReport = !this.hasActiveTasks(threadId) && !this.pendingReports.has(threadId);
       this.deliveryLimits.set(threadId, { superseded, canReport, pairedInputs: this.desktops.followInputs() });
-      this.beginTurn(threadId, !!recovered);
+      this.beginTurn(threadId);
     }
     // Nothing goes along with the user's slash commands, which have to stay plain to run.
     const command = !!stored?.fromUser && isSlashCommand(text);
@@ -6882,23 +6756,16 @@ export class Backend {
       // first time. A recovery nudge has no message of its own.
       if (stored && !command) input.sent = `${NIMIS_NOTE} ${sentNote(stored.sentAt, Date.now())}${quoteNote(messageRefs(stored.text), !!(stored.fromUser || stored.directEdit))}`;
       const questions = command ? "" : this.newQuestionGuidance(currentThread, runner, pending);
-      let turnNote = "";
-      // Or it did before a restart, and never reached the session.
-      if (goesOn || (!command && stored && recovered && this.yields.goesOn(threadId))) {
-        this.yields.takeAlong(threadId);
-        if (this.clearEmptyPause(threadId)) this.emitQueue(threadId);
-        turnNote = continueNote(this.yields.putOff(threadId));
-      } else if (running && !command) {
-        if (this.messageWaits(threadId)) this.yields.tellAgain(threadId);
-        else if (this.yields.takeBack(threadId)) turnNote = STAY_NOTE;
-      }
-      input.preferences = (turnNote + withdrawal + questions + personal + (dashboard?.text ?? "")) || undefined;
+      input.preferences = ((left ? CONTINUE_NOTE + "\n\n" : "") + withdrawal + questions + personal + (dashboard?.text ?? "")) || undefined;
     }
     this.idleSessions.used(runner);
     runner.send(input, uuid, steer ? "next" : undefined);
     // The agent reads a message only once its tool call returns, so don't leave it waiting for a slot.
     this.slots.interrupt(threadId);
-    if (running) this.yieldTurn(threadId);
+    if (running) {
+      this.yields.steered(threadId);
+      this.yieldTurn(threadId);
+    }
   }
 
   /**
@@ -7286,7 +7153,7 @@ export class Backend {
       this.afterCompaction(threadId, stored.seq, compactBoundary);
     }
     // Where the thread's code was as the turn ended, for a fork from it to start from.
-    if (own && record.kind === "turn-end") this.conflicts.finishConflict(threadId, record.ok, !!this.yields.deferredWork(threadId)?.conflict);
+    if (own && record.kind === "turn-end") this.conflicts.finishConflict(threadId, record.ok);
     if (stored && record.kind === "turn-end" && record.ok) void this.recordTurnCommit(threadId, stored.seq);
     if (stored && own && record.kind === "turn-end") {
       if (record.unread) this.requoteCompaction(threadId);
@@ -7370,10 +7237,7 @@ export class Backend {
     if (wasInterrupted && !end.ok) this.appendEvent(threadId, { kind: "interrupted" });
     if (wasInterrupted) this.lastTurnStopped.add(threadId);
     else this.lastTurnStopped.delete(threadId);
-    const work = this.turnWork(threadId);
-    const answers = (this.pending.get(threadId) ?? []).filter((m) => !end.answers || end.answers.includes(m.uuid)).flatMap((m) => [m.uuid, ...(m.recovered ?? [])]);
-    const part = work.direct ? "direct" : work.other ? "other" : "conflict";
-    this.yields.turnEnded(threadId, end.ok, { ...work, messages: Object.fromEntries(answers.map((uuid) => [uuid, part])) }, wasInterrupted);
+    this.yields.turnEnded(threadId, end.ok && !wasInterrupted ? this.leftOver(threadId) : undefined);
     const stillBusy = this.answered(threadId, end.answers);
     if (!stillBusy && !this.hasActiveTasks(threadId) && !this.pendingReports.has(threadId)) this.deliveryLimits.delete(threadId);
     const error = !end.ok && !wasInterrupted ? (end.failure ?? "the turn failed") : null;
@@ -7390,14 +7254,13 @@ export class Backend {
    * still runs (a build moved to the background, say), or a background sub-agent does, which may be
    * the one that asked. Tasks that were already running, like a dev server, don't keep it. A request
    * still waiting is withdrawn, unless a sub-agent that may have made it still runs, the turn was
-   * stopped, a message goes next, or work was put off for one: the thread may still need it after that.
+   * stopped or a message goes next: what the thread is told next may still need it.
    */
   private freeSlotsIfDone(threadId: string): void {
     if (!this.slotKeptAfterTurn(threadId)) return;
     // Codex's sub-agents don't count as activity (see agentsWorking).
     if ([...this.tasksOf(threadId).values()].some((task) => task.subagent)) return;
-    const goesOn = this.store.getThread(threadId)?.status !== "error" && (this.yields.deferredWork(threadId) || this.messageWaits(threadId));
-    if (this.lastTurnStopped.has(threadId) || goesOn) this.slots.interrupt(threadId);
+    if (this.lastTurnStopped.has(threadId) || (this.store.getThread(threadId)?.status !== "error" && this.messageWaits(threadId))) this.slots.interrupt(threadId);
     else this.slots.withdrawWaiting(threadId);
     if (this.slotRuns.goesOn(threadId)) return;
     this.slots.releaseHeld(threadId);
@@ -7420,18 +7283,13 @@ export class Backend {
    */
   async requestSlot(threadId: string, label: string, resource: string | null, signal?: AbortSignal, toolUseId?: string): Promise<SlotAnswer & { note?: string }> {
     const thread = this.mustThread(threadId);
+    const interactive = thread.parentId === null || this.userMessagesInTurn(threadId).length > 0;
     const agent = this.slotRuns.askedBy(toolUseId);
-    const interactive = thread.parentId === null || (this.inTurn(threadId) && !!this.turnWork(threadId).direct);
     const yields = () => this.inTurn(threadId) && this.slotWaitHoldsTurn(threadId, agent) && this.messageWaits(threadId);
     const answer = await this.slots.request(threadId, { label, resource, interactive, agent }, signal, yields());
-    if (answer.granted) {
-      this.slotRuns.granted(threadId, answer.slotId, thread.provider === "claude", toolUseId);
-      return answer;
-    }
-    if (!yields()) return answer;
-    // The main agent hears at its next step why its sub-agent stopped, however long the message has waited.
-    if (agent) this.yields.allNews(threadId);
-    else this.yields.tell(threadId);
+    if (answer.granted) this.slotRuns.granted(threadId, answer.slotId, thread.provider === "claude", toolUseId);
+    if (answer.granted || !yields()) return answer;
+    if (!agent) this.yields.tell(threadId);
     return { ...answer, note: slotYieldNote(!!agent) };
   }
 
@@ -7878,15 +7736,9 @@ export class Backend {
   /** What interrupt_thread does to a thread with no turn to stop, and says. */
   interruptIdle(threadId: string, pauseQueue: boolean): string {
     const thread = this.mustThread(threadId);
-    const putOff = this.dropDeferred(threadId, true) && !thread.assistant;
+    this.yields.forget(threadId);
     const kept = pauseQueue && this.keepPaused(threadId);
-    return `Nothing to stop: the thread is ${thread.status}.${putOff ? " It won't go on with the work it had put off for a message." : ""}${thread.assistant ? "" : this.goesOnRegardless(threadId)}${kept && !thread.assistant ? " Its queue now stays paused until the user resumes it." : ""}`;
-  }
-
-  /** Tells an agent that stopped the thread that work remains which only the user can call off. */
-  private goesOnRegardless(threadId: string): string {
-    if (!this.yields.deferredWork(threadId)) return "";
-    return this.queuePaused.has(threadId) ? " Resuming the queue also lets it go on with work it had put off." : " It can still go on with other work it had put off.";
+    return `Nothing to stop: the thread is ${thread.status}.${kept && !thread.assistant ? " Its queue now stays paused until the user resumes it." : ""}`;
   }
 
   /** `fromThread` is the thread whose agent stops it, if one does. */
@@ -7896,7 +7748,7 @@ export class Backend {
       throw new Error("The turn changed. Check the thread before stopping it.");
     }
     this.unfinishedExits.get(threadId)?.();
-    this.dropDeferred(threadId, !!fromThread);
+    this.yields.forget(threadId);
     this.conflicts.holdConflicts(threadId, !fromThread, Date.now());
     this.cancelPrRoutes(threadId);
     this.noteStoppedBy(threadId, fromThread);
@@ -8479,7 +8331,7 @@ export class Backend {
   private activeWork(thread: Thread, self = false, exceptQueued?: string): boolean {
     const id = thread.id;
     return isSettingUp(thread.status) || (!self && (isBusy(thread.status) || this.pending.has(id))) || this.resumes.has(id)
-      || this.hasActiveTasks(id) || this.hasPendingApproval(id) || !!this.yields.deferredWork(id) || this.store.listQueue(id).some(m => m.id !== exceptQueued);
+      || this.hasActiveTasks(id) || this.hasPendingApproval(id) || this.store.listQueue(id).some(m => m.id !== exceptQueued);
   }
 
   private quietForSettlement(id: string): boolean {
@@ -9927,7 +9779,6 @@ export class Backend {
     return {
       link: (threadId, linkId) => this.threadLinks.mustLink(threadId, linkId),
       refreshLinks: (threadId) => this.refreshLinks(threadId),
-      attemptEnded: (id) => this.forgetConflict(id),
       settings: () => this.getSettings(),
       launching: () => this.launching,
       quitting: () => this.quitting,
@@ -10074,8 +9925,7 @@ export class Backend {
       // An answer to a question still belongs to the turn that heard it.
       working: (id, message, changing) => this.resumes.has(id) || this.agentsWorking(id)
         || (changing && (this.inTurn(id) || (this.hasActiveTasks(id) && this.store.getThread(id)?.status === "idle")))
-        || !!this.pending.get(id)?.some(m => m.uuid === message || (!!message && m.recovered?.includes(message)))
-        || this.yields.unfinished(id, message),
+        || !!this.pending.get(id)?.some(m => m.uuid === message || (!!message && m.recovered?.includes(message))),
       idle: (id) => !this.inTurn(id) && !isBusy(this.mustThread(id).status) && !isSettingUp(this.mustThread(id).status),
       turnMessage: (id) => this.pending.get(id)?.at(-1)?.uuid ?? null,
       note: (id, text, keep) => {
@@ -10430,8 +10280,7 @@ export class Backend {
 
   private dashboardActions() {
     return dashboardActions(this.store, id => this.queuePaused.has(id),
-      (id, message) => this.yields.unfinished(id, message) || !!this.pending.get(id)?.some(m => m.uuid === message || m.recovered?.includes(message)),
-      (id, message) => !!this.yields.deferredWork(id)?.messages?.[message],
+      (id, message) => !!this.pending.get(id)?.some(m => m.uuid === message || m.recovered?.includes(message)),
       id => this.resumes.has(id) || this.agentsWorking(id),
       id => this.lastTurnStopped.has(id) || this.store.stoppedSinceMessage(id) || this.store.lastTurnCutOff(id));
   }
@@ -10543,6 +10392,11 @@ export class Backend {
     if (limits) limits.superseded = true;
   }
 
+  private userMessagesInTurn(threadId: string) {
+    if (!this.inTurn(threadId) || this.interrupted.has(threadId)) return [];
+    return (this.pending.get(threadId) ?? []).filter(({ uuid }) => this.store.userMessage(threadId, uuid)?.fromUser);
+  }
+
   private directTurn(threadId: string, news?: WatchNews): boolean {
     const agent = news && "approvalId" in news ? this.approvals.get(news.approvalId)?.agentId : undefined;
     return agent ? this.directAgent(threadId, agent) : this.turnOrigin(threadId).directAt !== null;
@@ -10553,15 +10407,6 @@ export class Backend {
     const task = this.tasks.get(threadId)?.get(agent);
     if (agent === "external" || (agent.startsWith("codex-agent:") && (!task || task.unknownOrigin))) return true;
     return (task ?? this.turnOrigin(threadId)).directAt !== null;
-  }
-
-  /** Whose work the running turn is on. Not remembered as turnOrigin's is: until its end is stored, that can't tell which messages it answered. */
-  private turnWork(threadId: string): Deferred {
-    const direct = (this.reportOrigins.get(threadId) ?? { directAt: this.store.directInputAt(threadId, this.pending.get(threadId)) }).directAt;
-    const conflict = this.conflicts.attempting(threadId);
-    // A turn between those on a conflict that was put off is on a message.
-    if (direct === null && conflict && !this.yields.putOff(threadId)?.conflict) return { conflict };
-    return { ...(direct === null ? { other: true } : { direct }), ...(conflict && { conflict }) };
   }
 
   private turnOrigin(threadId: string) {
@@ -10644,8 +10489,7 @@ export class Backend {
     this.slots.releaseThread(threadId);
     this.pendingReports.delete(threadId);
     this.slotRuns.ended(threadId);
-    // The turn goes on after a restart.
-    if (!this.quitting) this.yields.turnEnded(threadId, false);
+    this.yields.turnEnded(threadId);
     this.continuityMessage.delete(threadId);
     this.unreadAnswers(threadId);
     this.pending.delete(threadId);
@@ -10683,11 +10527,7 @@ export class Backend {
     const thread = this.store.updateThread(id, stopped && !resumedTask ? { activityAt: Date.now(), ...patch } : patch);
     if (!thread) return;
     if (patch.attentionAt === null && thread.status !== "awaiting-approval") this.attention.clear(id);
-    if (patch.settledAt) this.forgetDeferred(id);
-    if (patch.settledAt || patch.status === "error") {
-      this.conflicts.finishConflict(id, false);
-      this.forgetConflict(id);
-    }
+    if (patch.settledAt || patch.status === "error") this.conflicts.finishConflict(id, false);
     if (patch.settledAt || patch.status === "error") this.cancelPrRoutes(id, !patch.settledAt && patch.status === "error");
     this.emit({ type: "thread-updated", thread });
     if (patch.title !== undefined) this.dashboard.namesChanged();
@@ -10884,10 +10724,17 @@ export class Backend {
     }
   }
 
-  private beginTurn(threadId: string, resumed = false): void {
+  private beginTurn(threadId: string): void {
     this.turns.begin(threadId);
-    // One resumed after a restart was told what it was before, and knows of the messages it did then.
-    if (!resumed) this.yields.turnStarted(threadId, this.store.listQueue(threadId).map((m) => m.id));
+    this.yields.turnStarted(threadId, this.store.listQueue(threadId).map((m) => m.id));
+  }
+
+  /** What the thread's ending turn was on, to be reminded of. Nothing if a message in it called that off. */
+  private leftOver(threadId: string): Left | undefined {
+    const pending = this.pending.get(threadId);
+    const texts = pending?.flatMap((m) => [...(m.recovered ?? []), m.uuid]).map((uuid) => this.store.userMessage(threadId, uuid)?.text ?? "");
+    // Not remembered as turnOrigin's is: until the turn's end is stored, that can't tell which messages it answered.
+    return texts?.some(callsOffWork) ? undefined : { directAt: (this.reportOrigins.get(threadId) ?? { directAt: this.store.directInputAt(threadId, pending) }).directAt };
   }
 
   /** Stores and sends out an event; returns it, or nothing if the thread is gone. */

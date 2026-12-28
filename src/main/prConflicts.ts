@@ -14,8 +14,6 @@ export interface PrConflictsHost {
   /** Asks GitHub about the thread's links now. */
   refreshLinks(threadId: string): Promise<void>;
   settings(): Settings;
-  /** The thread isn't on its attempt at a conflict any more, nor has put it off. */
-  attemptEnded(threadId: string): void;
   /** Whether nimis is still taking up what it quit in the middle of. */
   launching(): boolean;
   quitting(): boolean;
@@ -277,7 +275,7 @@ export class PrConflicts {
     return this.store.getThread(id)?.links.find(l => l.role === "implementing" && prIdentity(l.ref) === this.conflictTurns.get(id));
   }
 
-  /** Whether the thread is on an attempt at a conflict, perhaps put off for a queued message. */
+  /** Whether the thread is on an attempt at a conflict. */
   attempting(id: string): boolean {
     return this.conflictTurns.has(id);
   }
@@ -322,15 +320,11 @@ export class PrConflicts {
 
   // Only an unambiguous final retry report permits another attempt. Decisions,
   // interruptions and unrecognized replies remain blocked until user action.
-  // One put off for a queued message (`yielded`) goes on after that, unless the turn in between fails.
-  finishConflict(id: string, ok: boolean, yielded = false): void {
-    if (!this.conflictTurns.has(id)) return;
+  finishConflict(id: string, ok: boolean): void {
+    if (!this.conflictTurns.delete(id)) return;
     const last = this.store.listMessageEvents(id, 1)[0];
     const retry = ok && last && replyText(last.event)?.trim() === "CONFLICT_RETRY"
       && !!this.store.finalReply(id, this.store.lastSuccessfulEnd(id), last);
-    if (yielded && !retry) return;
-    this.conflictTurns.delete(id);
-    this.host.attemptEnded(id);
     if (this.store.finishConflict(id, !!retry)) this.host.emitThread(id);
   }
 

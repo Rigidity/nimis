@@ -28,7 +28,7 @@ export function queueTools(define: DefineTool) {
       },
     }),
     remove_queued: define({
-      description: "Withdraw one message you queued with send_message, whoever paused the queue, on this or a paired desktop, or any queued message with userRequested. Never sends the rest of the queue. Can start a paid turn: a thread that ended one for this message goes back to its work if nothing else waits and the queue isn't paused.",
+      description: "Withdraw one message you queued with send_message, whoever paused the queue, on this or a paired desktop, or any queued message with userRequested. Never sends or resumes work.",
       destructive: true,
       shape: { ...queued, userRequested: userRequested("Removes any queued message, including the user's, from another non-assistant thread's queue.") },
       run: ({ backend, self, call }, { userRequested, ...args }) => {

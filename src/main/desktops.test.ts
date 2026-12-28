@@ -8,7 +8,6 @@ import { EventEmitter } from "node:events";
 import type Bonjour from "bonjour-service";
 import { randomUUID } from "node:crypto";
 import { join } from "node:path";
-import { GO_ON_NOTE, YIELD_NOTE } from "./turnYields";
 import { withhold, githubRemotes, makeBackend, makeProject, makeRepo, rerunPermissionUpgrade, sh, waitFor } from "../test/helpers";
 import { Store } from "./db";
 import { approve, setup, unpaired } from "../test/pairedDesktops";
@@ -1783,7 +1782,7 @@ it("steers and interrupts a running paired thread, holds news for a snoozed watc
 
   const interrupt = vi.spyOn(FakeRunner.prototype, "interrupt");
   try {
-    expect(await call("interrupt_thread", { pauseQueue: false, threadId: worker.id })).toMatchObject({ error: false, text: "Requested a stop for the current turn. Waiting messages, or work put off for one, may start paid work immediately." });
+    expect(await call("interrupt_thread", { pauseQueue: false, threadId: worker.id })).toMatchObject({ error: false, text: "Requested a stop for the current turn. Waiting messages may start paid work immediately." });
     expect(interrupt).toHaveBeenCalledTimes(1);
   } finally {
     interrupt.mockRestore();
@@ -1830,7 +1829,7 @@ describe("news after a watcher stops a paired thread", () => {
 
   it.each([true, false])("leaves out the stop itself but reports the work after it (stop seen by a poll: %s)", async (seen) => {
     const t = await scene();
-    expect(await t.stop()).toEqual({ error: false, text: "Requested a stop for the current turn. Waiting messages, or work put off for one, may start paid work immediately." });
+    expect(await t.stop()).toEqual({ error: false, text: "Requested a stop for the current turn. Waiting messages may start paid work immediately." });
     await t.end(false);
     if (seen) await t.x.poll();
     expect(t.news()).toBe(0);
@@ -1853,7 +1852,7 @@ describe("news after a watcher stops a paired thread", () => {
     const t = await scene();
     await t.stop();
     await t.end(false);
-    expect((await t.stop()).text).not.toBe("Requested a stop for the current turn. Waiting messages, or work put off for one, may start paid work immediately.");
+    expect((await t.stop()).text).not.toBe("Requested a stop for the current turn. Waiting messages may start paid work immediately.");
     await t.x.poll();
     expect(t.news()).toBe(0);
   });
@@ -2092,21 +2091,6 @@ it("lets a paired lead withdraw its message from a queue it didn't pause, and th
   await waitFor(() => b.queued(worker.id).length === 1, "the queue continuing");
   expect(b.queued(worker.id)).toEqual(["the user's"]);
   expect(b.backend.getQueue(worker.id).paused).toBeNull();
-});
-
-it("goes on with the work a paired thread put off once a paired lead withdraws the message it was for", async () => {
-  const { a, b, x, sessions, remote, hold } = await setup();
-  const { call } = await pairedLead(a, sessions);
-  hold.b = true;
-  const worker = await b.backend.createThread({ projectId: b.project.id, workspace: "local", prompt: "work" });
-  await waitFor(() => b.statusOf(worker.id) === "running", "running");
-  await x.poll();
-  expect((await call("send_message", { threadId: worker.id, text: "stale" })).error).toBe(false);
-  expect(remote.get(worker.id)!.note!()).toBe(YIELD_NOTE);
-  const { revision, items } = JSON.parse((await call("get_queue", { threadId: worker.id })).text);
-  expect((await call("remove_queued", { threadId: worker.id, revision, messageId: items[0].id })).error).toBe(false);
-  feedSdk(b.backend, worker.id, { type: "result", subtype: "success", is_error: false });
-  await waitFor(() => b.backend.getEvents(worker.id).some(({ event }) => event.kind === "user" && event.text === GO_ON_NOTE), "the go-ahead");
 });
 
 it("refuses turn-only Stop on an older owner and still sends the legacy Stop and pause", async () => {
@@ -2390,53 +2374,6 @@ it.each([true, false])("transfers an active assignment and stops the same remote
   x["data"].jobs.find(j => j.id === id)!.closed = true;
   expect(() => x.submit(lead.id, { ...takeover, request: randomUUID() })).toThrow(/No matching active/);
   expect(x.state().jobs).toHaveLength(1);
-});
-
-it("keeps the user's work and a paired lead's apart when one puts off the other", async () => {
-  const { a, b, x, y, remote, hold } = await setup();
-  hold.b = true;
-  const lead = await a.backend.createThread({ projectId: a.project.id, workspace: "local", prompt: "lead" });
-  x.submit(lead.id, { action: "start", device: y.state().id, project: b.project.id, text: "work", reason: "only there", request: randomUUID() });
-  await x.poll();
-  const [worker] = b.backend.listThreads();
-  await waitFor(() => b.statusOf(worker.id) === "running", "started");
-  b.backend.sendUserMessage(worker.id, "the user's");
-  expect(remote.get(worker.id)!.note!()).toBe(YIELD_NOTE);
-  const end = () => feedSdk(b.backend, worker.id, { type: "result", subtype: "success", is_error: false });
-  const said = () => b.backend.getEvents(worker.id).flatMap(({ event }) => event.kind === "user" ? [event.text] : []);
-  end();
-  await waitFor(() => said().at(-1) === "the user's", "the user's message");
-  expect(b.backend["yields"].deferredWork(worker.id)).toEqual({ other: true, messages: expect.any(Object) });
-  end();
-  await waitFor(() => said().at(-1) === GO_ON_NOTE, "the lead's work");
-  // The user's own work, gone on with, isn't the lead's to see.
-  const receipt = { thread: worker.id, messages: b.backend.getEvents(worker.id).flatMap(({ event }) => event.kind === "user" ? [event.uuid!] : []) };
-  const owns = () => (b.backend.desktops as unknown as { ownsTurn(r: object): boolean }).ownsTurn(receipt);
-  b.store.appendEvent(worker.id, { kind: "user", text: "the lead's", uuid: receipt.messages[0] });
-  b.store.appendEvent(worker.id, { kind: "user", text: GO_ON_NOTE, uuid: randomUUID(), fromNimis: true });
-  expect(owns()).toBe(true);
-  b.store.appendEvent(worker.id, { kind: "user", text: GO_ON_NOTE, uuid: randomUUID(), fromNimis: true, directReportAt: 5 });
-  expect(owns()).toBe(false);
-});
-
-it("still shows a lead its paired worker's result, and lets it stop that, once the worker goes on with work it put off", async () => {
-  const { a, b, x, y, remote, hold } = await setup();
-  hold.b = true;
-  const lead = await a.backend.createThread({ projectId: a.project.id, workspace: "local", prompt: "lead" });
-  const id = x.submit(lead.id, { action: "start", device: y.state().id, project: b.project.id, text: "work", reason: "only there", request: randomUUID() });
-  await x.poll();
-  const [worker] = b.backend.listThreads();
-  await waitFor(() => b.statusOf(worker.id) === "running", "started");
-  b.backend.sendUserMessage(worker.id, "never mind");
-  expect(remote.get(worker.id)!.note!()).toBe(YIELD_NOTE);
-  b.backend.removeQueuedMessage(b.store.listQueue(worker.id)[0].id);
-  feedSdk(b.backend, worker.id, { type: "result", subtype: "success", is_error: false });
-  await waitFor(() => b.backend.getEvents(worker.id).some(({ event }) => event.kind === "user" && event.text === GO_ON_NOTE), "the go-ahead");
-  await x.poll();
-  expect(x.inspect(lead.id).jobs[0].status).toBe("running");
-  x.submit(lead.id, { action: "stop", device: y.state().id, request: randomUUID(), id });
-  await x.poll();
-  await waitFor(() => b.statusOf(worker.id) === "idle", "stopped");
 });
 
 it("gives an agent the latest results of its paired work, and the older ones by ID", async () => {

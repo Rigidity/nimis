@@ -645,19 +645,15 @@ Claude and Codex receive shared instructions plus role and session context. Exam
 
 [`src/main/turnYields.ts`](src/main/turnYields.ts)
 
-> From Nimis: A message is waiting for this turn to end. First do what this turn's own message asks, as far as you can without waiting. Then end your turn at a safe point. Don't start other work or stay to wait for CI, a build slot or a review. To hear about CI, use watch_thread with checks. Nimis tells you when to go on with the rest. Ignore this if the waiting message has already reached you.
+> From Nimis: A message is waiting for this turn to end. First do what this turn's own message asks, as far as you can without waiting. Then end your turn at a safe point, and say what's left. Don't start other work or stay to wait for CI, a build slot or a review. To hear about CI, use watch_thread with checks. Ignore this if the waiting message has already reached you.
 
 > From Nimis: Nimis, not the user, moved this command to the background, where it goes on.
 
-> Don't run the command yet. A message is waiting for this turn to end. First do what this turn's own message asks, as far as you can without the slot. Then end your turn at a safe point, without asking again or starting other work. You keep your place in line. Call request_slot again once you go on, if you still need the slot.
+> Don't run the command yet. A message is waiting for this turn to end. First do what this turn's own message asks, as far as you can without the slot. Then end your turn at a safe point, and say what's left, without asking again or starting other work. You keep your place in line until the waiting messages are dealt with.
 
 > Don't run the command yet. A message is waiting for the main agent's turn to end. Stop here and report what's left, so that it can end its turn. The place in line is kept.
 
-> From Nimis: You were asked to end an earlier turn because a message was waiting. Once you've dealt with this message, go on with the work you put off, unless something said since changes that.
-
-> From Nimis: You were asked to end an earlier turn because a message was waiting. Go on now with the work you put off, if any is left, unless something said since changes that. Of that earlier work, leave out what the user didn't ask for in messages they wrote, and resolving the merge conflict: that was called off, or has a turn of its own.
-
-> From Nimis: No message is waiting for this turn to end any more. Go on with your work, unless this one changes that.
+> From Nimis: You were asked to end an earlier turn because a message was waiting. Once you've dealt with this message, go on with the work that turn left, unless something said since changes that.
 
 ### Command ended for its memory
 
@@ -2364,7 +2360,7 @@ Release a slot you won't use, or cancel a request. Nimis frees a slot when its r
 
 ### remove_queued
 
-Withdraw one message you queued with send_message, whoever paused the queue, on this or a paired desktop, or any queued message with userRequested. Never sends the rest of the queue. Can start a paid turn: a thread that ended one for this message goes back to its work if nothing else waits and the queue isn't paused.
+Withdraw one message you queued with send_message, whoever paused the queue, on this or a paired desktop, or any queued message with userRequested. Never sends or resumes work.
 
 - `revision` — Latest queue revision. Refresh with get_queue after interrupt_thread or any queue change.
 - `userRequested` — When the user asked for this. Removes any queued message, including the user's, from another non-assistant thread's queue.

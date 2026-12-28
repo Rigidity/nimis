@@ -445,7 +445,7 @@ for (const path of ["server", "direct"] as const)
       store.updateThread(worker, { permissionMode: "auto" });
 
       // Stop alone releases the next message exactly once, without granting queue control.
-      expect(await record("interrupt_thread", { pauseQueue: false })).toBe("Requested a stop for the current turn. Waiting messages, or work put off for one, may start paid work immediately.");
+      expect(await record("interrupt_thread", { pauseQueue: false })).toBe("Requested a stop for the current turn. Waiting messages may start paid work immediately.");
       feedSdk(backend, worker, { type: "result", subtype: "error_during_execution", is_error: true });
       expect(backend.getQueue(worker)).toMatchObject({ paused: null, items: [{ id: first }] });
       expect(backend.getEvents(worker).filter(({ event }) => event.kind === "user" && event.uuid === "users-message")).toHaveLength(1);

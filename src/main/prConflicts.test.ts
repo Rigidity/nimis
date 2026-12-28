@@ -2,14 +2,12 @@ import { mkdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { followUpVersion } from "@shared/dashboardPage";
 import { describeInput } from "../renderer/src/turnTrigger";
 import { join } from "node:path";
-import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { FakeRunner, type FakeRunnerOptions, resetFakeUsage } from "../sandbox/fakeRunner";
 import { crash, holdNextTurn, makeBackend, makeProject, sh, waitFor } from "../test/helpers";
 import { parseGitHubRef } from "./links";
 import { NIMIS_NOTE } from "./prActivity";
 import { RESUME_NUDGE } from "./resume";
-import type { RunnerHooks } from "./runner";
-import { CONTINUE_NOTE, YIELD_NOTE } from "./turnYields";
 import { FakeProcesses, processRow } from "../test/fakeProcesses";
 import { busyWith, ghProject } from "../test/ghProject";
 
@@ -1360,165 +1358,6 @@ describe("PR conflicts", () => {
       expect(next.events.filter(e => e.type === "thread-attention" && e.reason === "pr-conflict")).toEqual([]);
       await next.backend.shutdown();
     });
-  });
-
-  /** A conflict put off for `first`, whose turn hasn't reached the agent yet, with "second" behind that. */
-  const putOffConflict = async (first = "ship it", reply = "I ended my turn. The rebase is half done.") => {
-    const t = await ghProject();
-    const id = await t.start("openpr");
-    const { ref, number } = t.pr(id);
-    await t.backend.refreshLinks(id);
-    const runner = t.runners.at(-1)!;
-    const end = holdNextTurn(runner);
-    const path = t.thread(id)!.cwd;
-    t.github.setStatus("acme/app", number, { conflicts: true, head: sh(path, "rev-parse", "HEAD"), target: { repo: "acme/app", branch: sh(path, "branch", "--show-current"), base: "main", baseHead: "base" } });
-    await t.backend.refreshLinks(id);
-    await waitFor(() => t.statusOf(id) === "running" && t.link(id, ref)!.conflictResolution?.attempts === 1, "the attempt");
-    for (const text of [first, "second"]) t.backend.sendMessage(id, text);
-    expect((runner as unknown as { hooks: RunnerHooks }).hooks.note!()).toBe(YIELD_NOTE);
-    runner.conflictReply = reply;
-    const next = holdNextTurn(runner);
-    end();
-    await waitFor(() => t.backend.getQueue(id).items.length === 1, "the message");
-    return { ...t, id, ref, runner, next };
-  };
-
-  it("keeps an attempt that's put off when the turn in between is cut short to send a message now", async () => {
-    const t = await putOffConflict("slow");
-    const sent = vi.spyOn(t.runner, "send");
-    t.next();
-    await new Promise((r) => setTimeout(r, 20));
-    sent.mockClear();
-    await t.backend.sendQueuedMessage(t.backend.getQueue(t.id).items[0].id, "now");
-    await waitFor(() => sent.mock.calls.length === 1, "the message sent now");
-    expect(sent.mock.calls[0][0]).toMatchObject({ text: "second", preferences: expect.stringContaining(CONTINUE_NOTE) });
-    await waitFor(() => t.statusOf(t.id) === "idle", "the end");
-    expect(t.link(t.id, t.ref)!.conflictResolution).toMatchObject({ attempts: 1, blocked: true });
-    await t.backend.shutdown();
-  });
-
-  it("leaves a conflict that's put off to the user once they stop the idle thread", async () => {
-    const t = await putOffConflict();
-    t.backend.pauseForUser(t.id);
-    t.next();
-    await waitFor(() => t.statusOf(t.id) === "idle", "the message");
-    expect(t.backend["conflicts"].attempting(t.id)).toBe(true);
-    await t.backend.interruptThread(t.id);
-    expect(t.link(t.id, t.ref)!.conflictResolution).toMatchObject({ attempts: 1, blocked: true });
-    await t.backend.shutdown();
-  });
-
-  it.each([true, false])("gives up a conflict that was put off when the message's turn is cut off, and holds only what's queued (a message waits: %s)", async (waits) => {
-    const t = await putOffConflict("slow");
-    if (!waits) t.backend.removeQueuedMessage(t.backend.getQueue(t.id).items[0].id);
-    t.next();
-    await waitFor(() => t.statusOf(t.id) === "running", "the message");
-    // As a usage stop does.
-    vi.spyOn(t.backend as unknown as { stopped(): unknown }, "stopped").mockReturnValue(true);
-    const text = t.backend["conflictCutOff"](t.id, "Cut off.");
-    expect(text).toBe("Cut off. The merge conflict it had put off was given up, so check the worktree for an unfinished rebase or merge first.");
-    t.backend["endTurnWithError"](t.id, "Cut off.");
-    t.backend["update"](t.id, { status: "error", error: text });
-    expect(t.link(t.id, t.ref)!.conflictResolution).toMatchObject({ attempts: 1, blocked: true });
-    expect(t.backend["yields"].putOff(t.id)).toBeUndefined();
-    if (waits) expect(t.backend.getQueue(t.id)).toMatchObject({ items: [{ text: "second" }], paused: expect.any(String) });
-    else expect(t.backend.getQueue(t.id)).toMatchObject({ items: [], paused: null });
-    await t.backend.shutdown();
-  });
-
-  it("puts off another agent's work beside the conflict, not in place of it", async () => {
-    const t = await putOffConflict();
-    expect((t.runner as unknown as { hooks: RunnerHooks }).hooks.note!()).toBeUndefined();
-    t.backend.sendMessage(t.id, "third");
-    expect((t.runner as unknown as { hooks: RunnerHooks }).hooks.note!()).toBe(YIELD_NOTE);
-    expect(t.backend["turnWork"](t.id)).toEqual({ other: true, conflict: true });
-    t.next();
-    await t.backend.shutdown();
-  });
-
-  it("lets a turn that was asked to end still ask for another attempt", async () => {
-    const t = await putOffConflict("ship it", "CONFLICT_RETRY");
-    expect(t.link(t.id, t.ref)!.conflictResolution).toMatchObject({ attempts: 1, blocked: false });
-    expect(t.backend["conflicts"].attempting(t.id)).toBe(false);
-    t.next();
-    await t.backend.shutdown();
-  });
-
-  it.each([true, false])("resumes a message's turn after a restart, not the conflict put off for it (paused: %s)", async (paused) => {
-    const before = await putOffConflict();
-    const { id } = before;
-    if (paused) before.backend["conflicts"].pauseConflict(before.ref);
-    // As if the agent had read the message, so that it's told of the restart rather than sent it again.
-    const received = new Set(before.backend.getEvents(id).flatMap(({ event }) => event.kind === "user" ? [event.uuid!] : []));
-    await before.backend.shutdown();
-    const t = await makeBackend(before.dir, { github: before.github, backend: { readTranscript: async () => ({ received, compactedAt: null }) } });
-    const turns = t.results(id).length;
-    const sent = vi.spyOn(FakeRunner.prototype, "send");
-    onTestFinished(() => sent.mockRestore());
-    await t.backend.resumeInterrupted();
-    await waitFor(() => t.statusOf(id) === "idle" && !t.backend.getQueue(id).items.length, "both messages");
-    expect(sent.mock.calls[0][0].text).not.toContain("was resolving");
-    expect(t.results(id).slice(turns).map((r) => r.ok)).toEqual([true, true]);
-    await t.backend.shutdown();
-  });
-
-  it.each(["paused", "given up"])("goes on with only the user's work once an attempt put off with it is %s", async (how) => {
-    const t = await ghProject();
-    const id = await t.start("openpr");
-    const { ref } = t.pr(id);
-    const yields = t.backend["yields"];
-    yields.tell(id);
-    t.backend["conflicts"]["conflictTurns"].set(id, "acme/app#1");
-    yields.turnEnded(id, true, { conflict: true });
-    yields.tell(id);
-    yields.turnEnded(id, true, { direct: 5, conflict: true });
-    if (how === "paused") t.backend["conflicts"].pauseConflict(ref);
-    else t.backend["conflicts"].finishConflict(id, false);
-    expect(t.backend["workToResume"](id)).toEqual({ direct: 5, dropped: ["conflict"] });
-    expect(t.backend["conflicts"].attempting(id)).toBe(false);
-    // The agent put off both, so it's told which is off.
-    const sent = vi.spyOn(FakeRunner.prototype, "send");
-    onTestFinished(() => sent.mockRestore());
-    t.store.enqueue({ id: "status", threadId: id, text: "What's the status?", attachments: [], createdAt: Date.now() });
-    t.backend["drainQueue"](id);
-    await waitFor(() => t.statusOf(id) === "idle" && !t.backend.getQueue(id).items.length, "the message");
-    expect(sent.mock.calls.at(-1)![0]).toMatchObject({ text: "What's the status?", preferences: expect.stringContaining("Of that earlier work, leave out resolving the merge conflict: that was called off") });
-    await t.backend.shutdown();
-  });
-
-  it.each(["sent", "withdrawn", "withdrawn after conflicts were paused", "withdrawn after the attempt was given up"])("keeps the attempt open while a queued message goes first (%s)", async (how) => {
-    const t = await ghProject();
-    const id = await t.start("openpr");
-    const { ref, number } = t.pr(id);
-    await t.backend.refreshLinks(id);
-    const runner = t.runners.at(-1)!;
-    const end = holdNextTurn(runner);
-    const path = t.thread(id)!.cwd;
-    t.github.setStatus("acme/app", number, { conflicts: true, head: sh(path, "rev-parse", "HEAD"), target: { repo: "acme/app", branch: sh(path, "branch", "--show-current"), base: "main", baseHead: "base" } });
-    await t.backend.refreshLinks(id);
-    const state = () => t.link(id, ref)!.conflictResolution;
-    await waitFor(() => state()?.attempts === 1 && t.statusOf(id) === "running", "the attempt");
-    t.backend.sendMessage(id, "What's the status?");
-    expect((runner as unknown as { hooks: RunnerHooks }).hooks.note!()).toBe(YIELD_NOTE);
-    runner.conflictReply = "I ended my turn. The rebase is half done.";
-    const [{ id: message }] = t.backend.getQueue(id).items;
-    const turns = t.results(id).length;
-    if (how !== "sent") t.backend.updateQueuedMessage(message, { editing: true, editor: "w" });
-    const next = holdNextTurn(runner);
-    end();
-    await waitFor(() => t.results(id).length === turns + 1, "the turn's end");
-    expect(state()).toMatchObject({ attempts: 1, blocked: false });
-    if (how.includes("paused")) t.backend["conflicts"].pauseConflict(ref);
-    // As a failed turn or a restart does.
-    if (how.includes("given up")) t.backend["conflicts"].finishConflict(id, false);
-    if (how !== "sent") t.backend.removeQueuedMessage(message);
-    const goesOn = !how.includes("after");
-    await waitFor(() => t.statusOf(id) === (goesOn ? "running" : "idle"), "what comes next");
-    next();
-    await waitFor(() => t.statusOf(id) === "idle", "the end");
-    expect(t.results(id)).toHaveLength(turns + (goesOn ? 2 : 1));
-    expect(state()).toMatchObject({ attempts: 1, blocked: true });
-    await t.backend.shutdown();
   });
 
   describe("an attempt a restart cuts off", () => {

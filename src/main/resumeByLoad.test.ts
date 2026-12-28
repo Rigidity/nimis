@@ -3,7 +3,7 @@
 
 import { join } from "node:path";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
-import { USER_PAUSE, type BackendEvent, type Thread } from "@shared/types";
+import type { BackendEvent, Thread } from "@shared/types";
 import { FakeProcesses, processRow } from "../test/fakeProcesses";
 import { makeBackend, tempDir, waitFor } from "../test/helpers";
 import { type BackendOptions } from "./backend";
@@ -280,93 +280,6 @@ describe("after Nimis stopped unexpectedly", () => {
     t.backend.resumeQueue("a");
     await waitFor(() => t.started().length === 1, "explicit Resume");
     expect(t.queued("a")).toEqual([]);
-  });
-
-  it.each([
-    [true, "idle", "", true],
-    [false, "idle", "", false],
-    [false, "running", "", false],
-    [true, "running", ", resumed once already", false],
-    [true, "idle", ", after a second crash", false],
-  ] as const)("goes on with work a thread put off, with nothing queued, only if threads are resumed (%s, %s%s)", async (resumeOnLaunch, status, how, goesOn) => {
-    const t = await start([{ id: "a", status }], { crashed: true, before: how.includes("second") ? [30] : [] }, (store) => {
-      if (how.includes("once")) store.setSetting("autoResumed", ["a"]);
-      store.setSetting("sessionProcesses", [{ launch: "before", pid: 100, started: T0, threadId: "a", provider: "claude" }]);
-      store.setSetting("resumeOnLaunch", resumeOnLaunch);
-      store.setSetting("deferredWork", { a: { putOff: { direct: 5 } } });
-    });
-    const resumed = t.backend.resumeInterrupted();
-    if (goesOn) await waitFor(() => t.started().length === 1, "the go-ahead");
-    else {
-      await resumed;
-      await new Promise((r) => setTimeout(r, 50));
-      expect(t.started()).toEqual([]);
-      expect(t.store.getValue("deferredWork")).toEqual({});
-    }
-  });
-
-  it.each([
-    ["idle", ["held"]], ["running", ["held"]], ["idle", ["held", "the user's"]],
-  ] as const)("leaves work a thread put off to the user after a second crash though its queue waits for a snooze to end (%s, %j)", async (status, queue) => {
-    const t = await start([{ id: "a", status, snoozedUntil: Date.now() + 3_600_000 }], { crashed: true, before: [30] }, (store) => {
-      store.setSetting("sessionProcesses", [{ launch: "before", pid: 100, started: T0, threadId: "a", provider: "claude" }]);
-      store.setSetting("deferredWork", { a: { putOff: { direct: 5 } } });
-      for (const [i, text] of queue.entries()) store.enqueue({ id: text, threadId: "a", text, attachments: [], createdAt: i, ...(text === "held" && { origin: { waitForWake: true } }) });
-    });
-    await t.backend.resumeInterrupted();
-    expect(t.queued("a")).toEqual([...queue]);
-    expect(t.backend.getQueue("a").paused).toBeNull();
-    for (const id of [...queue].reverse()) t.backend.removeQueuedMessage(id);
-    await new Promise((r) => setTimeout(r, 50));
-    expect(t.started()).toEqual([]);
-    expect(t.store.getValue("deferredWork")).toEqual({});
-  });
-
-  it("still holds work for Resume in a paused queue without messages after a second crash", async () => {
-    const t = await start([{ id: "a", status: "idle" }], { crashed: true, before: [30] }, (store) => {
-      store.setSetting("sessionProcesses", [{ launch: "before", pid: 100, started: T0, threadId: "a", provider: "claude" }]);
-      store.setSetting("queuePauses", { reasons: { a: USER_PAUSE }, stopping: [], failuresLift: true, agents: {} });
-      store.setSetting("deferredWork", { a: { putOff: { direct: 5 } } });
-    });
-    await t.backend.resumeInterrupted();
-    expect(t.started()).toEqual([]);
-    expect(t.backend.getQueue("a")).toMatchObject({ paused: USER_PAUSE, heldUpdates: true });
-    t.backend.resumeQueue("a");
-    await waitFor(() => t.started().length === 1, "explicit Resume");
-  });
-
-  it.each(["news", "news and a message"])("holds work for Resume that Codex was to go on with along with %s it never got", async (what) => {
-    const t = await start([{ id: "a", status: "idle", provider: "codex", sessionId: "s" }], { readTranscript: async () => ({ received: new Set(["earlier"]), compactedAt: null, codex: {} }) }, (store) => {
-      store.updateThread("a", { status: "running" });
-      store.appendEvent("a", { kind: "user", text: "The checks passed.", uuid: "news", fromNimis: true, watchUpdates: [{ id: "w", title: "Worker", event: "finished" }] } as never);
-      if (what !== "news") store.appendEvent("a", { kind: "user", text: "more", uuid: "more", fromUser: true });
-      store.setSetting("deferredWork", { a: { putOff: { direct: 5 }, takenAlong: true } });
-    });
-    await t.backend.resumeInterrupted();
-    expect(t.started()).toEqual([]);
-    expect(t.backend.getThread("a")!.status).toBe("idle");
-    expect(t.backend.getQueue("a").paused).toEqual(expect.any(String));
-    // Nor does taking back what was restored, or another agent's stop, start it.
-    for (const { id } of t.backend.getQueue("a").items) t.backend.removeQueuedMessage(id);
-    t.backend.interruptIdle("a", false);
-    expect(t.backend.getQueue("a")).toMatchObject({ items: [], paused: expect.any(String), heldUpdates: true });
-    expect(t.started()).toEqual([]);
-    t.backend.resumeQueue("a");
-    await waitFor(() => t.backend.getEvents("a").some(({ event }) => event.kind === "user" && event.text.startsWith("From Nimis: You were asked to end an earlier turn")), "the go-ahead");
-    expect(t.started()).toEqual(["a"]);
-    expect(t.backend.getQueue("a").paused).toBeNull();
-  });
-
-  it("counts messages from before a turn that only hears of lost background tasks as old", async () => {
-    const t = await start([{ id: "a", status: "idle" }], {}, (store) => {
-      store.setSetting("backgroundTasks", { a: { tasks: [{ id: "t", toolUseId: null, type: "command", description: "Build" }], turnEnded: true } });
-      store.enqueue({ id: "q", threadId: "a", text: "older", attachments: [], createdAt: 0 });
-    });
-    void t.backend.resumeInterrupted();
-    await waitFor(() => t.started().length === 1 && t.backend.getThread("a")!.status === "running", "the turn");
-    expect(t.queued("a")).toEqual(["older"]);
-    expect(t.backend["yields"].takeNote("a", ["q"])).toBeUndefined();
-    expect(t.backend["yields"].takeNote("a", ["q", "newer"])).toBeDefined();
   });
 
   function pendingSessionCheck(clear: boolean) {

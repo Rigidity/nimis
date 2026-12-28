@@ -301,10 +301,10 @@ export class WatchDelivery {
     for (const watcher of changed) this.host.emitQueue(watcher);
   }
 
-  /** Whether the thread was sent anything after `seq`, all of it by the user or to go on with their work. */
+  /** Whether the thread was sent anything after `seq`, all of it by the user. */
   private onlyUserSince(threadId: string, seq: number | undefined): boolean {
     const inputs = seq === undefined ? [] : this.store.inputsSince(threadId, seq);
-    return !!inputs?.length && inputs.every((e) => e.fromUser || e.directEdit || e.directReportAt);
+    return !!inputs?.length && inputs.every((e) => e.fromUser || e.directEdit);
   }
 
   // Wait for an actual response on open PRs. A cached head or a conflict

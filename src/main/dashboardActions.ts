@@ -45,7 +45,7 @@ export function requeueAction(store: Store, threadId: string, previous: string, 
 }
 
 /** Never dispatch from this index. The queue and session remain the authority. */
-export function dashboardActions(store: Store, paused: (id: string) => boolean, working: (id: string, message: string) => boolean, putOff: (id: string, message: string) => boolean, background: (id: string) => boolean, stopped: (id: string) => boolean) {
+export function dashboardActions(store: Store, paused: (id: string) => boolean, working: (id: string, message: string) => boolean, background: (id: string) => boolean, stopped: (id: string) => boolean) {
   const saved = store.getValue<Request[]>(KEY) ?? [];
   const keep: Request[] = [];
   const tracked: DashboardAction[] = [];
@@ -88,8 +88,7 @@ export function dashboardActions(store: Store, paused: (id: string) => boolean, 
     let status: DashboardAction["status"] | "edited";
     if (queued) status = paused(threadId) ? "paused" : "queued";
     else if (!sent) status = "edited"; // Removed before delivery.
-    // A paused queue holds what the thread put off, as it does messages.
-    else if (working(threadId, message)) status = putOff(threadId, message) && paused(threadId) ? "paused" : "sent";
+    else if (working(threadId, message)) status = "sent";
     else {
       const latest = store.noMessageSince(threadId, sent.seq);
       if (latest && thread.status === "error") status = "failed";

@@ -737,7 +737,7 @@ export type ThreadEvent =
    * timeline may summarize it. Unset on history from before it was recorded.
    * `resends`: the uuid of the unread message this is, sent again (see "turn-end").
    */
-  | { kind: "user"; resends?: string; text: string; plainNames?: number[]; watchUpdates?: import("./watchUpdate").WatchDisplay[]; uuid?: string; attachments?: MessageAttachment[]; welcome?: true; requeued?: true; fromUser?: true; sentAt?: number; directEdit?: true; /** When the user last changed its text in the queue. */ editedAt?: number; delegatedBy?: string; scheduled?: ScheduledInput; fromNimis?: true; /** The user chose an agent-written dashboard suggestion. */ startedFromSuggestion?: true; dashboardAnswers?: import("./dashboard").DashboardReply[]; /** When the user directly gave the work this message has the thread go on with. */ directReportAt?: number }
+  | { kind: "user"; resends?: string; text: string; plainNames?: number[]; watchUpdates?: import("./watchUpdate").WatchDisplay[]; uuid?: string; attachments?: MessageAttachment[]; welcome?: true; requeued?: true; fromUser?: true; sentAt?: number; directEdit?: true; /** When the user last changed its text in the queue. */ editedAt?: number; delegatedBy?: string; scheduled?: ScheduledInput; fromNimis?: true; /** The user chose an agent-written dashboard suggestion. */ startedFromSuggestion?: true; dashboardAnswers?: import("./dashboard").DashboardReply[] }
   /** The session started (or resumed): its id, to resume it later, and the model it reported. */
   | { kind: "session"; sessionId: string; model: string | null; toolsRefreshed?: boolean }
   /**
@@ -1005,7 +1005,7 @@ export interface ThreadQueue {
   paused: string | null;
   /** The pause ends by itself once a turn succeeds, so the user can still choose to pause the queue. */
   lifts?: true;
-  /** Pending watch updates, or work the thread put off, can keep a pause alive without visible message rows. */
+  /** Pending watch updates can keep a pause alive without visible message rows. */
   heldUpdates?: boolean;
   /** Its thread updates wait for the assistant's background work, to reach a fresh session (see Backend.holdingForHandoff). */
   holdingForHandoff?: boolean;

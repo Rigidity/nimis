@@ -1,7 +1,6 @@
 import { renameSync, existsSync, linkSync, symlinkSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
-import { GO_ON_NOTE } from "./turnYields";
 import { guardsTellCaseApart, holdNextTurn, makeBackend, makeClone, tempDir, waitFor } from "../test/helpers";
 import { PROVIDERS } from "@shared/providers";
 import { autoSettles } from "@shared/types";
@@ -291,15 +290,8 @@ describe("the assistant", () => {
     await expect(t.backend.startNewSession(first.id, "sonnet", "New instructions")).rejects.toThrow("Write failed");
     expect(t.backend.getAssistantInstructions(first.projectId)).toBe("");
     expect(t.eventKinds(first.id)).not.toContain("new-session");
-    // What the old session put off for a message isn't the new one's to go on with.
-    t.backend["yields"].tell(first.id);
-    t.backend["yields"].turnEnded(first.id, true, { other: true });
     await t.backend.startNewSession(first.id, "sonnet", "New instructions");
     expect(t.backend.getAssistantInstructions(first.projectId)).toBe("New instructions");
-    expect(t.store.getValue("deferredWork")).toEqual({});
-    await waitFor(() => t.statusOf(first.id) === "idle", "the new session");
-    await new Promise((r) => setTimeout(r, 30));
-    expect(t.backend.getEvents(first.id).some(({ event }) => event.kind === "user" && event.text.startsWith(GO_ON_NOTE))).toBe(false);
     await t.backend.shutdown();
   });
 

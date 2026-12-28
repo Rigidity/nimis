@@ -1451,8 +1451,6 @@ export interface QueuedOrigin {
   sentAt?: number;
   /** When the user last changed its text. */
   editedAt?: number;
-  /** See the "user" event. */
-  directReportAt?: number;
 }
 
 /** A queued message as stored, without what the backend tracks in memory. */
@@ -2526,7 +2524,7 @@ export class Store {
         const { seq, event } = storedEvent(id, row);
         return event.kind === "user" ? [{ ...event, seq, report: !!event.watchUpdates?.length,
           origin: { ...(event.plainNames && { plainNames: event.plainNames }), ...(event.resends && { resends: event.resends }), ...(event.scheduled && { scheduled: event.scheduled }), ...(event.fromNimis && { fromNimis: true as const }),
-            ...(event.dashboardAnswers && { dashboard: event.dashboardAnswers }), ...(event.editedAt && { editedAt: event.editedAt }), ...(event.directReportAt && { directReportAt: event.directReportAt }) } }] : [];
+            ...(event.dashboardAnswers && { dashboard: event.dashboardAnswers }), ...(event.editedAt && { editedAt: event.editedAt }) } }] : [];
       });
       const restored = this.requeue(id, sent);
       this.db.prepare(`UPDATE threads SET provider = switched_from ->> '$.provider', model = COALESCE(?1, switched_from ->> '$.model'),
@@ -3739,7 +3737,6 @@ export class Store {
           for (const task of event.lostTasks ?? []) lostAt = Math.max(lostAt, task.directAt ?? 0);
           if (wanted) for (const uuid of event.covers) wanted.add(uuid);
         } else if (event.fromUser || event.directEdit) return Math.max(lostAt, Number(row.at));
-        else lostAt = Math.max(lostAt, event.directReportAt ?? 0);
         if (wanted?.size === 0) break;
       }
     }

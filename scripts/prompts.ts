@@ -19,7 +19,7 @@ import { compactionSeed, continueConversation, handoffSeed, lostSessionSeed, pro
 import { REPORT_NOTES, sessionPrompt, type AgentTool } from "../src/main/runner";
 import { sidePrompt } from "../src/main/sideChat";
 import { slotFreedNote, SLOTS_RESUME_NOTE } from "../src/main/slots";
-import { CI_MOVED_NOTE, CONTINUE_NOTE, goOnNote, slotYieldNote, STAY_NOTE, YIELD_NOTE } from "../src/main/turnYields";
+import { CI_MOVED_NOTE, CONTINUE_NOTE, slotYieldNote, YIELD_NOTE } from "../src/main/turnYields";
 import { renderTitlePrompt, threadSections, TITLE_PROMPT } from "../src/main/titler";
 import { COMMIT_PR_PROMPT, commitPrInput } from "../src/main/commitPr";
 import { watchLine, type WatchNews } from "../src/main/watches";
@@ -171,7 +171,7 @@ export function renderPrompts(): string {
   sessions.push(entry("Build slots after restart", "main/slots", SLOTS_RESUME_NOTE));
   sessions.push(entry("Build slot granted", "main/mcpSlots", slotGrantedNote(3, 12)));
   sessions.push(entry("Build slot freed", "main/slots", slotFreedNote("1a2b3c4d")));
-  sessions.push(entry("Message waiting for the turn to end", "main/turnYields", YIELD_NOTE, CI_MOVED_NOTE, slotYieldNote(false), slotYieldNote(true), CONTINUE_NOTE.trimEnd(), goOnNote({ direct: 1, dropped: ["other", "conflict"] }), STAY_NOTE.trimEnd()));
+  sessions.push(entry("Message waiting for the turn to end", "main/turnYields", YIELD_NOTE, CI_MOVED_NOTE, slotYieldNote(false), slotYieldNote(true), CONTINUE_NOTE));
   const command = { threadId: "<id>", limit: 14.4 * 1024 ** 3 };
   const ended = { ...command, action: "ended" as const, bytes: 15.2 * 1024 ** 3, largest: { name: "<process>", pid: 1234, bytes: 14.8 * 1024 ** 3 } };
   sessions.push(entry("Command ended for its memory", "main/commandMemory", memoryNote(ended), memoryNote(ended, true)));
