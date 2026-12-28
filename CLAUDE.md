@@ -2,6 +2,8 @@
 
 Follow [shared project rules](AGENTS.md). See [README](README.md) for setup and features.
 
+Apply the [public documentation check](AGENTS.md#public-documentation) on every change.
+
 ## Checks
 
 Run `pnpm run typecheck`, `pnpm run build` and only the tests for what you touched, e.g. `pnpm test src/main/db.test.ts`. CI runs the full suite on Linux for every PR, and on macOS only the tests that mention the platform until the PR is merged. Run all of `pnpm test` locally only after changing shared test helpers or wide-reaching backend code, as other agents share this computer.
