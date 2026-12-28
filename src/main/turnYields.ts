@@ -20,7 +20,7 @@ export const CI_MOVED_NOTE = `${NIMIS_NOTE} Nimis, not the user, moved this comm
 /** What request_slot answers while a message waits. */
 export const slotYieldNote = (subagent: boolean) => subagent
   ? "Don't run the command yet. A message is waiting for the main agent's turn to end. Stop here and report what's left, so that it can end its turn. The place in line is kept."
-  : "Don't run the command yet. A message is waiting for this turn to end. Get to a safe point and end your turn, without asking again or starting other work. You keep your place in line. Call request_slot again once you go on, if you still need the slot.";
+  : "Don't run the command yet. A message is waiting for this turn to end. First do what this turn's own message asks, as far as you can without the slot. Then end your turn at a safe point, without asking again or starting other work. You keep your place in line. Call request_slot again once you go on, if you still need the slot.";
 /** Goes along with the last message waiting after a turn that was asked to end. */
 export const CONTINUE_NOTE = `${NIMIS_NOTE} You were asked to end an earlier turn because a message was waiting. Once you've dealt with this message, go on with the work you put off, unless something said since changes that.\n\n`;
 /** Sent when no message waits any more and none could take that along: it was withdrawn, or came from someone else. */
@@ -42,41 +42,82 @@ export interface Deferred {
   conflict?: true;
 }
 
+/** What's kept of a thread over a restart. */
+export interface Yield {
+  /** The main agent was told in its running turn that a message waits. */
+  told?: true;
+  /** The running turn's work was called off, so none of it is put off. */
+  calledOff?: true;
+  putOff?: Deferred;
+  /** The running turn goes on with what was put off. */
+  takenAlong?: true;
+}
+
 /** Which threads' main agents have been told of a message that waits, and which have work to go back to. */
 export class TurnYields {
   /** The messages that waited in each thread's queue as its turn began. */
   private behind = new Map<string, Set<string>>();
-  /** The threads told in their running turn. */
-  private told = new Set<string>();
   /** The calls with which each thread's main agent watches CI, and whether Nimis moved each to the background. */
   private ciWaits = new Map<string, Map<string, boolean>>();
 
-  /** `deferred` is what threads have to go back to, kept over a restart by `save`. */
-  constructor(private readonly deferred: Record<string, Deferred>, private readonly save: (deferred: Record<string, Deferred>) => void) {}
+  /** `save` keeps `threads` over a restart. */
+  constructor(private readonly threads: Record<string, Yield>, private readonly save: (threads: Record<string, Yield>) => void) {}
 
-  /** A turn starts, with these messages in the queue. Only others are news to it. */
-  turnStarted(threadId: string, queue: readonly string[]): void {
+  private set(threadId: string, next: Yield): void {
+    // Without what's undefined or empty.
+    const kept = JSON.parse(JSON.stringify(next)) as Yield;
+    if (!Object.keys(kept.putOff ?? {}).length) delete kept.putOff;
+    if (JSON.stringify(kept) === JSON.stringify(this.threads[threadId] ?? {})) return;
+    if (Object.keys(kept).length) this.threads[threadId] = kept;
+    else delete this.threads[threadId];
+    this.save(this.threads);
+  }
+
+  /** What's still put off once the running turn is over. */
+  private left(threadId: string): Deferred | undefined {
+    const { putOff, takenAlong } = this.threads[threadId] ?? {};
+    return takenAlong ? undefined : putOff;
+  }
+
+  /** A turn starts, with these messages in the queue. Only others are news to it. One `resumed` after a restart was told what it was before. */
+  turnStarted(threadId: string, queue: readonly string[], resumed = false): void {
     this.behind.set(threadId, new Set(queue));
+    if (!resumed) this.set(threadId, { putOff: this.left(threadId) });
+  }
+
+  /** Has the main agent told of any message that waits, one from before the turn too. */
+  allNews(threadId: string): void {
+    this.behind.delete(threadId);
   }
 
   /** The main agent hears that a message waits. Whether it hadn't in this turn. */
   tell(threadId: string): boolean {
-    return !this.told.has(threadId) && !!this.told.add(threadId);
+    if (this.threads[threadId]?.told) return false;
+    this.set(threadId, { ...this.threads[threadId], told: true });
+    return true;
   }
 
   /** What to tell the main agent now that `returned` did, if anything, given the messages that wait. */
   takeNote(threadId: string, waiting: readonly string[], returned?: ReturnedCall): string | undefined {
-    const moved = !!returned?.background && this.ciWaits.get(threadId)?.get(returned.id);
-    if (moved && !waiting.length) return CI_MOVED_NOTE;
-    if (!moved && !waiting.some((id) => !this.behind.get(threadId)?.has(id))) return undefined;
-    const news = this.tell(threadId);
-    // Said again of a command that was moved for it.
-    return moved ? `${CI_MOVED_NOTE} ${YIELD}` : news ? YIELD_NOTE : undefined;
+    if (returned?.background && this.ciWaits.get(threadId)?.get(returned.id)) {
+      if (!waiting.length) return CI_MOVED_NOTE;
+      this.tell(threadId);
+      return `${CI_MOVED_NOTE} ${YIELD}`;
+    }
+    const news = waiting.some((id) => !this.behind.get(threadId)?.has(id));
+    return news && this.tell(threadId) ? YIELD_NOTE : undefined;
   }
 
   /** Whether the agent was asked to end its running turn. It isn't any more. */
   takeBack(threadId: string): boolean {
-    return this.told.delete(threadId);
+    const { told, ...rest } = this.threads[threadId] ?? {};
+    this.set(threadId, rest);
+    return !!told;
+  }
+
+  /** The running turn's work was called off, or the user has since given it more. */
+  callOff(threadId: string, off: boolean): void {
+    this.set(threadId, { ...this.threads[threadId], calledOff: off || undefined });
   }
 
   /** Follows the main agent's CI watches. */
@@ -104,42 +145,47 @@ export class TurnYields {
     }
   }
 
-  /**
-   * The thread's turn ended, on `work`. Whether it has work to go back to. A turn that failed or was stopped
-   * leaves what it was on to the user.
-   */
-  turnEnded(threadId: string, ok: boolean, work: () => Deferred): boolean {
-    if (this.told.has(threadId) && ok) {
-      this.deferred[threadId] = { ...this.deferred[threadId], ...work() };
-      this.save(this.deferred);
-    }
-    this.told.delete(threadId);
+  /** The thread's turn ended, on `work`. One that isn't `ok`, as it failed or was stopped, leaves what it was on to the user. */
+  turnEnded(threadId: string, ok: boolean, work: Deferred): void {
+    const { told, calledOff } = this.threads[threadId] ?? {};
+    const left = this.left(threadId);
+    this.set(threadId, { putOff: told && ok && !calledOff ? { ...left, ...work } : left });
     this.ciWaits.delete(threadId);
-    return !!this.deferredWork(threadId);
   }
 
-  /** What the thread put off and is still to be told to go on with. */
+  /** What the thread put off and isn't on again. */
   deferredWork(threadId: string): Deferred | undefined {
-    return this.deferred[threadId];
+    return this.left(threadId);
   }
 
-  /** The thread goes on with what the user gave it directly. The rest waits. */
-  directGoesOn(threadId: string): void {
-    delete this.deferred[threadId]?.direct;
-    this.save(this.deferred);
+  /** Whether what the thread put off includes a conflict, though its turn may be on that again. */
+  putOffConflict(threadId: string): boolean {
+    return !!this.threads[threadId]?.putOff?.conflict;
+  }
+
+  /** The thread's turn goes on with all it put off. */
+  takeAlong(threadId: string): void {
+    this.set(threadId, { ...this.threads[threadId], takenAlong: true });
+  }
+
+  /** Whether the thread's turn, perhaps one a restart cut off, goes on with what it had put off. */
+  goesOn(threadId: string): boolean {
+    return !!this.threads[threadId]?.takenAlong;
+  }
+
+  /** One part of what the thread put off is no longer to go on with: it's on it, or it's off. */
+  without(threadId: string, part: keyof Deferred): void {
+    this.set(threadId, { ...this.threads[threadId], putOff: { ...this.threads[threadId]?.putOff, [part]: undefined } });
   }
 
   sessionEnded(threadId: string): void {
     this.behind.delete(threadId);
-    this.told.delete(threadId);
     this.ciWaits.delete(threadId);
+    this.set(threadId, { putOff: this.left(threadId) });
   }
 
   /** The thread is told to go on with what it put off, or isn't to any more. */
   forget(threadId: string): void {
-    this.told.delete(threadId);
-    if (!this.deferredWork(threadId)) return;
-    delete this.deferred[threadId];
-    this.save(this.deferred);
+    this.set(threadId, {});
   }
 }

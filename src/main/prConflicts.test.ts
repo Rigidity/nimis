@@ -1362,6 +1362,51 @@ describe("PR conflicts", () => {
     });
   });
 
+  it("resumes a message's turn after a restart though the conflict put off for it is paused", async () => {
+    const before = await ghProject();
+    const id = await before.start("openpr");
+    const { ref, number } = before.pr(id);
+    await before.backend.refreshLinks(id);
+    const runner = before.runners.at(-1)!;
+    const end = holdNextTurn(runner);
+    const path = before.thread(id)!.cwd;
+    before.github.setStatus("acme/app", number, { conflicts: true, head: sh(path, "rev-parse", "HEAD"), target: { repo: "acme/app", branch: sh(path, "branch", "--show-current"), base: "main", baseHead: "base" } });
+    await before.backend.refreshLinks(id);
+    await waitFor(() => before.statusOf(id) === "running" && before.link(id, ref)!.conflictResolution?.attempts === 1, "the attempt");
+    for (const text of ["ship it", "second"]) before.backend.sendMessage(id, text);
+    expect((runner as unknown as { hooks: RunnerHooks }).hooks.note!()).toBe(YIELD_NOTE);
+    runner.conflictReply = "I ended my turn. The rebase is half done.";
+    holdNextTurn(runner);
+    end();
+    await waitFor(() => before.backend.getQueue(id).items.length === 1, "the message");
+    before.backend["conflicts"].pauseConflict(ref);
+    await before.backend.shutdown();
+    const t = await makeBackend(before.dir, { github: before.github });
+    const turns = t.results(id).length;
+    await t.backend.resumeInterrupted();
+    await waitFor(() => t.statusOf(id) === "idle" && !t.backend.getQueue(id).items.length, "both messages");
+    expect(t.results(id).slice(turns).every((r) => r.ok)).toBe(true);
+    expect(t.results(id).length - turns).toBe(2);
+    await t.backend.shutdown();
+  });
+
+  it.each(["paused", "given up"])("goes on with only the user's work once an attempt put off with it is %s", async (how) => {
+    const t = await ghProject();
+    const id = await t.start("openpr");
+    const { ref } = t.pr(id);
+    const yields = t.backend["yields"];
+    yields.tell(id);
+    t.backend["conflicts"]["conflictTurns"].set(id, "acme/app#1");
+    yields.turnEnded(id, true, { conflict: true });
+    yields.tell(id);
+    yields.turnEnded(id, true, { direct: 5, conflict: true });
+    if (how === "paused") t.backend["conflicts"].pauseConflict(ref);
+    else t.backend["conflicts"].finishConflict(id, false);
+    expect(t.backend["workToResume"](id)).toEqual({ direct: 5 });
+    expect(t.backend["conflicts"].attempting(id)).toBe(false);
+    await t.backend.shutdown();
+  });
+
   it.each(["sent", "withdrawn", "withdrawn after conflicts were paused", "withdrawn after the attempt was given up"])("keeps the attempt open while a queued message goes first (%s)", async (how) => {
     const t = await ghProject();
     const id = await t.start("openpr");

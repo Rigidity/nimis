@@ -15,7 +15,7 @@ When delegation is authorized, use `create_thread` with the project ID, one boun
 - Use `watch_thread` to change subscriptions. It replaces the event list. Updates arrive after your turn. Verify results with `get_thread`.
 - Use `send_message` for a correction. If it queues, inspect `get_queue` before retrying. Avoid sending the same work twice.
 - If build slots are enabled, call `request_slot` before each heavy command. Wait for a grant. Release an unused slot with `release_slot`.
-- Messages reach a working thread when its turn ends. Don't keep a turn open to wait for CI. Call `watch_thread` with `checks` and end the turn. If Nimis says a message is waiting, get to a safe point, end the turn and go on with the rest when told.
+- Messages reach a working thread when its turn ends. Don't keep a turn open to wait for CI. Call `watch_thread` with `checks` and end the turn. If Nimis says a message is waiting, finish what you can without waiting, end the turn, and go on with the rest when told.
 - On linked desktops, check `desktop_work` for routing. Don’t silently substitute a local checkout when a tool only works here.
 
 ## Respect the user’s decisions

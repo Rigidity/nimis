@@ -9,8 +9,8 @@
 //
 // Held and waiting slots live only in memory. They belong to a thread's turn: nimis frees them when
 // the turn or the session ends (the place of a turn that was stopped, or ended for a queued message, is
-// kept, for what follows), and a restart (which ends every session) starts with none, so there's nothing to reconcile and nothing
-// nimis could start twice.
+// kept, for what follows), and a restart (which ends every session) starts with none, so there's nothing
+// to reconcile and nothing nimis could start twice.
 
 import { randomUUID } from "node:crypto";
 
@@ -134,7 +134,8 @@ export class SlotQueue {
     if (held) return Promise.reject(new Error(`This thread already holds slot ${held.id} (${held.label}). Use it, or release it with release_slot first.`));
     if (place?.answer) return Promise.reject(new Error(`Another call in this thread, perhaps a sub-agent's, already waits for slot ${place.id} (${place.label}). Let it finish first.`));
     const waiter: Waiter = place ?? { ...ask, id: randomUUID().slice(0, 8), threadId, requestedAt: this.now(), prioritizedAt: null, returning: this.mayReturn(threadId), answer: null, brief: true };
-    if (place) Object.assign(place, ask);
+    // It asked at the user's word once, say, and goes on after a message from elsewhere.
+    if (place) Object.assign(place, { ...ask, interactive: place.interactive || ask.interactive });
     else this.waiting.push(waiter);
     return new Promise((resolve, reject) => {
       const giveUp = () => waiter.answer?.(false);

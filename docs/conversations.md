@@ -149,21 +149,21 @@ To read a reply before the next queued message goes, choose **Pause** on the que
 
 It works from phones and [linked desktops](linked-devices.md) too, if the computer the thread is on has a version of Nimis with it.
 
-## When a queue pauses
-
-Messages sent while a thread works wait in its queue and go one at a time. A paused queue says why, and new messages to the idle thread still go straight away, unless a rollback stopped partway or Nimis couldn’t verify that an earlier session stopped. Under [your own pause](#pausing-a-queue-yourself), only your messages and ones you send again do.
-
-### Messages that wait for a turn to end
+## Messages that wait for a turn to end
 
 An agent can keep a turn open just to wait, for CI or a [build slot](agent-tools.md#build-slots) say, which holds up everything in the queue. So when a message arrives during a turn and would go by itself, Nimis asks the agent to do what the turn's own message asked, as far as it can without waiting, and then end its turn. This works the same for your messages, "Ship it" from the [dashboard](dashboard.md#replying-from-the-dashboard), other agents' messages and news of CI.
 
 - **The message stays queued.** You can still edit, move or remove it, and messages go in order. The agent is told only that one is waiting, not what it says or who sent it. Nothing is said while the queue is paused, or its first message is being edited or waits for a snooze to end. During an [automatic PR follow-up](github.md#delegate-follow-up-to-the-implementer), news waits for the report as before.
 - **Only waiting is cut short.** Waits are cut short even for messages that were already queued when the turn began, which the agent otherwise isn't asked to stop for. A wait for a build slot ends at once when a message arrives, or within 30 seconds if one was waiting already, and the thread keeps its place in line. A Claude command that only watches CI, such as `gh pr checks --watch`, moves to the background and carries on. Other commands, builds and background sub-agents aren't touched.
 - **The work goes on afterwards.** With the last message that waits, the agent is reminded to go on with what it put off. With several waiting, each gets its own turn first, in order. If nothing is waiting any more, because you removed the message, say, Nimis sends a short note to go on instead, which starts a turn. It also does that when an [assistant](assistant.md) watches the thread and only one of the two, the work or the message, came from you, so the assistant hears only about its own. That turn can find nothing left to do.
-- **Stopping calls it off.** The agent isn't told to go on if you stop it, settle the thread, roll it back, empty a queue you paused yourself, or send a message that opens by asking to stop or wait. An [automatic conflict resolution](github.md#automatic-base-conflict-resolution) goes on as the same attempt, unless conflicts are paused or Nimis restarts meanwhile.
+- **Stopping calls it off.** The agent isn't told to go on if you stop it, settle the thread, roll it back, empty a queue you paused yourself, or send a message that opens by asking to stop or wait. An [automatic conflict resolution](github.md#automatic-base-conflict-resolution) goes on as the same attempt, unless conflicts are paused or Nimis restarts meanwhile. Work that isn't about a conflict goes on after a restart too.
 - **It can still take a while.** Claude reads the notice after its current step, and Codex when it next checks on its command. It's a request, so an agent can take longer to reach a safe point. To get in right away, choose **Send now** or **Steer** on the message.
 
 The computer that runs the thread does this, so it works the same for threads on [linked desktops](linked-devices.md) and from paired phones.
+
+## When a queue pauses
+
+Messages sent while a thread works wait in its queue and go one at a time. A paused queue says why, and new messages to the idle thread still go straight away, unless a rollback stopped partway or Nimis couldn’t verify that an earlier session stopped. Under [your own pause](#pausing-a-queue-yourself), only your messages and ones you send again do.
 
 **Stop** ends the current turn. Waiting messages can start the next turn immediately, using the thread’s current settings and usage. Pressing Escape twice does the same, unless you’re replying to a message: the first press then only removes the quote. Neither action releases an existing pause.
 

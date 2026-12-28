@@ -4,7 +4,6 @@ import { jobsPerSlot } from "./buildJobs";
 import type { DefineTool } from "./mcp";
 import { SLOT_RUN_MS } from "./slotRuns";
 import { SLOT_RETURN_MS } from "./slots";
-import { slotYieldNote } from "./turnYields";
 
 const slotId = z.string().trim().min(1).describe("The slot's id, from request_slot or list_slots.");
 const userRequested = z.boolean().optional().describe("When the user asked for this. Skips the approval.");
@@ -32,12 +31,12 @@ export function slotTools(define: DefineTool) {
         resource: z.string().trim().min(1).max(100).optional().describe('Something only one holder may use at a time, like "ios-simulator" or "port 5173". Others needing it wait even if slots are free.'),
       },
       run: async ({ backend, self, call }, args) => {
-        const { slotId, granted, yieldAs } = await backend.requestSlot(self, args.label, args.resource ?? null, call.signal, call.toolUseId);
+        const { slotId, granted, note } = await backend.requestSlot(self, args.label, args.resource ?? null, call.signal, call.toolUseId);
         if (granted) return { slotId, note: slotGrantedNote(backend.slots.state().limit ?? 1) };
         const { position, reason } = backend.slots.state().waiting.find(w => w.slotId === slotId) ?? {};
         return {
           slotId, granted: false, position, reason,
-          note: yieldAs ? slotYieldNote(yieldAs === "subagent") : "Don't run the command yet. You keep your place in line, and any ahead of you that aren't asking are skipped. Do any other work first, then call request_slot again to wait until a slot is yours or a message arrives. Ending your turn gives up your place, unless a message is waiting for that.",
+          note: note ?? "Don't run the command yet. You keep your place in line, and any ahead of you that aren't asking are skipped. Do any other work first, then call request_slot again to wait until a slot is yours or a message arrives. Ending your turn gives up your place, unless a message is waiting for that.",
         };
       },
     }),

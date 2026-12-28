@@ -180,6 +180,38 @@ describe("a wait for a build slot", () => {
     expect(t.hooks.note!("agent")).toBeUndefined();
     expect(t.note()).toBe(YIELD_NOTE);
     t.backend.slots.interrupt(t.b);
+    if (background) expect((await answer).note).toMatch(/Do any other work first/);
+    t.end();
+  });
+
+  it.each(providers)("of a background sub-agent goes on for a message from before the turn, which stays no news (%s)", async (provider) => {
+    const t = await setUp(provider);
+    for (const text of ["ship it", "second"]) t.backend.sendUserMessage(t.b, text);
+    const next = holdNextTurn(t.runner);
+    t.end();
+    await waitFor(() => t.said().at(-1) === "ship it", "the request");
+    vi.spyOn(t.backend["slotRuns"], "askedBy").mockReturnValue("toolu_agent");
+    const answer = t.ask(t.b, "toolu_ask");
+    await waitFor(() => t.waits(t.b), "the call");
+    t.backend.slots["waiting"][0].answer!(false);
+    expect((await answer).note).toMatch(/Do any other work first/);
+    expect(t.note()).toBeUndefined();
+    next();
+    await t.idle();
+    expect(t.inputs().some((i) => i.preferences?.includes(CONTINUE_NOTE))).toBe(false);
+  });
+
+  it("keeps the priority the user's turn gave it", async () => {
+    const t = await setUp();
+    const { answer } = await t.wait();
+    const [place] = t.backend.slots["waiting"];
+    expect(place.interactive).toBe(true);
+    t.backend.slots.interrupt(t.b);
+    await answer;
+    const again = t.backend.slots.request(t.b, { label: "npm test", resource: null, interactive: false });
+    expect(place.interactive).toBe(true);
+    t.backend.slots.interrupt(t.b);
+    await again;
     t.end();
   });
 
@@ -397,12 +429,16 @@ describe("what the turn put off", () => {
     const next = hold();
     end();
     await waitFor(() => t.said().at(-1)!.includes("a message"), "the message");
+    await settle();
+    const first = heard();
     const last = hold();
     next();
     await waitFor(() => t.said().at(-1) === GO_ON_NOTE, "the go-ahead");
     await settle();
     await waitFor(() => t.statusOf(lead.id) === "idle", "the assistant");
     const before = heard();
+    // It hears of the other's message once its turn is over, before the user's work goes on.
+    expect(before - first).toBe(users ? 1 : 0);
     last();
     await t.idle();
     await settle();
@@ -420,7 +456,7 @@ describe("what the turn put off", () => {
     // The assistant's work had yielded to the user's, which now yields too.
     const work = t.backend["yields"];
     work.tell(t.b);
-    work.turnEnded(t.b, true, () => ({ other: true }));
+    work.turnEnded(t.b, true, { other: true });
     t.backend.sendUserMessage(t.b, "user 1");
     expect(t.note()).toBe(YIELD_NOTE);
     t.end();
@@ -475,6 +511,87 @@ describe("what the turn put off", () => {
     expect(t.backend["directTurn"](t.b)).toBe(true);
   });
 
+  it("stays the user's when another thread's word to stop is added to the turn", async () => {
+    const t = await setUp();
+    t.end();
+    await t.idle();
+    const end = t.begin("the user's work");
+    t.backend.sendMessage(t.b, "Hold off, main is red.", t.a);
+    expect(t.note()).toBe(YIELD_NOTE);
+    await t.backend.sendQueuedMessage(queued(t)[0].id, "steer");
+    expect(t.inputs().at(-1)!.preferences).toContain(STAY_NOTE);
+    t.backend.sendUserMessage(t.b, "later");
+    expect(t.note()).toBe(YIELD_NOTE);
+    end();
+    await t.idle();
+    expect(carried(t)).toEqual(["later"]);
+  });
+
+  it.each(providers.flatMap((p) => [[p, false], [p, true]] as const))("is off once the user adds a stop to the turn, whatever else waits (%s, then more work: %s)", async (provider, more) => {
+    const t = await setUp(provider);
+    const lead = await t.backend.createAssistant({});
+    await waitFor(() => t.statusOf(lead.id) === "idle", "the assistant");
+    t.backend.watchThread(lead.id, t.b, ["finished"]);
+    t.backend.sendMessage(t.b, "news", t.a);
+    expect(t.note()).toBe(YIELD_NOTE);
+    const steer = async (text: string) => {
+      t.backend.sendUserMessage(t.b, text);
+      await t.backend.sendQueuedMessage(queued(t).at(-1)!.id, "steer");
+    };
+    await steer("Stop. Don't do anything else.");
+    // The news still waits, so the agent hears of it again.
+    expect(t.note()).toBe(YIELD_NOTE);
+    if (more) await steer("Tidy the docs instead.");
+    t.end();
+    await t.idle();
+    await settle();
+    expect(t.said().filter((text) => text === GO_ON_NOTE)).toHaveLength(more ? 1 : 0);
+    expect(carried(t)).toEqual([]);
+    expect(deferred(t)).toEqual([]);
+  });
+
+  it.each(["as its turn was to end", "before the message reached the agent"])("goes on after a restart %s", async (when) => {
+    const t = await setUp();
+    t.backend.sendUserMessage(t.b, "ship it");
+    expect(t.note()).toBe(YIELD_NOTE);
+    if (when.startsWith("before")) {
+      holdNextTurn(t.runner);
+      t.end();
+      await waitFor(() => t.said().at(-1) === "ship it", "the message");
+    }
+    await t.backend.shutdown();
+    const again = await makeBackend(t.dir);
+    onTestFinished(() => again.backend.shutdown());
+    const sent = vi.spyOn(FakeRunner.prototype, "send");
+    onTestFinished(() => sent.mockRestore());
+    await again.backend.resumeInterrupted();
+    await waitFor(() => !again.backend.getQueue(t.b).items.length && again.statusOf(t.b) === "idle", "the message");
+    await settle();
+    expect(sent.mock.calls.filter(([input]) => input.preferences?.includes(CONTINUE_NOTE)).map(([input]) => input.text)).toEqual(["ship it"]);
+    expect(again.store.getValue("deferredWork")).toEqual({});
+  });
+
+  it("is told anew once a session that was told has ended", async () => {
+    const t = await setUp();
+    t.backend.sendUserMessage(t.b, "first");
+    expect(t.note()).toBe(YIELD_NOTE);
+    t.backend["endSession"](t.b);
+    expect(t.backend["yields"].tell(t.b)).toBe(true);
+  });
+
+  it("counts messages from before a steered one's own turn as old", async () => {
+    const t = await setUp();
+    for (const text of ["ship it", "second"]) t.backend.sendUserMessage(t.b, text);
+    await t.backend.sendQueuedMessage(queued(t)[0].id, "steer");
+    // The turn ends without having read it, so it gets one of its own.
+    const [work] = t.backend["pending"].get(t.b)!;
+    t.sent.mockImplementation(() => {});
+    feedSdk(t.backend, t.b, { type: "result", subtype: "success", is_error: false, result: "", user_message_uuids: [work.uuid] });
+    expect(t.statusOf(t.b)).toBe("running");
+    expect(queued(t)).toHaveLength(1);
+    expect(t.note()).toBeUndefined();
+  });
+
   it.each(["a linked desktop", "an agent"])("is off once %s stops the idle thread", async (who) => {
     const t = await heldBack();
     if (who === "an agent") {
@@ -493,6 +610,23 @@ describe("what the turn put off", () => {
     t.end();
     await waitFor(() => t.said().at(-1) === GO_ON_NOTE && t.statusOf(t.b) === "idle", "the go-ahead");
     expect(t.store.getThread(t.b)!.snoozedUntil).not.toBeNull();
+  });
+
+  it("waits for the report on a PR that an assistant is still to get", async () => {
+    const t = await setUp();
+    t.backend.sendUserMessage(t.b, "never mind");
+    expect(t.note()).toBe(YIELD_NOTE);
+    const awaiting = vi.spyOn(t.backend as unknown as { awaitingPrReport(id: string): boolean }, "awaitingPrReport").mockReturnValue(true);
+    t.backend.removeQueuedMessage(queued(t)[0].id);
+    t.end();
+    await waitFor(() => t.statusOf(t.b) === "idle", "the turn's end");
+    await settle();
+    expect(t.said()).not.toContain(GO_ON_NOTE);
+    expect(deferred(t)).toEqual([t.b]);
+    awaiting.mockRestore();
+    expect(t.backend["queuesAwaitingReport"].has(t.b)).toBe(true);
+    t.backend["drainQueue"](t.b);
+    await waitFor(() => t.said().at(-1) === GO_ON_NOTE && t.statusOf(t.b) === "idle", "the go-ahead");
   });
 
   it("comes back after another message was added to the turn", async () => {
