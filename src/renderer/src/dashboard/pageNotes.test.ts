@@ -2,7 +2,8 @@ import { createElement, type ReactNode } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { expect, it, vi } from "vitest";
 import { notesByPr, type DashboardItem } from "@shared/dashboard";
-import type { Project, Thread } from "@shared/types";
+import type { DashboardAction } from "@shared/dashboardReview";
+import type { Project, TaskCounts, Thread } from "@shared/types";
 import { dashboardCards, type SavedCards } from "../dashboardItems";
 import { DashboardPage } from "./DashboardPage";
 import { dashboard } from "./model";
@@ -10,6 +11,7 @@ import type { Outcome, Suggestion } from "./notes";
 import { Ready } from "./Ready";
 import type { ReportContext } from "./Report";
 import { InProgress } from "./Rest";
+import { submissions, reconciled, sendAnswer } from "./submissions";
 import { SuggestionRow } from "./Suggestions";
 
 // What agents wrote reaches its rows. Every fold is open, as static markup can't be clicked.
@@ -37,10 +39,11 @@ const threads = [{ id: "t", title: "Work", projectId: "web", status: "idle", cre
 const item = (body: object, extra: object = {}) => ({ id: "i", state: "open", threadId: "t", threadTitle: "Work", projectName: "web", createdAt: 1, updatedAt: 1, pr: null, body, ...extra }) as unknown as DashboardItem;
 const note = (body: object) => item({ kind: "ready", changed: "Shows tax.", tested: "Unit tests.", lookClosely: "rounding", notReady: null, ...body }, { pr: "acme/web#1" });
 const context: ReportContext = { jiraSite: "", loadRemoteImages: false, repoOf: () => "acme/web", onOpen: vi.fn() };
-const page = (written: DashboardItem[] | null, shown = threads) => {
-  const snapshot = written && { items: written, closed: [] };
+const onOpen = vi.fn();
+const page = (written: DashboardItem[] | null, shown = threads, actions: DashboardAction[] = [], tasks: Record<string, TaskCounts> = {}) => {
+  const snapshot = written && { items: written, closed: [], actions };
   const saved: SavedCards = { snapshot, failed, retry: retry.saved, cards: snapshot && dashboardCards(snapshot, { client: "me", paired: false }, () => false) };
-  return renderToStaticMarkup(createElement(DashboardPage, { projects, threads: shown, waiting: [], saved, tasks: {}, settings: null, loadRemoteImages: false, loaded: true, linked: null, onOpen: vi.fn() }));
+  return renderToStaticMarkup(createElement(DashboardPage, { projects, threads: shown, waiting: [], saved, tasks, settings: null, loadRemoteImages: false, loaded: true, linked: null, onOpen }));
 };
 
 it("puts notes, results and suggestions on the page", () => {
@@ -75,6 +78,10 @@ it("starts a suggestion, puts things away and brings them back", async () => {
   buttons.get("Start thread: Faster start")!();
   await vi.waitFor(() => expect(toast.success).toHaveBeenCalledWith("Started Faster start", expect.anything()));
   expect(nimis.startDashboardItem).toHaveBeenCalledWith("idea");
+  expect(page([idea])).not.toContain("Suggested next");
+  buttons.get("Start thread: Faster start")!();
+  expect(nimis.startDashboardItem).toHaveBeenCalledTimes(1);
+  reconciled(submissions());
   buttons.get("Put away Faster start")!();
   await vi.waitFor(() => expect(toast).toHaveBeenCalledWith("Suggestion put away.", expect.anything()));
   expect(nimis.dismissDashboardItem).toHaveBeenCalledWith("idea");
@@ -146,4 +153,72 @@ it("offers a reply to an idle report listed in In progress", () => {
   const { progress } = dashboard({ projects, threads: [worker], waiting: [], tasks: {}, live: null, notes: new Map() });
   const row = renderToStaticMarkup(createElement(InProgress, { items: progress, tasks: {}, reading: progress[0].id, context, nameOf: () => "web", setReading: vi.fn() }));
   expect(row).toContain("Ask, or say what’s next…");
+});
+
+it("shows one submitted review, its current status and its original thread, including after a failure", () => {
+  const actions: DashboardAction[] = [{ threadId: "original", reviews: [{ ref: "acme/web#1", revision: "v" }], ship: true, status: "queued" }];
+  const shown = [...threads, { ...threads[0], links: [], id: "original", status: "running" as const }];
+  const queued = page([note({})], shown, actions);
+  expect(queued).not.toContain("Ready to look at");
+  expect(queued).toMatch(/In progress.*Tax line.*Queued · Ship request.*#1/s);
+  expect(queued.match(/>Tax line</g)).toHaveLength(1);
+  expect(queued).not.toContain("Ship it");
+  buttons.get("Open thread: Tax line")!();
+  expect(onOpen).toHaveBeenLastCalledWith("original");
+  actions[0].status = "paused";
+  const paused = page([note({})], shown, actions);
+  expect(paused).toMatch(/Stuck.*Tax line.*Queue paused.*resume/s);
+  expect(paused).not.toContain("Ready to look at");
+  expect(paused).toContain("In progress");
+  expect(paused.match(/>Tax line</g)).toHaveLength(1);
+});
+
+it("keeps queued answers and their controls in progress and offers recovery in Stuck when blocked", () => {
+  const question = item({ kind: "question", question: "Keep both?", context: "", options: [], recommended: null, why: null, held: null, carryingOn: null, decided: null },
+    { id: "q", revision: 1, projectId: "web", state: "asked-back", closed: null, stage: null, outdated: null, unconfirmed: false });
+  const draw = (delivery: string) => page([{ ...question, answer: { id: "a", itemId: "q", revision: 1, delivery, kind: "ask-back", note: "Why?", choice: null } } as DashboardItem], [{ ...threads[0], links: [] }]);
+  const queued = draw("queued");
+  expect(queued).toMatch(/In progress.*Keep both.*thread’s queue/s);
+  expect(queued).not.toContain("Answered questions");
+  expect(draw("saved")).toMatch(/Stuck.*Keep both.*resume/s);
+  expect(draw("unsent")).toMatch(/Stuck.*Keep both.*Not sent/s);
+  const lead = { ...threads[0], links: [], id: "lead", title: "Coordinator", status: "running" as const };
+  const forwarded = page([{ ...question, answer: { id: "a", itemId: "q", revision: 1, delivery: "queued", queuedOn: lead.id,
+    kind: "ask-back", note: "Why?", choice: null } } as DashboardItem], [lead]);
+  expect(forwarded).toMatch(/In progress.*Working.*Keep both.*Coordinator/s);
+  buttons.get("Open thread: Keep both?")!();
+  expect(onOpen).toHaveBeenLastCalledWith(lead.id);
+});
+
+it("keeps both changes in progress through background checks and a resumed turn, then offers recovery", () => {
+  const changes = ["Color?", "Size?"].map((question, i) => item({ kind: "question", question, context: "", options: [], decided: null },
+    { id: "q" + i, revision: 1, projectId: "web", state: "changing", unconfirmed: true,
+      answer: { id: "a" + i, itemId: "q" + i, revision: 1, delivery: "sent", kind: "change", choice: "New" } }));
+  const draw = (status: Thread["status"], otherTasks = 0) => page(changes, [{ ...threads[0], links: [], status }], [], { t: { subagents: 0, otherTasks } });
+  for (const html of [draw("idle", 2), draw("idle", 1), draw("running")]) {
+    expect(html).toMatch(/In progress.*Color.*Being changed.*Size.*Being changed/s);
+    expect(html).not.toMatch(/Waiting for you|Stuck|finished without saying|Answered questions/);
+    expect(html.match(/Being changed/g)).toHaveLength(2);
+  }
+  const done = draw("idle");
+  expect(done).toContain("Stuck");
+  expect(done.match(/finished without saying/g)).toHaveLength(2);
+  expect(done).not.toMatch(/In progress|Waiting for you/);
+});
+
+it("keeps an unread report out of Ready while the phone sends its last answer", async () => {
+  const snapshot = { items: [item({ kind: "question", question: "Keep both?", context: "", options: [], decided: null })], closed: [] };
+  const cards = dashboardCards(snapshot, { client: "me", paired: false }, () => false);
+  let finish!: (ok: boolean) => void;
+  const sending = sendAnswer(cards.waiting[0], () => new Promise(resolve => { finish = resolve; }));
+  try {
+    const saved = { snapshot, failed: null, cards: { ...cards, waiting: [] } };
+    const html = renderToStaticMarkup(createElement(DashboardPage, { projects, threads: [{ ...threads[0], attentionAt: 1, links: [] }],
+      waiting: [], saved, tasks: {}, settings: null, loadRemoteImages: false, loaded: true, linked: null, onOpen }));
+    expect(html).toMatch(/In progress.*Keep both.*Sending answer/s);
+    expect(html).not.toMatch(/Waiting for you|Ready to look at|Stuck/);
+  } finally {
+    finish(true);
+    await sending;
+  }
 });

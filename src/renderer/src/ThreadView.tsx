@@ -337,7 +337,7 @@ export const ThreadView = memo(function ThreadView({
   const quotesKey = quotesDraftKey(thread.id);
   const [savedQuotes] = useDraft(quotesKey);
   const quotes = useMemo(() => readQuotes(savedQuotes), [savedQuotes]);
-  const asked = useAsked(thread.id);
+  const asked = useAsked(thread, tasks);
   const addQuotes = (added: DiffQuote[]) => drafts.save(quotesKey, { text: saveQuotes([...readQuotes(drafts.get(quotesKey)), ...added]) });
   const removeQuotes = useCallback((sent: DiffQuote[]) => {
     if (sent.length) drafts.save(quotesKey, { text: saveQuotes(withoutQuotes(readQuotes(drafts.get(quotesKey)), sent)) });

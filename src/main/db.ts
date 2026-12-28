@@ -1,3 +1,4 @@
+import { requeueAction } from "./dashboardActions";
 import { isOrdinary } from "@shared/privacy";
 import { NO_PROJECT, TURN_BOUNDARY_KINDS, turnSource, type ReplyBlock } from "@shared/types";
 import { type UnreadMessage, unreadMessages } from "@shared/unreadMessages";
@@ -3533,7 +3534,9 @@ export class Store {
       const id = randomUUID();
       insert.run(id, threadId, m.text, JSON.stringify(m.attachments ?? []), first - messages.length + i, Date.now(), m.fromUser ? 1 : 0, m.directEdit ? 1 : 0);
       // It keeps when it was first sent, for the agent and the timeline, without moving its place in the queue.
-      const sentAt = row && eventSentAt({ at: row.at as number, event: JSON.parse(row.json as string) as ThreadEvent });
+      const event = row && JSON.parse(row.json as string) as ThreadEvent;
+      if (event?.kind === "user" && event.uuid) requeueAction(this, threadId, event.uuid, id);
+      const sentAt = row && event && eventSentAt({ at: row.at as number, event });
       const origin = { ...m.origin, ...(sentAt !== undefined && { sentAt }) };
       if (Object.keys(origin).length) this.setQueuedOrigin(id, origin);
       return [{ ...m, id }];
