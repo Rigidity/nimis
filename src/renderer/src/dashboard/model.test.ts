@@ -949,8 +949,8 @@ describe("submitted dashboard actions", () => {
     // The thread has it. Nimis can't tell that it's merging.
     expect(view("sent", {}, { ...threads[0], status: "running" }).progress).toMatchObject([{ text: "Delivered · Ship requested 12m ago · #1, #2" }]);
     expect(view("sent", { ship: false }).progress).toMatchObject([{ text: "Working · #1, #2" }]);
-    expect(view("paused").stuck).toMatchObject([{ actionProblem: "Queue paused. Check the messages in the thread before you resume. · Ship requested 12m ago" }]);
-    expect(view("unconfirmed").stuck).toMatchObject([{ actionProblem: expect.stringMatching(/^Merge unconfirmed.* · Ship requested 12m ago$/) }]);
+    expect(view("paused").stuck).toMatchObject([{ actionProblem: "Ship requested 12m ago · Queue paused. Check the messages in the thread before you resume." }]);
+    expect(view("unconfirmed").stuck).toMatchObject([{ actionProblem: expect.stringMatching(/^Ship requested 12m ago · Merge unconfirmed/) }]);
     // A correction keeps the time of the request it's about.
     const both = show({ threads, actions: [{ ...action, at, status: "queued" }, { ...action, at: Date.now(), ship: false, status: "queued" }] });
     expect(both.progress).toMatchObject([{ text: "Queued · Ship requested 12m ago · Follow-up queued · #1, #2" }]);

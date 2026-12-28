@@ -407,7 +407,7 @@ export function dashboard({ projects, threads, waiting, tasks, live, asking, not
     if (problem) {
       const blockers = members.flatMap(p => p.blocker ? [p.blocker] : []);
       stuck.push({ kind: "thread", id, thread, failed: status === "failed", unread: thread.attentionAt !== null,
-        prTitle, prs, notes: [], actionProblem: [problem, asked?.at && shipping, earlierShip && "Ship request and follow-up paused.", ...new Set(blockers)].filter(Boolean).join(" · ") });
+        prTitle, prs, notes: [], actionProblem: [asked?.at && shipping, problem, earlierShip && "Ship request and follow-up paused.", ...new Set(blockers)].filter(Boolean).join(" · ") });
       continue;
     }
     const approval = thread.status === "awaiting-approval" || stopped.has(threadId);
