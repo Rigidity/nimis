@@ -1,4 +1,5 @@
-import { ASSISTANT_ORDER, organize, useLayout } from "./sidebarLayout";
+import { ThreadPin } from "./ThreadPin";
+import { ASSISTANT_ORDER, organize, threadPinKey, useLayout } from "./sidebarLayout";
 import { type DesktopState, type SidebarAction } from "@shared/desktop";
 import { NO_PROJECT } from "@shared/types";
 import { AlarmClock, AlarmClockOff, ChevronRight, CircleCheck, Pin, ListChecks, Pencil, Plus, SlidersHorizontal, Sparkles, TriangleAlert, Undo2 } from "lucide-react";
@@ -202,6 +203,7 @@ function SidebarThreadRow(props: {
   /** The thread is waiting on the user: it stands out, with why in place of `trailing`. */
   attention?: boolean;
   preview?: string;
+  pinned?: boolean;
   drag?: RowDrag;
   /** How deep it's nested under the threads that started it (see threadTree.ts). */
   depth?: number;
@@ -268,7 +270,7 @@ function SidebarThreadRow(props: {
             style={indent}
           >
             {drag?.dropPlace && <DropLine place={drag.dropPlace} />}
-            <span className="flex h-5.5 w-full min-w-0 items-center gap-2.5">
+            <span className={cn("flex h-5.5 w-full min-w-0 items-center gap-2.5", props.pinned !== undefined && "pr-6")}>
               {props.icon}
               <ThreadTitle thread={thread} titling={props.titling} className={cn("min-w-0 flex-1", props.attention && "font-medium")} />
               {recentRow && counts && <span className="shrink-0 @[260px]:hidden">{counts}</span>}
@@ -309,9 +311,14 @@ function SidebarThreadRow(props: {
             if (document.activeElement === document.body) row.current?.focus({ preventScroll: true });
           }}
         >
+          {props.pinned !== undefined && <ContextMenuItem onSelect={() => props.actions.togglePin(thread.id)}>
+            <Pin />{props.pinned ? "Unpin thread" : "Pin thread"}
+          </ContextMenuItem>}
           {readOnly ? <ContextMenuItem onSelect={() => props.actions.open(thread.id)}>Open thread</ContextMenuItem> : props.menu}
         </ContextMenuContent>
       </ContextMenu>
+      {props.pinned !== undefined && <ThreadPin pinned={props.pinned} toggle={() => props.actions.togglePin(thread.id)}
+        className={cn("absolute right-1 top-0", drag?.anyDragging && "pointer-events-none")} />}
       {action && (
         <div
           className={cn(
@@ -457,6 +464,7 @@ interface RowActions {
   open: (threadId: string) => void;
   rename: (threadId: string) => void;
   renameDone: () => void;
+  togglePin: (id: string) => void;
   dragStart: (e: DragEvent<HTMLElement>, thread: Thread) => void;
   dragEnd: () => void;
   dragOver: (e: DragEvent<HTMLElement>, targetId: string, accepts: boolean) => void;
@@ -478,6 +486,7 @@ const ActiveThreadRow = memo(function ActiveThreadRow({
   trailing,
   attention,
   tasks,
+  pinned,
   dragging,
   anyDragging,
   acceptsDrop,
@@ -503,6 +512,7 @@ const ActiveThreadRow = memo(function ActiveThreadRow({
   attention: boolean;
   /** What the thread's session is running: sub-agents, background commands… */
   tasks: TaskCounts | undefined;
+  pinned?: boolean;
   /** This row is the one being dragged. */
   dragging: boolean;
   anyDragging: boolean;
@@ -531,6 +541,7 @@ const ActiveThreadRow = memo(function ActiveThreadRow({
       actions={actions}
       readOnly={readOnly}
       linkedTotals={linkedTotals}
+      pinned={pinned}
       icon={<ThreadStatusIcon indicator={indicator} />}
       trailing={trailing}
       attention={attention}
@@ -823,13 +834,16 @@ export function MacRows({ mac, host, source, rows, tasks, openThreadId, live, fo
 
   // The rows' actions keep one identity for as long as the section shows, so the memoized rows skip
   // re-rendering; the handlers they call are this render's, read through a ref.
-  const handlers = useRef({ startDrag, endDrag, dragOver, drop, open, host, editing, mutateLinked });
-  handlers.current = { startDrag, endDrag, dragOver, drop, open, host, editing, mutateLinked };
+  const isPinned = (id: string) => !!layout.flags[threadPinKey(mac, id)];
+  const togglePin = (id: string) => layout.flag(threadPinKey(mac, id), !isPinned(id));
+  const handlers = useRef({ togglePin, startDrag, endDrag, dragOver, drop, open, host, editing, mutateLinked });
+  handlers.current = { togglePin, startDrag, endDrag, dragOver, drop, open, host, editing, mutateLinked };
   const linked = !!host;
   const rowActions = useMemo(
     (): RowActions => ({
       linked,
       open: (id) => handlers.current.open(id),
+      togglePin: id => handlers.current.togglePin(id),
       dragStart: (e, t) => handlers.current.startDrag(e, { kind: "thread", id: t.id, projectId: t.projectId }),
       dragEnd: () => handlers.current.endDrag(),
       dragOver: (e, targetId, accepts) => handlers.current.dragOver(e, targetId, accepts),
@@ -874,7 +888,8 @@ export function MacRows({ mac, host, source, rows, tasks, openThreadId, live, fo
     /** Active threads' rows, with the threads each one's agent started under it (see threadTree.ts). */
     const activeRows = (nodes: ThreadNode[], depth: number): ReactNode =>
       nodes.map(({ thread: t, children }) => {
-        const acceptsDrop = !!p && depth === 0 && dragging?.kind === "thread" && dragging.projectId === t.projectId;
+        const acceptsDrop = !!p && depth === 0 && dragging?.kind === "thread" && dragging.projectId === t.projectId
+          && isPinned(dragging.id) === isPinned(t.id);
         const started = descendants({ thread: t, children });
         const showStarted = started.length > 0 && (layout.flags[mac + "/started/" + t.id] || (ancestors.includes(t.id) && !hidden.includes(t.id)));
         return (
@@ -889,6 +904,7 @@ export function MacRows({ mac, host, source, rows, tasks, openThreadId, live, fo
               trailing={timeAgo(recentFirst ? recentActivity(t) : t.updatedAt)}
               attention={waitingOnUser(t, isSeen, tasks[t.id])}
               tasks={tasks[t.id]}
+              pinned={isPinned(t.id)}
               dragging={dragging?.id === t.id}
               anyDragging={dragging !== null}
               acceptsDrop={acceptsDrop}

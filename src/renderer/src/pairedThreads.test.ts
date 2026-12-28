@@ -16,6 +16,7 @@ const base: DesktopState = {
 const thread = {
   id: "remote", title: "Investigate sync", settledAt: null, projectId: "p", status: "awaiting-approval", provider: "claude",
 } as Thread;
+const layout = { flags: { "peer/thread-pin/i": true, "peer/thread-pin/old": true }, orders: {}, flag() {}, order() {} };
 const request = { threadId: thread.id, id: "a", toolUseId: "tool", toolName: "Bash", input: { command: "echo hello" } } as ApprovalRequest;
 const view = { threads: [thread], approvals: [request], projects: [{ id: "p", name: "app" } as Project] };
 
@@ -71,14 +72,15 @@ it("lists a basic-sharing Mac's open threads and those awaiting an answer, and a
   const settled = { ...thread, id: "old", title: "Finished", settledAt: 1 } as Thread;
   const asking = { ...thread, id: "asking", title: "Settled but asking", settledAt: 1 } as Thread;
   const rowsView = { ...view, threads: [thread, settled, asking], approvals: [request, { ...request, id: "b", threadId: "asking" }] };
-  const rows = renderToStaticMarkup(createElement(LimitedRows, { view: rowsView, selected: "remote", open: () => {} }));
+  const rows = renderToStaticMarkup(createElement(LimitedRows, { layout, mac: "peer", view: rowsView, selected: "remote", open: () => {} }));
   expect(rows).toContain("Investigate sync");
   expect(rows).toContain("Settled but asking");
   expect(rows).toContain("1 pending");
   expect(rows).toContain('aria-current="page"');
   expect(rows).not.toContain("Finished");
-  const running = renderToStaticMarkup(createElement(LimitedRows, { view: { ...view, approvals: [], threads: [{ ...thread, status: "running" }, { ...thread, id: "i", title: "Quiet", status: "idle" }] }, selected: null, open: () => {} }));
+  const running = renderToStaticMarkup(createElement(LimitedRows, { layout, mac: "peer", view: { ...view, approvals: [], threads: [{ ...thread, status: "running" }, { ...thread, id: "i", title: "Quiet", status: "idle" }] }, selected: null, open: () => {} }));
   expect(running).toContain(">running<");
+  expect(running).toMatch(/Quiet.*Unpin thread.*Investigate sync.*Pin thread/);
   expect(running).not.toContain(">idle<");
 
   const page = (stale: boolean, state = base, remote = false) =>
@@ -650,6 +652,9 @@ it("renders the shared sidebar rows with the owning Mac's status and access", as
   const rows = () => renderToStaticMarkup(createElement(TooltipProvider, { children: createElement(MacRows, props) }));
   for (const text of ["clone", "Needs approval", "Needs a decision", "View only"]) expect(rows()).toContain(text);
   expect(rows()).not.toContain("New thread");
+  expect(rows()).toContain('aria-label="Pin thread"');
+  props.layout.flags["peer/thread-pin/t"] = true;
+  expect(rows()).toContain('aria-label="Unpin thread"');
   thread.status = "idle";
   props.tasks = { t: { subagents: 1, otherTasks: 0 } };
   expect(rows()).toContain("Waiting on");
@@ -708,7 +713,7 @@ it("renders the shared sidebar rows with the owning Mac's status and access", as
 
 it("shows a linked Mac's status, basic rows or loading in its sidebar section, and routes its threads", () => {
   const section = (props: Partial<Parameters<typeof MacStatus>[0]>) => renderToStaticMarkup(createElement(MacStatus, {
-    state: base, remote: false, folded: false, selected: null, open() {}, ...props,
+    layout, state: base, remote: false, folded: false, selected: null, open() {}, ...props,
   }));
   expect(section({})).toContain("Loading threads…");
   expect(section({ folded: true })).not.toContain("Loading threads…");

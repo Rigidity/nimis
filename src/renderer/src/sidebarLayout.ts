@@ -149,6 +149,8 @@ export function peerStatus(state: DesktopState, remote: boolean, limited?: { vie
   return (limited?.stale ? "Reconnecting… " : "") + (state.error ? state.error + " · " : "") + "Latest messages and approvals only. " + fuller;
 }
 
+export const threadPinKey = (mac: string, id: string) => mac + "/thread-pin/" + id;
+
 export function organize(layout: Layout, mac: string, source: Project[], rows: Thread[], recent: boolean) {
   const projects = ordered(source.filter(p => !p.assistant), layout.orders[mac]).map(p => ({
     ...p, collapsed: layout.flags[mac + "/fold/" + p.id] ?? (mac === "local" && p.collapsed),
@@ -159,7 +161,7 @@ export function organize(layout: Layout, mac: string, source: Project[], rows: T
     byProject.get(t.projectId)!.push(t);
   }
   const threads = [...byProject].flatMap(([id, list]) => ordered(list, layout.orders[mac + "/threads/" + id], true));
-  const groups = sidebarGroups(projects, threads, recent);
+  const groups = sidebarGroups(projects, threads, recent, id => !!layout.flags[threadPinKey(mac, id)]);
   const visible = (g: typeof groups[number]) => !g.project || g.activeThreads.length || layout.flags[mac + "/pin/" + g.project.id];
   return { projects, threads, main: groups.filter(visible), more: groups.filter(g => !visible(g)) };
 }

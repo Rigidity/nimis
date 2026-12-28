@@ -38,17 +38,19 @@ export function recentActivity(thread: Thread): number {
 
 /** Grouped projects keep their manual order. Recent combines their active threads, including
  * children and collapsed projects, with manual order breaking ties. The assistant is pinned separately. */
-export function sidebarGroups(projects: readonly Project[], threads: readonly Thread[], recent: boolean) {
+export function sidebarGroups(projects: readonly Project[], threads: readonly Thread[], recent: boolean, pinned = (_id: string) => false) {
   const byProject = new Map(projects.map((p) => [p.id, [] as Thread[]]));
   for (const t of threads) if (!t.assistant) byProject.get(t.projectId)?.push(t);
 
   function group(project: Project | null, rows: Thread[]) {
     const active = rows.filter((t) => t.settledAt === null && t.snoozedUntil === null);
-    if (!project) active.sort((a, b) => recentActivity(b) - recentActivity(a));
+    // Keep the saved drag order intact so unpinning restores it.
+    active.sort((a, b) => Number(pinned(b.id)) - Number(pinned(a.id))
+      || (project ? 0 : recentActivity(b) - recentActivity(a)));
     return {
       project,
       activeThreads: active,
-      active: project?.collapsed ? [] : project ? nestThreads(active) : active.map((thread) => ({ thread, children: [] as ThreadNode[] })),
+      active: project?.collapsed ? [] : project ? nestThreads(active, pinned) : active.map((thread) => ({ thread, children: [] as ThreadNode[] })),
       snoozed: rows.filter((t) => t.settledAt === null && t.snoozedUntil !== null).sort((a, b) => a.snoozedUntil! - b.snoozedUntil!),
       settled: rows.filter((t) => t.settledAt !== null).sort((a, b) => b.settledAt! - a.settledAt!),
     };
@@ -62,12 +64,12 @@ export function sidebarGroups(projects: readonly Project[], threads: readonly Th
  * Nests `threads` (one sidebar group's, in the order it shows them) under the thread that started
  * each, when that thread is in the same group; the rest stay at the top level. Each level keeps manual order.
  */
-export function nestThreads(threads: readonly Thread[]): ThreadNode[] {
+export function nestThreads(threads: readonly Thread[], pinned = (_id: string) => false): ThreadNode[] {
   const nodes = new Map(threads.map((t) => [t.id, { thread: t, children: [] as ThreadNode[] }]));
   const roots: ThreadNode[] = [];
   for (const t of threads) {
     const node = nodes.get(t.id)!;
-    const parent = t.parentId !== null && t.parentId !== t.id ? nodes.get(t.parentId) : undefined;
+    const parent = !pinned(t.id) && t.parentId !== null && t.parentId !== t.id ? nodes.get(t.parentId) : undefined;
     // A loop can't come from nimis (a thread's parent exists before it does), but would hide every thread in it.
     if (parent && !ancestorIds(parent.thread.id, threads).includes(t.id)) parent.children.push(node);
     else roots.push(node);
