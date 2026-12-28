@@ -3737,6 +3737,7 @@ export class Store {
           for (const task of event.lostTasks ?? []) lostAt = Math.max(lostAt, task.directAt ?? 0);
           if (wanted) for (const uuid of event.covers) wanted.add(uuid);
         } else if (event.fromUser || event.directEdit) return Math.max(lostAt, Number(row.at));
+        else lostAt = Math.max(lostAt, event.directReportAt ?? 0);
         if (wanted?.size === 0) break;
       }
     }

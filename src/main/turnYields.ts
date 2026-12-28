@@ -1,8 +1,8 @@
 // Queued messages go when the thread's turn ends, so a turn held open to wait for CI or a build slot holds
-// them all up, a request to ship included. This asks the agent to end its turn once a message waits, at
-// its next step, and to pick up afterwards what it put off. A message that waited before the turn began cuts
-// only waits short: the turn is on the one ahead of it, such as a request to ship. The message itself stays in the queue, where
-// order, edits, removal and pauses work as ever, so the agent is told only that there is one.
+// them all up, a request to ship included. This asks the agent to end its turn once a message arrives, and
+// has it pick up afterwards what it put off. A message that waited before the turn began cuts only waits
+// short: the turn is on the one ahead of it, such as that request. Messages stay in the queue, where order,
+// edits, removal and pauses work as ever, so the agent is told only that there is one.
 //
 // Nothing is interrupted for it but waits: a call that waits for a slot returns (see SlotQueue.interrupt), and
 // a Claude command that only watches CI goes on in the background. Codex can be told while a command runs.
@@ -12,7 +12,7 @@ import { NIMIS_NOTE } from "@shared/watchNote";
 import type { AgentRecord } from "./runner";
 import type { ReturnedCall } from "./slotRuns";
 
-const YIELD = "A message is waiting for this turn to end. First do what this turn's own message asks, as far as you can without waiting. Then end your turn at a safe point. Don't start other work or stay to wait for CI, a build slot or a review. To hear about CI, use watch_thread with checks. You can go on with the rest after the message. Ignore this if it has already reached you.";
+const YIELD = "A message is waiting for this turn to end. First do what this turn's own message asks, as far as you can without waiting. Then end your turn at a safe point. Don't start other work or stay to wait for CI, a build slot or a review. To hear about CI, use watch_thread with checks. Nimis tells you when to go on with the rest. Ignore this if it has already reached you.";
 /** Tells the main agent, mid-turn, that a message waits. */
 export const YIELD_NOTE = `${NIMIS_NOTE} ${YIELD}`;
 /** Follows the result of a CI watch that Nimis moved to the background, which Claude Code says the user did. */
@@ -20,13 +20,11 @@ export const CI_MOVED_NOTE = `${NIMIS_NOTE} Nimis, not the user, moved this comm
 /** What request_slot answers while a message waits. */
 export const slotYieldNote = (subagent: boolean) => subagent
   ? "Don't run the command yet. A message is waiting for the main agent's turn to end. Stop here and report what's left, so that it can end its turn. The place in line is kept."
-  : "Don't run the command yet. A message is waiting for this turn to end. Get to a safe point and end your turn, without asking again or starting other work. You keep your place in line. Call request_slot again after the message if you still need the slot.";
-/** Added when it gives a slot while a message waits. */
-export const SLOT_YIELD_OR_RUN = " A message is waiting for the turn to end. If this run can wait until after it, release the slot instead.";
+  : "Don't run the command yet. A message is waiting for this turn to end. Get to a safe point and end your turn, without asking again or starting other work. You keep your place in line. Call request_slot again once you go on, if you still need the slot.";
 /** Goes along with the last message waiting after a turn that was asked to end. */
 export const CONTINUE_NOTE = `${NIMIS_NOTE} You were asked to end an earlier turn because a message was waiting. Once you've dealt with this message, go on with the work you put off, unless something said since changes that. A build slot you were waiting for needs a new request_slot call.\n\n`;
-/** Sent when no message waits any more: it was withdrawn, say. */
-export const WITHDRAWN_NOTE = `${NIMIS_NOTE} You were asked to end your last turn for a message, and none is waiting now. Go on with the work you put off, if any.`;
+/** Sent when no message waits any more and none could take that along: it was withdrawn, or came from someone else. */
+export const GO_ON_NOTE = `${NIMIS_NOTE} You were asked to end an earlier turn because a message was waiting. None is now. Go on with the work you put off, if any is left, unless something said since changes that.`;
 
 const ARGS = String.raw`(?: +[\w./:=#@,-]+)*`;
 /** Commands that do nothing but wait for GitHub's checks. Anything more, such as a merge after them, isn't one. */
@@ -41,14 +39,11 @@ export class TurnYields {
   private told = new Set<string>();
   /** The calls with which each thread's main agent watches CI, and whether Nimis moved each to the background. */
   private ciWaits = new Map<string, Map<string, boolean>>();
-  private deferred: Set<string>;
 
-  /** `saved` are the threads that had work to go back to before a restart. */
-  constructor(saved: readonly string[], private readonly save: (threads: string[]) => void) {
-    this.deferred = new Set(saved);
-  }
+  /** `deferred` is what threads have to go back to, by when the user gave it to them directly, kept over a restart by `save`. */
+  constructor(private readonly deferred: Record<string, number | null>, private readonly save: (deferred: Record<string, number | null>) => void) {}
 
-  /** A turn starts, with these messages left in the queue. */
+  /** A turn starts, with these messages in the queue. Only others are news to it. */
   turnStarted(threadId: string, queue: readonly string[]): void {
     this.behind.set(threadId, new Set(queue));
   }
@@ -62,7 +57,8 @@ export class TurnYields {
   takeNote(threadId: string, waiting: readonly string[], returned?: ReturnedCall): string | undefined {
     const moved = !!returned?.background && this.ciWaits.get(threadId)?.get(returned.id);
     if (moved && !waiting.length) return CI_MOVED_NOTE;
-    const news = (moved || waiting.some((id) => !this.behind.get(threadId)?.has(id))) && this.tell(threadId);
+    if (!moved && !waiting.some((id) => !this.behind.get(threadId)?.has(id))) return undefined;
+    const news = this.tell(threadId);
     // Said again of a command that was moved for it.
     return moved ? `${CI_MOVED_NOTE} ${YIELD}` : news ? YIELD_NOTE : undefined;
   }
@@ -97,24 +93,29 @@ export class TurnYields {
     }
   }
 
-  /** Whether the thread was asked to end its turn, or did and hasn't been told to go on. */
-  yielding(threadId: string): boolean {
-    return this.told.has(threadId) || this.deferred.has(threadId);
+  /**
+   * The thread's turn ended. Whether it has work to go back to. A turn that failed or was stopped leaves what
+   * it was on to the user. `directAt` says when the user gave it that directly, or null: what comes of it is
+   * reported as theirs then, whatever turn it's done in.
+   */
+  turnEnded(threadId: string, ok: boolean, directAt: () => number | null): boolean {
+    if (this.told.has(threadId) && ok) {
+      this.deferred[threadId] = this.deferred[threadId] ?? directAt();
+      this.save(this.deferred);
+    }
+    this.told.delete(threadId);
+    this.ciWaits.delete(threadId);
+    return this.hasDeferred(threadId);
   }
 
-  /** The thread's turn ended. One that failed or was stopped leaves what comes next to the user. */
-  turnEnded(threadId: string, ok: boolean): void {
-    const told = this.told.has(threadId);
-    this.sessionEnded(threadId);
-    if (!ok) this.forget(threadId);
-    else if (told && !this.deferred.has(threadId)) this.save([...this.deferred.add(threadId)]);
+  /** Whether the thread has put off work it's still to be told to go on with. */
+  hasDeferred(threadId: string): boolean {
+    return threadId in this.deferred;
   }
 
-  /** Whether the thread has put off work it's still to be told to go on with. It's told now. */
-  takeDeferred(threadId: string): boolean {
-    if (!this.deferred.delete(threadId)) return false;
-    this.save([...this.deferred]);
-    return true;
+  /** When the user gave the thread the work it put off, or null if they didn't directly. */
+  deferredAt(threadId: string): number | null {
+    return this.deferred[threadId] ?? null;
   }
 
   sessionEnded(threadId: string): void {
@@ -123,9 +124,11 @@ export class TurnYields {
     this.ciWaits.delete(threadId);
   }
 
-  /** What the thread put off is no longer its to go on with: it was stopped, rolled back, settled, deleted or given a new session. */
+  /** The thread is told to go on with what it put off, or isn't to any more. */
   forget(threadId: string): void {
-    this.sessionEnded(threadId);
-    this.takeDeferred(threadId);
+    this.told.delete(threadId);
+    if (!this.hasDeferred(threadId)) return;
+    delete this.deferred[threadId];
+    this.save(this.deferred);
   }
 }

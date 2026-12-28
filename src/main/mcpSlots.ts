@@ -4,7 +4,7 @@ import { jobsPerSlot } from "./buildJobs";
 import type { DefineTool } from "./mcp";
 import { SLOT_RUN_MS } from "./slotRuns";
 import { SLOT_RETURN_MS } from "./slots";
-import { SLOT_YIELD_OR_RUN, slotYieldNote } from "./turnYields";
+import { slotYieldNote } from "./turnYields";
 
 const slotId = z.string().trim().min(1).describe("The slot's id, from request_slot or list_slots.");
 const userRequested = z.boolean().optional().describe("When the user asked for this. Skips the approval.");
@@ -33,7 +33,7 @@ export function slotTools(define: DefineTool) {
       },
       run: async ({ backend, self, call }, args) => {
         const { slotId, granted, yieldAs } = await backend.requestSlot(self, args.label, args.resource ?? null, call.signal, call.toolUseId);
-        if (granted) return { slotId, note: slotGrantedNote(backend.slots.state().limit ?? 1) + (yieldAs ? SLOT_YIELD_OR_RUN : "") };
+        if (granted) return { slotId, note: slotGrantedNote(backend.slots.state().limit ?? 1) };
         const { position, reason } = backend.slots.state().waiting.find(w => w.slotId === slotId) ?? {};
         return {
           slotId, granted: false, position, reason,

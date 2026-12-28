@@ -61,6 +61,11 @@ export function givesWork(text: string): boolean {
   return !OPENS_WITH_STOP.test(words) && !REFUSES_FIXES.test(words) && !INFO_COMMAND.test(words);
 }
 
+/** Whether a message calls off what the thread was doing: it opens by asking to stop or wait, or clears the conversation. */
+export function callsOffWork(text: string): boolean {
+  return OPENS_WITH_STOP.test(plain(text)) || /^\/clear(?:\s|$)/i.test(plain(text));
+}
+
 /** States of a linked issue or PR. One that isn't known yet (null) is in neither. */
 export const OPEN_STATES = new Set<string | null>(["open", "draft"]);
 export const DONE_STATES = new Set<string | null>(["merged", "closed"]);

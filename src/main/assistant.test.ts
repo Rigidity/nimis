@@ -290,8 +290,12 @@ describe("the assistant", () => {
     await expect(t.backend.startNewSession(first.id, "sonnet", "New instructions")).rejects.toThrow("Write failed");
     expect(t.backend.getAssistantInstructions(first.projectId)).toBe("");
     expect(t.eventKinds(first.id)).not.toContain("new-session");
+    // What the old session put off for a message isn't the new one's to go on with.
+    t.backend["yields"].tell(first.id);
+    t.backend["yields"].turnEnded(first.id, true, () => null);
     await t.backend.startNewSession(first.id, "sonnet", "New instructions");
     expect(t.backend.getAssistantInstructions(first.projectId)).toBe("New instructions");
+    expect(t.store.getValue("deferredWork")).toEqual({});
     await t.backend.shutdown();
   });
 

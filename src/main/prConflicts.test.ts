@@ -1362,7 +1362,7 @@ describe("PR conflicts", () => {
     });
   });
 
-  it("goes on as the same attempt after a queued message the agent ended its turn for", async () => {
+  it.each(["sent", "withdrawn", "withdrawn after conflicts were paused"])("keeps the attempt open while a queued message goes first (%s)", async (how) => {
     const t = await ghProject();
     const id = await t.start("openpr");
     const { ref, number } = t.pr(id);
@@ -1376,13 +1376,21 @@ describe("PR conflicts", () => {
     await waitFor(() => state()?.attempts === 1 && t.statusOf(id) === "running", "the attempt");
     t.backend.sendMessage(id, "What's the status?");
     expect((runner as unknown as { hooks: RunnerHooks }).hooks.note!()).toBe(YIELD_NOTE);
-    const next = holdNextTurn(runner);
     runner.conflictReply = "I ended my turn. The rebase is half done.";
+    const [{ id: message }] = t.backend.getQueue(id).items;
+    const turns = t.results(id).length;
+    if (how !== "sent") t.backend.updateQueuedMessage(message, { editing: true, editor: "w" });
+    const next = holdNextTurn(runner);
     end();
-    await waitFor(() => !t.backend.getQueue(id).items.length, "the message");
+    await waitFor(() => t.results(id).length === turns + 1, "the turn's end");
     expect(state()).toMatchObject({ attempts: 1, blocked: false });
+    if (how.includes("paused")) t.backend["conflicts"].pauseConflict(ref);
+    if (how !== "sent") t.backend.removeQueuedMessage(message);
+    const goesOn = !how.includes("paused");
+    await waitFor(() => t.statusOf(id) === (goesOn ? "running" : "idle"), "what comes next");
     next();
-    await waitFor(() => t.statusOf(id) === "idle", "the rest of the attempt");
+    await waitFor(() => t.statusOf(id) === "idle", "the end");
+    expect(t.results(id)).toHaveLength(turns + (goesOn ? 2 : 1));
     expect(state()).toMatchObject({ attempts: 1, blocked: true });
     await t.backend.shutdown();
   });

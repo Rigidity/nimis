@@ -58,7 +58,7 @@ Claude and Codex receive shared instructions plus role and session context. Exam
 > Publish requested PRs even if review stops without a clean result. In that case, including no progress or a round limit, call mark_ready with a clear notReady reason and report the gap without restarting the loop. Use notReady as soon as work resumes or readiness lapses. Call mark_ready to list the PR once it meets the requirements.\
 > Ship only with the user's authorization. At merge time verify the live head matches the authorized, independently reviewed and tested revision.\
 > Don't end your turn with assigned work left and nobody on it. Finish it, or ask for what you need. Stop early only to wait for something that will wake you, such as an answer, a background task or a thread you watch, and say what you're waiting for.\
-> A message, such as the user asking to ship, reaches you only when your turn ends. Don't hold a turn open to wait for CI, with gh pr checks --watch or by checking again and again. Use watch_thread with checks and end your turn.
+> Queued messages, such as the user asking to ship, wait until your turn ends. So don't hold it open for CI, with gh pr checks --watch or by checking again and again. Use watch_thread with checks and end your turn.
 >
 > Finished work is read on the dashboard from your last message. Unless they asked for detail, keep it short: what came of it, and what they need to know or do.
 
@@ -165,7 +165,7 @@ Claude and Codex receive shared instructions plus role and session context. Exam
 > Publish requested PRs even if review stops without a clean result. In that case, including no progress or a round limit, call mark_ready with a clear notReady reason and report the gap without restarting the loop. Use notReady as soon as work resumes or readiness lapses. Call mark_ready to list the PR once it meets the requirements.\
 > Ship only with the user's authorization. At merge time verify the live head matches the authorized, independently reviewed and tested revision.\
 > Don't end your turn with assigned work left and nobody on it. Finish it, or ask for what you need. Stop early only to wait for something that will wake you, such as an answer, a background task or a thread you watch, and say what you're waiting for.\
-> A message, such as the user asking to ship, reaches you only when your turn ends. Don't hold a turn open to wait for CI, with gh pr checks --watch or by checking again and again. Use watch_thread with checks and end your turn.
+> Queued messages, such as the user asking to ship, wait until your turn ends. So don't hold it open for CI, with gh pr checks --watch or by checking again and again. Use watch_thread with checks and end your turn.
 >
 > Finished work is read on the dashboard from your last message. Unless they asked for detail, keep it short: what came of it, and what they need to know or do.
 >
@@ -645,19 +645,17 @@ Claude and Codex receive shared instructions plus role and session context. Exam
 
 [`src/main/turnYields.ts`](src/main/turnYields.ts)
 
-> From Nimis: A message is waiting for this turn to end. First do what this turn's own message asks, as far as you can without waiting. Then end your turn at a safe point. Don't start other work or stay to wait for CI, a build slot or a review. To hear about CI, use watch_thread with checks. You can go on with the rest after the message. Ignore this if it has already reached you.
+> From Nimis: A message is waiting for this turn to end. First do what this turn's own message asks, as far as you can without waiting. Then end your turn at a safe point. Don't start other work or stay to wait for CI, a build slot or a review. To hear about CI, use watch_thread with checks. Nimis tells you when to go on with the rest. Ignore this if it has already reached you.
 
 > From Nimis: Nimis, not the user, moved this command to the background, where it goes on.
 
-> Don't run the command yet. A message is waiting for this turn to end. Get to a safe point and end your turn, without asking again or starting other work. You keep your place in line. Call request_slot again after the message if you still need the slot.
+> Don't run the command yet. A message is waiting for this turn to end. Get to a safe point and end your turn, without asking again or starting other work. You keep your place in line. Call request_slot again once you go on, if you still need the slot.
 
 > Don't run the command yet. A message is waiting for the main agent's turn to end. Stop here and report what's left, so that it can end its turn. The place in line is kept.
 
-> A message is waiting for the turn to end. If this run can wait until after it, release the slot instead.
-
 > From Nimis: You were asked to end an earlier turn because a message was waiting. Once you've dealt with this message, go on with the work you put off, unless something said since changes that. A build slot you were waiting for needs a new request_slot call.
 
-> From Nimis: You were asked to end your last turn for a message, and none is waiting now. Go on with the work you put off, if any.
+> From Nimis: You were asked to end an earlier turn because a message was waiting. None is now. Go on with the work you put off, if any is left, unless something said since changes that.
 
 ### Command ended for its memory
 
@@ -2364,7 +2362,7 @@ Release a slot you won't use, or cancel a request. Nimis frees a slot when its r
 
 ### remove_queued
 
-Withdraw one message you queued with send_message, whoever paused the queue, on this or a paired desktop, or any queued message with userRequested. Never sends the rest of the queue. If the thread ended a turn for it and nothing else waits, the thread goes back to its work.
+Withdraw one message you queued with send_message, whoever paused the queue, on this or a paired desktop, or any queued message with userRequested. Never sends the rest of the queue. If the thread ended a turn for it, nothing else waits and the queue isn't paused, the thread goes back to its work, which can start a paid turn.
 
 - `revision` — Latest queue revision. Refresh with get_queue after interrupt_thread or any queue change.
 - `userRequested` — When the user asked for this. Removes any queued message, including the user's, from another non-assistant thread's queue.

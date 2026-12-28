@@ -4,7 +4,7 @@ import { FakeRunner } from "../sandbox/fakeRunner";
 import { feedSdk } from "../test/sdkEvents";
 import { nimisMcp } from "./mcp";
 import type { AgentInput, RunnerHooks } from "./runner";
-import { CI_MOVED_NOTE, CONTINUE_NOTE, SLOT_YIELD_OR_RUN, slotYieldNote, waitsForCi, WITHDRAWN_NOTE, YIELD_NOTE } from "./turnYields";
+import { CI_MOVED_NOTE, CONTINUE_NOTE, GO_ON_NOTE, slotYieldNote, waitsForCi, YIELD_NOTE } from "./turnYields";
 
 type Provider = "claude" | "codex";
 const providers = ["claude", "codex"] as const;
@@ -100,6 +100,16 @@ describe("a wait for a build slot", () => {
     expect(t.waiting()).toEqual([]);
   });
 
+  it("ends for the user's answers from the dashboard, when they can't be added to the turn", async () => {
+    const t = await setUp();
+    const { answer } = await t.wait();
+    vi.spyOn(t.backend as unknown as { canSteerTurn(): boolean }, "canSteerTurn").mockReturnValue(false);
+    t.backend["sendAnswers"](t.b, crypto.randomUUID(), "an answer", []);
+    expect((await answer).note).toBe(slotYieldNote(false));
+    t.end();
+    await t.idle();
+  });
+
   it("is brief when it starts with a message waiting, and a free slot is still given", async () => {
     const t = await setUp();
     t.backend.sendUserMessage(t.b, "later");
@@ -114,7 +124,8 @@ describe("a wait for a build slot", () => {
     const granted = await t.ask(t.b);
     expect(granted.granted).toBeUndefined();
     expect(granted.note).toMatch(/^Run the command now/);
-    expect(granted.note.endsWith(SLOT_YIELD_OR_RUN)).toBe(true);
+    // It isn't a wait, so nothing says to put it off.
+    expect(granted.note).not.toContain("message is waiting");
     t.end();
     await t.idle();
   });
@@ -191,7 +202,7 @@ describe("a wait for a build slot", () => {
     expect(queued(t).map((m) => m.text)).toEqual(["next"]);
     t.backend.removeQueuedMessage(queued(t)[0].id);
     await settle();
-    expect(t.said()).not.toContain(WITHDRAWN_NOTE);
+    expect(t.said()).not.toContain(GO_ON_NOTE);
   });
 });
 
@@ -224,11 +235,11 @@ describe("the notice that a message waits", () => {
     t.backend.removeQueuedMessage(queued(t)[0].id);
     const next = holdNextTurn(t.runner);
     t.end();
-    await waitFor(() => t.said().at(-1) === WITHDRAWN_NOTE, "the go-ahead");
+    await waitFor(() => t.said().at(-1) === GO_ON_NOTE, "the go-ahead");
     expect(t.waiting().map((w) => w.slotId)).toEqual([slotId]);
     next();
     await t.idle();
-    expect(t.said().filter((text) => text === WITHDRAWN_NOTE)).toHaveLength(1);
+    expect(t.said().filter((text) => text === GO_ON_NOTE)).toHaveLength(1);
   });
 
   it("tells it to go on if the message is withdrawn once the turn is over", async () => {
@@ -240,9 +251,9 @@ describe("the notice that a message waits", () => {
     t.end();
     await waitFor(() => t.statusOf(t.b) === "idle", "the turn's end");
     await settle();
-    expect(t.said()).not.toContain(WITHDRAWN_NOTE);
+    expect(t.said()).not.toContain(GO_ON_NOTE);
     t.backend.removeQueuedMessage(id);
-    await waitFor(() => t.said().at(-1) === WITHDRAWN_NOTE, "the go-ahead");
+    await waitFor(() => t.said().at(-1) === GO_ON_NOTE, "the go-ahead");
     await t.idle();
   });
 
@@ -258,7 +269,7 @@ describe("the notice that a message waits", () => {
     t.end();
     await waitFor(() => t.statusOf(t.b) === "idle", "the turn's end");
     await settle();
-    expect(t.said()).not.toContain(WITHDRAWN_NOTE);
+    expect(t.said()).not.toContain(GO_ON_NOTE);
   });
 
   it("leaves the user's commands alone and goes with the next message, also after a restart", async () => {
@@ -278,7 +289,7 @@ describe("the notice that a message waits", () => {
     again.backend.resumeQueue(t.b);
     await waitFor(() => !again.backend.getQueue(t.b).items.length && again.statusOf(t.b) === "idle", "the message");
     const { hooks } = again.runners.at(-1) as unknown as { hooks: RunnerHooks };
-    expect(again.store.getValue("deferredWork")).toEqual([]);
+    expect(again.store.getValue("deferredWork")).toEqual({});
     expect(hooks.note!()).toBeUndefined();
   });
 });
@@ -294,7 +305,7 @@ describe("what the turn put off", () => {
     await waitFor(() => t.statusOf(t.b) === "idle", "the turn's end");
     return t;
   };
-  const deferred = (t: Awaited<ReturnType<typeof setUp>>) => t.store.getValue("deferredWork") ?? [];
+  const deferred = (t: Awaited<ReturnType<typeof setUp>>) => Object.keys(t.store.getValue("deferredWork") ?? {});
   const carried = (t: Awaited<ReturnType<typeof setUp>>) => t.inputs().filter((i) => i.preferences?.includes(CONTINUE_NOTE)).map((i) => i.text);
 
   it.each(["resumed", "sent by itself"])("comes back with the queued message, not with what the user says meanwhile (%s)", async (how) => {
@@ -314,7 +325,7 @@ describe("what the turn put off", () => {
     t.backend.removeQueuedMessage(queued(t)[0].id);
     t.backend.resumeQueue(t.b);
     await settle();
-    expect(t.said()).not.toContain(WITHDRAWN_NOTE);
+    expect(t.said()).not.toContain(GO_ON_NOTE);
     expect(deferred(t)).toEqual([]);
   });
 
@@ -324,15 +335,15 @@ describe("what the turn put off", () => {
     t.backend["clearQueuePause"](t.b);
     t.backend.removeQueuedMessage(queued(t)[0].id);
     await settle();
-    expect(t.said()).not.toContain(WITHDRAWN_NOTE);
+    expect(t.said()).not.toContain(GO_ON_NOTE);
     expect(deferred(t)).toEqual([t.b]);
     stopped.mockRestore();
     t.backend["drainQueue"](t.b);
-    await waitFor(() => t.said().at(-1) === WITHDRAWN_NOTE, "the go-ahead");
+    await waitFor(() => t.said().at(-1) === GO_ON_NOTE, "the go-ahead");
     await t.idle();
   });
 
-  it("is gone once the user stops, settles or resets the conversation", async () => {
+  it("is gone once the user stops the thread, settles it or rolls it back", async () => {
     const t = await heldBack();
     await t.backend.interruptThread(t.b);
     expect(deferred(t)).toEqual([]);
@@ -345,6 +356,74 @@ describe("what the turn put off", () => {
     expect(deferred(rolledBack)).toEqual([]);
   });
 
+  it("comes back with a message sent now over the turn in between", async () => {
+    const t = await setUp();
+    t.backend.sendUserMessage(t.b, "slow");
+    expect(t.note()).toBe(YIELD_NOTE);
+    t.backend.sendUserMessage(t.b, "second");
+    t.end();
+    await waitFor(() => t.said().at(-1) === "slow", "the first");
+    expect(deferred(t)).toEqual([t.b]);
+    await t.backend.sendQueuedMessage(queued(t)[0].id, "now");
+    await waitFor(() => t.said().at(-1) === "second" && t.statusOf(t.b) === "idle", "the second");
+    expect(carried(t)).toEqual(["second"]);
+  });
+
+  it.each(["the user", "an agent"])("stays %s's, whoever sent the message", async (whose) => {
+    const t = await setUp();
+    const send = (text: string, users: boolean) => users ? t.backend.sendUserMessage(t.b, text) : t.backend.sendMessage(t.b, text, t.a);
+    const users = whose === "the user";
+    t.end();
+    await t.idle();
+    const end = holdNextTurn(t.runner);
+    send("the work", users);
+    send("a message", !users);
+    expect(t.note()).toBe(YIELD_NOTE);
+    end();
+    await waitFor(() => t.said().at(-1) === GO_ON_NOTE && t.statusOf(t.b) === "idle", "the go-ahead");
+    expect(t.said().slice(-3)).toEqual([expect.stringContaining("the work"), expect.stringContaining("a message"), GO_ON_NOTE]);
+    expect(carried(t)).toEqual([]);
+    // What a watching assistant is told goes by this.
+    expect(t.backend["turnOrigin"](t.b).directAt !== null).toBe(users);
+  });
+
+  it.each(["Stop. Don't do anything else.", "/clear"])("is off once the user says %s", async (text) => {
+    const t = await setUp();
+    t.backend.sendUserMessage(t.b, text);
+    expect(t.note()).toBe(YIELD_NOTE);
+    t.end();
+    await waitFor(() => t.said().at(-1) === text && t.statusOf(t.b) === "idle", "the message");
+    await settle();
+    expect(t.said().at(-1)).toBe(text);
+    expect(carried(t)).toEqual([]);
+    expect(deferred(t)).toEqual([]);
+  });
+
+  it("is off once a linked desktop stops the thread", async () => {
+    const t = await heldBack();
+    await t.backend.stopDesktopWorker(t.b);
+    expect(deferred(t)).toEqual([]);
+  });
+
+  it("comes back after a sub-agent stopped waiting for a slot for an older message", async () => {
+    const t = await setUp();
+    for (const text of ["ship it", "second"]) t.backend.sendUserMessage(t.b, text);
+    const next = holdNextTurn(t.runner);
+    t.end();
+    await waitFor(() => t.said().at(-1) === "ship it", "the request");
+    t.system({ subtype: "task_started", task_id: "agent", tool_use_id: "toolu_agent", description: "build", task_type: "local_agent", is_backgrounded: false });
+    t.tool("toolu_ask", "", "toolu_agent");
+    const answer = t.ask(t.b, "toolu_ask");
+    await waitFor(() => t.waits(t.b), "the call");
+    expect(t.note()).toBeUndefined();
+    t.backend.slots["waiting"][0].answer!(false);
+    expect((await answer).note).toBe(slotYieldNote(true));
+    expect(t.note()).toBe(YIELD_NOTE);
+    next();
+    await t.idle();
+    expect(carried(t)).toEqual(["second"]);
+  });
+
   it("goes on when the agent that queued the message withdraws it", async () => {
     const t = await setUp();
     const mcp = nimisMcp(t.backend, t.a);
@@ -355,7 +434,7 @@ describe("what the turn put off", () => {
     const answer = await mcp.call("remove_queued", { threadId: t.b, messageId: id, revision });
     expect(answer.isError, answer.content[0].text).toBeFalsy();
     t.end();
-    await waitFor(() => t.said().at(-1) === WITHDRAWN_NOTE, "the go-ahead");
+    await waitFor(() => t.said().at(-1) === GO_ON_NOTE, "the go-ahead");
     await t.idle();
   });
 });
@@ -410,7 +489,7 @@ describe("a turn that isn't asked to end", () => {
     expect(t.inputs().slice(before).map((i) => i.text)).toEqual(backlog);
     expect(notes).toEqual(backlog.flatMap(() => [undefined, undefined]));
     expect(t.inputs().slice(before).map((i) => !!i.preferences?.includes(CONTINUE_NOTE))).toEqual(backlog.map((_, i) => i === 26));
-    expect(t.store.getValue("deferredWork")).toEqual([]);
+    expect(t.store.getValue("deferredWork")).toEqual({});
   });
 
   it.each(providers)("goes through all the steps of a request to ship with messages behind it, but doesn't wait for a slot (%s)", async (provider) => {
@@ -424,8 +503,10 @@ describe("a turn that isn't asked to end", () => {
     t.backend.updateQueuedMessage(second.id, { editor: "w", text: "third, edited" });
     expect(t.note()).toBeUndefined();
     // A wait still ends for what was behind it. The agent is told with the answer.
-    const { answer } = await t.wait();
-    t.backend["yieldTurn"](t.b);
+    const answer = t.ask(t.b);
+    await waitFor(() => t.waits(t.b), "the call");
+    // After the 30 seconds that a request made with a message waiting lasts.
+    t.backend.slots["waiting"][0].answer!(false);
     expect((await answer).note).toBe(slotYieldNote(false));
     expect(t.note()).toBeUndefined();
     // So does one for CI, if it isn't in a sub-agent.
@@ -440,6 +521,19 @@ describe("a turn that isn't asked to end", () => {
     next();
     await waitFor(() => t.said().at(-1) === "fourth" && t.statusOf(t.b) === "idle", "the rest");
     expect(t.said().slice(-4)).toEqual(["ship it", "second", "third, edited", "fourth"]);
+  });
+
+  it("is one the session starts by itself, with messages waiting already", async () => {
+    const t = await setUp();
+    t.backend.pauseForUser(t.b);
+    t.end();
+    await waitFor(() => t.statusOf(t.b) === "idle", "the turn's end");
+    t.backend["deliverMessage"](t.b, "older", { unsnooze: false, note: true });
+    t.backend["noticeOwnTurn"](t.b);
+    t.backend.resumeQueue(t.b);
+    expect(queued(t)).toHaveLength(1);
+    expect(t.backend["messageWaits"](t.b)).toBe(true);
+    expect(t.note()).toBeUndefined();
   });
 
   it("is told once of one that arrives while others wait behind it", async () => {
