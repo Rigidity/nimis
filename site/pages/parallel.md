@@ -19,7 +19,7 @@ You can also run both with one provider. Give each development server a differen
 
 ## Keep a thread at the top
 
-Select the pin beside an active thread’s title or choose **Pin thread** from its menu. Pinned threads appear first in their project or in **Recent**. A pinned child appears above its parent. Select **Unpin thread** to restore the usual order and nesting. Snoozed and settled threads keep their pins for when they return.
+Select the pin beside an active thread’s title or choose **Pin thread** from its menu. Pinned threads appear first in their project or in **Recent**. A pinned child appears at the top level, even when its parent is folded. Select **Unpin thread** to restore the usual order and nesting. Snoozed and settled threads keep their pins for when they return.
 
 Pins for local and linked threads stay on the computer or browser where you set them. On a linked computer with a basic thread list, pins go to the top of that list.
 
