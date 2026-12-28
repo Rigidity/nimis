@@ -1,13 +1,11 @@
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { beforeEach, expect, it, vi } from "vitest";
+import { expect, it } from "vitest";
 import type { ThreadQueue } from "@shared/types";
 import { PromptInput } from "@/components/ai-elements/prompt-input";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { ComposerSend } from "./ComposerSend";
 import { joinsTurn, QUEUE_LATER } from "./queueLater";
-
-beforeEach(() => void vi.stubGlobal("window", { matchMedia: () => ({ matches: false }) }));
 
 const render = (joins: boolean, hasText: boolean) => renderToStaticMarkup(createElement(TooltipProvider, null,
   createElement(PromptInput, { onSubmit: () => {}, children: createElement(ComposerSend, { queue: null, keepStop: false, threadId: "t", busy: true, joinsTurn: joins, sending: false, canSend: true, hasText }) })));

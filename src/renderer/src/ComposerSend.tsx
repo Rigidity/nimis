@@ -7,7 +7,6 @@ import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSepara
 import { useHasAttachments } from "./ComposerAttachments";
 import { queueHeld, type ThreadQueue } from "@shared/types";
 import { interruptThread, toggleQueue } from "./threadActions";
-import { touchScreen } from "./narrow";
 import { QUEUE_LATER, QUEUE_LATER_KEYS } from "./queueLater";
 
 function StopButton({ onClick, label, held }: { onClick: () => void; label: string; held: boolean }) {
@@ -78,7 +77,7 @@ export function ComposerSend({ turnBoundary, queue, keepStop, threadId, busy, jo
               <span className="pointer-fine:hidden">Queue</span>
             </PromptInputSubmit>
           </TooltipTrigger>
-          <TooltipContent>Queue for after this turn{!touchScreen() && ` (${QUEUE_LATER_KEYS})`}</TooltipContent>
+          <TooltipContent>Queue for after this turn<span className="hidden pointer-fine:inline"> ({QUEUE_LATER_KEYS})</span></TooltipContent>
         </Tooltip>
       )}
       {showSend && (
