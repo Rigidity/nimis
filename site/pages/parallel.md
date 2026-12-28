@@ -1,0 +1,24 @@
+# Run two tasks side by side
+
+Suppose your shop needs a fix for duplicate orders and a clearer empty cart. You can review each change separately, even while the other is still running.
+
+## Give each task a branch
+
+Select **+** beside the same project twice, choosing **Worktree** each time. Nimis makes a separate working directory and branch for each task from the remote default branch. Your uncommitted changes stay in your original checkout. Choose **Local** only when you want the agent working there.
+
+- **Claude Code** — “Prevent a second order when someone clicks Pay twice. Add a regression test. Leave the cart page alone.”
+- **Codex** — “Improve the empty cart page. Ask where its link should go, then test keyboard navigation. Leave checkout alone.”
+
+You can also run both with one provider. Give each development server a different port. Worktrees still share resources such as databases and credentials.
+
+## Pick the permission mode
+
+- **Plan** is for investigation. It can still use the network, message or stop other threads, settle work and schedule more planning. These actions can spend usage.
+- **Auto** is the default. Claude Code uses its classifier. Codex can write in the workspace and use the network, asking for approval to go beyond its sandbox.
+- **Bypass** allows much broader access. Depending on settings, another thread in Bypass can even approve safety checks while watching yours. Review [who can approve what](https://github.com/Rigidity/nimis/blob/main/docs/agent-tools.md#who-can-approve-what) first. Worktrees don’t isolate commands from your computer.
+
+## Check the result
+
+Press ⌘D on Mac or Ctrl+D on Linux for **Dashboard**. Open **Waiting for you** to answer questions. Expand permission requests and check the actual command, files and project. Deny anything unexpected. A reply can start another agent turn.
+
+Open each thread’s **Changes** to inspect the diff. If the agent started a local server, use **Browser** to try it. Ask for the tests it ran and what it skipped. Then [review the pull requests](review.md). To hand both tasks to one coordinator next time, [set up an assistant](assistant.md).
