@@ -6268,8 +6268,9 @@ export class Backend {
 
   /** What the thread put off is off: it was stopped, say. A conflict it put off is the user's to take up again. */
   private dropDeferred(threadId: string): void {
+    const putOff = this.yields.hasDeferred(threadId);
     this.yields.forget(threadId);
-    if (!this.inTurn(threadId)) this.conflicts.finishConflict(threadId, false);
+    if (putOff && !this.inTurn(threadId)) this.conflicts.finishConflict(threadId, false);
   }
 
   /** Whether the thread is to go on with work it put off. */
@@ -6279,6 +6280,15 @@ export class Backend {
     if (!this.conflicts.whyNotResumed(threadId)) return true;
     this.dropDeferred(threadId);
     return false;
+  }
+
+  /**
+   * Whether a message, from the user directly or not, can't take along the work the thread put off: a watching assistant
+   * would hear of the user's own work, or wouldn't of its own (see directTurn). That work gets its own turn then (see goOn).
+   */
+  private mixesReports(threadId: string, direct: boolean): boolean {
+    return direct !== (this.yields.deferredAt(threadId) !== null)
+      && (this.ledElsewhere(threadId) || this.store.watchersOf(threadId, true).some((w) => this.store.getThread(w.threadId)?.assistant));
   }
 
   /** Has an idle thread go on with the work it put off, once no message can take that along. */
@@ -6778,9 +6788,8 @@ export class Backend {
       const questions = command ? "" : this.newQuestionGuidance(currentThread, runner, pending);
       // Goes with the last message that waits, so the ones before it aren't turned back to old work and out of it again.
       // Not with what the user says past a queue they hold: the turn didn't end for that.
-      // Nor with one that would report the user's own work to an assistant, or an assistant's to nobody (see goOn).
-      const direct = !!(stored?.fromUser || stored?.directEdit);
-      const goesOn = queued && !command && !running && !this.messageWaits(threadId) && direct === (this.yields.deferredAt(threadId) !== null) && this.canGoOn(threadId);
+      const goesOn = queued && !command && !running && !this.messageWaits(threadId)
+        && !this.mixesReports(threadId, !!(stored?.fromUser || stored?.directEdit)) && this.canGoOn(threadId);
       if (goesOn) this.yields.forget(threadId);
       const deferred = goesOn ? CONTINUE_NOTE : "";
       input.preferences = (deferred + withdrawal + questions + personal + (dashboard?.text ?? "")) || undefined;

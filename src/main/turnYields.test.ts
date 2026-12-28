@@ -369,22 +369,51 @@ describe("what the turn put off", () => {
     expect(carried(t)).toEqual(["second"]);
   });
 
-  it.each(["the user", "an agent"])("stays %s's, whoever sent the message", async (whose) => {
+  it.each(["the user", "an agent"])("stays %s's for a watching assistant, whoever sent the message", async (whose) => {
     const t = await setUp();
+    const lead = await t.backend.createAssistant({});
+    await waitFor(() => t.statusOf(lead.id) === "idle", "the assistant");
+    t.backend.watchThread(lead.id, t.b, ["finished"]);
     const send = (text: string, users: boolean) => users ? t.backend.sendUserMessage(t.b, text) : t.backend.sendMessage(t.b, text, t.a);
+    const hold = () => {
+      let release!: () => void;
+      const gate = new Promise<void>((resolve) => (release = resolve));
+      t.sent.mockImplementationOnce((...args) => void gate.then(() => FakeRunner.prototype.send.apply(t.runner, args)));
+      return release;
+    };
     const users = whose === "the user";
     t.end();
     await t.idle();
-    const end = holdNextTurn(t.runner);
+    const end = hold();
     send("the work", users);
     send("a message", !users);
     expect(t.note()).toBe(YIELD_NOTE);
+    const heard = () => t.backend.getEvents(lead.id).filter(({ event }) => event.kind === "user" && event.watchUpdates?.length).length;
+    const next = hold();
     end();
-    await waitFor(() => t.said().at(-1) === GO_ON_NOTE && t.statusOf(t.b) === "idle", "the go-ahead");
+    await waitFor(() => t.said().at(-1)!.includes("a message"), "the message");
+    const last = hold();
+    next();
+    await waitFor(() => t.said().at(-1) === GO_ON_NOTE, "the go-ahead");
+    await settle();
+    await waitFor(() => t.statusOf(lead.id) === "idle", "the assistant");
+    const before = heard();
+    last();
+    await t.idle();
+    await settle();
+    await waitFor(() => t.statusOf(lead.id) === "idle", "the assistant");
+    expect(heard() - before).toBe(users ? 0 : 1);
     expect(t.said().slice(-3)).toEqual([expect.stringContaining("the work"), expect.stringContaining("a message"), GO_ON_NOTE]);
     expect(carried(t)).toEqual([]);
-    // What a watching assistant is told goes by this.
-    expect(t.backend["turnOrigin"](t.b).directAt !== null).toBe(users);
+  });
+
+  it("goes along with a message from someone else if no assistant is watching", async () => {
+    const t = await setUp();
+    t.backend.sendMessage(t.b, "a message", t.a);
+    expect(t.note()).toBe(YIELD_NOTE);
+    t.end();
+    await t.idle();
+    expect(carried(t)).toEqual([expect.stringContaining("a message")]);
   });
 
   it.each(["Stop. Don't do anything else.", "/clear"])("is off once the user says %s", async (text) => {
