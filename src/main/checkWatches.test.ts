@@ -388,6 +388,8 @@ describe("who hears of the checks", () => {
     await s.call("watch_thread", { checks: "main" });
     s.checks(MAIN, PASSED);
     await s.look();
+    // A turn that can take the report gets it at once (see steering.test.ts).
+    vi.spyOn(s.t.backend as unknown as { canJoinTurn(): boolean }, "canJoinTurn").mockReturnValue(false);
     s.t.backend.sendMessage(s.self, "slow work");
     await waitFor(() => s.t.statusOf(s.self) === "running", "busy");
     await s.look();
@@ -410,6 +412,8 @@ describe("who hears of the checks", () => {
     await s.call("watch_thread", { checks: "main" });
     s.checks(MAIN, PASSED);
     await s.look();
+    // A turn that can take the report gets it at once (see steering.test.ts).
+    vi.spyOn(s.t.backend as unknown as { canJoinTurn(): boolean }, "canJoinTurn").mockReturnValue(false);
     s.t.backend.sendMessage(s.self, "slow work");
     await waitFor(() => s.t.statusOf(s.self) === "running", "busy");
     await s.look();
