@@ -29,7 +29,8 @@ function line(item: CardItem, open: boolean) {
 
 /** A saved question in a list where one is open at a time. */
 export function SavedQuestion({ item, actions, open, onToggle }: { item: CardItem; actions: CardActions; open: boolean; onToggle: () => void }) {
-  const { state, body, threadId } = item;
+  const { state, body } = item;
+  const threadId = item.answer?.queuedOn ?? item.threadId;
   const { openThread } = actions;
   const [answer, setAnswer] = useDraft(item.id, beingChanged);
   const [raw] = useDraft(itemDraftKey(item.id));

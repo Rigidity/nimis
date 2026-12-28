@@ -571,6 +571,32 @@ it("keeps a saved result open and out of immediate view through updates, rejecti
   expect(() => api.organizeOutcome(other.itemId, 1, "save")).toThrow(/changed/);
 });
 
+it("keeps saved and restored siblings independent of replies in flight on desktop and phone", async () => {
+  const { backend, call, lead } = await setUp();
+  const desktop = createHandlers(backend, {} as never);
+  const phone = createHandlers(backend, {} as never);
+  const share = (title: string, combined = false) => call(lead, "share_outcome", {
+    title, text: "Compare the routes", choices: ["Try " + title], experience: { kind: "demo", group: "Routes", combined },
+  });
+  const { itemId: both } = await share("Both", true);
+  const { itemId: one } = await share("One");
+  backend.sendUserMessage(lead, "slow");
+  desktop.organizeOutcome(both, 1, "save");
+  expect(phone.dashboardReply(lead, { target: { outcome: one, revision: 1 }, choice: "Try One", text: "" })).toBe("queued");
+  expect(() => desktop.organizeOutcome(one, 1, "save")).toThrow(/put away/);
+  expect(desktop.getDashboard()).toMatchObject({
+    items: [{ id: both, body: { saved: true } }], actions: [{ item: one, status: "queued" }],
+  });
+  phone.organizeOutcome(both, 2, "restore");
+  const reply = (revision: number) => desktop.dashboardReply(lead, { target: { outcome: both, revision }, text: "Compare both routes" });
+  expect(() => reply(2)).toThrow(/changed/);
+  expect(reply(3)).toBe("queued");
+  expect(() => phone.organizeOutcome(both, 3, "save")).toThrow(/put away/);
+  backend.pauseForUser(lead);
+  expect(phone.getDashboard()).toMatchObject({ items: [], actions: [{ item: one, status: "paused" }, { item: both, status: "paused" }] });
+  expect(backend.getQueue(lead).items).toHaveLength(2);
+});
+
 it("accepts only explicit supported experiences, no arbitrary images or agent control over saving", async () => {
   const t = await setUp();
   const share = (extra: object) => t.call(t.lead, "share_outcome", { title: "Music", text: "Sample", choices: ["Compare"], ...extra });

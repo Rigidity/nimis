@@ -79,6 +79,11 @@ export class PrOutcomes {
       .run(pr, link.threadId, link.role, link.createdAt);
   }
 
+  /** A merge is final even after the thread that observed it goes away. */
+  wasMerged(pr: string): boolean {
+    return !!this.db.prepare("SELECT 1 FROM prs WHERE pr = ? AND merged_at IS NOT NULL").get(pr);
+  }
+
   /** When each PR a thread worked on was seen merged, for those at or after `since`. */
   mergedSince(since: number): Record<string, number> {
     const rows = this.db.prepare(`SELECT pr, merged_at FROM ${WORKED} AND merged_at >= ?`).all(since);

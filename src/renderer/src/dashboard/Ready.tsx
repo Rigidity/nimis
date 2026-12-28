@@ -1,6 +1,8 @@
 import { type ReactNode, useLayoutEffect, useRef } from "react";
 import type { QuestionItem } from "@shared/dashboard";
 import { reviewTarget } from "@shared/dashboardReview";
+import type { CardActions } from "../QuestionCard";
+import { SavedQuestion } from "./Questions";
 import { PrDescription } from "./Description";
 import { shipAction } from "./Ship";
 import { Reply } from "./Reply";
@@ -12,7 +14,7 @@ import { prIdentity } from "@shared/workDecision";
 import { shortRef } from "../linkView";
 import { timeAgoPhrase } from "../time";
 import { explained } from "./Failure";
-import { hasNewReport, type NameOf, type ReadyItem, type ReviewGroup, type ReviewPr, shorten, stillOpen, stoppedAt, type StuckThread } from "./model";
+import { hasNewReport, prList, type NameOf, type ReadyItem, type ReviewGroup, type ReviewPr, shorten, stillOpen, stoppedAt, type StuckThread } from "./model";
 import { stackTitle, type Outcome } from "./notes";
 import { OutcomeRow } from "./Outcomes";
 import { dotted, Fold, Items, Problem, Row, Section } from "./parts";
@@ -24,7 +26,8 @@ import { Report, type ReportContext } from "./Report";
  * Ready to look at: PRs an agent marked ready, finished work that hasn't been read, and results agents shared.
  * Then Stuck: work left that nobody is doing.
  */
-export function Ready({ questions = [], reviews, items, stuck, outcomes, threads, nameOf, reading, setReading, context }: {
+export function Ready({ actions, questions = [], reviews, items, stuck, outcomes, threads, nameOf, reading, setReading, context }: {
+  actions?: CardActions;
   questions?: readonly QuestionItem[];
   reviews: readonly ReviewGroup[];
   items: readonly ReadyItem[];
@@ -64,6 +67,7 @@ export function Ready({ questions = [], reviews, items, stuck, outcomes, threads
   const entry = (group: Entry) => {
     if ("kind" in group) {
       if (group.kind === "report") return show(group);
+      if (group.kind === "thread" && group.question && actions) return <SavedQuestion key={group.id} item={group.question} open={reading === group.id} onToggle={() => setReading(reading === group.id ? null : group.id)} actions={actions} />;
       if (group.kind === "thread") return <StuckRow key={group.id} item={group} project={nameOf(group.thread.projectId)} open={reading === group.id} onToggle={() => setReading(reading === group.id ? null : group.id)} context={context} />;
       const { id, outcome } = group;
       return <OutcomeRow key={id} item={outcome} project={outcome.projectId ? nameOf(outcome.projectId) : outcome.projectName} thread={threads.find(t => t.id === outcome.threadId)} open={reading === id} onToggle={() => setReading(reading === id ? null : id)} context={context} />;
@@ -72,7 +76,7 @@ export function Ready({ questions = [], reviews, items, stuck, outcomes, threads
     const first = prs[0];
     const viewing = prs.find(p => p.id === reading)?.link.ref;
     const conflicts = conflictsOf(first.link).map(l => shortRef(l.ref, context.repoOf(first.thread.projectId)));
-    const action = shipAction(prs, questions, context.onOpen, viewing, conflicts);
+    const action = shipAction(prs, questions, viewing, conflicts);
     if (prs.length === 1) return show(first, action);
     const issues = prs.filter(p => p.blocker).length;
     const summary = dotted(issues > 0 && <Problem>{issues} blocked{issues < prs.length && " · Ship waits for all PRs"}</Problem>, `${nameOf(first.thread.projectId)} ${prList(prs, context.repoOf)}`, ...stackDetail(prs), prAge(prs), prs.some(p => p.report?.unread) && "not read yet");
@@ -86,7 +90,7 @@ export function Ready({ questions = [], reviews, items, stuck, outcomes, threads
         <ReviewReport key={pr.thread.id} item={pr} context={context} refs={prs.map(p => prIdentity(p.link.ref)!)} />)}
       <div className="flex p-3">
         <Reply key={first.thread.id} thread={first.thread} viewing={viewing} placeholder={!issues && !first.basedOn ? "Ship the stack, or ask…" : FIX}
-          leaves={!isReady(prs)} target={{ stack: prs.map(p => reviewTarget(p.thread.id, p.link)) }} />
+          target={{ stack: prs.map(p => reviewTarget(p.thread.id, p.link, p.afterEdit)) }} />
       </div>
     </Fold>;
   };
@@ -103,12 +107,6 @@ export function Ready({ questions = [], reviews, items, stuck, outcomes, threads
     {part("ready", "Ready to look at", entries)}
     {part("stuck", "Stuck", stuck)}
   </>;
-}
-
-/** A stack's PRs in a line: "#12, #15". */
-export function prList(prs: readonly ReviewPr[], repoOf: ReportContext["repoOf"]): string {
-  const refs = prs.map((p) => shortRef(p.link.ref, repoOf(p.thread.projectId)));
-  return (refs.length > 6 ? [...refs.slice(0, 5), `${refs.length - 5} more`] : refs).join(", ");
 }
 
 const FIX = "Say “fix it”, or ask anything…";
@@ -141,7 +139,12 @@ export function stackDetail(prs: readonly ReviewPr[]): string[] {
 }
 
 /** A thread that failed, was stopped, or left PRs no agent marked ready. */
-function StuckRow({ item: { thread, failed, unread, prTitle, prs, notes }, project, open, onToggle, context }: { item: StuckThread; project: string; open: boolean; onToggle: () => void; context: ReportContext }) {
+function StuckRow({ item: { thread, failed, unread, prTitle, prs, notes, actionProblem }, project, open, onToggle, context }: { item: StuckThread; project: string; open: boolean; onToggle: () => void; context: ReportContext }) {
+  if (actionProblem) return (
+    <Row icon={<CircleAlert className="text-warning" />} title={prTitle ?? thread.title}
+      detail={dotted(project, prs, <Problem>{actionProblem}</Problem>)} note={failed && thread.error && (explained(thread.error) ?? thread.error)}
+      onOpen={() => context.onOpen(thread.id)} />
+  );
   return (
     <Row
       icon={failed ? <CircleAlert className="text-destructive" /> : <CirclePause className="text-warning" />}
@@ -225,12 +228,12 @@ function ReviewReport({ item: { thread, report }, context, refs }: { item: Revie
 /** An open PR's description, and what can be done about it. In a stack, replies and answers are under the whole stack. */
 function Review({ item, inStack, context }: { item: ReviewPr; inStack: boolean; context: ReportContext }) {
   const { thread, link, note } = item;
-  const target = reviewTarget(thread.id, link);
+  const target = reviewTarget(thread.id, link, item.afterEdit);
   return <>
     <PrDescription key={JSON.stringify(target)} target={target} auto={context.loadRemoteImages} empty={note && !note.body.notReady && <NoteLines note={note} />} />
     {!inStack && <>
       <ReviewReport key={thread.id} item={item} context={context} refs={[target.ref]} />
-      <div className="flex p-3"><Reply key={thread.id} target={target} thread={thread} leaves={!!item.blocker} placeholder={item.blocker || item.basedOn ? FIX : "Ship it, or ask anything…"} /></div>
+      <div className="flex p-3"><Reply key={thread.id} target={target} thread={thread} placeholder={item.blocker || item.basedOn ? FIX : "Ship it, or ask anything…"} /></div>
     </>}
   </>;
 }

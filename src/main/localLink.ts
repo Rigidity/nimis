@@ -149,6 +149,11 @@ const NOT_IMAGE = "It isn't a PNG, JPEG, GIF or WebP image.";
  * thread's folder. Its contents say whether it's an image. Fails with a message to show as it is.
  */
 export async function previewLocalImage(src: unknown, home: string, cwd?: string): Promise<string> {
+  const { mediaType, data } = await readLocalImage(src, home, cwd);
+  return `data:${mediaType};base64,${data}`;
+}
+
+export async function readLocalImage(src: unknown, home: string, cwd?: string) {
   let problem = "The file is missing or can't be read. If it was temporary, it may have been deleted.";
   try {
     const source = localImageSource(src);
@@ -160,7 +165,7 @@ export async function previewLocalImage(src: unknown, home: string, cwd?: string
       throw new Error(problem);
     });
     const type = sniffImageType(bytes);
-    if (type) return `data:${type};base64,${bytes.toString("base64")}`;
+    if (type) return { mediaType: type, data: bytes.toString("base64") };
     problem = NOT_IMAGE;
   } catch {
     // Neither path nor filesystem errors belong in a message.

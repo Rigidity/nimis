@@ -269,7 +269,7 @@ export const REMOTE_CALLS: { [K in ApiCall]: boolean | "id" | "home" | "queued" 
   removeDiskWorktree: true,
   getBuildOutput: true,
   clearBuildOutput: "id",
-  getComputerStats: false,
+  getComputerStats: true,
   getDiskSpace: true,
   dismissDiskWarning: true,
   pruneMissingWorktrees: true,

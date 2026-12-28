@@ -1341,6 +1341,9 @@ for (const path of ["server", "direct"] as const) {
     expect(current()).toMatchObject(settingsPatch);
     const modelEdit = { ...repoEdit, projectId: disposable.id, change: { action: "update", defaults: { model: "x".repeat(201) } } };
     const updateTool = tools.server().tools.find(d => d.name === "manage_project")!;
+    const retention = { ...repoEdit, projectId: disposable.id, change: { action: "update", saveCodexImages: true } };
+    expect((path === "direct" ? await tools.call("manage_project", retention) : await updateTool.run(retention)).isError).toBe(true);
+    expect(current()?.saveCodexImages).toBeFalsy();
     expect((path === "direct" ? await tools.call("manage_project", modelEdit) : await updateTool.run(modelEdit)).isError).toBe(true);
     expect(backend.newThreadDefaults(disposable.id).defaultModel).toBe("claude-sonnet-5-5");
     await backend.updateSettings({ defaultPermissionMode: "bypassPermissions" });
