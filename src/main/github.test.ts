@@ -209,6 +209,9 @@ describe("parseAnswer", () => {
       unresolved: 2,
       conflicts: null,
     });
+    // Checks of the commit before, which GitHub can still give just after a push, aren't the head's.
+    const lagging = (oid: string) => answer({ headRefOid: "new", commits: { nodes: [{ commit: { oid, statusCheckRollup: { state: "SUCCESS", contexts: { nodes: [] } } } }] } })?.checks;
+    expect([lagging("old"), lagging("new")]).toEqual(["pending", "passing"]);
     // Whether it conflicts with its base; UNKNOWN (or nothing) while GitHub works it out.
     expect(answer({ mergeable: "CONFLICTING" })?.conflicts).toBe(true);
     expect(answer({ mergeable: "MERGEABLE" })?.conflicts).toBe(false);

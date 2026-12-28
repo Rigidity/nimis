@@ -3,11 +3,12 @@ import { openReviews, type DashboardAction } from "@shared/dashboardReview";
 import { isOrdinary } from "@shared/privacy";
 import { latestLink, mergeRevision } from "@shared/readyMerges";
 import { prIdentity } from "@shared/workDecision";
+import { eventSentAt } from "./agentTime";
 import type { Store } from "./db";
 
 const KEY = "dashboardRequests";
 const WITHDRAWALS = "dashboardShipWithdrawals";
-type Request = Omit<DashboardAction, "status"> & {
+type Request = Omit<DashboardAction, "status" | "at"> & {
   message: string;
   edited?: boolean;
   marks: (string | null)[];
@@ -125,7 +126,9 @@ export function dashboardActions(store: Store, paused: (id: string) => boolean, 
     }
     keep.push(request);
     if (ship && edited) for (const pr of reviews) editedShips.add(pr.ref);
-    tracked.push({ threadId, reviews, item, ship: ship && !edited, status });
+    // The message knows, so requests from before this was shown have it too.
+    const at = queued ? queued.origin?.sentAt ?? queued.createdAt : sent ? eventSentAt({ at: sent.at, event: sent }) : undefined;
+    tracked.push({ threadId, reviews, item, ship: ship && !edited, at, status });
   }
   for (const ref of Object.keys(edits)) {
     if (store.prs.wasMerged(ref)) {

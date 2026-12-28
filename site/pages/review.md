@@ -12,7 +12,8 @@ Automatic conflict fixes are on by default and can use your plan or incur charge
 
 - **In progress** shows ongoing work, including PRs waiting for checks.
 - **Waiting for you** includes questions, approvals and new failures. If a fix stalls, check **Stuck** and reply with what to do next.
-- **Ready to look at** includes finished reports as well as pull requests. A green check alone won’t list a PR. The agent needs to mark it ready after independent review and passing checks, with a summary and test results. Conflicts and unresolved reviews can hold it back.
+- **Not ready yet** shows stacks that wait for checks, an answer or a lower PR, with the reason for each PR in merge order.
+- **Ready to look at** includes finished reports as well as pull requests. A green check alone won’t list a PR. The agent needs to mark it ready after independent review, with a summary and test results. It can do that while checks run. The PR is then listed once the checks pass on the commit it reviewed, and not after another push. Conflicts and unresolved reviews can hold it back.
 
 If checks pass before anyone records a decision, Nimis can prompt the agent once per commit. This can start a paid turn on an idle thread.
 

@@ -160,6 +160,20 @@ it("claims nothing before the saved items load, and offers to try again when the
   failed = null;
 });
 
+it("shows a stack that isn't ready apart from Ready, with why, its order and an open question, but no Ship", () => {
+  const [{ links: [bottom] }] = threads;
+  const stack = [{ ...threads[0], links: [{ ...bottom, pr: { ...bottom.pr!, checks: "pending" } }, { ...bottom, ref: "acme/web#2", title: "Totals", pr: { ...bottom.pr!, below: 1 } }] }] as Thread[];
+  const question = item({ kind: "question", question: "Which format?", context: "", options: [], recommended: null, why: null, held: null, carryingOn: null, decided: null },
+    { id: "q", revision: 1, projectId: "web", answer: null, closed: null, stage: null, outdated: null, unconfirmed: false });
+  const html = page([note({ stack: { title: "Receipts", at: 1 } }), { ...note({}), id: "two", pr: "acme/web#2" }, question], stack);
+  expect(html).toMatch(/Not ready yet <span[^>]*>1<.*Receipts <span[^>]*>stack of 2<.*2 blocked · #1 checks running.*question open.*web #1, #2/s);
+  expect(html).not.toMatch(/Ready to look at|>Ship<|>Stuck |stopped/);
+  const { held } = dashboard({ projects, threads: stack, waiting: [], tasks: {}, live, notes: notesByPr([note({}), { ...note({}), id: "two", pr: "acme/web#2" }]) });
+  const open = renderToStaticMarkup(createElement(Ready, { setReading: vi.fn(), context, nameOf: () => "web", reviews: [], items: [], held, stuck: [], outcomes: [], threads: stack, reading: held[0].id }));
+  expect(open).toMatch(/Tax line.*Checks running.*Totals.*Waiting for #1 below it to be ready.*Ask anything…/s);
+  expect(open).not.toContain("fix it");
+});
+
 it("offers a reply to an idle report listed in In progress", () => {
   // How it ended isn't known yet.
   const worker = { ...threads[0], links: [], attentionAt: 1 };

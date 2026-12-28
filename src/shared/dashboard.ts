@@ -2,7 +2,7 @@
 // answers. Nimis derives the rest of the page (stopped threads, progress, merges) from live state. An item
 // is never permission for anything, and one without an answer never counts as a yes.
 
-import type { Settings, Thread, ThreadLink } from "./types";
+import type { PrStatus, Settings, Thread, ThreadLink } from "./types";
 import { prIdentity } from "./workDecision";
 
 /** What an agent does with a question: stop until it's answered, put it on the dashboard and carry on, or also make cheap choices itself for now. */
@@ -84,6 +84,11 @@ export interface ReadyBody {
   tested: string | null;
   lookClosely: string | null;
   notReady: string | null;
+  /**
+   * The commit a clean independent review covers and that was tested, given on its own because CI may still run. The note
+   * counts only while GitHub has the PR at it, with checks (see reviewGap). Missing in older notes, and for a repository without CI.
+   */
+  reviewedHead?: string;
   /** What the whole stack it's in does, as given at `at`. The last one given for any of a stack's PRs is the stack's title on the page. */
   stack?: { title: string; at: number };
 }
@@ -293,6 +298,19 @@ export function prReady(link: Pick<ThreadLink, "kind" | "state" | "pr">): boolea
   return link.kind === "github-pr" && link.state === "open" && !!pr && !pr.running
     && (pr.checks === null || pr.checks === "passing") && pr.conflicts === false && pr.review !== "changes-requested" && pr.unresolved === 0;
 }
+
+/** Why the review a note records doesn't make the PR ready as GitHub has it now, in a few words. Null when it does, or when the note names no commit. */
+export function reviewGap({ reviewedHead }: Pick<ReadyBody, "reviewedHead">, pr: Pick<PrStatus, "head" | "checks"> | null): string | null {
+  if (!reviewedHead) return null;
+  if (!pr?.head) return "checking GitHub";
+  if (pr.head !== reviewedHead) return "review is for another commit";
+  // None yet is no pass. An agent that checked that the repository has no CI marks the PR without a commit.
+  return pr.checks ? null : "no checks reported yet";
+}
+
+/** Whether a note lists its PR as ready, given what GitHub shows. Leaves out what it may be stacked on. */
+export const marksReady = (note: ReadyBody, link: Pick<ThreadLink, "kind" | "state" | "pr">): boolean =>
+  !note.notReady && prReady(link) && !reviewGap(note, link.pr);
 
 /** Where a choice made for now stands, given its PR as last seen. Only a merge is Nimis's to tell. */
 export function choiceStage({ until, reached }: Pick<DecidedForNow, "until" | "reached">, pr: Pick<ThreadLink, "kind" | "state" | "pr"> | null): ChoiceStage {

@@ -77,6 +77,8 @@ export function DashboardPage({ projects, threads, waiting, saved, tasks, settin
   });
   const answers = useMemo(() => cards ? [...cards.withAgent, ...cards.closed, ...cards.waiting]
     .filter(card => movedAnswer(card, threads)) : [], [cards, threads]);
+  // Keeps "2m ago" right in a window that's only looked at, in what the model words too.
+  const now = useNow(true, 60_000);
   const { model, missing } = useMemo(() => {
     const { rows, missing, bases } = linkedPrs(peers, peerError);
     // Keep the report behind its question while the phone sends the answer.
@@ -87,7 +89,7 @@ export function DashboardPage({ projects, threads, waiting, saved, tasks, settin
     for (const ref of bases) elsewhere.set(ref, true);
     for (const { row } of rows) elsewhere.set(prIdentity(row.ref)!, true);
     return { missing, model: dashboard({ linked: rows, elsewhere, projects, threads, waiting, tasks, live, asking, notes, reading, actions: requests, edits: snapshot?.edits, stale: snapshot?.stale, answers, itemTitles }) };
-  }, [projects, threads, waiting, tasks, live, questions, notes, reading, requests, snapshot, peers, peerError, answers, itemTitles]);
+  }, [projects, threads, waiting, tasks, live, questions, notes, reading, requests, snapshot, peers, peerError, answers, itemTitles, now]);
   const moved = new Set(answers.map(card => card.id));
   const holding = useRef(new Set<string>());
   const asked = useMemo(() => holdingFirst(cards?.waiting ?? [], threads, tasks, holding.current), [cards, threads, tasks]).filter(c => !moved.has(c.id));
@@ -102,15 +104,13 @@ export function DashboardPage({ projects, threads, waiting, saved, tasks, settin
   const actions = useMemo(() => cardActions(onOpen), [onOpen]);
   useScrollKept(page, ready);
   useFocusKept(page);
-  // Keeps "2m ago" right in a window that's only looked at.
-  useNow(true, 60_000);
   useLayoutEffect(() => {
     if (visit) page.current?.querySelector("h1")?.focus({ preventScroll: true });
   }, [visit]);
 
   const counts = { waiting: model.waiting.length + asked.length, decided: cards?.decided.length ?? 0, ready: model.reviews.length + model.ready.filter(i => i.kind === "report").length + shared.ready.length, trying: shared.trying.length, stuck: model.stuck.length };
   const clear = !counts.waiting && !counts.decided && !counts.ready && !counts.stuck && !counts.trying;
-  const nothing = clear && !model.progress.some((p) => p.unread);
+  const nothing = clear && !model.progress.some((p) => p.unread) && !model.held.some((g) => g.prs.some((p) => p.report?.unread));
   const answered = cards ? answeredCards(cards, live?.since ?? null).filter(c => !moved.has(c.id)) : [];
   const unknown = failed !== null || saved.failed !== null;
   return (
@@ -133,7 +133,7 @@ export function DashboardPage({ projects, threads, waiting, saved, tasks, settin
               <Waiting items={model.waiting} tasks={tasks} asked={asked} actions={actions} nameOf={nameOf} onOpen={onOpen} />
             </RoleReviewProviders.Provider>
             {cards && <DecidedForNow items={cards.decided} actions={actions} />}
-            <Ready actions={actions} questions={questions} reviews={model.reviews} paired={peers.length > 0} onPeer={onPeer} items={model.ready} stuck={model.stuck} outcomes={shared.ready} threads={threads} nameOf={nameOf} reading={reading} setReading={setReading} context={context} />
+            <Ready actions={actions} questions={questions} reviews={model.reviews} paired={peers.length > 0} onPeer={onPeer} items={model.ready} held={model.held} stuck={model.stuck} outcomes={shared.ready} threads={threads} nameOf={nameOf} reading={reading} setReading={setReading} context={context} />
             <ThingsToTry items={shared.trying} later={shared.later} threads={threads} nameOf={nameOf} reading={reading} setReading={setReading} context={context} />
             <Suggestions items={suggested.filter(i => !local.some(a => "start" in a && a.start === i.id))} threads={threads} nameOf={nameOf} onOpen={onOpen} />
             {(starting.length > 0 || model.progress.length > 0 || model.done.length > 0 || answered.length > 0) && (

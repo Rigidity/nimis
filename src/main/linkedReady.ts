@@ -3,7 +3,7 @@
 import { createHash } from "node:crypto";
 import { openReviews, type DashboardAction } from "@shared/dashboardReview";
 import { latestLink, mergeRevision } from "@shared/readyMerges";
-import { notesByPr, prReady } from "@shared/dashboard";
+import { marksReady, notesByPr } from "@shared/dashboard";
 import type { LinkedReady } from "@shared/desktop";
 import type { Thread, ThreadLink } from "@shared/types";
 import { prIdentity } from "@shared/workDecision";
@@ -38,9 +38,9 @@ export function linkedReady(store: Store, visible: Thread[], grant: string, cont
     const afterEdit = edits[key];
     const thread = visible.find(t => t.id === id)!;
     const item = marks.get(key);
-    if (!item || item.body.kind !== "ready" || item.body.notReady) continue;
+    if (!item || item.body.kind !== "ready") continue;
     const link = latest.get(key)!;
-    if (!prReady(link) || link.pr?.below === undefined) continue;
+    if (!marksReady(item.body, link) || link.pr?.below === undefined) continue;
     // A coordinator can reword another thread's note. As for tool results in
     // DesktopView, keep that free text here whenever a thread could be hidden.
     const row: LinkedReady = {

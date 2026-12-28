@@ -241,7 +241,7 @@ const CHECK_ROLLUP_FIELDS =
   `... on StatusContext { context state description targetUrl createdAt } } } }`;
 const PR_STATUS_FIELDS =
   `headRefOid headRefName headRepository { nameWithOwner } baseRefName baseRefOid baseRepository { nameWithOwner defaultBranchRef { name } } baseRef { associatedPullRequests(first: ${PER_PR}, states: OPEN) { nodes { number repository { nameWithOwner } } } } mergeable reviewDecision reviewThreads(last: ${PER_PR}) { nodes { isResolved } } ` +
-  `commits(last: 1) { nodes { commit { ${CHECK_ROLLUP_FIELDS} } } }`;
+  `commits(last: 1) { nodes { commit { oid ${CHECK_ROLLUP_FIELDS} } } }`;
 const ITEM_FIELDS = `__typename ... on Issue { number title state } ... on PullRequest { number title state isDraft ${PR_STATUS_FIELDS} }`;
 const PR_FIELDS = `number title state isDraft headRepositoryOwner { login } ${PR_STATUS_FIELDS}`;
 
@@ -388,11 +388,14 @@ function commitChecks(node: Node): CommitChecks | null {
 /** A PR's checks and reviews from the PR_STATUS_FIELDS of a GraphQL answer. */
 function prStatusFrom(node: Node): PrStatus {
   const commit = (nodesOf(node.commits)[0]?.commit ?? null) as Node | null;
+  const head = text(node.headRefOid);
+  const oid = text(commit?.oid);
   return {
-    head: text(node.headRefOid),
+    head,
     ...prTarget(node),
     ...prBelow(node),
-    ...checksFrom(commit),
+    // Just after a push the commits can lag behind the head. The last one's checks say nothing about it.
+    ...(oid && head && oid !== head ? { checks: "pending" as const, failed: [], running: 0 } : checksFrom(commit)),
     review: REVIEW_STATE[String(node.reviewDecision)] ?? null,
     unresolved: nodesOf(node.reviewThreads).filter((t) => t.isResolved === false).length,
     // UNKNOWN while GitHub works it out: not known yet, rather than no conflicts.

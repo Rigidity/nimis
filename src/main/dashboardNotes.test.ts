@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { expect, it, onTestFinished, vi } from "vitest";
 import { makeBackend, makeProject, makeRepo, waitFor } from "../test/helpers";
 import type { LinkRecord } from "./links";
-import { DASHBOARD_LIMITS, type DashboardBody, MAX_CLOSED_SHOWN, prReady } from "@shared/dashboard";
+import { DASHBOARD_LIMITS, type DashboardBody, marksReady, MAX_CLOSED_SHOWN, prReady } from "@shared/dashboard";
 import { NO_PROJECT, type Thread } from "@shared/types";
 import { createHandlers } from "./api";
 import { MAX_SUGGESTIONS } from "./dashboardNotes";
@@ -138,6 +138,71 @@ it("keeps a marked PR ready across a restart, before GitHub answers again and wh
   put(true);
   expect(await look()).toEqual({ ...listed, ready: false });
   warn.mockRestore();
+});
+
+it("records a review while CI runs, which counts only for that commit's own passing checks", async () => {
+  const t = await setUp();
+  const [first, second] = ["a", "b"].map((c) => c.repeat(40));
+  let now = Date.now();
+  const put = (head: string, checks: "pending" | "failing" | "passing" | null) => t.github.put("acme/app", { kind: "github-pr", number: 12, title: "Tax line", state: "open",
+    status: { head, checks, failed: [], running: checks === "pending" ? 1 : 0, review: null, unresolved: 0, conflicts: false, below: null } });
+  /** Whether the page has it as ready, once GitHub has been asked again. */
+  const listed = async (b = t) => {
+    now += 5 * 60_000;
+    await b.backend.refreshLinks();
+    const [item] = b.backend.dashboard.snapshot().items;
+    return item.body.kind === "ready" && marksReady(item.body, b.thread(t.worker)!.links[0]);
+  };
+  const review = (reviewedHead: string) => t.call(t.worker, "mark_ready", { ...note, pr: "#12", reviewedHead });
+  t.link(t.worker, "acme/app#12");
+  put(first, "pending");
+  // It looks at GitHub first, which hadn't said anything about the PR.
+  const recorded = await review(first.toUpperCase());
+  expect(recorded.note).toBe("Review recorded, not CI. Not in Ready yet: GitHub still shows checks or something else to do.");
+  expect(t.items()).toMatchObject([{ revision: 1, body: { ...note, notReady: null, reviewedHead: first } }]);
+  expect((await t.call(t.worker, "list_dashboard", {})).items).toMatchObject([{ reviewedHead: first }]);
+  const seen: boolean[] = [];
+  for (const checks of ["pending", "failing", "pending", "passing"] as const) {
+    put(first, checks);
+    seen.push(await listed());
+  }
+  expect(seen).toEqual([false, false, false, true]);
+  // Nothing wrote the note meanwhile, and no turn was started for it.
+  expect(t.items()).toMatchObject([{ revision: 1 }]);
+  expect(t.backend.getEvents(t.worker).filter((e) => e.event.kind === "user")).toHaveLength(1);
+  // Another commit needs its own review, though its checks pass.
+  put(second, "passing");
+  expect(await listed()).toBe(false);
+  expect((await review(first)).note).toContain("review is for another commit");
+  expect((await review(second)).note).toBe("Review recorded. GitHub shows that commit's checks passed.");
+  // Taken back by a hold, which no check lifts.
+  await t.call(t.worker, "mark_ready", { pr: "#12", notReady: "CI is still running" });
+  expect(t.items()[0].body).not.toHaveProperty("reviewedHead");
+  expect(await listed()).toBe(false);
+  await review(second);
+  put(second, null);
+  expect(await listed()).toBe(false);
+  expect((await review(second)).note).toContain("If you check that the repository has no CI, call this again without reviewedHead");
+  await t.call(t.worker, "mark_ready", { ...note, pr: "#12" });
+  expect(await listed()).toBe(true);
+  // It's kept over a restart, and still goes by what GitHub says then.
+  put(second, "pending");
+  await review(second);
+  await listed();
+  await t.backend.shutdown();
+  const again = await makeBackend(t.dir, { github: t.github, backend: { now: () => now } }) as unknown as typeof t;
+  expect(await listed(again)).toBe(false);
+  put(second, "passing");
+  expect(await listed(again)).toBe(true);
+});
+
+it("takes a review of one full commit, and never together with a hold", async () => {
+  const t = await setUp();
+  t.link(t.worker, "acme/app#12");
+  for (const reviewedHead of ["abc1234", "main", ""]) await expect(t.call(t.worker, "mark_ready", { ...note, pr: "#12", reviewedHead })).rejects.toThrow(/full SHA/);
+  await expect(t.call(t.worker, "mark_ready", { pr: "#12", reviewedHead: "a".repeat(40) })).rejects.toThrow(/changed and tested/);
+  await expect(t.call(t.worker, "mark_ready", { ...note, pr: "#12", reviewedHead: "a".repeat(40), notReady: "CI runs" })).rejects.toThrow(/not both/);
+  expect(t.items()).toEqual([]);
 });
 
 it("credits the worker though its lead writes first, and drops only the note whose PR closed", async () => {

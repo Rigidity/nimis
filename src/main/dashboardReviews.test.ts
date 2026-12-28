@@ -174,6 +174,12 @@ it("says what a merge has to wait for: a lower PR, a note that it isn't ready, o
   backend.dashboard.reopen(note.id);
   await backend.notes.markReady(ids[1], { pr: ref(2), notReady: "the “refund” case\nis untested" });
   expect(quoted(1, top)).toContain(`marked not ready: “the "refund" case is untested”`);
+  const recorded = (head: string) => backend.notes.markReady(ids[2], { pr: ref(3), changed: "It", tested: "Tests", reviewedHead: head });
+  await recorded(sha(3));
+  expect(quoted(2, other)).not.toContain(" · ");
+  await recorded(sha(4));
+  expect(quoted(2, other)).toMatch(/ · marked ready, but review is for another commit$/);
+  await recorded(sha(3));
   const ask = (i: number, pr: string | null, decided: DecidedForNow | null = null) => store.dashboard.add({ body: { kind: "question", question: "Which list?", context: "", options: [], recommended: null, why: null, held: null, carryingOn: null, decided },
     ...backend.dashboard.about(thread(ids[i])!), pr }, Date.now());
   const waits = "a question about it is still open on their dashboard";
@@ -716,6 +722,33 @@ it("keeps replies on the worker that marked a PR after it starts coordinating an
 });
 
 describe("dashboard requests on desktop and phone", () => {
+  it("keeps when Ship was asked for, and what for, while it waits, is paused, restarts and is delivered", async () => {
+    let now = Date.now();
+    const { api, backend, dir, store, github, links, ids: [id, , other], targets: [bottom, top] } = await setup();
+    backend.sendUserMessage(id, "slow");
+    const sent = Date.now();
+    expect(api.dashboardReply(id, { target: { stack: [bottom, top] }, text: "Ship the stack" })).toBe("queued");
+    // The stack grows, and the user says something about the PR it gained.
+    store.saveLink({ ...links[2], dismissed: false, pr: { ...links[2].pr!, below: 2 } });
+    const asked = (b = backend) => b.getDashboard().actions!.find((a) => a.ship)!;
+    const { at } = asked();
+    expect(at).toBeGreaterThanOrEqual(sent);
+    expect(at).toBeLessThanOrEqual(Date.now());
+    const request = { threadId: id, at, reviews: [{ ref: ref(1), revision: bottom.revision }, { ref: ref(2), revision: top.revision }] };
+    api.dashboardReply(other, { target: reviewTarget(other, store.findLink(other, ref(3))!), text: "Rename it" });
+    expect(asked()).toMatchObject({ ...request, status: "queued" });
+    backend.pauseForUser(id);
+    expect(asked()).toMatchObject({ ...request, status: "paused" });
+    await backend.interruptThread(id);
+    await backend.shutdown();
+    now += 60 * 60_000;
+    const again = await makeBackend(dir, { github, backend: { now: () => now } });
+    expect(asked(again.backend)).toMatchObject({ ...request, status: "paused" });
+    again.backend.resumeQueue(id);
+    await waitFor(() => asked(again.backend).status !== "paused" && asked(again.backend).status !== "queued", "delivered");
+    expect(asked(again.backend)).toMatchObject(request);
+  });
+
   it("tracks a stack through a paused queue and restart, deduplicating even another preview", async () => {
     const { api, backend, dir, github, ids: [id], targets: [bottom, top] } = await setup();
     const input = { target: { stack: [bottom, top] }, text: "Ship the stack" };

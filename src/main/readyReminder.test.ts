@@ -48,6 +48,20 @@ it("prompts once per settled passing head across reruns and restarts, without ma
   expect(again.runnersCreated()).toBe(0);
 });
 
+it("doesn't ask again once a review is recorded, when its checks pass or after another push", async () => {
+  const t = await fixture();
+  const reviewedHead = "a".repeat(40);
+  t.github.setStatus("acme/app", t.number, { head: reviewedHead, checks: "pending", running: 1 });
+  await t.refresh();
+  await t.backend.notes.markReady(t.worker, { pr: t.ref, changed: "Feature", tested: "Tests", reviewedHead });
+  for (const head of [reviewedHead, "b".repeat(40)]) {
+    t.pass(head);
+    await t.refresh();
+    await t.refresh();
+  }
+  expect(t.reminders()).toEqual([]);
+});
+
 it("waits out a provider usage stop before spending the one reminder", async () => {
   const t = await fixture();
   const provider = t.thread(t.worker)!.provider;

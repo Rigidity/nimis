@@ -66,6 +66,8 @@ it("only considers visible ready roots in the requested repository with matching
   t.put(4, { target: { ...target(4), base: "release" } });
   t.put(5, { target: { ...target(5), repo: "someone/fork" } });
   t.put(6, { checks: "failing" });
+  t.put(8);
+  await t.backend.notes.markReady(t.id, { pr: ref(8), changed: "Update", tested: "Tests", reviewedHead: "f".repeat(40) });
   await t.backend.notes.markReady(t.id, { pr: ref(7), notReady: "Working" });
   expect(await merges.conflicts([{ ...t.project, githubRepo: "other/app" }])).toEqual([]);
   expect(await merges.conflicts(t.projects)).toEqual([t.pair(1, 2)]);
