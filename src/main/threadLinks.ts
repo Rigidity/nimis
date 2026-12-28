@@ -13,6 +13,7 @@ import {
   type FoundLink,
   githubLink,
   type LinkContext,
+  type LinkRecord,
   linksInToolCall,
   mayLink,
   mergeLink,
@@ -40,6 +41,7 @@ export interface ThreadLinksHost {
   unchecked(threadId: string): ReadonlySet<string> | undefined;
   /** Forgets the news about the link its thread wasn't told yet. */
   clearUntold(linkId: string): void;
+  forgetReadyOwner(linkId: string): void;
   /** Asks GitHub about the thread's links now. */
   refreshLinks(threadId: string): Promise<void>;
   /** The thread took on new work, which it may be about now. */
@@ -88,7 +90,7 @@ export class ThreadLinks {
    * Links an issue, PR or ticket to a thread by hand (see NimisApi.addLink). `source` is "agent" when
    * a thread's agent asks through nimis's tools.
    */
-  async addLink(threadId: string, target: string, role?: LinkRole, source: Exclude<LinkSource, "auto"> = "user"): Promise<ThreadLink> {
+  async addLink(threadId: string, target: string, role?: LinkRole, source: Exclude<LinkSource, "auto"> = "user", caller?: string): Promise<ThreadLink> {
     const thread = this.host.thread(threadId);
     if (thread.projectId === NO_PROJECT) throw new Error("Links require a project.");
     // Links are shared with other threads, so private threads have none.
@@ -108,9 +110,19 @@ export class ThreadLinks {
       }
     }
     if (found.kind === "jira" && found.url) this.learnJiraSite(normalizeJiraSite(found.url));
+    const previous = this.store.findLink(threadId, found.ref);
     const link = this.saveLinks(threadId, [{ ...found, role }], source)[0];
     if (!link) throw new Error("Unknown thread.");
+    if (source === "agent") this.confirmAgentLink(link.id, link.role, caller === threadId, previous);
     return link;
+  }
+
+  // Another agent cannot grant or revoke authority to spend a turn by
+  // repeating a live implementing link. A restored or changed link is new.
+  private confirmAgentLink(id: string, role: LinkRole, self: boolean, previous?: LinkRecord) {
+    const same = previous && !previous.dismissed && previous.role === role;
+    if (!self && same && previous.source !== "user") return;
+    this.store.setSetting("ownLink:" + id, role === "implementing" && (self || !!same));
   }
 
   /** The links create_thread was given, parsed; throws on the first target that isn't one. */
@@ -134,6 +146,7 @@ export class ThreadLinks {
     this.store.saveLink({ ...link, reviewHead: undefined, dismissed: true, source, updatedAt: Date.now() });
     // Added back, it starts afresh (see mergeLink).
     this.host.clearUntold(linkId);
+    this.host.forgetReadyOwner(linkId);
     this.conflicts.forgetConflict(linkId);
     this.host.emitThread(threadId);
     if (isOpenPr(link)) this.host.emit({ type: "dashboard-changed" });
@@ -156,10 +169,12 @@ export class ThreadLinks {
   }
 
   /** Changes what the thread is doing with a link. The link becomes the user's (or agent's), so detection leaves it be. */
-  setLinkRole(threadId: string, linkId: string, role: LinkRole, source: Exclude<LinkSource, "auto"> = "user"): void {
+  setLinkRole(threadId: string, linkId: string, role: LinkRole, source: Exclude<LinkSource, "auto"> = "user", caller?: string): void {
     const link = this.mustLink(threadId, linkId);
     if (link.dismissed) throw new Error("That link was removed from the thread.");
+    if (source === "agent") this.confirmAgentLink(linkId, role, caller === threadId, link);
     if (link.role === role && link.source === source) return;
+    if (link.role !== role) this.host.forgetReadyOwner(linkId);
     this.host.linkChanged(threadId);
     this.conflicts.dropCheck();
     if (role === "implementing" && link.role !== role) this.store.inheritConflictHold(threadId, link.ref);
@@ -211,7 +226,9 @@ export class ThreadLinks {
       const { record, change } = mergeLink(existing, f, source, { id: randomUUID(), threadId, now });
       // A read only fills in a link the thread already has (see FoundLink.existingOnly).
       if (!record || record.dismissed) return [];
+      if (f.created && record.role === "implementing") this.store.setSetting("ownLink:" + record.id, true);
       if (change) {
+        if (existing && (existing.dismissed || existing.role !== record.role)) this.host.forgetReadyOwner(record.id);
         this.store.saveLink(record);
         if (isOpenPr(record) !== (!!existing && !existing.dismissed && isOpenPr(existing))) reviewsChanged = true;
         if (record.kind === "github-pr" && record.role === "implementing" &&

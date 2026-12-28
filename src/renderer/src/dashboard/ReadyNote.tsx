@@ -4,9 +4,10 @@ import { timeAgoPhrase } from "../time";
 import type { ReadyNote as Note } from "@shared/dashboard";
 
 /** Puts away what an agent wrote, and offers to bring it back. `done` says what happened. */
-export async function putAway(id: string, done: string): Promise<void> {
+export async function putAway(id: string, done: string, revision?: number): Promise<void> {
   try {
-    await window.nimis.dismissDashboardItem(id);
+    if (revision === undefined) await window.nimis.dismissDashboardItem(id);
+    else await window.nimis.dismissDashboardItem(id, revision);
     toast(done, { action: { label: "Undo", onClick: () => void window.nimis.reopenDashboardItem(id).catch(showError) } });
   } catch (err) {
     showError(err);
@@ -14,7 +15,7 @@ export async function putAway(id: string, done: string): Promise<void> {
 }
 
 /** What an agent wrote about a PR that's ready, for one without a description. */
-export function NoteLines({ note: { body: { changed, tested, lookClosely } } }: { note: Note }) {
+export function NoteLines({ note: { body: { changed, tested, lookClosely } } }: { note: Pick<Note, "body"> }) {
   return (
     <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-4 gap-y-1.5 text-sm select-text">
       {[["Changed", changed], ["Tested", tested], ["Look closely", lookClosely]].map(([label, text]) => text && (

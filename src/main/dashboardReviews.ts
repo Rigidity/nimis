@@ -1,4 +1,4 @@
-import { isQuestion, notesByPr } from "@shared/dashboard";
+import { type DashboardItem, isQuestion, notesByPr } from "@shared/dashboard";
 import { openReviews, type Description, type ReplyInput, type ReviewTarget } from "@shared/dashboardReview";
 import { parseGitHubRef } from "@shared/links";
 import { DASHBOARD_AUTHOR, type MessageRef, oneLine, refTime } from "@shared/messageRefs";
@@ -26,7 +26,7 @@ export class DashboardReviews {
     return thread;
   }
 
-  private resolve({ threadId, ref, revision }: ReviewTarget, sending: boolean) {
+  private resolve({ threadId, ref, revision }: ReviewTarget, sending: boolean, owner?: string | null) {
     const { repo, number } = identity(ref);
     this.thread(threadId);
     const linked = openReviews(this.store.pollThreads()).get(ref);
@@ -34,8 +34,8 @@ export class DashboardReviews {
     const link = latestLink(linked);
     if (mergeRevision(link) !== revision || !link.pr || !["open", "draft"].includes(link.state ?? "")) throw stale();
     const workers = prWorkers(linked, id => this.store.coordinatorsOf(id)).map(w => w.thread.id);
-    // The page lists one of them.
-    if (sending && !workers.includes(threadId)) throw Error("Another thread works on this pull request now. Check the dashboard again.");
+    // The mark stays with its worker, even when they start coordinating another implementer.
+    if (sending && owner !== threadId && !workers.includes(threadId)) throw Error("Another thread works on this pull request now. Check the dashboard again.");
     return { repo, number, link, others: workers.filter(id => id !== threadId) };
   }
 
@@ -73,7 +73,8 @@ export class DashboardReviews {
     if (!Array.isArray(prs) || !prs.length || prs.length > 50 || prs[0].threadId !== threadId || new Set(prs.map(p => p.ref)).size !== prs.length) throw stale();
     if (!this.store.isHiddenFromComputers(threadId) && prs.some(p => this.store.isHiddenFromComputers(p.threadId)))
       throw Error("This stack has a pull request from a thread hidden from linked computers. Open their threads to reply.");
-    const lines = prs.map(pr => this.line(pr, threadId, prs));
+    const items = this.store.dashboard.open();
+    const lines = prs.map(pr => this.line(pr, threadId, prs, items));
     const open = "stack" in target && prs.find(p => p.ref === prIdentity(viewing ?? ""));
     // @prompt What a reply about a PR quotes
     const text = [
@@ -87,12 +88,14 @@ export class DashboardReviews {
   }
 
   /** A PR in a line, with what the user said on the dashboard that a merge has to wait for. */
-  private line(pr: ReviewTarget, to: string, prs: readonly ReviewTarget[]): string {
-    const { link, others } = this.resolve(pr, true);
+  private line(pr: ReviewTarget, to: string, prs: readonly ReviewTarget[], items: DashboardItem[]): string {
     const { ref, threadId } = pr;
+    const mark = notesByPr(items).get(ref);
+    const { link, others } = this.resolve(pr, true, mark?.threadId);
     const { head, target, below } = link.pr!;
-    const items = this.store.dashboard.open();
-    const note = notesByPr(items).get(ref)?.body;
+    // Another worker's positive mark cannot approve a replacement. Preserve
+    // a co-implementer's veto without copying their private explanation.
+    const note = mark?.threadId === threadId ? mark.body : undefined;
     // A hidden thread stays unnamed in one that linked computers can read.
     const known = this.store.isHiddenFromComputers(to) ? others : others.filter(id => !this.store.isHiddenFromComputers(id));
     // @prompt A PR in a reply's quote
@@ -102,7 +105,7 @@ export class DashboardReviews {
       threadId !== to && `worked on in thread ${threadId}`,
       known.length > 0 && `also worked on in ${known.filter(id => id !== to).map(id => `thread ${id}`).concat(known.includes(to) ? ["this thread"] : []).join(", ")}`,
       below && !prs.some(p => p.ref === ref.replace(/\d+$/, String(below))) && `on top of #${below}`,
-      !note ? "not marked ready" : note.notReady && `marked not ready: “${oneLine(note.notReady)}”`,
+      !note ? (mark?.body.notReady ? "marked not ready" : "not marked ready") : note.notReady && `marked not ready: “${oneLine(note.notReady)}”`,
       items.some(i => isQuestion(i) && !i.body.decided && (prIdentity(i.pr) === ref || (!i.pr && i.threadId === threadId))) && "a question about it is still open on their dashboard",
     ].filter(Boolean).join(" · ");
     // @endprompt

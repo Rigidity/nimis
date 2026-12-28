@@ -391,6 +391,18 @@ describe("gh commands", () => {
     ]);
   });
 
+  it("only confirms a create receipt, never another command's URL or a dry run", () => {
+    const url = "https://github.com/acme/app/pull/13";
+    expect(bash("git push && gh pr create --fill", url)[0].created).toBe(true);
+    expect(bash("gh pr create --fill;  ", url)[0].created).toBe(true);
+    expect(bash('gh pr create --title change --body "$(cat body.md)"', url)[0].created).toBe(true);
+    expect(bash('gh pr create --body "$(cat <<EOF\nText || text\nEOF\n)"', url)[0].created).toBe(true);
+    for (const command of ["gh pr create --dry-run", "gh pr create && gh pr view 13", "gh pr edit 13",
+      "gh pr view 13 --json url --jq .url || gh pr create --fill", "gh pr view 13 | gh pr create --fill"]) {
+      expect(bash(command, url).some(link => link.created)).toBe(false);
+    }
+  });
+
   it("links every PR gh stack submit created, skipping existing layers and unrelated output", () => {
     // Creation line recorded in #120.
     const output = [
@@ -407,7 +419,8 @@ describe("gh commands", () => {
 
   it("requires a stack submission and a complete creation line with a matching PR URL", () => {
     const created = "✓ Created PR #12 (https://github.com/acme/app/pull/12) for topic";
-    expect(bash("gh stack submit --auto", created)).toMatchObject([{ ref: "acme/app#12", state: "draft" }]);
+    expect(bash("gh stack submit --auto", created)).toMatchObject([{ ref: "acme/app#12", state: "draft", created: true }]);
+    expect(bash("cat log || gh stack submit --auto", created)[0].created).toBeFalsy();
     for (const command of ["gh stack submit --help", "gh stack push", "gh stack view", "echo gh stack submit", "cat <<EOF\ngh stack submit\nEOF"]) {
       expect(bash(command, created)).toEqual([]);
     }
@@ -487,7 +500,7 @@ describe("MCP calls", () => {
   it("links the PR create_pull_request opened", () => {
     const result = JSON.stringify({ html_url: "https://github.com/o/r/pull/5", title: "New", state: "open", draft: false });
     expect(mcp("mcp__github__create_pull_request", { owner: "o", repo: "r", title: "New" }, result).links).toMatchObject([
-      { kind: "github-pr", ref: "o/r#5", role: "implementing", upgrades: true, title: "New", state: "open" },
+      { kind: "github-pr", ref: "o/r#5", role: "implementing", upgrades: true, created: true, title: "New", state: "open" },
     ]);
   });
 

@@ -193,6 +193,9 @@ export interface RunnerHooks {
 
 /** A message as a session is sent it: its text (with any attached files' paths listed), and its images. */
 export interface AgentInput {
+  /** An automatic notice for the current turn only. On refusal the backend
+   * will recheck eligibility instead of the runner starting a fresh turn. */
+  onSteerRefused?: () => void;
   /** Positions of plain names in a message that also has the user's own words. */
   plainNames?: number[];
   /** Ephemeral dispatch provenance. Never reconstructed from message text. */
@@ -276,7 +279,10 @@ export function deferredRunner(ready: Promise<unknown>, make: () => AgentRunner,
     get previewInput() { return active ? active.previewInput : null; },
     get canClose() { return active?.canClose; },
     get canSteer() { return !!active && !stopped && active.canSteer !== false; },
-    send: (input, uuid, priority) => void later((r) => r.send(input, uuid, priority)).catch(() => {}),
+    send: (input, uuid, priority) => {
+      if (active && input.onSteerRefused) return active.send(input, uuid, priority);
+      void later((r) => r.send(input, uuid, priority)).catch(() => {});
+    },
     interrupt: (options) => later((r) => r.interrupt(options)),
     setPermissionMode: (mode) => real.then(r => r ? r.setPermissionMode(mode) : null),
     setEffort: (effort) => later((r) => r.setEffort(effort)),
@@ -312,7 +318,7 @@ The user reads your replies in the Nimis app, on a computer or a paired phone, n
 export const DASHBOARD_NOTES = `The user's dashboard is the Nimis page listing their threads and the PRs agents marked ready. Only add items the user can act on from the dashboard. Use share_outcome with concrete next steps, and keep results without one in chat. For playtests, demos and samples include experience, a safe image when available and seconds only when known. Group related options under the same name, marking the combined session. Choices send messages, so say exactly what you should do. If you come across other work worth their time, use suggest_work.
 For your own and delegated PRs, Ready and Ship both require clean independent review covering the current changes and passing CI on the live head. Verify that CI passed or the repository has no CI configured. Missing or pending results don't count as passing.
 Confirm every required review focus is covered and no blockers or major findings remain. Reuse valid review evidence for unchanged work. Every substantive change, including a fix after the final pass, needs fresh independent review and retesting. Self-review can't clear this requirement.
-Publish requested PRs even if review stops without a clean result. In that case, including no progress or a round limit, call mark_ready with a clear notReady reason and report the gap without restarting the loop. Use notReady as soon as work resumes or readiness lapses. Call mark_ready to list the PR once it meets the requirements.
+Publish requested PRs even if review stops without a clean result. In that case, including no progress or a round limit, call mark_ready with a clear notReady reason and report the gap without restarting the loop. Use notReady as soon as work resumes or readiness lapses. Call mark_ready to list the PR once it meets the requirements. Before reporting a PR ready, make sure it is listed. For linked work, verify the entry with list_dashboard (scope all) or have the worker mark it. Never add a duplicate link.
 Ship only with the user's authorization. At merge time verify the live head matches the authorized, independently reviewed and tested revision.
 Don't end your turn with assigned work left and nobody on it. Finish it, or ask for what you need. Stop early only to wait for something that will wake you, such as an answer, a background task or a thread you watch, and say what you're waiting for.
 Queued messages, such as the user asking to ship, wait until your turn ends. So don't hold it open for CI, with gh pr checks --watch or by checking again and again. Use watch_thread with checks and end your turn.`;

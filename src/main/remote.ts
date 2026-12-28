@@ -839,12 +839,14 @@ export class RemoteAccess {
       // see the thread titles an offline one last shared (`known`).
       if (call[1] === "desktop") return serveCall(req, res, async (action) => {
         const { op } = action as { op: string };
-        if (!["state", "human", "view", "cancel"].includes(op)) throw new Error("Use the desktop app for linked computer settings.");
+        if (!["state", "human", "view", "cancel", "dismissReady"].includes(op)) throw new Error("Use the desktop app for linked computer settings.");
         const result = await fn(action) as import("@shared/desktop").DesktopResponse;
         if (result.state) {
           const clean = (s: import("@shared/desktop").DesktopState) => {
             const { localName, lastUsed, checkRemovals, sharing, directory, directoryKey, known, peers, pending, joining, inviteId, inviteExpires, ...safe } = s;
-            return safe;
+            // The project routing catalog includes worker titles and PRs even
+            // for snoozed work. A phone only needs the project identities.
+            return { ...safe, projects: safe.projects?.map(p => ({ ...p, work: [] })) };
           };
           return { state: { ...clean(result.state), peers: result.state.peers?.map(clean) } };
         }

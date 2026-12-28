@@ -42,6 +42,7 @@ it("keeps one note per PR, under the thread that did the work whoever writes it"
   expect(t.items()).toMatchObject([{ id: itemId, threadId: t.worker, leadId: t.lead, pr: "Acme/App#12", revision: 1,
     body: { kind: "ready", ...note, lookClosely: "rounding on refunds", notReady: null } }]);
   expect(await t.call(t.lead, "mark_ready", { pr: "#12", notReady: "the refund case\n is still wrong" })).toMatchObject({ itemId });
+  expect(() => t.backend.dashboard.dismiss(itemId, 1)).toThrow(/changed/);
   expect(t.items()).toMatchObject([{ id: itemId, threadId: t.worker, revision: 2, body: { notReady: "the refund case is still wrong", changed: null } }]);
   expect(t.changes()).toBe(2);
   // As the next look at GitHub finds it.
@@ -347,6 +348,40 @@ it("sends the phone a line about what waits once quiet hours end", async () => {
   t.backend["phoneDigest"].refresh();
   await waitFor(() => sent.length === 1, "the line");
   expect(sent).toEqual(["1 question waiting, 1 thread waiting for permission"]);
+});
+
+it("doesn't give a temporary watcher lasting close rights by rewording a worker's mark", async () => {
+  const t = await setUp();
+  const watcher = await t.start();
+  t.link(t.worker, "acme/app#12");
+  const { itemId } = await t.call(t.worker, "mark_ready", { ...note, pr: "#12" });
+  t.backend.watchThread(watcher, t.worker, ["finished"]);
+  await t.call(watcher, "mark_ready", { ...note, pr: "#12" });
+  t.backend.unwatchThread(watcher, t.worker);
+  expect(t.items()[0].leadId).toBe(t.lead);
+  await expect(t.call(watcher, "close_item", { itemId, as: "withdrawn", note: "done" })).rejects.toThrow(/coordinating/);
+});
+
+it("a second implementing link cannot take over an active worker’s note or gain permission to close it", async () => {
+  const t = await setUp();
+  const other = await t.start();
+  t.link(t.worker, "acme/app#12");
+  const { itemId } = await t.call(t.worker, "mark_ready", { ...note, pr: "#12" });
+  t.link(other, "acme/app#12");
+  await expect(t.call(other, "mark_ready", { ...note, pr: "#12" })).rejects.toThrow(/Another worker/);
+  await expect(t.call(other, "close_item", { itemId, as: "withdrawn", note: "done" })).rejects.toThrow(/coordinating/);
+  expect(t.items()[0].threadId).toBe(t.worker);
+});
+
+it("a worker still owns its note after watching another implementer", async () => {
+  const t = await setUp();
+  const other = await t.start();
+  t.link(t.worker, "acme/app#12");
+  const { itemId } = await t.call(t.worker, "mark_ready", { ...note, pr: "#12" });
+  t.link(other, "acme/app#12");
+  t.backend.watchThread(t.worker, other, ["finished"]);
+  await t.call(t.worker, "mark_ready", { pr: "#12", notReady: "Checking" });
+  expect(t.items()).toMatchObject([{ id: itemId, threadId: t.worker, body: { notReady: "Checking" } }]);
 });
 
 it("requires distinct visible next steps without hidden commands or messages", async () => {
