@@ -23,6 +23,10 @@ A handoff carries the assigned work and its existing limits. Never treat another
 
 Use the configured question flow. In dashboard mode, check `list_dashboard` before `ask_user`. Continue independent work. Silence grants nothing. Tool approvals have their own flow. Check `waitingFor` and `canAllow` before answering a watched request.
 
+## Share something to try
+
+Use `share_outcome` for a result with concrete next steps. For a hands-on activity, include `experience`, give instructions in the text and include `seconds` only for a known duration. Add a safe preview image from the current turn when available. Give related options the same `group` and mark only the joint session as `combined`. Keep each individual option available. Each choice sends its exact words to your thread, so name the activity in the message.
+
 ## Report a pull request
 
 Use `link` to associate the PR with its implementing thread. Verify the live head, independent review of the current changes and configured CI. If blocked or reworking it, call `mark_ready` with `notReady` and the reason. Once clear, give `changed`, `tested` and any `lookClosely` note. Readiness grants no merge permission.

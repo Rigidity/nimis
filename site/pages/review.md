@@ -16,6 +16,12 @@ Automatic conflict fixes are on by default and can use your plan or incur charge
 
 Open the PR row and check the diff, review feedback and checks on GitHub. To request a change, reply on the dashboard. For example, “Cover a failed payment followed by a retry.” Review the new commit before merging.
 
+## Choose something to try
+
+On the dashboard, open **Things to try** to compare demos, playtests and samples. Choose a combined session or an individual option. A time appears when the duration is known. Opening a preview shows instructions without starting work. Choosing a message or sending a reply puts that result away and can start a thread turn.
+
+Use **Save for later** (**Save** on a phone) to remove one result from the count. Expand **Saved for later** and choose **Restore** to bring it back. Older results stay in **Ready to look at** until you save them or choose **Move to Things to try**.
+
 ## Finish the thread
 
 Merge on GitHub or explicitly ask the agent to merge. **Ship** previews what you’ll ask the agent to merge. Check every PR listed before sending, especially for a stack.

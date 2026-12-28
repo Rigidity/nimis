@@ -88,9 +88,21 @@ export interface ReadyBody {
   stack?: { title: string; at: number };
 }
 
+export type OutcomeAction = "save" | "restore" | "try" | "ready";
+
 /** Something an agent finished or found out, in Markdown, to be read here instead of in its thread. */
 export interface OutcomeBody {
   kind: "outcome";
+  /** What can be tried. The group is local to the project. */
+  experience?: {
+    kind: "playtest" | "demo" | "listen" | "preview";
+    seconds?: number;
+    group?: string;
+    combined?: boolean;
+  };
+  /** Only the user sets these. Saving keeps the result open indefinitely. */
+  saved?: true;
+  movedToTry?: true;
   /** The complete messages offered to the user. Absent on older results. */
   choices?: string[];
   title: string;
@@ -179,7 +191,7 @@ export interface DashboardReply {
 /** How hard a choice made for now is to change: still cheap, about to get harder (GitHub shows its PR can merge), or harder already. */
 export type ChoiceStage = "cheap" | "soon" | "hard";
 
-/** A saved image in the asking thread. A null option illustrates the question itself. */
+/** A saved image in the originating thread. A null option illustrates the question or result. */
 export interface QuestionImage {
   file: string;
   alt: string;

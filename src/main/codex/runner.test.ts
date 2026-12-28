@@ -1293,7 +1293,8 @@ describe("CodexRunner", () => {
   it.each(["auto", "bypassPermissions"] as const)("keeps question images in the main turn in %s", async permissionMode => {
     const { server, runner, tools } = setup({ thread: { permissionMode } });
     const action = tool("ask_user", { shape: { image: z.unknown().optional(), options: z.array(z.unknown()).optional() } });
-    tools.push(action);
+    const share = tool("share_outcome", { shape: { image: z.unknown().optional(), experience: z.unknown() } });
+    tools.push(action, share);
     server.handle("turn/start", () => ({ turn: { id: "current" } }));
     runner.send({ text: "work", images: [] }, "msg");
     await tick();
@@ -1308,6 +1309,11 @@ describe("CodexRunner", () => {
     }
     expect(await call({ options: [{}] }, { threadId: "child" })).toMatchObject({ result: { success: true } });
     expect(action.run).toHaveBeenCalledTimes(3);
+    const demo = { image, experience: { kind: "demo" } };
+    for (const patch of [{ threadId: "child" }, { turnId: "old" }])
+      expect(await call(demo, { tool: "share_outcome", ...patch })).toMatchObject({ result: { success: false } });
+    expect(await call(demo, { tool: "share_outcome" })).toMatchObject({ result: { success: true } });
+    expect(share.run).toHaveBeenCalledOnce();
     await runner.stop();
   });
 

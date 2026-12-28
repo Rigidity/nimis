@@ -543,3 +543,111 @@ it("doesn't queue duplicate paid follow-ups behind a message being edited", asyn
   for (let i = 0; i < 2; i++) expect(() => backend.dashboardReply(worker, input)).toThrow(/queue/);
   expect(backend.getQueue(worker).items.map(m => m.id)).toEqual([head.id]);
 });
+
+it("keeps a saved result open and out of immediate view through updates, rejecting stale actions on either device", async () => {
+  const t = await setUp();
+  const api = createHandlers(t.backend, {} as never);
+  expect(remoteCallAllowed("organizeOutcome")).toBe(true);
+  const share = (extra = {}) => t.call(t.lead, "share_outcome", { title: "Flight", text: "Try the controls", choices: ["Start flight"], ...extra });
+  const { itemId } = await share();
+  const original = t.items()[0];
+  const turn = vi.spyOn(t.backend as unknown as { startTurn: () => void }, "startTurn");
+  api.organizeOutcome(itemId, 1, "try");
+  api.organizeOutcome(itemId, 2, "save");
+  expect(t.items()).toMatchObject([{ state: "open", revision: 3, updatedAt: original.updatedAt, body: { saved: true, movedToTry: true } }]);
+  expect(() => api.dashboardReply(t.lead, { target: { outcome: itemId, revision: 2 }, choice: "Start flight", text: "" })).toThrow(/changed/);
+  const experience = { kind: "playtest", group: "Flight school", combined: true, seconds: 75 };
+  expect(await share({ experience })).toEqual({ itemId });
+  expect(t.items()[0].body).toMatchObject({ saved: true, experience });
+  expect(() => api.organizeOutcome(itemId, 3, "restore")).toThrow(/changed/);
+  expect(() => api.organizeOutcome(itemId, 4, "ready")).toThrow(/organize/);
+  api.organizeOutcome(itemId, 4, "restore");
+  expect(t.items()[0].body).not.toHaveProperty("saved");
+  expect(t.changes()).toBe(5);
+  expect(turn).not.toHaveBeenCalled();
+  t.backend.dashboard.dismiss(itemId);
+  expect(() => api.organizeOutcome(itemId, t.store.dashboard.get(itemId)!.revision, "save")).toThrow(/put away/);
+  const other = await t.call(t.lead, "suggest_work", { project: t.project.id, title: "Flight", prompt: "Fly", why: "Explore" });
+  expect(() => api.organizeOutcome(other.itemId, 1, "save")).toThrow(/changed/);
+});
+
+it("keeps saved and restored siblings independent of replies in flight on desktop and phone", async () => {
+  const { backend, call, lead } = await setUp();
+  const desktop = createHandlers(backend, {} as never);
+  const phone = createHandlers(backend, {} as never);
+  const share = (title: string, combined = false) => call(lead, "share_outcome", {
+    title, text: "Compare the routes", choices: ["Try " + title], experience: { kind: "demo", group: "Routes", combined },
+  });
+  const { itemId: both } = await share("Both", true);
+  const { itemId: one } = await share("One");
+  backend.sendUserMessage(lead, "slow");
+  desktop.organizeOutcome(both, 1, "save");
+  expect(phone.dashboardReply(lead, { target: { outcome: one, revision: 1 }, choice: "Try One", text: "" })).toBe("queued");
+  expect(() => desktop.organizeOutcome(one, 1, "save")).toThrow(/put away/);
+  expect(desktop.getDashboard()).toMatchObject({
+    items: [{ id: both, body: { saved: true } }], actions: [{ item: one, status: "queued" }],
+  });
+  phone.organizeOutcome(both, 2, "restore");
+  const reply = (revision: number) => desktop.dashboardReply(lead, { target: { outcome: both, revision }, text: "Compare both routes" });
+  expect(() => reply(2)).toThrow(/changed/);
+  expect(reply(3)).toBe("queued");
+  expect(() => phone.organizeOutcome(both, 3, "save")).toThrow(/put away/);
+  backend.pauseForUser(lead);
+  expect(phone.getDashboard()).toMatchObject({ items: [], actions: [{ item: one, status: "paused" }, { item: both, status: "paused" }] });
+  expect(backend.getQueue(lead).items).toHaveLength(2);
+  backend.resumeQueue(lead);
+  await waitFor(() => backend.getDashboard().actions.length === 0, "both replies to complete");
+  expect(phone.getDashboard()).toMatchObject({ items: [], actions: [] });
+});
+
+it("accepts only explicit supported experiences, no arbitrary images or agent control over saving", async () => {
+  const t = await setUp();
+  const share = (extra: object) => t.call(t.lead, "share_outcome", { title: "Music", text: "Sample", choices: ["Compare"], ...extra });
+  for (const experience of [{ kind: "run" }, { kind: "demo", combined: true }, { kind: "preview", url: "file:///tmp/x" },
+    { kind: "demo", seconds: -1 }, { kind: "listen", seconds: 2.5 }, { kind: "preview", group: " " }]) {
+    await expect(share({ experience })).rejects.toThrow();
+  }
+  for (const extra of [{ saved: true }, { movedToTry: true }, { image: { file: "x.png" } },
+    { image: { source: "attachment", number: 1, alt: "Demo" }, experience: { kind: "demo" } }]) {
+    await expect(share(extra)).rejects.toThrow();
+  }
+  expect(t.items()).toEqual([]);
+});
+
+it("keeps older saved results across a restart and past the closed item retention period", async () => {
+  const t = await setUp();
+  const body = { kind: "outcome", title: "An older result", text: "See the demo" } as const;
+  const { id } = t.store.dashboard.add({ body, threadId: t.worker, threadTitle: "Demo", projectId: t.project.id, projectName: t.project.name }, 1);
+  t.backend.dashboard.organizeOutcome(id, 1, "save");
+  await t.backend.shutdown();
+  const again = await makeBackend(t.dir);
+  expect(again.backend.dashboard.snapshot().items).toMatchObject([{ id, body: { ...body, saved: true } }]);
+  again.backend.dashboard.organizeOutcome(id, 2, "restore");
+  expect(again.store.dashboard.get(id)?.body).toEqual(body);
+});
+
+it("keeps a combined choice distinct from an individual one, sent immediately or queued", async () => {
+  const t = await setUp();
+  const share = (title: string, choice: string, combined = false) => t.call(t.lead, "share_outcome", {
+    title, text: "Compare controls", choices: [choice], experience: { kind: "playtest", group: "Flight", combined },
+  });
+  const first = await share("Lift", "Test lift");
+  await expect(share("Both", "Test  Lift", true)).rejects.toThrow(/same message/);
+  const both = await share("Both", "Test lift and steering", true);
+  const choose = (outcome: string, choice: string) => t.backend.dashboardReply(t.lead, { target: { outcome, revision: 1 }, text: "", choice });
+  expect(choose(first.itemId, "Test lift")).toBe("sent");
+  expect(choose(both.itemId, "Test lift and steering")).toBe("queued");
+  expect(t.store.listQueue(t.lead)).toMatchObject([{ origin: { fromNimis: true }, text: expect.stringContaining("Test lift and steering") }]);
+});
+
+it("keeps current questions visible when saved results fill list_dashboard", async () => {
+  const t = await setUp();
+  const about = t.backend.dashboard.about(t.thread(t.lead)!);
+  for (let i = 0; i < 40; i++) t.store.dashboard.add({ ...about, body: { kind: "outcome", saved: true, title: String(i), text: "Read later" } }, 1);
+  const { itemId } = await t.call(t.lead, "ask_user", {
+    question: "Keep both exports?", context: "Space is limited.", held: "Exports", userRequested: true,
+    options: [{ label: "Both", consequence: "More space" }, { label: "Just CSV", consequence: "Less space" }],
+    recommended: "Both", why: "Easier to compare.",
+  });
+  expect((await t.call(t.lead, "list_dashboard", {})).items[0].itemId).toBe(itemId);
+});
