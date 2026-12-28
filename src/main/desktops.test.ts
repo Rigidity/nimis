@@ -4062,6 +4062,8 @@ it.each(["pr-ci", "revoke", "role change", "relink", "followPr", "other decision
   }
   if (mode === "revoke") {
     expect(send.mock.calls[0][0].preferences).toContain("No readiness decision");
+    expect(send.mock.calls[0][0].preferences).toContain("This reminder grants no further work and leaves the user's existing requests, such as Ship, in place");
+    expect(send.mock.calls[0][0].preferences).not.toContain("No other work is authorized");
     expect(receipt()).toBeFalsy();
     await y.ui({ op: "revoke", trustId: y.state().trustId! });
     expect(receipt()).toBe(id);
