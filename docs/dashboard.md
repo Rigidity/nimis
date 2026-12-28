@@ -12,6 +12,8 @@ To get back to it from anywhere, use the **Dashboard** row at the top of the sid
 | **Decided for now** | Choices agents made so they could carry on. First those that are about to get harder to change, then those that already are, then the newest |
 | **Ready to look at** | Pull requests an agent marked ready for you, finished work you haven't read that has none or whose agent said nothing about it, and results agents put there. A pull request's line only says what's unusual, such as "no checks" or "review required", and how long it's been ready |
 | **Stuck** | Paused or failed requests, undelivered answers with an active thread and other unfinished work, the longest wait first: a thread that failed, or was stopped before it finished, and an open pull request that needs more work, with why. Say "fix it" or "continue" to set its agent to work |
+| **Things to try** | Playtests, demos, audio samples and other hands-on results. Related options in a project appear together, combined sessions first |
+| **Saved for later** | Results you set aside. Expand to review or restore them |
 | **Suggested next** | Up to five ideas for more work from agents, newest first. Nothing starts until you say so |
 | **In progress** | What agents are working on, and pull requests that only wait for their checks, for GitHub or for one below them |
 | **Done** | What merged or was settled since you last looked |
@@ -60,6 +62,16 @@ Other open pull requests are in Stuck or In progress with the reason, such as "c
 **A thread that another thread coordinates** isn't otherwise in Ready to look at when it finishes, because its coordinator hears about it and reports to you. It's there after all if you wrote to it yourself, or if the coordinator can't hear about it now: it's snoozed, turned off, over the usage stop or has a paused queue.
 
 Snoozed threads aren't listed. An assistant is in In progress only while it's working or needs approval, and in Stuck if it failed, was stopped before it finished or has a pull request of its own that needs more work. Its replies aren't listed, unless it left such a pull request without a word, but the results it shares are. Done leaves out threads that cleanup has deleted. A form from a Codex MCP server isn't in Waiting for you: its thread is in In progress as needing approval.
+
+## Things to try
+
+Pick a session or an individual option. **How to play**, **How to listen** and **Preview** show instructions and next steps. A time appears only when the agent supplies one, such as a clip length or a timed exercise. Select a thumbnail to enlarge a screenshot from the thread. Opening details or an image starts nothing. A message button sends its exact words to that option’s thread, which can start work. The other options stay available.
+
+**Save for later** (**Save** on a phone) moves just that result out of the counts and into **Saved for later**. It stays there across restarts and updates to the same result. **Restore** returns it to its section. Saving sends nothing and leaves separate questions, unread replies and approvals alone.
+
+Older results and ordinary reports shared as results stay in **Ready to look at**. Open one to save it or choose **Move to Things to try**. You can move it back to Ready. Nimis never categorizes a result by its title.
+
+These controls work on this computer and its paired phones. They don’t organize another computer’s dashboard.
 
 ## What you can do there
 

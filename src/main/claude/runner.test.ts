@@ -278,6 +278,9 @@ describe("ClaudeRunner", () => {
       expect(await ask(illustrated)).toEqual({});
     }
     expect(await ask({ options: [{}] }, "child")).toEqual({});
+    const preview = { ...parent, tool_name: "mcp__nimis__share_outcome", tool_input: { image, experience: { kind: "demo" } } };
+    expect(await guard.hooks[0](preview)).toEqual({});
+    expect(await guard.hooks[0]({ ...preview, agent_id: "child" })).toMatchObject({ hookSpecificOutput: { permissionDecision: "deny" } });
     // What agents put on the dashboard names no other thread.
     for (const [name, tool_input] of [["mark_ready", { pr: "#1", notReady: "x" }], ["share_outcome", { title: "x", text: "x", choices: ["Add export"] }], ["suggest_work", { project: "p", title: "x", why: "x", prompt: "x" }]] as const) {
       const tool_name = "mcp__nimis__" + name;

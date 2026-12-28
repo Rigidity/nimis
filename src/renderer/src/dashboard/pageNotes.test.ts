@@ -13,13 +13,14 @@ import type { ReportContext } from "./Report";
 import { InProgress } from "./Rest";
 import { submissions, reconciled, sendAnswer } from "./submissions";
 import { SuggestionRow } from "./Suggestions";
+import { ThingsToTry } from "./ThingsToTry";
 
-// What agents wrote reaches its rows. Every fold is open, as static markup can't be clicked.
+// What agents wrote reaches its rows. Every fold except Show more is open, as static markup can't be clicked.
 let failed: string | null = null;
 const retry = vi.hoisted(() => ({ live: vi.fn(), saved: vi.fn() }));
 vi.mock("./useDashboardLive", () => ({ useDashboardLive: () => ({ live, failed: failed && "Timed out.", retry: retry.live }) }));
 vi.mock("./useReport", () => ({ useReport: () => ({ failed: null, reply: null, retry: vi.fn() }) }));
-vi.mock("./keep", async (original) => ({ ...await original<object>(), useKept: (key: string, initial: unknown) => [key.startsWith("fold:") || initial, vi.fn()] }));
+vi.mock("./keep", async (original) => ({ ...await original<object>(), useKept: (key: string, initial: unknown) => [(key.startsWith("fold:") && !key.endsWith("/rest")) || initial, vi.fn()] }));
 
 /** The page's buttons, by their label. */
 const buttons = new Map<string, () => void>();
@@ -153,6 +154,64 @@ it("offers a reply to an idle report listed in In progress", () => {
   const { progress } = dashboard({ projects, threads: [worker], waiting: [], tasks: {}, live: null, notes: new Map() });
   const row = renderToStaticMarkup(createElement(InProgress, { items: progress, tasks: {}, reading: progress[0].id, context, nameOf: () => "web", setReading: vi.fn() }));
   expect(row).toContain("Ask, or say what’s next…");
+});
+
+it("counts only unsaved options, keeps older results in Ready and never launches from a preview", async () => {
+  const organizeOutcome = vi.fn(async () => {});
+  const dashboardReply = vi.fn(async () => "sent");
+  vi.stubGlobal("window", { nimis: { organizeOutcome, dashboardReply } });
+  const result = { kind: "outcome", text: "Fly over the ridge", choices: ["Start flight", "Check controls"] };
+  const flight = item({ ...result, title: "Flight", experience: { kind: "playtest", seconds: 75 } }, { id: "flight", revision: 1 }) as Outcome;
+  const sound = item({ ...result, title: "Wind", experience: { kind: "listen" }, saved: true }, { id: "sound", revision: 3 });
+  const old = item({ kind: "outcome", title: "Older demo", text: "Read this" }, { id: "old", revision: 1 }) as Outcome;
+  const html = page([old, flight, sound], []);
+  expect(html).toContain("1 ready to look at · 1 to try");
+  expect(html).toMatch(/Older demo.*Things to try.*1 min 15 sec.*Flight.*How to play.*Saved for later.*Wind.*How to listen/s);
+  expect(html).not.toContain("Start flight");
+  expect(page([sound], [])).toContain("All caught up.");
+  expect(page([sound], [])).not.toMatch(/ready to look at|to try|Nothing needs you/);
+  buttons.get("Save for later: Flight")!();
+  buttons.get("Restore: Wind")!();
+  expect(organizeOutcome.mock.calls).toEqual([["flight", 1, "save"], ["sound", 3, "restore"]]);
+  const props = { threads, context, nameOf: () => "web", setReading: vi.fn() };
+  renderToStaticMarkup(createElement(Ready, { ...props, reviews: [], items: [], stuck: [], outcomes: [old], reading: "outcome:old" }));
+  buttons.get("Move to Things to try: Older demo")!();
+  expect(organizeOutcome).toHaveBeenLastCalledWith("old", 1, "try");
+  const expanded = (list: Thread[]) => renderToStaticMarkup(createElement(ThingsToTry, { ...props, items: [flight], later: [], threads: list, reading: "preview:flight:1" }));
+  expect(expanded([])).toContain("The original thread is gone");
+  expect(expanded(threads)).toMatch(/Fly over the ridge.*Sending a message.*Start flight.*Check controls.*Open thread/s);
+  expect(expanded([{ ...threads[0], assistantDisabled: true }])).not.toContain("Sending a message");
+  expect(dashboardReply).not.toHaveBeenCalled();
+  buttons.get("Check controls")!();
+  expect(dashboardReply).toHaveBeenCalledWith("t", { target: { outcome: "flight", revision: 1 }, text: "", choice: "Check controls" });
+  await vi.waitFor(() => expect(submissions()).toMatchObject([{ item: "flight", status: "sent" }]));
+  reconciled(submissions());
+  vi.unstubAllGlobals();
+});
+
+it("shows pending results only in progress or stuck, keeping other options in their own sections", () => {
+  const result = (title: string, extra = {}) => item({ kind: "outcome", title, text: "Details", ...extra }, { id: title });
+  const experience = { kind: "demo", group: "Flights" };
+  const shown = [{ ...threads[0], links: [] }];
+  const items = [result("Both", { experience: { ...experience, combined: true } }), result("Lift", { experience }),
+    result("Steering", { experience, saved: true }), result("Report")];
+  const action = (item: string, status: DashboardAction["status"]): DashboardAction => ({ item, status, threadId: "t", reviews: [], ship: false });
+  const sending = page(items, shown, [action("Both", "sending"), action("Steering", "queued"), action("Report", "paused")]);
+  expect(sending).toMatch(/1 stuck · 1 to try.*Stuck.*Report.*Queue paused.*Things to try.*Lift.*In progress.*Steering.*Queued.*Both.*Sending…/s);
+  expect(sending).not.toMatch(/Ready to look at|Saved for later|Combined session|Restore/);
+  for (const title of ["Both", "Steering", "Report"]) expect(sending.split(">" + title + "<")).toHaveLength(2);
+  // A refused send leaves the result in its original section.
+  expect(page(items, shown)).toMatch(/1 ready to look at · 2 to try.*Report.*Things to try.*Combined session.*Both.*Lift.*Saved for later.*Steering/s);
+});
+
+it("counts hidden options and keeps the current preview visible if another group pushes it past the cutoff", () => {
+  const options = Array.from({ length: 16 }, (_, i) => item({
+    kind: "outcome", title: String(i), text: "Try it", experience: { kind: "demo", group: i < 10 ? undefined : i < 13 ? "One" : "Two" },
+  }, { id: String(i), projectId: "web", revision: 1 }) as Outcome);
+  expect(page(options, [])).toMatch(/16 to try.*Show 6 more/s);
+  const expanded = renderToStaticMarkup(createElement(ThingsToTry, { items: options, later: [], threads, context,
+    nameOf: () => "web", reading: "preview:11:1", setReading: vi.fn() }));
+  expect(expanded).toMatch(/One.*Try it.*Reply to Work.*Show less/s);
 });
 
 it("shows one submitted review, its current status and its original thread, including after a failure", () => {
