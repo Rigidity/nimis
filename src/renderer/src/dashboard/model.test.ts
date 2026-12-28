@@ -777,31 +777,42 @@ describe("a review recorded for a commit", () => {
 
   it("lists the PR only while GitHub shows that commit's checks passed", () => {
     const listed = [["pr:acme/web#1"], [], []];
-    expect(view({ checks: "pending", running: 1 })).toEqual([[], [], ["Waiting · #1 checks running"]]);
-    expect(view({ checks: "failing" })).toEqual([[], ["checks failed"], []]);
+    expect(view({ checks: "pending", running: 1 })).toEqual([[], [], ["Waiting · #1 checks running · reviewed"]]);
+    expect(view({ checks: "failing" })).toEqual([[], ["checks failed · reviewed"], []]);
     // Run again on the same commit.
-    expect(view({ checks: "pending", running: 1, previousCI: "failing" })).toEqual([[], [], ["Waiting · #1 checks running"]]);
+    expect(view({ checks: "pending", running: 1, previousCI: "failing" })).toEqual([[], [], ["Waiting · #1 checks running · reviewed"]]);
     expect(view({})).toEqual(listed);
     // It's no way around what else holds a PR back.
-    expect(view({ unresolved: 1 })[1]).toEqual(["1 unresolved comment"]);
-    expect(view({ conflicts: true })[1]).toEqual(["conflicts with the base branch"]);
+    expect(view({ unresolved: 1 })[1]).toEqual(["1 unresolved comment · reviewed"]);
+    expect(view({ conflicts: true })[1]).toEqual(["conflicts with the base branch · reviewed"]);
   });
 
   it("goes to Stuck for a fresh review after a push, whatever CI says of the new commit", () => {
-    expect(view({ head: "two" })).toEqual([[], ["review is for another commit"], []]);
-    expect(view({ head: "two", checks: "pending" })).toEqual([[], ["checks running · review is for another commit"], []]);
-    expect(view({ head: "two", checks: "failing" })[1]).toEqual(["checks failed · review is for another commit"]);
+    expect(view({ head: "two" })).toEqual([[], ["changed since its review"], []]);
+    expect(view({ head: "two", checks: "pending" })).toEqual([[], ["checks running · changed since its review"], []]);
+    expect(view({ head: "two", checks: "failing" })[1]).toEqual(["checks failed · changed since its review"]);
     // Back at the commit it covers.
     expect(view({})[0]).toEqual(["pr:acme/web#1"]);
     expect(view({ head: null })[2]).toEqual(["Waiting · #1 checking GitHub"]);
   });
 
-  it("takes no checks for a pass only without a commit, as an agent marks a repository without CI", () => {
+  it("takes no checks for a pass only once an agent found that the repository has no CI", () => {
     const since = (minutes: number) => view({ checks: null }, { notes: new Map([["acme/web#1", { body: { kind: "ready", notReady: null, reviewedHead: "one" }, updatedAt: Date.now() - minutes * 60_000 } as ReadyNote]]) });
     // They can take a moment after a push.
     expect(since(1)).toEqual([[], [], ["Waiting · #1 no checks reported yet"]]);
     expect(since(15)).toEqual([[], ["no checks reported yet"], []]);
+    const noCi = (extra: Partial<PrStatus>) => view({ checks: null, ...extra }, { notes: new Map([["acme/web#1", { body: { kind: "ready", notReady: null, reviewedHead: "one", noCi: true } } as ReadyNote]]) });
+    expect(noCi({})[0]).toEqual(["pr:acme/web#1"]);
+    expect(noCi({ head: "two" })).toEqual([[], ["changed since its review"], []]);
+    // One from before notes named a commit.
     expect(view({ checks: null }, { notes: new Map([["acme/web#1", note()]]) })[0]).toEqual(["pr:acme/web#1"]);
+  });
+
+  it("is still shown with what holds it back while its thread asks", () => {
+    const asking = { asking: new Set(["a"]) };
+    expect(view({ head: "two" }, asking)).toEqual([[], ["changed since its review"], []]);
+    expect(view({ checks: "pending" }, asking)).toEqual([[], ["checks running · reviewed"], []]);
+    expect(view({}, asking)[0]).toEqual(["pr:acme/web#1"]);
   });
 
   it("never lifts a hold, however green its commit", () => {
@@ -886,6 +897,37 @@ describe("a stack that isn't ready yet", () => {
     const both = show({ threads: [thread("a", { links: pending.slice(0, 1) }), thread("b", { links: pending.slice(1), attentionAt: 5 }), thread("c", { links: [pending[1]], attentionAt: 5, updatedAt: -1 })], notes: some });
     expect(both.held).toHaveLength(1);
     expect(both.ready.every((i) => i.kind === "report" && i.prs === "")).toBe(true);
+  });
+
+  it("isn't also reported in Ready once it's stuck", () => {
+    // A hold and a PR no agent marked, both green.
+    const own = thread("a", { links: links({}).slice(0, 2), attentionAt: 5 });
+    const { ready, stuck } = show({ threads: [own], notes: new Map([["acme/web#1", note("needs your decision")]]) });
+    expect([ready, lines(stuck)]).toEqual([[], ["#1 not ready: needs your decision, #2 not marked ready"]]);
+    expect(stuck).toMatchObject([{ prs: [{ report: { unread: true } }, {}] }]);
+    // One the stack gained after Ship was sent, on the same thread or another.
+    const two = links({});
+    for (const threads of [[thread("a", { links: two, attentionAt: 5 })], [thread("a", { links: two.slice(0, 2) }), thread("b", { links: two.slice(2), attentionAt: 5 })]]) {
+      const page = show({ threads, notes: new Map([["acme/web#1", note()], ["acme/web#2", note()]]),
+        actions: [{ threadId: "a", ship: true, status: "queued", reviews: [1, 2].map((n) => ({ ref: `acme/web#${n}`, revision: "v" })) }] });
+      expect([page.ready, lines(page.stuck)]).toEqual([[], ["#3 not marked ready · not in your Ship request"]]);
+      expect(page.stuck).toMatchObject([{ prs: [{ report: { unread: true } }] }]);
+    }
+  });
+
+  it("isn't stuck while someone is on any of it", () => {
+    const [bottom, top] = links({});
+    const notes = new Map([["acme/web#1", note("fixing review")], ["acme/web#2", note("waiting for #1")]]);
+    const view = (extra: Partial<Thread>, more: Parameters<typeof show>[0] = {}) => show({ threads: [thread("a", { links: [bottom], ...extra }), thread("b", { links: [top] })], notes, ...more });
+    const row = "#1 not ready: fixing review, #2 not ready: waiting for #1";
+    const running = view({ status: "running" });
+    expect([lines(running.held), running.stuck, running.progress.map((p) => p.text)]).toEqual([[row], [], ["Working"]]);
+    expect(running.held[0].prs.map((p) => p.doing)).toEqual(["being worked on", undefined]);
+    const saved = view({}, { asking: new Set(["a"]) });
+    expect([lines(saved.held), saved.stuck]).toEqual([[row], []]);
+    const stopped = view({ status: "awaiting-approval" }, { approvals: [ask("q", "a", 1)] });
+    expect([lines(stopped.held), stopped.stuck, stopped.held[0].prs[0].doing]).toEqual([[row], [], "question open"]);
+    expect([view({}).held, lines(view({}).stuck)]).toEqual([[], [row]]);
   });
 
   it("leaves a coordinated worker's reply to its coordinator", () => {
@@ -985,13 +1027,13 @@ describe("submitted dashboard actions", () => {
     const added = (extra: Partial<PrStatus>) => thread("c", { links: [link("acme/web#3", { pr: pr({ below: 2, ...extra }) })] });
     const view = (extra: Partial<PrStatus>, status: DashboardAction["status"] = "queued", ...more: DashboardAction[]) => show({ threads: [...threads, added(extra)], actions: [{ ...action, status }, ...more] });
     const page = view({});
-    expect([page.ready, page.reviews, lines(page.held)]).toEqual([[], [], ["#3 not in the Ship request for #1, #2"]]);
+    expect([page.ready, page.reviews, lines(page.held)]).toEqual([[], [], ["#3 marked ready, but not in your Ship request"]]);
     expect(page.progress.map(p => p.text)).toEqual(["Queued · Ship request · #1, #2"]);
-    expect(lines(view({ checks: "pending" }).held)).toEqual(["#3 checks running · not in the Ship request for #1, #2"]);
-    expect(lines(view({ checks: "failing" }).stuck)).toEqual(["#3 checks failed · not in the Ship request for #1, #2"]);
+    expect(lines(view({ checks: "pending" }).held)).toEqual(["#3 checks running · not in your Ship request"]);
+    expect(lines(view({ checks: "failing" }).stuck)).toEqual(["#3 checks failed · not in your Ship request"]);
     for (const status of ["paused", "unconfirmed", "failed"] as const) {
       const { stuck, held, reviews } = view({}, status);
-      expect([lines(stuck), lines(held), reviews], status).toEqual([["Stopped #1, #2".replace("Stopped", status === "failed" ? "Failed" : "Stopped")], ["#3 not in the Ship request for #1, #2"], []]);
+      expect([lines(stuck), lines(held), reviews], status).toEqual([["Stopped #1, #2".replace("Stopped", status === "failed" ? "Failed" : "Stopped")], ["#3 marked ready, but not in your Ship request"], []]);
     }
     // A reply about it is a request of its own.
     const reply = view({}, "queued", { threadId: "c", reviews: [{ ref: "acme/web#3", revision: "v" }], ship: false, status: "queued" });
@@ -1004,7 +1046,7 @@ describe("submitted dashboard actions", () => {
     const three = thread("c", { links: [link("acme/web#3", { pr: pr({ below: 2 }) })] });
     const { progress, held } = show({ threads: [...threads, three], actions: [{ ...action, status: "queued" }, { ...action, ship: false, status: "queued", reviews: [reviews[0]] }] });
     expect(progress.map((p) => p.prs).sort()).toEqual(["#1", "#2"]);
-    expect(lines(held)).toEqual(["#3 not in the Ship request for #1, #2"]);
+    expect(lines(held)).toEqual(["#3 marked ready, but not in your Ship request"]);
   });
 
   it("says when Ship was asked for and only what's known of it since", () => {
@@ -1013,7 +1055,7 @@ describe("submitted dashboard actions", () => {
       show({ threads: [thread, threads[1]], actions: [{ ...action, at, status, ...more }] });
     expect(view("queued").progress).toMatchObject([{ text: "Queued · Ship requested 12m ago · #1, #2" }]);
     // The thread has it. Nimis can't tell that it's merging.
-    expect(view("sent", {}, { ...threads[0], status: "running" }).progress).toMatchObject([{ text: "Delivered · Ship requested 12m ago · #1, #2" }]);
+    expect(view("sent", {}, { ...threads[0], status: "running" }).progress).toMatchObject([{ text: "Delivered to the agent · Ship requested 12m ago · #1, #2" }]);
     expect(view("sent", { ship: false }).progress).toMatchObject([{ text: "Working · #1, #2" }]);
     expect(view("paused").stuck).toMatchObject([{ actionProblem: "Ship requested 12m ago · Queue paused. Check the messages in the thread before you resume." }]);
     expect(view("unconfirmed").stuck).toMatchObject([{ actionProblem: expect.stringMatching(/^Ship requested 12m ago · Merge unconfirmed/) }]);
@@ -1077,7 +1119,7 @@ describe("submitted dashboard actions", () => {
   it.each(["queued", "paused"] as const)("shows a %s correction alongside the active Ship request", status => {
     const view = show({ threads: [{ ...threads[0], status: "running" }, threads[1]], actions: [action, { ...action, ship: false, status }] });
     expect(view.ready).toEqual([]);
-    expect(view.progress).toMatchObject([{ text: expect.stringContaining("Delivered · Ship request · Follow-up " + status) }]);
+    expect(view.progress).toMatchObject([{ text: expect.stringContaining("Delivered to the agent · Ship request · Follow-up " + status) }]);
   });
 
   it("keeps both queued instructions visible and refreshes the next Ship preview after an edit", () => {

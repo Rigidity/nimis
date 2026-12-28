@@ -562,7 +562,7 @@ it("shows stuck reviews once per stack with missing predecessors and keeps unrel
   const threads = [readyPr(2, 1), base, readyPr(4, 3), readyPr(5, null)];
   const page = readyPage(threads);
   expect(page).toContain("1 ready to look at");
-  expect(page).toMatch(/>1 ready to look at · 2 stuck<.*Stuck <span[^>]*>2<.*>Stack .*2 blocked.*Change 4/s);
+  expect(page).toMatch(/>1 ready to look at · 2 stuck<.*Stuck <span[^>]*>2<.*>Stack .*#1 checks failed.*Change 4/s);
   expect(reviewsOpen(threads, STACK)).toMatch(/Stuck.*>Stack .*Checks failed.*Change 2.*Waiting for #1 below it.*Say “fix it”/s);
   const other = reviewsOpen(threads, "pr:acme/web#4");
   expect(other).toContain("Goes on top of #3, which no open thread here works on");

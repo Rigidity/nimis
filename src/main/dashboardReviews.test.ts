@@ -178,7 +178,7 @@ it("says what a merge has to wait for: a lower PR, a note that it isn't ready, o
   await recorded(sha(3));
   expect(quoted(2, other)).not.toContain(" · ");
   await recorded(sha(4));
-  expect(quoted(2, other)).toMatch(/ · marked ready, but review is for another commit$/);
+  expect(quoted(2, other)).toMatch(/ · marked ready, but changed since its review$/);
   await recorded(sha(3));
   const ask = (i: number, pr: string | null, decided: DecidedForNow | null = null) => store.dashboard.add({ body: { kind: "question", question: "Which list?", context: "", options: [], recommended: null, why: null, held: null, carryingOn: null, decided },
     ...backend.dashboard.about(thread(ids[i])!), pr }, Date.now());

@@ -32,7 +32,7 @@ async function setUp() {
   const lead = await start();
   return { ...t, start, link, call, items, changes, lead, worker: await start(lead) };
 }
-const note = { changed: "Receipts show the tax line.", tested: "Unit tests. Not refunds." };
+const note = { changed: "Receipts show the tax line.", tested: "Unit tests. Not refunds.", reviewedHead: "a".repeat(40) };
 
 it("keeps one note per PR, under the thread that did the work whoever writes it", async () => {
   const t = await setUp();
@@ -161,8 +161,6 @@ it("records a review while CI runs, which counts only for that commit's own pass
   expect(recorded.notListed).toBe("GitHub still shows checks or something else to do");
   expect(t.items()).toMatchObject([{ revision: 1, body: { ...note, notReady: null, reviewedHead: first } }]);
   expect((await t.call(t.worker, "list_dashboard", {})).items).toMatchObject([{ reviewedHead: first, notListed: recorded.notListed }]);
-  // With checks around, a mark has to say which commit it's for.
-  await expect(t.call(t.worker, "mark_ready", { ...note, pr: "#12" })).rejects.toThrow(/has checks, so give reviewedHead/);
   const seen: boolean[] = [];
   for (const checks of ["pending", "failing", "pending", "passing"] as const) {
     put(first, checks);
@@ -175,7 +173,7 @@ it("records a review while CI runs, which counts only for that commit's own pass
   // Another commit needs its own review, though its checks pass.
   put(second, "passing");
   expect(await listed()).toBe(false);
-  expect((await review(first)).notListed).toBe("review is for another commit");
+  expect((await review(first)).notListed).toBe("changed since its review");
   expect(await review(second)).not.toHaveProperty("notListed");
   expect((await t.call(t.worker, "list_dashboard", {})).items[0]).not.toHaveProperty("notListed");
   // Taken back by a hold, which no check lifts.
@@ -186,8 +184,16 @@ it("records a review while CI runs, which counts only for that commit's own pass
   put(second, null);
   expect(await listed()).toBe(false);
   expect((await review(second)).notListed).toBe("no checks reported yet");
-  await t.call(t.worker, "mark_ready", { ...note, pr: "#12" });
+  // Nor does saying there's no CI carry a review over to another commit, with checks or without.
+  expect(await t.call(t.worker, "mark_ready", { ...note, pr: "#12", reviewedHead: second, noCi: true })).not.toHaveProperty("notListed");
   expect(await listed()).toBe(true);
+  for (const checks of [null, "passing"] as const) {
+    put(first, checks);
+    expect(await listed()).toBe(false);
+  }
+  // Right after a push, it looks at GitHub before it says anything about that commit.
+  put(second, "passing");
+  expect(await review(second)).not.toHaveProperty("notListed");
   // It's kept over a restart, and still goes by what GitHub says then.
   put(second, "pending");
   await review(second);
@@ -199,11 +205,14 @@ it("records a review while CI runs, which counts only for that commit's own pass
   expect(await listed(again)).toBe(true);
 });
 
-it("takes a review of one full commit, and never together with a hold", async () => {
+it("takes a review only of one full commit, and never together with a hold", async () => {
   const t = await setUp();
   t.link(t.worker, "acme/app#12");
   for (const reviewedHead of ["abc1234", "main", ""]) await expect(t.call(t.worker, "mark_ready", { ...note, pr: "#12", reviewedHead })).rejects.toThrow(/full SHA/);
   await expect(t.call(t.worker, "mark_ready", { pr: "#12", reviewedHead: "a".repeat(40) })).rejects.toThrow(/changed and tested/);
+  // GitHub hasn't shown whether there are checks, and the claim that there are none names no commit.
+  for (const noCi of [undefined, true]) await expect(t.call(t.worker, "mark_ready", { ...note, pr: "#12", reviewedHead: undefined, noCi })).rejects.toThrow(/Give reviewedHead/);
+  await expect(t.call(t.worker, "mark_ready", { pr: "#12", noCi: true, notReady: "CI runs" })).rejects.toThrow(/not both/);
   await expect(t.call(t.worker, "mark_ready", { ...note, pr: "#12", reviewedHead: "a".repeat(40), notReady: "CI runs" })).rejects.toThrow(/not both/);
   expect(t.items()).toEqual([]);
 });

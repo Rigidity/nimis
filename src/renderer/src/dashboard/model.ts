@@ -103,7 +103,7 @@ export type ReviewPr = Omit<Extract<ReadyItem, { kind: "pr" }>, "note"> & {
   afterEdit?: string;
   blocker?: string | null;
   stuck?: boolean;
-  /** Who is on it, where it isn't ready and nothing is stuck. */
+  /** Who is on it, or that its thread stopped to ask, while it isn't ready. */
   doing?: string;
   /** A full report belongs in just one row. Other reviews mustn't mark it read. */
   report?: { unread: boolean; prs: string; notes: ReadyNote[] } | null;
@@ -197,11 +197,15 @@ interface OpenPr {
   blocker: string | null;
   /** Whether it goes nowhere until someone works on it, and nobody is, unlike one that waits for its checks, GitHub or a lower PR. */
   stuck: boolean;
+  /** Whether someone is on it, or its thread waits for the user. */
+  attended: boolean;
   /** The threads to report once they finish, as no agent marked it ready or said why it isn't. None while one still works on it. */
   forgottenBy: readonly Thread[];
   /** The open PR it's stacked on, by prIdentity. */
   below?: string;
 }
+
+export const QUESTION_OPEN = "question open";
 
 /** How long a reviewed commit with no checks may only be waiting for them, in ms. */
 const CHECKS_WAIT = 10 * 60_000;
@@ -257,10 +261,13 @@ function openPrs(
     // Each thread keeps its own copy: the newest is what GitHub said last.
     const link = latestLink(linked);
     const lead = workers.map(w => handling(w.thread, key)).find(Boolean);
+    const onIt = !!lead || workers.some((w) => attended(w.thread));
+    const left = prBlocker(link) ?? unmarked(notes, note);
+    const reviewed = note?.body.reviewedHead && !note.body.notReady && (reviewGap(note.body, link.pr) ?? (left && "reviewed"));
     return {
-      key, thread, link, note, lead,
-      blocker: reasons(prBlocker(link) ?? unmarked(notes, note), note && !note.body.notReady && reviewGap(note.body, link.pr)),
-      stuck: needsWork({ link, note }, notes) && !lead && !workers.some((w) => attended(w.thread)),
+      key, thread, link, note, lead, attended: onIt,
+      blocker: reasons(left, reviewed),
+      stuck: needsWork({ link, note }, notes) && !onIt,
       // An assistant only follows PRs that aren't its own.
       forgottenBy: !notes || note || workers.some((w) => isBusy(w.thread, tasks)) ? [] : linked.map((l) => l.thread).filter((t) => t === thread || !t.assistant),
       below: link.pr?.below ? key.replace(/\d+$/, String(link.pr.below)) : undefined,
@@ -352,7 +359,7 @@ export function dashboard({ projects, threads, waiting, tasks, live, asking, not
   // review with a Ship shortcut or a reply addressed to just part of the stack.
   const complete = reviewGroups(listed, linked.filter(p => !pending.has(prIdentity(p.row.ref)!)), edits);
   const grouped = new Set(complete.flatMap(g => g.prs.map(p => p.id)));
-  /** The PRs a request is for, with how the rest of their stack names it. */
+  /** The PRs a request is for, with what to call it. */
   const covered = new Map<string, string>();
   const represented = new Set<string>();
   const rows = new Set<string>();
@@ -403,9 +410,7 @@ export function dashboard({ projects, threads, waiting, tasks, live, asking, not
       : members[0]?.link.title ?? (item && itemTitles?.get(item));
     const prs = prList(members, id => repos.get(id) ?? null);
     const asked = ship ? action : earlierShip;
-    // Its own PRs, though a newer request may have a row for some.
-    const named = asked ? listed.filter(pr => asked.reviews.some(r => r.ref === pr.key)) : members;
-    for (const pr of members) covered.set(pr.key, `${asked ? "Ship request" : "request"} for ${prList(named, id => repos.get(id) ?? null)}`);
+    for (const pr of members) covered.set(pr.key, asked ? "Ship request" : "request");
     const shipping = asked && (asked.at ? `Ship requested ${timeAgoPhrase(asked.at)}` : "Ship request");
     const problem = !isListed(thread) ? `Request on a ${thread.settledAt !== null ? "settled" : "snoozed"} thread. Open it to check the request.`
       : status === "paused" ? "Queue paused. Check the messages in the thread before you resume."
@@ -423,7 +428,7 @@ export function dashboard({ projects, threads, waiting, tasks, live, asking, not
     const label = status === "sending" ? "Sending…" : status === "queued" ? "Queued"
       : approval ? waiting.some(w => w.thread.id === threadId && w.kind === "question") ? "Waiting for your answer" : "Waiting for approval"
       // Only that the thread has it. Working on something isn't merging.
-      : asked ? "Delivered" : "Working";
+      : asked ? "Delivered to the agent" : "Working";
     const extra = earlierShip && (action.status === "paused" ? "Follow-up paused. Open the thread to resume." : "Follow-up queued");
     const text = [label, shipping, extra, prs].filter(Boolean).join(" · ");
     progress.push({ id, thread, text, prs, prTitle, action: true, tone: approval || action.status === "paused" ? "warning" : "info",
@@ -441,7 +446,7 @@ export function dashboard({ projects, threads, waiting, tasks, live, asking, not
     }
     const request = group.prs.map(p => covered.get(prIdentity(p.link.ref)!)).find(Boolean);
     if (!request) return [group];
-    const rest = group.prs.filter(p => !covered.has(prIdentity(p.link.ref)!)).map((p): ReviewPr => ({ ...p, blocker: reasons(p.blocker, `not in the ${request}`) }));
+    const rest = group.prs.filter(p => !covered.has(prIdentity(p.link.ref)!)).map((p): ReviewPr => ({ ...p, blocker: p.blocker ? `${p.blocker} · not in your ${request}` : `marked ready, but not in your ${request}` }));
     if (!rest.length) return [];
     const left: ReviewGroup = { id: `${group.id}:rest`, thread: rest[0].thread, prs: rest };
     outside.add(left);
@@ -451,14 +456,22 @@ export function dashboard({ projects, threads, waiting, tasks, live, asking, not
   const reviews = groups.filter((g) => "kind" in g || g.prs.some((p) => !p.blocker));
   // Until an agent says something about a stack, its thread's own row or report speaks for it, unless all it does is wait.
   const spoken = (g: ReviewGroup) => outside.has(g) || g.prs.some((p) => p.note);
-  const stuckReviews = groups.filter((g): g is ReviewGroup => !("kind" in g) && !reviews.includes(g) && spoken(g) && g.prs.some((p) => p.stuck));
+  const byRow = new Map(listed.map((pr) => ["pr:" + pr.key, pr]));
+  // One thread can be on the bottom PR while another left the top one. The stack isn't stuck then.
+  const stuckReviews = groups.filter((g): g is ReviewGroup => !("kind" in g) && !reviews.includes(g) && spoken(g)
+    && g.prs.some((p) => p.stuck) && !g.prs.some((p) => byRow.get(p.id)?.attended));
   stuck.push(...stuckReviews);
   const idsIn = (some: readonly OpenGroup[]) => new Set(some.flatMap((g) => g.prs.map((p) => p.id)));
-  const held = groups.filter((g): g is ReviewGroup => !("kind" in g) && !reviews.includes(g) && !stuckReviews.includes(g) && (g.prs.length > 1 || outside.has(g))
+  const stopsToAsk = (t: Thread) => waiting.some((w) => w.kind === "question" && w.thread.id === t.id);
+  // A thread that asks has no other row to show a marked PR on.
+  const held = groups.filter((g): g is ReviewGroup => !("kind" in g) && !reviews.includes(g) && !stuckReviews.includes(g)
+    && (g.prs.length > 1 || outside.has(g) || asks(g.thread) || stopsToAsk(g.thread))
     && (spoken(g) || !g.prs.some((p) => p.stuck || isWorking(p.thread, tasks[p.thread.id]))));
-  for (const p of held.flatMap((g) => g.prs)) {
-    const lead = listed.find((pr) => pr.key === prIdentity(p.link.ref))?.lead;
-    if (isWorking(p.thread, tasks[p.thread.id])) p.doing = "being worked on";
+  for (const p of groups.flatMap((g) => g.prs)) {
+    if (p.kind === "linked" || !p.blocker) continue;
+    const lead = byRow.get(p.id)?.lead;
+    if (stopsToAsk(p.thread)) p.doing = QUESTION_OPEN;
+    else if (isWorking(p.thread, tasks[p.thread.id])) p.doing = "being worked on";
     else if (lead) p.doing = `coordinated by ${lead.title}`;
   }
   const [inReady, inStuck, inHeld] = [idsIn(reviews), idsIn(stuckReviews), idsIn(held)];
@@ -516,20 +529,21 @@ export function dashboard({ projects, threads, waiting, tasks, live, asking, not
     // Any open PR stands for the thread, including one another thread is doing the work on, once an agent has said
     // whether it's ready. Until then nothing else would say that there's something to look at. An assistant's
     // replies are conversation: what came of its work it shares (see Outcomes.tsx).
-    // One in a row of its own that waits carries the reply there.
-    const held = (pr: OpenPr) => inHeld.has(`pr:${pr.key}`);
-    const forgotten = all.filter((pr) => !covered.has(pr.key) && pr.forgottenBy.includes(thread) && !(held(pr) && pr.thread === thread));
+    // One in a waiting or stuck stack's row carries the reply there.
+    const inRow = (pr: OpenPr) => inHeld.has(`pr:${pr.key}`) || inStuck.has(`pr:${pr.key}`);
+    const forgotten = all.filter((pr) => !covered.has(pr.key) && pr.forgottenBy.includes(thread) && !(inRow(pr) && pr.thread === thread));
     // A coordinator may still mark one, but only while it works.
     const leads = leadsOf(thread.id);
     const heard = forgotten.length ? forgotten.every(pr =>
       handling(thread, pr.key) || (pr.thread === thread && pr.lead && leads.includes(pr.lead))) : leads.length > 0;
     const reports = !represented.has(thread.id) && finished && !heard && (forgotten.length > 0 || (!thread.assistant && !thread.links.some(isOpenPr)));
     const toRead = reports && (unread || reading === `report:${turn}`);
-    const reported = [...new Set([...blocked, ...forgotten])].filter(pr => !separate.has(pr) && !held(pr));
+    const reported = [...new Set([...blocked, ...forgotten])].filter(pr => !separate.has(pr) && !inHeld.has(`pr:${pr.key}`));
     // Missing a ready note alone counts as stuck only after the report is closed.
     // A review with a note can also turn red. Keep a partially ready stack together.
     const blockedReport = finished && !coordinator && cutOff !== true && (reports || !thread.assistant)
       && reported.some(pr => pr.stuck && !prReady(pr.link) && (reports || !inReady.has(`pr:${pr.key}`)));
+    const row = waitingRows.find((p) => p.thread.id === thread.id);
     // An open review mustn't read the reply during the refresh that tells us how the turn ended.
     if (blockedReport) {
       const grouped = stuckReviews.flatMap(g => g.prs).find(p => p.thread.id === thread.id);
@@ -544,17 +558,15 @@ export function dashboard({ projects, threads, waiting, tasks, live, asking, not
     if (blockedReport && reports && (unread || reading === `stuck:${turn}`)) {
       stuck.push({ kind: "thread", id: `stuck:${turn}`, thread, failed, unread, ...summary(reported), notes: notesOf(reported) });
     } else if (toRead && cutOff === false) {
-      ready.push({ kind: "report", id: `report:${turn}`, thread, since: recentActivity(thread), unread, ...summary(reported) });
+      ready.push({ kind: "report", id: `report:${turn}`, thread, since: recentActivity(thread), unread, ...summary(reported.filter(pr => !inRow(pr))) });
     } else if (failed || (finished && cutOff) || left.some((pr) => pr.stuck)) {
       if (coordinator) list(left);
-      // Its PR's row says why it stopped.
-      else if (left.length || !own.some((pr) => inStuck.has(`pr:${pr.key}`))) stuck.push({ kind: "thread", id: `stuck:${turn}`, thread, failed, unread, ...summary(left, !failed && !cutOff), notes: notesOf(left) });
+      // Its PR's row says why it stopped, and has the reply.
+      else if (!left.length && row && inStuck.has(row.id)) row.report = { unread, prs: "", notes: [] };
+      else stuck.push({ kind: "thread", id: `stuck:${turn}`, thread, failed, unread, ...summary(left, !failed && !cutOff), notes: notesOf(left) });
     // Until it's known how it ended, it's in progress, so a failed refresh hides nothing.
     } else if (left.length || toRead || !finished) list(left);
-    else {
-      const row = waitingRows.find((p) => p.thread.id === thread.id);
-      if (row) row.report = { unread: unread && !heard, prs: "", notes: [] };
-    }
+    else if (row) row.report = { unread: unread && !heard, prs: "", notes: [] };
     // The rest is done, and has been read or is reported by the thread that coordinates it.
   }
   const place = new Map(projects.map((p, i) => [p.id, i]));

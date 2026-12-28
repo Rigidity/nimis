@@ -47,14 +47,14 @@ async function setup(count = 3) {
     t.store.saveLink({ id: String(n), ref: name, threadId: id, kind: "github-pr", url: null, pr,
       role: "implementing", source: "agent", title: null, state: "open", createdAt: 1, updatedAt: 1, dismissed: false });
   };
-  const refs = Array.from({ length: count }, (_, i) => ref(i + 1));
-  for (const [i, pr] of refs.entries()) {
-    put(i + 1);
-    await t.backend.notes.markReady(id, { pr, changed: "Update", tested: "Tests" });
-  }
   const get = (n: number) => t.thread(id)!.links.find(l => l.ref === ref(n))!;
+  const mark = (n: number, reviewedHead = get(n).pr!.head!) => t.backend.notes.markReady(id, { pr: ref(n), changed: "Update", tested: "Tests", reviewedHead, noCi: true });
+  for (let n = 1; n <= count; n++) {
+    put(n);
+    await mark(n);
+  }
   const pair = (a: number, b: number) => pairRevision(get(a), get(b));
-  return { ...t, put, id, get, pair, projects: [{ ...t.project, githubRepo: repo }] };
+  return { ...t, put, mark, id, get, pair, projects: [{ ...t.project, githubRepo: repo }] };
 }
 
 it("only considers visible ready roots in the requested repository with matching bases", async () => {
@@ -67,7 +67,8 @@ it("only considers visible ready roots in the requested repository with matching
   t.put(5, { target: { ...target(5), repo: "someone/fork" } });
   t.put(6, { checks: "failing" });
   t.put(8);
-  await t.backend.notes.markReady(t.id, { pr: ref(8), changed: "Update", tested: "Tests", reviewedHead: "f".repeat(40) });
+  // Reviewed at another commit.
+  await t.mark(8, "f".repeat(40));
   await t.backend.notes.markReady(t.id, { pr: ref(7), notReady: "Working" });
   expect(await merges.conflicts([{ ...t.project, githubRepo: "other/app" }])).toEqual([]);
   expect(await merges.conflicts(t.projects)).toEqual([t.pair(1, 2)]);
@@ -90,6 +91,7 @@ it("shares work off the dashboard read path, discards late results and keys the 
   expect(t.backend.dashboard.snapshot().items).toHaveLength(2);
   expect(compare).toHaveBeenCalledTimes(1);
   t.put(1, { head: "f".repeat(40) });
+  await t.mark(1);
   finish("clean");
   expect(await Promise.all([a, b])).toEqual([[], []]);
   expect(await check()).toEqual([t.pair(1, 2)]);
@@ -123,6 +125,7 @@ it("keeps every current pair's result, however many there are, and drops old one
   expect(await merges.conflicts(t.projects)).toHaveLength(136);
   expect(compare).toHaveBeenCalledTimes(136);
   t.put(1, { head: "f".repeat(40) });
+  await t.mark(1);
   await merges.conflicts(t.projects);
   expect(merges["cache"].size).toBe(136);
 });
@@ -131,6 +134,7 @@ it.each([null, 10_000])("uses the newest status from a coordinator snoozed until
   const t = await setup(2);
   const worker = t.thread(t.id)!;
   const updated = { ...t.get(1), threadId: "coordinator", updatedAt: 2, pr: { ...t.get(1).pr!, head: "c".repeat(40) } };
+  await t.mark(1, updated.pr.head);
   const coordinator = { ...worker, id: updated.threadId, projectId: "other", snoozedUntil, links: [updated] };
   vi.spyOn(t.store, "pollThreads").mockReturnValue([worker, coordinator]);
   const compare = vi.fn<typeof compareHeads>().mockResolvedValue("conflict");

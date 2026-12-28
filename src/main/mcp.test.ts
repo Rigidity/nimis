@@ -229,7 +229,7 @@ describe("nimis MCP server", () => {
 
     const ready = tools.find(tool => tool.name === "mark_ready")?.description;
     expect(ready).toContain("only after clean independent review covers a PR's current changes, even while CI runs");
-    expect(ready).toContain("lists it as ready once GitHub shows that commit's checks passed");
+    expect(ready).toContain("lists it as ready once GitHub shows that the reviewed commit's checks passed");
     expect(ready).toContain("If review stops without a clean result, still publish as requested and call this with notReady explaining why");
     expect(ready).toContain("each linked to a visible open worker on this or a linked computer");
     expect(ready).not.toContain("once they can review or merge it");

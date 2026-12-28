@@ -17,7 +17,7 @@ import { prIdentity } from "@shared/workDecision";
 import { shortRef } from "../linkView";
 import { timeAgoPhrase } from "../time";
 import { explained } from "./Failure";
-import { hasNewReport, prList, type LinkedGroup, type LinkedPr, type NameOf, type ReadyItem, type ReviewGroup, type ReviewPr, shorten, stillOpen, stoppedAt, type StuckThread } from "./model";
+import { hasNewReport, prList, QUESTION_OPEN, type LinkedGroup, type LinkedPr, type NameOf, type ReadyItem, type ReviewGroup, type ReviewPr, shorten, stillOpen, stoppedAt, type StuckThread } from "./model";
 import { stackTitle, type Outcome } from "./notes";
 import { OutcomeRow } from "./Outcomes";
 import { dotted, Fold, Items, Problem, Row, Section } from "./parts";
@@ -27,7 +27,7 @@ import { Report, type ReportContext } from "./Report";
 
 /**
  * Ready to look at: PRs an agent marked ready, finished work that hasn't been read, and results agents shared.
- * Then stacks that aren't ready yet, and Stuck: work left that nobody is doing.
+ * Then Stuck: work left that nobody is doing. Then stacks that aren't ready yet.
  */
 export function Ready({ actions, questions = [], reviews, paired = false, onPeer, items, held = [], stuck, outcomes, threads, nameOf, reading, setReading, context }: {
   actions?: CardActions;
@@ -109,9 +109,11 @@ export function Ready({ actions, questions = [], reviews, paired = false, onPeer
     const open = reading === id || prs.some(p => p.id === reading);
     // What someone can act on comes before what only waits. Open, each PR gives its own.
     const why = !open && (issues.find(p => p.stuck) ?? issues[0]);
-    const doing = prs.map(p => p.doing).find(Boolean);
-    const summary = dotted(issues.length > 0 && <Problem>{issues.length} blocked{issues.length < prs.length && " · Ship waits for all PRs"}{why && ` · ${shortRef(why.link.ref, context.repoOf(why.thread.projectId))} ${why.blocker}`}</Problem>,
-      issues.length > 0 && questionOpen(prs, questions) && <Problem>question open</Problem>, doing, `${nameOf(first.thread.projectId)} ${prList(prs, context.repoOf)}`, ...stackDetail(prs), prAge(prs), prs.some(p => p.report?.unread) && "not read yet");
+    const doing = prs.map(p => p.doing).find(d => d && d !== QUESTION_OPEN);
+    const asks = issues.length > 0 && (questionOpen(prs, questions) || prs.some(p => p.doing === QUESTION_OPEN));
+    const summary = dotted(issues.length > 0 && issues.length < prs.length && <Problem>{issues.length} blocked · Ship waits for all PRs</Problem>,
+      why && <Problem>{shortRef(why.link.ref, context.repoOf(why.thread.projectId))} {why.blocker}</Problem>,
+      asks && <Problem>{QUESTION_OPEN}</Problem>, doing, `${nameOf(first.thread.projectId)} ${prList(prs, context.repoOf)}`, ...stackDetail(prs), !held.includes(group) && prAge(prs), prs.some(p => p.report?.unread) && "not read yet");
     return <Fold action={action} threadTitle={first.thread.title} key={id} id={id} icon={<Layers className={isReady(prs) ? "text-info" : "text-muted-foreground"} />} title={title ?? "Stack"} count={`${title ? "stack " : ""}of ${prs.length}`}
       open={open} onToggle={() => setReading(open ? null : id)} summary={summary} onOpen={() => context.onOpen(first.thread.id)}>
       {prs.map(pr => show(pr, null, prs, id))}
@@ -134,8 +136,8 @@ export function Ready({ actions, questions = [], reviews, paired = false, onPeer
   };
   return <>
     {part("ready", "Ready to look at", entries)}
-    {part("held", "Not ready yet", held)}
     {part("stuck", "Stuck", stuck)}
+    {part("held", "Not ready yet", held)}
   </>;
 }
 

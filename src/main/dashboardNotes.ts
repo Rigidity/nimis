@@ -31,8 +31,9 @@ const readyShape = {
   lookClosely: note.optional().describe('What you\'re unsure about or want checked, and where, in a few words, like "rounding on refunds".'),
   stackTitle: text(DASHBOARD_LIMITS.label).optional().describe('For a PR in a stack: what the whole stack does, in a few words, like "CSV import". It titles the stack, so don\'t repeat one PR\'s title. Needed once, for a PR on top of another. Give it again only to change it.'),
   reviewedHead: z.string().trim().toLowerCase().regex(/^[0-9a-f]{40}$/, "Give the commit's full SHA.").optional()
-    .describe("The full SHA of the commit that a clean independent review covers and that was tested. It says nothing about CI. Another commit voids it. Leave it out only if you checked that the repository has no CI. Checks can take a minute to show after a push."),
-  notReady: text(DASHBOARD_LIMITS.why).optional().describe("Why it isn't ready, instead of the fields above. Not just that CI is running (give reviewedHead). Like \"the refund case is untested\" or \"it conflicts with main\"."),
+    .describe("The full SHA of the commit that a clean independent review covers and that was tested. A PR that's ready needs it. It says nothing about CI. Another commit voids it."),
+  noCi: z.literal(true).optional().describe("Only if you checked that the repository has no CI. Without it, a PR with no checks isn't listed, as they can take a minute to show after a push."),
+  notReady: text(DASHBOARD_LIMITS.why).optional().describe("Why it isn't ready, instead of the fields above. Running CI alone is no reason (give reviewedHead). Like \"the refund case is untested\" or \"it conflicts with main\"."),
 };
 const suggestShape = {
   project: z.string().min(1).describe("The project's id or name, from list_projects."),
@@ -81,9 +82,10 @@ export class DashboardNotes {
     let { thread, link } = find();
     const missing = (["changed", "tested"] as const).filter((field) => args[field] === undefined);
     if (args.notReady === undefined && missing.length) throw new Error(`Give ${missing.join(" and ")} for a PR that's ready, or notReady for one that isn't.`);
-    if (args.notReady !== undefined && args.reviewedHead) throw new Error("Give reviewedHead for a clean review, or notReady for a PR that isn't ready, not both.");
+    if (args.notReady === undefined && !args.reviewedHead) throw new Error("Give reviewedHead, the full SHA of the commit that the clean review covers and you tested, or notReady for a PR that isn't ready.");
+    if (args.notReady !== undefined && (args.reviewedHead || args.noCi)) throw new Error("Give reviewedHead for a clean review, or notReady for a PR that isn't ready, not both.");
     // A PR opened or pushed just now may not have been looked at yet, so it isn't known whether it's in a stack, or that it's at that commit.
-    if (args.notReady === undefined && ((!args.stackTitle && link.pr?.below === undefined) || (args.reviewedHead && args.reviewedHead !== link.pr?.head))) {
+    if (args.notReady === undefined && ((!args.stackTitle && link.pr?.below === undefined) || args.reviewedHead !== link.pr?.head)) {
       await Promise.race([this.backend.refreshLinks(thread.id), new Promise((resolve) => setTimeout(resolve, GITHUB_WAIT).unref())]);
       ({ thread, link } = find());
     }
@@ -91,9 +93,8 @@ export class DashboardNotes {
     const below = link.pr?.below ? noteOn(link.ref.replace(/\d+$/, String(link.pr.below))) : undefined;
     const stack = args.stackTitle ? { title: oneLine(args.stackTitle), at: this.now() } : before?.body.stack ?? below?.body.stack;
     if (args.notReady === undefined && link.pr?.below && !stack) throw new Error(`Give stackTitle too, a few words on what the whole stack does, like "CSV import". ${link.ref} is on top of #${link.pr.below}, and the user sees the stack under that title.`);
-    if (args.notReady === undefined && !args.reviewedHead && link.pr?.checks) throw new Error("This PR has checks, so give reviewedHead, the full SHA of the commit that the clean review covers and you tested.");
     const body: ReadyBody = {
-      kind: "ready", changed: args.changed ?? null, tested: args.tested ?? null, lookClosely: args.lookClosely ?? null, notReady: args.notReady ? oneLine(args.notReady) : null, ...(args.reviewedHead && { reviewedHead: args.reviewedHead }), ...(stack && { stack }),
+      kind: "ready", changed: args.changed ?? null, tested: args.tested ?? null, lookClosely: args.lookClosely ?? null, notReady: args.notReady ? oneLine(args.notReady) : null, ...(args.reviewedHead && { reviewedHead: args.reviewedHead }), ...(args.noCi && { noCi: true }), ...(stack && { stack }),
     };
     if (before && before.threadId !== thread.id && this.activeOwner(before)) {
       throw new Error("Another worker owns the readiness note for this PR. Ask that worker to update it.");
@@ -218,7 +219,7 @@ export function dashboardNoteTools(define: DefineTool, mustProject: (backend: Ba
   return {
     mark_ready: define({
       description:
-        "Call this only after clean independent review covers a PR's current changes, even while CI runs. With reviewedHead, the user's dashboard lists it as ready once GitHub shows that commit's checks passed. " +
+        "Call this only after clean independent review covers a PR's current changes, even while CI runs. The user's dashboard lists it as ready once GitHub shows that the reviewed commit's checks passed. " +
         "Substantive fixes need fresh independent review. If review stops without a clean result, still publish as requested and call this with notReady explaining why. " +
         "Mark each qualifying PR of a stack. One is listed only while those below it are ready too, each linked to a visible open worker on this or a linked computer. " +
         "GitHub calls a stacked PR mergeable even if it conflicts with the default branch, so check that yourself. " +

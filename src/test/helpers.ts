@@ -416,6 +416,6 @@ export function legacyPrivateAssistant(store: Store, name: string, model = "clau
   return thread;
 }
 
-/** The commit a thread's PR is at, for a mark that says it was reviewed. */
+/** The commit a thread's PR is at, for a mark that says it was reviewed. Any one while GitHub hasn't said. */
 export const liveHead = (backend: Backend, id: string, ref: string) =>
-  backend.getThread(id)!.links.find((l) => l.ref === ref)?.pr?.head ?? undefined;
+  backend.getThread(id)!.links.find((l) => l.ref === ref)?.pr?.head ?? "a".repeat(40);

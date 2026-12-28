@@ -166,14 +166,21 @@ it("shows a stack that isn't ready apart from Ready, with why, its order and an 
   const question = item({ kind: "question", question: "Which format?", context: "", options: [], recommended: null, why: null, held: null, carryingOn: null, decided: null },
     { id: "q", revision: 1, projectId: "web", answer: null, closed: null, stage: null, outdated: null, unconfirmed: false });
   const html = page([note({ stack: { title: "Receipts", at: 1 } }), { ...note({}), id: "two", pr: "acme/web#2" }, question], stack);
-  expect(html).toMatch(/Not ready yet <span[^>]*>1<.*Receipts <span[^>]*>stack of 2<.*2 blocked · #1 checks running.*question open.*web #1, #2/s);
+  expect(html).toMatch(/Not ready yet <span[^>]*>1<.*Receipts <span[^>]*>stack of 2<.*#1 checks running.*question open.*web #1, #2/s);
   expect(html).not.toMatch(/Ready to look at|>Ship<|>Stuck |stopped/);
   expect(html).toContain("1 not ready yet");
-  expect(html).not.toContain("Nothing needs you");
+  // The question isn't the only thing that says so.
+  expect(page([note({})], stack)).not.toContain("Nothing needs you");
   const { held } = dashboard({ projects, threads: stack, waiting: [], tasks: {}, live, notes: notesByPr([note({}), { ...note({}), id: "two", pr: "acme/web#2" }]) });
   const open = renderToStaticMarkup(createElement(Ready, { setReading: vi.fn(), context, nameOf: () => "web", reviews: [], items: [], held, stuck: [], outcomes: [], threads: stack, reading: held[0].id }));
   expect(open).toMatch(/Tax line.*Checks running.*Totals.*Waiting for #1 below it to be ready.*Ask anything…/s);
   expect(open).not.toContain("fix it");
+  // Closed, it names what needs work before what only waits, and who is on it.
+  const failing = [{ ...stack[0], status: "running" }].map(t => ({ ...t, links: [t.links[0], { ...t.links[1], pr: { ...t.links[1].pr!, checks: "failing" } }] })) as Thread[];
+  expect(page([note({}), { ...note({}), id: "two", pr: "acme/web#2" }], failing)).toMatch(/Not ready yet.*#1 checks running.*being worked on/s);
+  const left = [failing[0], { ...failing[0], id: "other", status: "idle", links: [failing[0].links[1]] }] as Thread[];
+  left[0] = { ...left[0], links: [failing[0].links[0]] };
+  expect(page([note({}), { ...note({}), id: "two", threadId: "other", pr: "acme/web#2" }], left)).toMatch(/Not ready yet.*#2 checks failed.*being worked on/s);
 });
 
 it("offers a reply to an idle report listed in In progress", () => {
