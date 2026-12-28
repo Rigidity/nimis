@@ -1,5 +1,8 @@
 import { type ReactNode, useLayoutEffect, useRef } from "react";
 import type { QuestionItem } from "@shared/dashboard";
+import { desktopName } from "@shared/desktop";
+import { LinkedRow } from "./LinkedPrs";
+import { Button } from "@/components/ui/button";
 import { reviewTarget } from "@shared/dashboardReview";
 import type { CardActions } from "../QuestionCard";
 import { SavedQuestion } from "./Questions";
@@ -14,22 +17,24 @@ import { prIdentity } from "@shared/workDecision";
 import { shortRef } from "../linkView";
 import { timeAgoPhrase } from "../time";
 import { explained } from "./Failure";
-import { hasNewReport, prList, type NameOf, type ReadyItem, type ReviewGroup, type ReviewPr, shorten, stillOpen, stoppedAt, type StuckThread } from "./model";
+import { hasNewReport, prList, type LinkedGroup, type LinkedPr, type NameOf, type ReadyItem, type ReviewGroup, type ReviewPr, shorten, stillOpen, stoppedAt, type StuckThread } from "./model";
 import { stackTitle, type Outcome } from "./notes";
 import { OutcomeRow } from "./Outcomes";
 import { dotted, Fold, Items, Problem, Row, Section } from "./parts";
 import { useConflicts } from "./ReadyMerges";
-import { NoteLines, ReadyNote } from "./ReadyNote";
+import { NoteLines, putAway, ReadyNote } from "./ReadyNote";
 import { Report, type ReportContext } from "./Report";
 
 /**
  * Ready to look at: PRs an agent marked ready, finished work that hasn't been read, and results agents shared.
  * Then Stuck: work left that nobody is doing.
  */
-export function Ready({ actions, questions = [], reviews, items, stuck, outcomes, threads, nameOf, reading, setReading, context }: {
+export function Ready({ actions, questions = [], reviews, paired = false, onPeer, items, stuck, outcomes, threads, nameOf, reading, setReading, context }: {
   actions?: CardActions;
   questions?: readonly QuestionItem[];
-  reviews: readonly ReviewGroup[];
+  reviews: readonly (ReviewGroup | LinkedGroup)[];
+  paired?: boolean;
+  onPeer?: (trust: string, id: string) => void;
   items: readonly ReadyItem[];
   stuck: readonly (ReviewGroup | StuckThread)[];
   outcomes: readonly Outcome[];
@@ -44,7 +49,7 @@ export function Ready({ actions, questions = [], reviews, items, stuck, outcomes
   const conflictsOf = useConflicts(items.flatMap(i => i.kind === "pr" && !i.basedOn && mergeRepo(i.link) ? [i.link] : []));
   const groups = [...reviews, ...stuck.filter((s): s is ReviewGroup => !("kind" in s))];
   const opened = groups.find(g => (g.prs.length > 1 && g.id === reading) || g.prs.some(p => p.id === reading));
-  const last = useRef<{ reading: string; group: ReviewGroup }>(undefined);
+  const last = useRef<{ reading: string; group: ReviewGroup | LinkedGroup }>(undefined);
   useLayoutEffect(() => {
     // A review may move sections or disappear while its thread works. Don't open a
     // newly attached report just because the same PR was open before the refresh.
@@ -54,18 +59,37 @@ export function Ready({ actions, questions = [], reviews, items, stuck, outcomes
     if (!opened) setReading(stillOpen(groups, previous.group) ?? null);
     else if (hasNewReport(opened, previous.group)) setReading(null);
   });
-  const firstReady = new Map(reviews.map(group => [group.prs.find(p => !p.blocker)?.id, group]));
-  type Entry = ReviewGroup | StuckThread | Extract<ReadyItem, { kind: "report" }> | { kind: "outcome"; id: string; outcome: Outcome };
+  type Entry = ReviewGroup | LinkedGroup | StuckThread | Extract<ReadyItem, { kind: "report" }> | { kind: "outcome"; id: string; outcome: Outcome };
+  type ReviewEntry = ReviewGroup | LinkedGroup | Extract<ReadyItem, { kind: "report" }>;
+  const age = (e: ReviewEntry) => "since" in e ? e.since : e.prs[0].since;
+  const holds = (e: ReviewEntry) => "since" in e ? 0 : e.prs[0].holdsUp;
   const entries: Entry[] = [
-    ...items.flatMap<Entry>(i => i.kind === "report" ? [i] : firstReady.get(i.id) ?? []),
+    ...[...reviews, ...items.filter(i => i.kind === "report")].sort((a, b) => holds(b) - holds(a) || age(a) - age(b)),
     ...outcomes.map(outcome => ({ kind: "outcome" as const, id: `outcome:${outcome.id}`, outcome })),
   ];
-  const show = (item: ReviewPr | Extract<ReadyItem, { kind: "report" }>, action?: ReactNode, stack: ReviewPr[] = [], stackId: string | null = null) => (
-    <ReadyRow action={action} key={item.id} stack={stack} item={item} project={nameOf(item.thread.projectId)} open={reading === item.id} onToggle={() => setReading(reading !== item.id ? item.id : stackId)} context={context} />
+  const show = (item: ReviewPr | Extract<ReadyItem, { kind: "report" }>, action?: ReactNode, stack: (LinkedPr | ReviewPr)[] = [], stackId: string | null = null) => (
+    <ReadyRow paired={paired} action={action} key={item.id} stack={stack} item={item} project={nameOf(item.thread.projectId)} open={reading === item.id} onToggle={() => setReading(reading !== item.id ? item.id : stackId)} context={context} />
   );
-  const prsOf = (entry: Entry) => "kind" in entry ? [] : entry.prs;
+  const prsOf = (entry: Entry) => "prs" in entry && Array.isArray(entry.prs) ? entry.prs : [];
   const entry = (group: Entry) => {
     if ("kind" in group) {
+      if (group.kind === "linked") {
+        const { id, prs } = group;
+        const member = (p: typeof prs[number]) => p.kind === "pr" ? show(p, null, prs, id)
+          : <LinkedRow key={p.peer.trustId + p.id} item={p} open={reading === p.id} onThread={onPeer}
+            onToggle={() => setReading(reading !== p.id ? p.id : prs.length === 1 ? null : id)} />;
+        if (prs.length === 1) return member(prs[0]);
+        const open = reading === id || prs.some(p => p.id === reading);
+        const title = stackTitle(prs.map(p => p.kind === "pr" ? p.note : p.row.note && { body: p.row.note }));
+        const computers = new Set(prs.map(p => p.kind === "pr" ? "This computer" : desktopName(p.peer)));
+        const issues = prs.filter(p => p.kind === "pr" && p.blocker).length;
+        return <Fold key={id} id={id} icon={<Layers className="text-info" />} title={title ?? "Stack"} count={`${title ? "stack " : ""}of ${prs.length}`}
+          open={open} onToggle={() => setReading(open ? null : id)}
+          summary={dotted(issues > 0 && <Problem>{issues} blocked</Problem>, ...stackDetail(prs), prs.map(p => p.kind === "pr" ? p.link.ref : p.row.ref).join(", "), ...computers)}>
+          <p className="px-3 py-2 text-xs text-muted-foreground">Each reply goes to the worker for the selected PR only.</p>
+          {prs.map(member)}
+        </Fold>;
+      }
       if (group.kind === "report") return show(group);
       if (group.kind === "thread" && group.question && actions) return <SavedQuestion key={group.id} item={group.question} open={reading === group.id} onToggle={() => setReading(reading === group.id ? null : group.id)} actions={actions} />;
       if (group.kind === "thread") return <StuckRow key={group.id} item={group} project={nameOf(group.thread.projectId)} open={reading === group.id} onToggle={() => setReading(reading === group.id ? null : group.id)} context={context} />;
@@ -110,7 +134,7 @@ export function Ready({ actions, questions = [], reviews, items, stuck, outcomes
 }
 
 const FIX = "Say “fix it”, or ask anything…";
-const isReady = (prs: readonly ReviewPr[]) => prs.some(p => !p.blocker);
+const isReady = (prs: readonly (ReviewPr | LinkedPr)[]) => prs.some(p => p.kind === "linked" || !p.blocker);
 
 /** Since when it's been ready, or nobody has worked on it. */
 function prAge(prs: readonly ReviewPr[]): string {
@@ -130,11 +154,11 @@ export function prDetail({ link, basedOn, blocker }: ReviewPr): string {
 }
 
 /** What a closed stack says is unusual about its PRs' checks and reviews. */
-export function stackDetail(prs: readonly ReviewPr[]): string[] {
+export function stackDetail(prs: readonly (ReviewPr | LinkedPr)[]): string[] {
   const some = (n: number, all: string, one: string) => !n ? [] : [n === prs.length ? all : `${n} of ${prs.length} ${one}`];
   return [
-    ...some(prs.filter(p => p.link.pr && !p.link.pr.checks).length, "no checks", "without checks"),
-    ...some(prs.filter(p => p.link.pr?.review === "review-required").length, "review required", "need a review"),
+    ...some(prs.filter(p => p.kind === "linked" ? p.row.noChecks : p.link.pr && !p.link.pr.checks).length, "no checks", "without checks"),
+    ...some(prs.filter(p => p.kind === "linked" ? p.row.reviewRequired : p.link.pr?.review === "review-required").length, "review required", "need a review"),
   ];
 }
 
@@ -162,7 +186,7 @@ function StuckRow({ item: { thread, failed, unread, prTitle, prs, notes, actionP
 }
 
 /** `stack` is all of the stack it's listed in, if any. */
-function ReadyRow({ item, stack, project, open, onToggle, context, action }: { action?: ReactNode; item: Extract<ReadyItem, { kind: "report" }> | ReviewPr; stack: ReviewPr[]; project: string; open: boolean; onToggle: () => void; context: ReportContext }) {
+function ReadyRow({ paired, item, stack, project, open, onToggle, context, action }: { paired: boolean; action?: ReactNode; item: Extract<ReadyItem, { kind: "report" }> | ReviewPr; stack: (LinkedPr | ReviewPr)[]; project: string; open: boolean; onToggle: () => void; context: ReportContext }) {
   const { thread } = item;
   if (item.kind === "report") {
     return (
@@ -198,7 +222,7 @@ function ReadyRow({ item, stack, project, open, onToggle, context, action }: { a
       title={title}
       detail={<>
         <span className="block">
-          {project} {ref}
+          {paired && "This computer · "}{project} {ref}
           {branch && <span className={compact ? "@max-md/ready:hidden" : undefined}> · <span className="font-mono"><bdi>{branch.branch}</bdi>{!afterAbove && <> → <bdi>{branch.base}</bdi></>}</span></span>}
           {detail && ` · ${detail}`}{(!item.blocker || !stack.length || !isReady(stack)) && ` · ${prAge([item])}`}
           {item.report?.unread && " · not read yet"}
@@ -212,7 +236,8 @@ function ReadyRow({ item, stack, project, open, onToggle, context, action }: { a
       onOpen={() => context.onOpen(thread.id)}
       web={{ url: `https://github.com/${link.ref.replace("#", "/pull/")}`, label: `View ${ref} on GitHub` }}
     >
-      <Review item={item} inStack={stack.length > 1} context={context} />
+      <Review item={item} member={stack.some(p => p.kind === "linked")} inStack={stack.length > 1} context={context} />
+      {paired && item.note && !item.blocker && <Button size="sm" variant="ghost" onClick={() => void putAway(item.note!.id, `Removed ${ref} from dashboards.`, item.note!.revision)}>Take off this list</Button>}
     </Row>
   );
 }
@@ -226,14 +251,14 @@ function ReviewReport({ item: { thread, report }, context, refs }: { item: Revie
 }
 
 /** An open PR's description, and what can be done about it. In a stack, replies and answers are under the whole stack. */
-function Review({ item, inStack, context }: { item: ReviewPr; inStack: boolean; context: ReportContext }) {
+function Review({ item, member, inStack, context }: { item: ReviewPr; member: boolean; inStack: boolean; context: ReportContext }) {
   const { thread, link, note } = item;
   const target = reviewTarget(thread.id, link, item.afterEdit);
   return <>
     <PrDescription key={JSON.stringify(target)} target={target} auto={context.loadRemoteImages} empty={note && !note.body.notReady && <NoteLines note={note} />} />
-    {!inStack && <>
+    {(!inStack || member) && <>
       <ReviewReport key={thread.id} item={item} context={context} refs={[target.ref]} />
-      <div className="flex p-3"><Reply key={thread.id} target={target} thread={thread} placeholder={item.blocker || item.basedOn ? FIX : "Ship it, or ask anything…"} /></div>
+      <div className="flex p-3"><Reply key={thread.id} member={member} target={target} thread={thread} placeholder={item.blocker || item.basedOn ? FIX : "Ship it, or ask anything…"} /></div>
     </>}
   </>;
 }

@@ -2,6 +2,7 @@ import { createElement, type ReactNode } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { expect, it, vi } from "vitest";
 import { notesByPr, type DashboardItem } from "@shared/dashboard";
+import type { DesktopState } from "@shared/desktop";
 import type { DashboardAction } from "@shared/dashboardReview";
 import type { Project, TaskCounts, Thread } from "@shared/types";
 import { dashboardCards, type SavedCards } from "../dashboardItems";
@@ -41,10 +42,10 @@ const item = (body: object, extra: object = {}) => ({ id: "i", state: "open", th
 const note = (body: object) => item({ kind: "ready", changed: "Shows tax.", tested: "Unit tests.", lookClosely: "rounding", notReady: null, ...body }, { pr: "acme/web#1" });
 const context: ReportContext = { jiraSite: "", loadRemoteImages: false, repoOf: () => "acme/web", onOpen: vi.fn() };
 const onOpen = vi.fn();
-const page = (written: DashboardItem[] | null, shown = threads, actions: DashboardAction[] = [], tasks: Record<string, TaskCounts> = {}) => {
+const page = (written: DashboardItem[] | null, shown = threads, actions: DashboardAction[] = [], tasks: Record<string, TaskCounts> = {}, peers: DesktopState[] = []) => {
   const snapshot = written && { items: written, closed: [], actions };
   const saved: SavedCards = { snapshot, failed, retry: retry.saved, cards: snapshot && dashboardCards(snapshot, { client: "me", paired: false }, () => false) };
-  return renderToStaticMarkup(createElement(DashboardPage, { projects, threads: shown, waiting: [], saved, tasks, settings: null, loadRemoteImages: false, loaded: true, linked: null, onOpen }));
+  return renderToStaticMarkup(createElement(DashboardPage, { projects, threads: shown, waiting: [], saved, tasks, settings: null, loadRemoteImages: false, loaded: true, linked: null, peers, onOpen }));
 };
 
 it("puts notes, results and suggestions on the page", () => {
@@ -54,6 +55,17 @@ it("puts notes, results and suggestions on the page", () => {
   expect(all).not.toContain("rounding");
   expect(all).toContain("Formats compared");
   expect(all).toContain("Faster start");
+});
+
+it("counts a linked review once alongside local results, demos and saved previews", () => {
+  const peer = { online: true, device: "12345678", name: "Studio", readyElsewhere: ["acme/web#1"],
+    readyPrs: [{ ref: "acme/web#1", title: "Linked review", threadId: "remote", below: null }] } as unknown as DesktopState;
+  const result = (title: string, extra = {}) => item({ kind: "outcome", title, text: "Details", ...extra }, { id: title });
+  const html = page([note({}), result("Comparison"), result("Walkthrough", { experience: { kind: "demo" } }),
+    result("Recording", { saved: true })], threads, [], {}, [peer]);
+  expect(html).toContain("2 ready to look at · 1 to try");
+  expect(html).toMatch(/Linked review.*Studio.*Comparison.*Things to try.*Walkthrough.*Saved for later.*Recording/s);
+  expect(html).not.toContain("Tax line");
 });
 
 it("counts and lists saved questions beside them", () => {

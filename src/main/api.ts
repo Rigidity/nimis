@@ -197,7 +197,7 @@ export function createHandlers(backend: Backend, host: HostServices): Handlers {
     readyConflicts: () => backend.readyMerges.conflicts(backend.listProjects()),
     answerDashboardItem: (input, device) => backend.dashboard.answer(input, device),
     resendDashboardAnswer: (id) => backend.dashboard.resend(id),
-    dismissDashboardItem: (id) => backend.dashboard.dismiss(id),
+    dismissDashboardItem: (id, revision) => backend.dashboard.dismiss(id, revision),
     organizeOutcome: (id, revision, action) => backend.dashboard.organizeOutcome(id, revision, action),
     reopenDashboardItem: (id) => backend.dashboard.reopen(id),
     startDashboardItem: (id) => backend.dashboard.start(id),

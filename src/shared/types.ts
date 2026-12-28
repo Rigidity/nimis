@@ -2268,7 +2268,7 @@ export interface NimisApi {
   /** Tries again to send an answer that couldn't be (AnswerDelivery "unsent"). */
   resendDashboardAnswer(answerId: string): Promise<import("./dashboard").DashboardItem>;
   /** Puts away an outcome, suggestion or ready note, an answer that wasn't sent, or a change its thread never confirmed. */
-  dismissDashboardItem(id: string): Promise<void>;
+  dismissDashboardItem(id: string, revision?: number): Promise<void>;
   /** Move an open result without answering or dismissing it. */
   organizeOutcome(id: string, revision: number, action: import("./dashboard").OutcomeAction): Promise<void>;
   /** Undoes a close from chat, with the thread's settling, or by dismissDashboardItem. */

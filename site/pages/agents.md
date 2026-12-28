@@ -30,3 +30,5 @@ Use `share_outcome` for a result with concrete next steps. For a hands-on activi
 ## Report a pull request
 
 Use `link` to associate the PR with its implementing thread. Verify the live head, independent review of the current changes and configured CI. If blocked or reworking it, call `mark_ready` with `notReady` and the reason. Once clear, give `changed`, `tested` and any `lookClosely` note. Readiness grants no merge permission.
+
+Before reporting a PR ready, check that it appears on the dashboard. For linked work, use `list_dashboard` with scope `all` on a computer with control, or have the implementing worker check its own dashboard. Avoid adding a duplicate link.

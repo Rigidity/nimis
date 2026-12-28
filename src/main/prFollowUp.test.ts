@@ -37,6 +37,27 @@ describe("delegated PR follow-up", () => {
     return { ...t, parent, worker, watch, refresh };
   }
 
+  it("uses the idle coordinator once when a delegated watch omits CI and never exceeds a cancelled worker budget", async () => {
+    let now = Date.now();
+    const t = await assigned(false, () => now);
+    const reminders = (id: string) => t.backend.getEvents(id).filter(e => e.event.kind === "user" && e.event.text.includes("No readiness decision"));
+    const pass = async (head: string) => {
+      t.github.setStatus("acme/app", 1, { head, checks: "passing", running: 0 });
+      await t.refresh();
+      now += 60_001;
+      await t.refresh();
+    };
+    await pass("abc");
+    await waitFor(() => t.idle(t.parent), "lead idle");
+    await t.refresh();
+    expect(reminders(t.parent)).toHaveLength(1);
+    expect(reminders(t.worker)).toEqual([]);
+    t.backend.unwatchThread(t.parent, t.worker);
+    await pass("new");
+    expect(reminders(t.worker)).toEqual([]);
+    expect(reminders(t.parent)).toHaveLength(1);
+  });
+
   it.each([true, false])("private feedback cancels previous automatic follow-up (assistant %s)", async assistant => {
     const t = await assigned(assistant);
     const item = t.backend.listPrAssignments().find(w => w.ownerId === t.parent && w.pr === ref)!;
@@ -126,6 +147,8 @@ describe("delegated PR follow-up", () => {
     expect(t.userTexts(worker)[2]).toContain("checks passed");
     expect(t.backend.prFollowUp(worker)?.continueOnPass).toBe(false);
     await waitFor(() => t.notes(parent).some(n => n.includes("CI rollup passing")), "verbose");
+    // Either the verbose CI report or the passing follow-up can get there first.
+    expect(t.store.getValue("readyReminder:" + ref + ":abc")).toBe(worker);
     expect(t.notes(parent).join("")).not.toContain("app#2 at");
     github.setStatus("acme/app", 1, { head: "next" });
     await refresh();
@@ -265,6 +288,7 @@ describe("delegated PR follow-up", () => {
     await refresh(0);
     expect(t.userTexts(t.worker)).toHaveLength(2);
     expect(t.userTexts(t.worker)[1]).toContain("checks passed");
+    expect(t.userTexts(t.worker)[1]).toContain("No readiness decision");
     await waitFor(() => t.idle(t.worker), "continuation done");
     await refresh(1);
     await refresh(0);

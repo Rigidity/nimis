@@ -15,7 +15,7 @@ export const suggestions = (items: readonly DashboardItem[]): Suggestion[] =>
   items.filter((i): i is Suggestion => shown(i) && i.body.kind === "suggestion").sort((a, b) => b.createdAt - a.createdAt);
 
 /** What agents last called the stack that the notes are about. */
-export const stackTitle = (notes: readonly (ReadyNote | undefined)[]): string | undefined =>
+export const stackTitle = (notes: readonly (Pick<ReadyNote, "body"> | undefined)[]): string | undefined =>
   notes.flatMap((n) => n?.body.stack ?? []).reduce<ReadyNote["body"]["stack"]>((a, b) => (a && a.at >= b.at ? a : b), undefined)?.title;
 
 export function splitOutcomes(items: readonly DashboardItem[]) {

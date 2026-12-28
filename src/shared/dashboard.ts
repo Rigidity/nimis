@@ -247,6 +247,8 @@ export type QuestionItem = DashboardItem<QuestionBody>;
 export const isQuestion = (item: DashboardItem): item is QuestionItem => item.body.kind === "question";
 
 export interface DashboardSnapshot {
+  /** PRs the user took off this list. A new mark brings one back. */
+  dismissed?: string[];
   /** Open copies of PRs already seen merged, shared with the sidebar count. */
   stale?: string[];
   actions?: import("./dashboardReview").DashboardAction[];

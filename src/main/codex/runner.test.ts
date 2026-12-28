@@ -1070,6 +1070,42 @@ describe("CodexRunner", () => {
     await runner.stop();
   });
 
+  it("leaves refused readiness notices for a fresh eligibility check without starting another turn", async () => {
+    const { server, runner } = setup();
+    runner.send({ text: "go", images: [] }, "m1");
+    await tick();
+    server.notify("turn/started", { threadId: "codex-thread", turn: { id: "turn-a" } });
+    server.handle("turn/steer", () => { throw new Error("No active turn."); });
+    const onSteerRefused = vi.fn();
+    runner.send({ text: "Reminder", images: [], onSteerRefused }, "m2", "next");
+    await tick();
+    server.notify("turn/completed", { threadId: "codex-thread", turn: { id: "turn-a", status: "completed" } });
+    await tick();
+    expect(onSteerRefused).toHaveBeenCalledTimes(1);
+    expect(server.count("turn/start")).toBe(1);
+    await runner.stop();
+  });
+
+  it.each([true, false])("keeps a stopped reminder and user steer unread without retrying either (accepted %s)", async accepted => {
+    const { server, runner, records } = setup();
+    runner.send({ text: "go", images: [] }, "m1");
+    await tick();
+    server.notify("turn/started", { threadId: "codex-thread", turn: { id: "turn-a" } });
+    server.notify("item/started", { threadId: "codex-thread", item: { type: "userMessage", id: "u1", clientId: "m1", content: [] } });
+    server.handle("turn/steer", () => accepted ? { turnId: "turn-a" } : Promise.reject(new Error("No active turn.")));
+    const onSteerRefused = vi.fn();
+    runner.send({ text: "Reminder", images: [], onSteerRefused }, "m2", "next");
+    runner.send({ text: "One more thing", images: [] }, "m3", "next");
+    await tick();
+    await runner.interrupt();
+    server.notify("turn/completed", { threadId: "codex-thread", turn: { id: "turn-a", status: "interrupted" } });
+    await tick();
+    expect(records().find(r => r.kind === "turn-end")).toMatchObject({ unread: ["m2", "m3"] });
+    expect(onSteerRefused).not.toHaveBeenCalled();
+    expect(server.count("turn/start")).toBe(1);
+    await runner.stop();
+  });
+
   it("keeps live coordinator provenance separate from untrusted text through Codex delivery", async () => {
     const { server, runner } = setup();
     const origin = "Immediate idleOnly delivery from coordinator.";

@@ -4,6 +4,7 @@
 // What agents asked or decided comes from dashboardItems.ts instead.
 // Kept free of React so it can be tested; DashboardPage.tsx draws it.
 
+import type { DesktopState, LinkedReady } from "@shared/desktop";
 import { isOpenPr, latestLink, prWorkers } from "@shared/readyMerges";
 import { prReady } from "@shared/dashboard";
 import { currentConflict, openReviews, type DashboardAction } from "@shared/dashboardReview";
@@ -110,11 +111,27 @@ export interface ReviewGroup {
   prs: ReviewPr[];
 }
 
+export interface LinkedPr {
+  kind: "linked";
+  id: string;
+  basedOn?: string;
+  since: number;
+  holdsUp: number;
+  peer: DesktopState;
+  row: LinkedReady;
+}
+
+export interface LinkedGroup {
+  kind: "linked";
+  id: string;
+  prs: (ReviewPr | LinkedPr)[];
+}
+
 export interface DashboardModel {
   waiting: WaitingItem[];
   ready: ReadyItem[];
   /** The stacks that the PRs in `ready` are in, with those that aren't ready. */
-  reviews: ReviewGroup[];
+  reviews: (ReviewGroup | LinkedGroup)[];
   /** Work left that nobody is doing, by thread, or by stack for marked PRs. The longest first. */
   stuck: (ReviewGroup | StuckThread)[];
   /** What agents are working on, or what waits for GitHub. */
@@ -123,6 +140,9 @@ export interface DashboardModel {
 }
 
 export interface DashboardInput {
+  /** Decisions owned by linked workers, including blockers and dismissals. */
+  linked?: LinkedPr[];
+  elsewhere?: ReadonlyMap<string, boolean>;
   /** In the sidebar's order. */
   projects: readonly Project[];
   threads: readonly Thread[];
@@ -200,20 +220,27 @@ const isBusy = (t: Thread, tasks: DashboardInput["tasks"]) => t.status === "awai
  * `attended`: whether someone sees to what a thread left.
  */
 function openPrs(
-  { threads, tasks, live, notes, stale }: Pick<DashboardInput, "threads" | "tasks" | "live" | "notes" | "stale">,
+  { threads, tasks, live, notes, elsewhere, stale }: Pick<DashboardInput, "threads" | "tasks" | "live" | "notes" | "elsewhere" | "stale">,
+  pending: ReadonlySet<string>,
   attended: (thread: Thread) => boolean,
   handling: (thread: Thread, key: string) => Thread | undefined,
 ): OpenPr[] {
   const byPr = openReviews(threads);
   for (const ref of stale ?? []) byPr.delete(ref);
   for (const ref of Object.keys(live?.merged ?? {})) byPr.delete(ref);
+  // A newer mark or dismissal cannot move a pending request to another worker.
+  for (const key of elsewhere?.keys() ?? []) if (!pending.has(key)) byPr.delete(key);
   const prs = [...byPr].map(([key, linked]): OpenPr => {
     const workers = prWorkers(linked, id => live?.open[id]?.coordinators ?? []);
-    const shown = workers.filter(({ thread }) => isListed(thread));
-    const { thread } = (shown.length ? shown : workers).reduce((a, b) => (recentActivity(b.thread) > recentActivity(a.thread) ? b : a));
+    // A visible co-implementer keeps a snoozed sender’s recovery row reachable.
+    const shown = (pending.has(key) ? linked : workers).filter(({ thread }) => isListed(thread));
+    const mark = notes?.get(key);
+    const owner = linked.find(l => l.thread.id === mark?.threadId);
+    const note = mark?.threadId !== undefined && !owner ? undefined : mark;
+    const preferred = pending.has(key) ? undefined : owner;
+    const { thread } = preferred ?? (shown.length ? shown : workers).reduce((a, b) => (recentActivity(b.thread) > recentActivity(a.thread) ? b : a));
     // Each thread keeps its own copy: the newest is what GitHub said last.
     const link = latestLink(linked);
-    const note = notes?.get(key);
     const lead = workers.map(w => handling(w.thread, key)).find(Boolean);
     return {
       key, thread, link, note, lead,
@@ -232,6 +259,7 @@ function openPrs(
     if (pr.link.pr?.below === undefined) return "checking GitHub";
     if (!pr.below) return null;
     const below = all.get(pr.below);
+    if (elsewhere?.has(pr.below)) return elsewhere.get(pr.below) ? null : `waiting for #${pr.link.pr.below} below it to be ready`;
     // Once one merges, GitHub has yet to say what those on top of it merge into.
     if (!below && done.has(pr.below)) return "checking GitHub";
     if (!below) return `goes on top of #${pr.link.pr.below}, which no open thread here works on`;
@@ -240,7 +268,7 @@ function openPrs(
   return prs.map((pr) => ({
     ...pr, blocker: blockerOf(pr),
     // Nor does anyone here work on what it's on top of.
-    stuck: pr.stuck || (!pr.blocker && !!pr.below && !all.has(pr.below) && !done.has(pr.below) && !pr.lead && !attended(pr.thread)),
+    stuck: pr.stuck || (!pr.blocker && !!pr.below && !elsewhere?.has(pr.below) && !all.has(pr.below) && !done.has(pr.below) && !pr.lead && !attended(pr.thread)),
   }));
 }
 
@@ -283,7 +311,7 @@ export function remainingWaiting(waiting: readonly WaitingItem[], actions: reado
       : action.reviews.some(p => p.ref === prIdentity(w.link.ref))));
 }
 
-export function dashboard({ projects, threads, waiting, tasks, live, asking, notes, reading, actions = [], edits, stale, answers = [], itemTitles }: DashboardInput): DashboardModel {
+export function dashboard({ projects, threads, waiting, tasks, live, asking, notes, reading, elsewhere, linked = [], actions = [], edits, stale, answers = [], itemTitles }: DashboardInput): DashboardModel {
   const byId = new Map(threads.map((t) => [t.id, t]));
   /** The threads that tell the user what this one found, unless that's no longer so. Two that watch each other report to nobody. */
   const leadsOf = (id: string) => {
@@ -300,13 +328,14 @@ export function dashboard({ projects, threads, waiting, tasks, live, asking, not
   const handling = (thread: Thread, key?: string) => leadsOf(thread.id).find(lead => isBusy(lead, tasks)
     && live?.open[thread.id]?.attendedBy?.some(a => a.id === lead.id && a.activityAt === lead.activityAt && (!a.pr || a.pr === key)));
   // One that waits for the user is listed there already.
-  const all = openPrs({ threads, tasks, live, notes, stale }, t => isBusy(t, tasks) || stopped.has(t.id) || asks(t), handling);
+  const pending = new Set(actions.flatMap(a => a.reviews.map(r => r.ref)));
+  const all = openPrs({ threads, tasks, live, notes, elsewhere, stale }, pending, t => isBusy(t, tasks) || stopped.has(t.id) || asks(t), handling);
   const listed = all.filter(pr => isListed(pr.thread));
   const progress: ProgressItem[] = [];
   const stuck: DashboardModel["stuck"] = [];
   // Group first. Removing one member must never turn the rest into a smaller
   // review with a Ship shortcut or a reply addressed to just part of the stack.
-  const complete = reviewGroups(listed, edits);
+  const complete = reviewGroups(listed, linked.filter(p => !pending.has(prIdentity(p.row.ref)!)), edits);
   const grouped = new Set(complete.flatMap(g => g.prs.map(p => p.id)));
   const covered = new Set<string>();
   const represented = new Set<string>();
@@ -378,18 +407,24 @@ export function dashboard({ projects, threads, waiting, tasks, live, asking, not
       working: isWorking(thread, tasks[threadId]), unread: false, notes: [] });
   }
   const groups = complete.filter(group => {
+    // Mixed stacks have separate fields per member. A local reply must leave
+    // the linked worker reachable, without offering a partial Ship shortcut.
+    if ("kind" in group) {
+      group.prs = group.prs.filter(p => p.kind === "linked" || !covered.has(prIdentity(p.link.ref)!));
+      return true;
+    }
     if (!group.prs.some(p => covered.has(prIdentity(p.link.ref)!))) return true;
     for (const p of group.prs) covered.add(prIdentity(p.link.ref)!);
     return false;
   });
   const prs = listed.filter(pr => !covered.has(pr.key));
-  const reviews = groups.filter((g) => g.prs.some((p) => !p.blocker));
-  const stuckReviews = groups.filter((g) => !reviews.includes(g) && g.prs.some((p) => p.stuck));
+  const reviews = groups.filter((g) => "kind" in g || g.prs.some((p) => !p.blocker));
+  const stuckReviews = groups.filter((g): g is ReviewGroup => !("kind" in g) && !reviews.includes(g) && g.prs.some((p) => p.stuck));
   stuck.push(...stuckReviews);
-  const idsIn = (some: readonly ReviewGroup[]) => new Set(some.flatMap((g) => g.prs.map((p) => p.id)));
+  const idsIn = (some: readonly OpenGroup[]) => new Set(some.flatMap((g) => g.prs.map((p) => p.id)));
   const [inReady, inStuck] = [idsIn(reviews), idsIn(stuckReviews)];
   const ready: ReadyItem[] = reviews.flatMap(group => group.prs.flatMap(p =>
-    !p.blocker && p.note ? [{ ...p, note: p.note }] : []));
+    p.kind === "pr" && !p.blocker && p.note ? [{ ...p, note: p.note }] : []));
   for (const thread of open) {
     if (stopped.has(thread.id)) continue;
     const working = isWorking(thread, tasks[thread.id]);
@@ -457,7 +492,7 @@ export function dashboard({ projects, threads, waiting, tasks, live, asking, not
     if (blockedReport) {
       const grouped = stuckReviews.flatMap(g => g.prs).find(p => p.thread.id === thread.id);
       for (const group of groups) {
-        for (const p of group.prs) if (p.thread.id === thread.id) p.report = null;
+        for (const p of group.prs) if (p.kind === "pr" && p.thread.id === thread.id) p.report = null;
       }
       if (grouped) {
         grouped.report = { unread, prs: summary(left, false).prs, notes: notesOf(left) };
@@ -494,14 +529,16 @@ export function prList(prs: readonly Pick<ReviewPr, "link" | "thread">[], repoOf
   return (refs.length > 6 ? [...refs.slice(0, 5), `${refs.length - 5} more`] : refs).join(", ");
 }
 
+type OpenGroup = ReviewGroup | LinkedGroup;
+
 /** A review can gain an unread reply without changing its PR or stack ID. */
-export function hasNewReport(group: ReviewGroup, previous: ReviewGroup): boolean {
-  return group.prs.some(p => p.report?.unread && !previous.prs.some(old =>
-    old.report && old.thread.id === p.thread.id && recentActivity(old.thread) === recentActivity(p.thread)));
+export function hasNewReport(group: OpenGroup, previous: OpenGroup): boolean {
+  return group.prs.some(p => p.kind === "pr" && p.report?.unread && !previous.prs.some(old =>
+    old.kind === "pr" && old.report && old.thread.id === p.thread.id && recentActivity(old.thread) === recentActivity(p.thread)));
 }
 
 /** The stack or pull request to show open once the stack that was, `opened`, isn't listed: its bottom one merged, and the rest are listed without it. */
-export function stillOpen(groups: readonly ReviewGroup[], opened: ReviewGroup): string | undefined {
+export function stillOpen(groups: readonly OpenGroup[], opened: OpenGroup): string | undefined {
   const rest = groups.find((g) => g.prs.some((pr) => opened.prs.some((p) => p.id === pr.id)));
   return rest && !hasNewReport(rest, opened) ? (rest.prs.length > 1 ? rest.id : rest.prs[0].id) : undefined;
 }
@@ -511,31 +548,42 @@ export const stoppedAt = (threads: readonly Thread[]): number => Math.max(...thr
 
 /** Follow direct GitHub edges only. A missing base still groups its siblings. Manual
  * dependencies never become part of the scope of a stack. Keep blocked members visible. */
-function reviewGroups(prs: readonly OpenPr[], edits?: Record<string, string>): ReviewGroup[] {
-  const byKey = new Map(prs.map(p => [p.key, p]));
-  const groups = new Map<string, ReviewGroup>();
-  const above = new Map<string, OpenPr[]>();
+function reviewGroups(local: readonly OpenPr[], linked: readonly LinkedPr[], edits?: Record<string, string>): DashboardModel["reviews"] {
+  type Member = ReviewPr | LinkedPr;
+  const prs: Member[] = [...local.map((p): ReviewPr => ({
+    kind: "pr", id: "pr:" + p.key, thread: p.thread, link: p.link, since: p.link.createdAt,
+    holdsUp: 0, afterEdit: edits?.[p.key], basedOn: p.below, note: p.note, blocker: p.blocker, stuck: p.stuck,
+  })), ...linked];
+  const ids = new Set(prs.map(p => p.id));
+  const groups = new Map<string, Member[]>();
+  const above = new Map<string, Member[]>();
   for (const p of prs) {
-    if (!p.below) continue;
-    if (!above.has(p.below)) above.set(p.below, []);
-    above.get(p.below)!.push(p);
+    if (!p.basedOn) continue;
+    const base = "pr:" + p.basedOn;
+    if (!above.has(base)) above.set(base, []);
+    above.get(base)!.push(p);
   }
   const seen = new Set<string>();
-  function add(p: OpenPr, root: string) {
-    if (seen.has(p.key)) return;
-    seen.add(p.key);
-    const group = groups.get(root) ?? { id: "stack:" + root, thread: p.thread, prs: [] };
-    const children = (above.get(p.key) ?? []).sort((a, b) =>
-      (above.get(b.key)?.length ?? 0) - (above.get(a.key)?.length ?? 0) || a.link.createdAt - b.link.createdAt);
-    group.prs.push({ kind: "pr", id: "pr:" + p.key, thread: p.thread, link: p.link, since: p.link.createdAt,
-      holdsUp: children.length, afterEdit: edits?.[p.key], basedOn: p.below, note: p.note, blocker: p.blocker, stuck: p.stuck });
+  function add(p: Member, root: string) {
+    if (seen.has(p.id)) return;
+    seen.add(p.id);
+    const group = groups.get(root) ?? [];
+    const children = (above.get(p.id) ?? []).sort((a, b) =>
+      (above.get(b.id)?.length ?? 0) - (above.get(a.id)?.length ?? 0) || a.since - b.since);
+    group.push({ ...p, holdsUp: children.length });
     groups.set(root, group);
     for (const child of children) add(child, root);
   }
-  for (const p of prs) if (!p.below || !byKey.has(p.below)) add(p, p.below ?? p.key);
-  for (const p of prs) add(p, p.key); // cycles stay blocked
-  return [...groups.values()].filter(g => g.prs.some(p => p.note && !p.note.body.notReady))
-    .sort((a, b) => b.prs[0].holdsUp - a.prs[0].holdsUp || a.prs[0].since - b.prs[0].since);
+  for (const p of prs) if (!p.basedOn || !ids.has("pr:" + p.basedOn)) add(p, p.basedOn ?? p.id.slice(3));
+  for (const p of prs) add(p, p.id.slice(3)); // cycles stay blocked
+  const result: DashboardModel["reviews"] = [];
+  for (const [root, members] of groups) {
+    const id = "stack:" + root;
+    if (members.every(p => p.kind === "pr")) {
+      if (members.some(p => p.note && !p.note.body.notReady)) result.push({ id, thread: members[0].thread, prs: members });
+    } else result.push({ kind: "linked", id, prs: members });
+  }
+  return result.sort((a, b) => b.prs[0].holdsUp - a.prs[0].holdsUp || a.prs[0].since - b.prs[0].since);
 }
 
 function progressText(thread: Thread, working: boolean, prs: string, lead: Thread | undefined): Pick<ProgressItem, "text" | "tone"> {

@@ -1,3 +1,6 @@
+import { prIdentity } from "@shared/workDecision";
+import type { DesktopState } from "@shared/desktop";
+import { linkedPrs } from "./LinkedPrs";
 import { Coffee } from "lucide-react";
 import { type ReactNode, type RefObject, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import type { Project, Settings, TaskCounts, Thread } from "@shared/types";
@@ -41,6 +44,9 @@ export interface DashboardProps {
   failure?: ReactNode;
   /** How much waits on linked computers, which this page doesn't list. Null without any. */
   linked: number | null;
+  peers?: readonly DesktopState[];
+  peerError?: boolean;
+  onPeer?: (trust: string, id: string) => void;
   /** Set, to a new number each time, when the user came here: the page takes the focus. Not when Nimis opens on it. */
   visit?: number;
   onOpen: (threadId: string) => void;
@@ -50,7 +56,7 @@ export interface DashboardProps {
  * The page to come back to: what waits for the user, what's ready to look at and, folded, the rest.
  * Each part is its own component, and shows nothing while it's empty.
  */
-export function DashboardPage({ projects, threads, waiting, saved, tasks, settings, loadRemoteImages, loaded, failure, linked, visit, onOpen }: DashboardProps) {
+export function DashboardPage({ projects, threads, waiting, saved, tasks, settings, loadRemoteImages, loaded, failure, linked, peers = [], peerError = false, onPeer, visit, onOpen }: DashboardProps) {
   const { live, failed, retry } = useDashboardLive(useMemo(() => liveKey(threads, tasks), [threads, tasks]), loaded);
   const [reading, setReading] = useState<string | null>(null);
   const { cards, snapshot } = saved;
@@ -71,11 +77,17 @@ export function DashboardPage({ projects, threads, waiting, saved, tasks, settin
   });
   const answers = useMemo(() => cards ? [...cards.withAgent, ...cards.closed, ...cards.waiting]
     .filter(card => movedAnswer(card, threads)) : [], [cards, threads]);
-  const model = useMemo(() => {
+  const { model, missing } = useMemo(() => {
+    const { rows, missing, bases } = linkedPrs(peers, peerError);
     // Keep the report behind its question while the phone sends the answer.
     const asking = new Set(questions.flatMap(q => q.state === "open" && !q.body.decided && q.threadId ? [q.threadId] : []));
-    return dashboard({ projects, threads, waiting, tasks, live, asking, notes, reading, actions: requests, edits: snapshot?.edits, stale: snapshot?.stale, answers, itemTitles });
-  }, [projects, threads, waiting, tasks, live, questions, notes, reading, requests, snapshot?.edits, snapshot?.stale, answers, itemTitles]);
+    const elsewhere = new Map<string, boolean>();
+    for (const key of snapshot?.dismissed ?? []) if (!notes?.has(key)) elsewhere.set(key, false);
+    for (const peer of peers) for (const ref of peer.readyElsewhere ?? []) elsewhere.set(ref, false);
+    for (const ref of bases) elsewhere.set(ref, true);
+    for (const { row } of rows) elsewhere.set(prIdentity(row.ref)!, true);
+    return { missing, model: dashboard({ linked: rows, elsewhere, projects, threads, waiting, tasks, live, asking, notes, reading, actions: requests, edits: snapshot?.edits, stale: snapshot?.stale, answers, itemTitles }) };
+  }, [projects, threads, waiting, tasks, live, questions, notes, reading, requests, snapshot, peers, peerError, answers, itemTitles]);
   const moved = new Set(answers.map(card => card.id));
   const holding = useRef(new Set<string>());
   const asked = useMemo(() => holdingFirst(cards?.waiting ?? [], threads, tasks, holding.current), [cards, threads, tasks]).filter(c => !moved.has(c.id));
@@ -107,6 +119,9 @@ export function DashboardPage({ projects, threads, waiting, saved, tasks, settin
         <header>
           <h1 tabIndex={-1} className="text-xl font-semibold tracking-tight">Dashboard</h1>
           <p role="status" className="mt-1 text-muted-foreground">{!loaded && failure ? "" : !ready ? "Loading…" : !(clear && (unknown || !nothing)) && summary(counts, linked)}</p>
+          {(missing.length > 0 || peerError) && <p role="status" className="mt-1 text-sm text-muted-foreground wrap-anywhere">
+            Can’t check ready PRs on {missing.join(", ") || "linked computers — couldn’t refresh"}.
+          </p>}
         </header>
         {!loaded && failure}
         {ready && (
@@ -118,7 +133,7 @@ export function DashboardPage({ projects, threads, waiting, saved, tasks, settin
               <Waiting items={model.waiting} tasks={tasks} asked={asked} actions={actions} nameOf={nameOf} onOpen={onOpen} />
             </RoleReviewProviders.Provider>
             {cards && <DecidedForNow items={cards.decided} actions={actions} />}
-            <Ready actions={actions} questions={questions} reviews={model.reviews} items={model.ready} stuck={model.stuck} outcomes={shared.ready} threads={threads} nameOf={nameOf} reading={reading} setReading={setReading} context={context} />
+            <Ready actions={actions} questions={questions} reviews={model.reviews} paired={peers.length > 0} onPeer={onPeer} items={model.ready} stuck={model.stuck} outcomes={shared.ready} threads={threads} nameOf={nameOf} reading={reading} setReading={setReading} context={context} />
             <ThingsToTry items={shared.trying} later={shared.later} threads={threads} nameOf={nameOf} reading={reading} setReading={setReading} context={context} />
             <Suggestions items={suggested.filter(i => !local.some(a => "start" in a && a.start === i.id))} threads={threads} nameOf={nameOf} onOpen={onOpen} />
             {(starting.length > 0 || model.progress.length > 0 || model.done.length > 0 || answered.length > 0) && (

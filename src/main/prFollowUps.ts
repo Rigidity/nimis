@@ -1,4 +1,5 @@
 import { permissionWithin, type PrStatus, type Settings, type Thread, type ThreadLink } from "@shared/types";
+import { prIdentity } from "@shared/workDecision";
 import type { Store } from "./db";
 import type { Desktops } from "./desktops";
 import { OPEN_STATES } from "./links";
@@ -77,7 +78,7 @@ export interface PrFollowUpsHost {
   /** Whether a message from nimis could be sent to the thread now. */
   canTakeNote(thread: Thread): boolean;
   /** Starts a turn on a note from nimis. Throws if it can't. */
-  send(id: string, text: string): void;
+  send(id: string, text: string, passing?: ThreadLink): void;
   /** Starting that turn failed. */
   turnFailed(id: string, err: unknown): void;
   /** Sends what's held about the thread once snoozed threads' news is next resumed. */
@@ -105,7 +106,13 @@ export class PrFollowUps {
     return this.prRoutes;
   }
 
+  // Exhausting or cancelling a route must never unlock an extra paid worker turn.
+  private rememberBudget(id: string, route: PrRoute) {
+    this.store.setSetting("readyBudget:" + id + ":" + prIdentity(route.ref), true);
+  }
+
   assign(id: string, route: PrRoute): void {
+    this.rememberBudget(id, route);
     this.prRoutes.set(id, route);
     this.savePrRoutes();
   }
@@ -158,6 +165,7 @@ export class PrFollowUps {
     const saved = this.store.getValue<[string, PrRoute][]>("prFollowAssignments");
     if (!saved) return;
     for (const [id, route] of saved) {
+      this.rememberBudget(id, route);
       const worker = this.store.getThread(id);
       const owner = this.store.getThread(route.parent);
       const link = worker?.links.find(l => l.id === route.linkId && l.ref === route.ref);
@@ -361,7 +369,7 @@ export class PrFollowUps {
       `Only for routine progress requiring no coordination reply exactly ${ROUTINE_PR_REPLY}.`;
     // @endprompt
     try {
-      this.host.send(id, text);
+      this.host.send(id, text, passing ? link : undefined);
     } catch (err) {
       this.host.turnFailed(id, err);
     }

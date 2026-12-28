@@ -19,7 +19,28 @@ export interface DesktopJob {
   pending?: string;
   error?: string;
 }
+export interface LinkedReady {
+  readyAt?: number;
+  missingBase?: boolean;
+  noChecks?: boolean;
+  reviewRequired?: boolean;
+  snoozed?: boolean;
+  ref: string;
+  title: string;
+  threadId: string;
+  below: number | null;
+  into?: string;
+  note?: import("./dashboard").ReadyBody;
+  /** Only on controlling links. Identifies this revision under this grant. */
+  dismiss?: string;
+}
+
 export interface DesktopState {
+  /** Absent while offline, on an older version or without thread sharing. */
+  readyPrs?: LinkedReady[];
+  /** A worker here owns these decisions, including any blocked or dismissed PRs. */
+  readyElsewhere?: string[];
+  readyBases?: string[];
   /** Per-device views. The top-level peer fields support the original two-Mac API. */
   peers?: DesktopState[];
   name?: string;
@@ -76,6 +97,7 @@ export interface DesktopUpdate {
   failed?: string;
 }
 export interface DesktopResponse {
+  sent?: import("./dashboardReview").ReplySent;
   missingThread?: true;
   directory?: DesktopDirectory;
   conversation?: DesktopConversation;
@@ -100,6 +122,7 @@ export type DesktopAction =
   /** `have` lists the directoryKeys of the directories the asker holds, which come back without the directory. */
   | { op: "state"; have?: string[] }
   | { op: "view"; device: string; trustId: string }
+  | { op: "dismissReady"; device: string; trustId: string; dismiss: string }
   | { op: "endRolling"; id: string }
   | { op: "lan"; enabled: boolean; discovery: boolean; manual?: string }
   | { op: "invite"; local: string; remote: string; address?: string }
@@ -186,6 +209,7 @@ export type DesktopRequest =
   | ({ operation: string; revision: string; id: string } & (
       | { kind: "sidebar"; command: SidebarAction }
       | { kind: "create"; text: string; workspace: "worktree" | "local" }
+      | { kind: "replyReady"; mark: string; text: string }
       | { kind: "send" | "queue" | "steer"; text: string; plainNames?: number[] }
       /** Only a computer that marks messages as unread is asked to. */
       | { kind: "resend"; uuid: string }

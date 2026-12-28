@@ -140,6 +140,8 @@ describe("assistant guidance", () => {
       "Publish requested PRs even if review stops without a clean result",
       "including no progress or a round limit, call mark_ready with a clear notReady reason and report the gap without restarting the loop",
       "Use notReady as soon as work resumes or readiness lapses",
+      "Call mark_ready to list the PR once it meets the requirements. Before reporting a PR ready, make sure it is listed",
+      "For linked work, verify the entry with list_dashboard (scope all) or have the worker mark it. Never add a duplicate link",
       "Ship only with the user's authorization. At merge time verify the live head matches the authorized, independently reviewed and tested revision",
     ]) expect(prompt).toContain(rule);
   });
