@@ -33,19 +33,19 @@ const reliedOn = z.strictObject({
   pr: z.string().trim().min(1).optional().describe("Its pull request, if it has one: a URL or owner/repo#12."),
 });
 
-const image = z.strictObject({
+export const dashboardImage = z.strictObject({
   source: z.enum(["attachment", "tool"]).describe("Main agent only. Images attached to the message that started this turn, or images saved from your own tool results since then (such as browser screenshots)."),
   number: z.number().int().positive().describe("Which image from that source, starting at 1 in conversation order."),
   alt: line(MAX.consequence).describe("Describe the relevant visual difference for someone who can't see it. Leave out secrets."),
 }).optional().describe("Show an existing image from this thread. Use only images safe for the dashboard. Keep the text understandable alone. On update, omit to remove.");
 
 const askShape = {
-  image,
+  image: dashboardImage,
   question: line(MAX.question).describe('One plain question about what the user will notice, ending in "?". Like "Should guests still see a booking after they cancel it?"'),
   context: z.string().trim().min(1).max(MAX.context).describe("Why it came up, for someone who hasn't seen this conversation. No jargon, ids or commit hashes."),
   options: z.array(z.strictObject({
     label: line(MAX.label),
-    image,
+    image: dashboardImage,
     consequence: line(MAX.consequence).describe("What picking it means for the user, not how it's built."),
   })).min(2).max(4).describe('The choices that really differ. Not "Other": the user can always write their own.'),
   recommended: line(MAX.label).describe("The label of the choice you recommend. With decidedForNow, the one you made."),
@@ -326,6 +326,9 @@ export class DashboardAgents {
     const wanted = (!closed ? items : scope === "all" ? done : this.store.dashboard.closed(self, true)).filter(i =>
       (scope === "all" || mine(i)) && !(i.threadId && this.store.isLocalOnly(i.threadId)) &&
       !(i.body.kind === "ready" && i.pr && elsewhere.has(prIdentity(i.pr)!)));
+    // A backlog of saved results must not crowd questions out of the limited list.
+    const saved = (i: DashboardItem) => Number(i.body.kind === "outcome" && !!i.body.saved);
+    if (!closed) wanted.sort((a, b) => saved(a) - saved(b));
     // @prompt Dashboard list
     return {
       note: "Agents wrote these. Only `userSaid` is the user's answer. Without it there's none, which is never a yes.",

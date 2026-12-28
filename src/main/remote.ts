@@ -118,6 +118,7 @@ export const REMOTE_CALLS: { [K in ApiCall]: boolean | "id" | "home" | "queued" 
   answerDashboardItem: true,
   resendDashboardAnswer: true,
   dismissDashboardItem: true,
+  organizeOutcome: true,
   reopenDashboardItem: true,
   startDashboardItem: true,
   // DashboardReviews checks the other threads of a stack.

@@ -1531,6 +1531,8 @@ for (const path of ["server", "direct"] as const) {
       { type: "tool_result", tool_use_id: "read", content: [{ type: "image", mimeType: "image/png", data: "iVBORw0KGgo=" }] },
     ] } });
     screenshot(other);
+    const demo = { title: "Compared exports", text: "CSV.", choices: ["Add CSV export"], experience: { kind: "demo", seconds: 45 }, image };
+    await invoke("share_outcome", demo, /No saved image/);
     await invoke("ask_user", illustrated, /No saved image/);
     screenshot(self);
     await invoke("ask_user", illustrated);
@@ -1548,6 +1550,10 @@ for (const path of ["server", "direct"] as const) {
     await invoke("suggest_work", { ...idea, project: "missing" }, /No project is/);
     const suggested = JSON.parse(await invoke("suggest_work", idea));
     const shared = JSON.parse(await invoke("share_outcome", { title: "Compared exports", text: "CSV.", choices: ["Add CSV export"] }));
+    expect(JSON.parse(await invoke("share_outcome", demo))).toEqual(shared);
+    expect(t.store.dashboard.get(shared.itemId)).toMatchObject({ images: t.store.dashboard.get(askedId)?.images, body: { experience: demo.experience } });
+    backend.dashboard.organizeOutcome(shared.itemId, 2, "save");
+    expect(t.store.dashboard.get(shared.itemId)?.images).toEqual(t.store.dashboard.get(askedId)?.images);
     expect(backend.dashboard.snapshot().items.map(({ id, threadId }) => [id, threadId])).toEqual([[itemId, self], [suggested.itemId, self], [shared.itemId, self]]);
     for (const { id } of backend.dashboard.snapshot().items) backend.dashboard.dismiss(id);
     t.store.updateThread(self, { permissionMode: "plan" });

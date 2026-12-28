@@ -6,6 +6,8 @@ import { z } from "zod";
 import { DASHBOARD_LIMITS, type DashboardItem, type OutcomeBody, type ReadyBody, type SuggestionBody } from "@shared/dashboard";
 import type { Project, Thread, ThreadLink } from "@shared/types";
 import { prIdentity } from "@shared/workDecision";
+import { hasCredential } from "@shared/credentialMarkers";
+import { dashboardImage } from "./dashboardAgents";
 import type { Backend } from "./backend";
 import type { Store } from "./db";
 import { type FoundLink, type LinkContext, mustLinkTarget } from "./links";
@@ -38,8 +40,15 @@ const suggestShape = {
 };
 
 const outcomeShape = {
+  experience: z.strictObject({
+    kind: z.enum(["playtest", "demo", "listen", "preview"]).describe("What the user can try. Previewing the instructions starts nothing."),
+    seconds: z.number().int().positive().max(86400).optional().describe("Known clip length or timed exercise in seconds. Omit if uncertain. Never guess."),
+    group: text(DASHBOARD_LIMITS.label).optional().describe("Short shared name for related options in this project. Use the same name on each."),
+    combined: z.boolean().optional().describe("True only for a session covering multiple options in this group. Keep individual options available."),
+  }).optional().describe("Put a hands-on result in Things to try. Say how to try it in text. Omit for ordinary results."),
+  image: dashboardImage,
   choices: z.array(text(DASHBOARD_LIMITS.title).regex(/^(?!\/)[^\p{Cc}\p{Cf}\p{Default_Ignorable_Code_Point}\u2800]+$/u)).min(1).max(4)
-    .describe('One to four distinct next steps, like "Add CSV export" or "Compare Excel support". Each button sends exactly those words to this thread. No tool approvals.'),
+    .describe('One to four distinct next steps, like "Add CSV export" or "Compare Excel support". Each button sends exactly those words to this thread. Name the activity in each choice and use distinct messages across your experiences. No tool approvals.'),
   title: text(DASHBOARD_LIMITS.title).describe('What came of it, in one line, like "CSV is the best export format for us".'),
   text: text(DASHBOARD_LIMITS.outcome).describe("The result in Markdown, complete without this conversation: what was done or found, then what's left."),
 };
@@ -131,14 +140,26 @@ export class DashboardNotes {
     return item;
   }
 
-  shareOutcome(self: string, { title: rawTitle, text, choices }: OutcomeArgs): DashboardItem {
+  shareOutcome(self: string, { title: rawTitle, text, choices, experience, image }: OutcomeArgs): DashboardItem {
     const caller = this.backend.activeCaller(self, true);
     const steps = choices.map(oneLine);
     if (new Set(steps.map(step => step.toLowerCase())).size !== steps.length) throw new Error("Give different next steps.");
     const body: OutcomeBody = { kind: "outcome", title: oneLine(rawTitle), text, choices: steps };
     const { dashboard } = this.store;
-    const before = named(dashboard.open(), "outcome").find((i) => i.threadId === self && same(i.body.title, body.title));
-    const item = before ? dashboard.reword(before.id, body, this.now()) : dashboard.add({ body, ...this.about(caller), leadId: caller.parentId }, this.now());
+    const own = named(dashboard.open({ threadId: self }), "outcome");
+    const before = own.find(i => same(i.body.title, body.title));
+    // A one-tap message carries only the chosen words. Keep the options distinguishable even in a queue.
+    if (experience && own.some(i => i !== before && i.body.experience && i.body.choices?.some(c => steps.some(s => same(s, c))))) {
+      throw new Error("Another experience in this thread offers the same message. Name this activity in each choice.");
+    }
+    if (experience?.combined && !experience.group) throw new Error("Name the group for a combined session.");
+    if (image && !experience) throw new Error("Only an experience takes a preview image.");
+    if (hasCredential([experience?.group, image?.alt].join("\n"))) throw new Error("Leave passwords and keys out of the preview.");
+    if (experience) body.experience = { ...experience, ...(experience.group && { group: oneLine(experience.group) }) };
+    if (before?.body.saved) body.saved = true;
+    if (before?.body.movedToTry) body.movedToTry = true;
+    const stored = image ? { ...body, images: [{ file: this.backend.questionImage(self, image.source, image.number), alt: oneLine(image.alt), option: null }] } : body;
+    const item = before ? dashboard.reword(before.id, stored, this.now()) : dashboard.add({ body: stored, ...this.about(caller), leadId: caller.parentId }, this.now());
     this.backend.dashboard.changed();
     return item;
   }

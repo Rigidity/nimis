@@ -25,6 +25,7 @@ export const TURN_BOUND_TOOLS: readonly string[] = ["ask_user", "manage_thread",
 export function needsCurrentTurn(name: string, input: unknown): boolean {
   const args = input as Record<string, unknown> | undefined;
   switch (name) {
+    case "share_outcome": return args?.image !== undefined;
     case "ask_user": return args?.image !== undefined || (Array.isArray(args?.options) && args.options.some(o => o?.image !== undefined));
     case "send_message": return args?.delivery !== undefined || args?.overrideUsageStop === true;
     case "create_thread": return args?.overrideUsageStop === true;
@@ -311,7 +312,7 @@ The user reads your replies in the Nimis app, on a computer or a paired phone, n
 - Tool calls and their output are usually collapsed, so put what the user needs to see in your reply.`;
 
 /** Every session's way to add to the user's dashboard. The tools say the rest. */
-export const DASHBOARD_NOTES = `The user's dashboard is the Nimis page listing their threads and the PRs agents marked ready. Only add items the user can act on from the dashboard. Use share_outcome with concrete next steps, and keep results without one in chat. If you come across other work worth their time, use suggest_work.
+export const DASHBOARD_NOTES = `The user's dashboard is the Nimis page listing their threads and the PRs agents marked ready. Only add items the user can act on from the dashboard. Use share_outcome with concrete next steps, and keep results without one in chat. For playtests, demos and samples include experience, a safe image when available and seconds only when known. Group related options under the same name, marking the combined session. Choices send messages, so say exactly what you should do. If you come across other work worth their time, use suggest_work.
 For your own and delegated PRs, Ready and Ship both require clean independent review covering the current changes and passing CI on the live head. Verify that CI passed or the repository has no CI configured. Missing or pending results don't count as passing.
 Confirm every required review focus is covered and no blockers or major findings remain. Reuse valid review evidence for unchanged work. Every substantive change, including a fix after the final pass, needs fresh independent review and retesting. Self-review can't clear this requirement.
 Publish requested PRs even if review stops without a clean result. In that case, including no progress or a round limit, call mark_ready with a clear notReady reason and report the gap without restarting the loop. Use notReady as soon as work resumes or readiness lapses. Call mark_ready to list the PR once it meets the requirements. Before reporting a PR ready, make sure it is listed. For linked work, verify the entry with list_dashboard (scope all) or have the worker mark it. Never add a duplicate link.

@@ -54,7 +54,7 @@ Claude and Codex receive shared instructions plus role and session context. Exam
 > \- In local image paths and file links, write a space as %20, \# as %23 and ? as %3F.\
 > \- Tool calls and their output are usually collapsed, so put what the user needs to see in your reply.
 >
-> The user's dashboard is the Nimis page listing their threads and the PRs agents marked ready. Only add items the user can act on from the dashboard. Use share_outcome with concrete next steps, and keep results without one in chat. If you come across other work worth their time, use suggest_work.\
+> The user's dashboard is the Nimis page listing their threads and the PRs agents marked ready. Only add items the user can act on from the dashboard. Use share_outcome with concrete next steps, and keep results without one in chat. For playtests, demos and samples include experience, a safe image when available and seconds only when known. Group related options under the same name, marking the combined session. Choices send messages, so say exactly what you should do. If you come across other work worth their time, use suggest_work.\
 > For your own and delegated PRs, Ready and Ship both require clean independent review covering the current changes and passing CI on the live head. Verify that CI passed or the repository has no CI configured. Missing or pending results don't count as passing.\
 > Confirm every required review focus is covered and no blockers or major findings remain. Reuse valid review evidence for unchanged work. Every substantive change, including a fix after the final pass, needs fresh independent review and retesting. Self-review can't clear this requirement.\
 > Publish requested PRs even if review stops without a clean result. In that case, including no progress or a round limit, call mark_ready with a clear notReady reason and report the gap without restarting the loop. Use notReady as soon as work resumes or readiness lapses. Call mark_ready to list the PR once it meets the requirements. Before reporting a PR ready, make sure it is listed. For linked work, verify the entry with list_dashboard (scope all) or have the worker mark it. Never add a duplicate link.\
@@ -160,7 +160,7 @@ Claude and Codex receive shared instructions plus role and session context. Exam
 > \- In local image paths and file links, write a space as %20, \# as %23 and ? as %3F.\
 > \- Tool calls and their output are usually collapsed, so put what the user needs to see in your reply.
 >
-> The user's dashboard is the Nimis page listing their threads and the PRs agents marked ready. Only add items the user can act on from the dashboard. Use share_outcome with concrete next steps, and keep results without one in chat. If you come across other work worth their time, use suggest_work.\
+> The user's dashboard is the Nimis page listing their threads and the PRs agents marked ready. Only add items the user can act on from the dashboard. Use share_outcome with concrete next steps, and keep results without one in chat. For playtests, demos and samples include experience, a safe image when available and seconds only when known. Group related options under the same name, marking the combined session. Choices send messages, so say exactly what you should do. If you come across other work worth their time, use suggest_work.\
 > For your own and delegated PRs, Ready and Ship both require clean independent review covering the current changes and passing CI on the live head. Verify that CI passed or the repository has no CI configured. Missing or pending results don't count as passing.\
 > Confirm every required review focus is covered and no blockers or major findings remain. Reuse valid review evidence for unchanged work. Every substantive change, including a fix after the final pass, needs fresh independent review and retesting. Self-review can't clear this requirement.\
 > Publish requested PRs even if review stops without a clean result. In that case, including no progress or a round limit, call mark_ready with a clear notReady reason and report the gap without restarting the loop. Use notReady as soon as work resumes or readiness lapses. Call mark_ready to list the PR once it meets the requirements. Before reporting a PR ready, make sure it is listed. For linked work, verify the entry with list_dashboard (scope all) or have the worker mark it. Never add a duplicate link.\
@@ -2467,7 +2467,16 @@ Archive finished work, on this or a paired desktop. Self-settlement waits for tu
 
 Share a result only when the user can act on it here. Give concrete choices they can send back to you in one tap. Leave reports with no next step in chat. Nimis already lists merged PRs and a finished thread's final reply, so don't repeat those. The same title replaces yours.
 
-- `choices` — One to four distinct next steps, like "Add CSV export" or "Compare Excel support". Each button sends exactly those words to this thread. No tool approvals.
+- `experience` — Put a hands-on result in Things to try. Say how to try it in text. Omit for ordinary results.
+- `experience.kind` — What the user can try. Previewing the instructions starts nothing.
+- `experience.seconds` — Known clip length or timed exercise in seconds. Omit if uncertain. Never guess.
+- `experience.group` — Short shared name for related options in this project. Use the same name on each.
+- `experience.combined` — True only for a session covering multiple options in this group. Keep individual options available.
+- `image` — Show an existing image from this thread. Use only images safe for the dashboard. Keep the text understandable alone. On update, omit to remove.
+- `image.source` — Main agent only. Images attached to the message that started this turn, or images saved from your own tool results since then (such as browser screenshots).
+- `image.number` — Which image from that source, starting at 1 in conversation order.
+- `image.alt` — Describe the relevant visual difference for someone who can't see it. Leave out secrets.
+- `choices` — One to four distinct next steps, like "Add CSV export" or "Compare Excel support". Each button sends exactly those words to this thread. Name the activity in each choice and use distinct messages across your experiences. No tool approvals.
 - `title` — What came of it, in one line, like "CSV is the best export format for us".
 - `text` — The result in Markdown, complete without this conversation: what was done or found, then what's left.
 
@@ -2597,6 +2606,12 @@ Follow the user's latest scope and corrections. Complete assigned outcomes, incl
 
 Prefer the simplest design that meets the request. Explain what breaks without added complexity.
 
+## Public documentation
+
+On every change, check what a user or an agent would need to do or expect differently. Update the relevant [public guides](site/pages), landing page or policies in the same PR when behavior, defaults, setup, permissions, data flows or terms change. Use short task-oriented instructions. The same Markdown feeds readers and agents. Keep prompts, maintenance notes and private examples out. Verify policy details before publishing. Follow [site checks](site/README.md) for site edits. If nothing public changes, skip documentation churn.
+
+## Review
+
 Use [CLAUDE.md](CLAUDE.md) for checks, visual evidence and project conventions. Follow [MCP parity](MCP-PARITY.md) for tools, permissions, tests and review controls. For reviewed work use the [review loop](.claude/skills/review-loop/SKILL.md), including independent simplification and coverage of user-facing outcomes.
 ~~~~
 
@@ -2606,6 +2621,8 @@ Use [CLAUDE.md](CLAUDE.md) for checks, visual evidence and project conventions. 
 # Nimis
 
 Follow [shared project rules](AGENTS.md). See [README](README.md) for setup and features.
+
+Apply the [public documentation check](AGENTS.md#public-documentation) on every change.
 
 ## Checks
 

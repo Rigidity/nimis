@@ -14,7 +14,8 @@ import { projectLabels } from "../threadTree";
 import { useNow } from "../time";
 import { keptScroll, SCROLLER } from "./keep";
 import { dashboard, movedAnswer, type WaitingItem } from "./model";
-import { outcomes, suggestions } from "./notes";
+import { ThingsToTry } from "./ThingsToTry";
+import { splitOutcomes, suggestions } from "./notes";
 import { isQuestion, notesByPr } from "@shared/dashboard";
 import { Card } from "./parts";
 import { Answered, answeredCards, DecidedForNow } from "./Questions";
@@ -66,7 +67,7 @@ export function DashboardPage({ projects, threads, waiting, saved, tasks, settin
     const pending = new Set(requests?.map(a => a.item));
     const available = items.filter(i => !pending.has(i.id));
     const itemTitles = new Map([...items, ...snapshot?.closed ?? []].flatMap(i => "title" in i.body ? [[i.id, i.body.title] as const] : []));
-    return { questions: items.filter(isQuestion), notes: snapshot && notesByPr(items), shared: outcomes(available), suggested: suggestions(available), itemTitles };
+    return { questions: items.filter(isQuestion), notes: snapshot && notesByPr(items), shared: splitOutcomes(available), suggested: suggestions(available), itemTitles };
   }, [snapshot, requests]);
   const starting = local.flatMap(a => {
     if (a.status !== "sending") return [];
@@ -107,8 +108,8 @@ export function DashboardPage({ projects, threads, waiting, saved, tasks, settin
     if (visit) page.current?.querySelector("h1")?.focus({ preventScroll: true });
   }, [visit]);
 
-  const counts = { waiting: model.waiting.length + asked.length, decided: cards?.decided.length ?? 0, ready: model.reviews.length + model.ready.filter(i => i.kind === "report").length + shared.length, stuck: model.stuck.length };
-  const clear = !counts.waiting && !counts.decided && !counts.ready && !counts.stuck;
+  const counts = { waiting: model.waiting.length + asked.length, decided: cards?.decided.length ?? 0, ready: model.reviews.length + model.ready.filter(i => i.kind === "report").length + shared.ready.length, trying: shared.trying.length, stuck: model.stuck.length };
+  const clear = !counts.waiting && !counts.decided && !counts.ready && !counts.stuck && !counts.trying;
   const nothing = clear && !model.progress.some((p) => p.unread);
   const answered = cards ? answeredCards(cards, live?.since ?? null).filter(c => !moved.has(c.id)) : [];
   const unknown = failed !== null || saved.failed !== null;
@@ -127,12 +128,13 @@ export function DashboardPage({ projects, threads, waiting, saved, tasks, settin
           <>
             {failed && <LoadFailure text={`Couldn't check for finished work. Threads that just finished are in In progress. ${failed}`} retry={retry} />}
             {saved.failed && <LoadFailure text={`Couldn't load agents' latest questions, notes, results and suggestions.${snapshot ? "" : " Pull requests marked ready are in In progress."} ${saved.failed}`} retry={saved.retry} />}
-            {nothing && !unknown && <Nothing working={new Set(model.progress.filter(p => p.working).map(p => p.thread.id)).size} linked={linked} />}
+            {nothing && !unknown && !shared.later.length && <Nothing working={new Set(model.progress.filter(p => p.working).map(p => p.thread.id)).size} linked={linked} />}
             <RoleReviewProviders.Provider value={settings?.providers}>
               <Waiting items={model.waiting} tasks={tasks} asked={asked} actions={actions} nameOf={nameOf} onOpen={onOpen} />
             </RoleReviewProviders.Provider>
             {cards && <DecidedForNow items={cards.decided} actions={actions} />}
-            <Ready actions={actions} questions={questions} reviews={model.reviews} paired={peers.length > 0} onPeer={onPeer} items={model.ready} stuck={model.stuck} outcomes={shared} threads={threads} nameOf={nameOf} reading={reading} setReading={setReading} context={context} />
+            <Ready actions={actions} questions={questions} reviews={model.reviews} paired={peers.length > 0} onPeer={onPeer} items={model.ready} stuck={model.stuck} outcomes={shared.ready} threads={threads} nameOf={nameOf} reading={reading} setReading={setReading} context={context} />
+            <ThingsToTry items={shared.trying} later={shared.later} threads={threads} nameOf={nameOf} reading={reading} setReading={setReading} context={context} />
             <Suggestions items={suggested.filter(i => !local.some(a => "start" in a && a.start === i.id))} threads={threads} nameOf={nameOf} onOpen={onOpen} />
             {(starting.length > 0 || model.progress.length > 0 || model.done.length > 0 || answered.length > 0) && (
               <Card>
@@ -168,8 +170,8 @@ export function liveKey(threads: readonly Thread[], tasks: DashboardProps["tasks
 }
 
 /** The line under the title, with what needs the user: "4 waiting for you · 2 decided for now · 5 ready to look at · 1 stuck". */
-export function summary({ waiting, decided, ready, stuck }: { waiting: number; decided: number; ready: number; stuck: number }, linked: number | null): string {
-  const parts = [waiting ? `${waiting} waiting for you` : "", decided ? `${decided} decided for now` : "", ready ? `${ready} ready to look at` : "", stuck ? `${stuck} stuck` : ""];
+export function summary({ waiting, decided, ready, stuck, trying }: { waiting: number; decided: number; ready: number; stuck: number; trying?: number }, linked: number | null): string {
+  const parts = [waiting ? `${waiting} waiting for you` : "", decided ? `${decided} decided for now` : "", ready ? `${ready} ready to look at` : "", stuck ? `${stuck} stuck` : "", trying ? `${trying} to try` : ""];
   if (linked) parts.push(`${linked} on linked computers, in the sidebar`);
   return parts.filter(Boolean).join(" · ") || (linked === null ? "All caught up." : "All caught up on this computer.");
 }

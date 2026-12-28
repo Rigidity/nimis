@@ -1,0 +1,33 @@
+# Review and finish work
+
+For GitHub features, install [GitHub CLI](https://cli.github.com/) and run `gh auth status` in your terminal. Sign in with `gh auth login` if needed. Confirm you have access to the repository.
+
+## Open a pull request
+
+Ask the thread to push its branch and open a pull request when you’re ready to share the work. Nimis can pick up the link from the agent’s GitHub activity. If it’s missing, ask the agent to link the PR as the one it’s implementing.
+
+Automatic conflict fixes are on by default and can use your plan or incur charges. Review **Settings → Pull requests → PR problems** or pause future attempts in the PR menu.
+
+## Find what’s ready
+
+- **In progress** shows ongoing work, including PRs waiting for checks.
+- **Waiting for you** includes questions, approvals and new failures. If a fix stalls, check **Stuck** and reply with what to do next.
+- **Ready to look at** includes finished reports as well as pull requests. A green check alone won’t list a PR. The agent needs to mark it ready after independent review and passing checks, with a summary and test results. Conflicts and unresolved reviews can hold it back.
+
+If checks pass before anyone records a decision, Nimis can prompt the agent once per commit. This can start a paid turn on an idle thread.
+
+Update both [linked computers](devices.md) to see ready PRs from either one on your dashboard and paired phone. The heading names any computer whose list is unavailable. With control, you can reply from a desktop to the worker for the selected PR. For a stack spanning computers, reply to each worker separately. The **Ship** shortcut is available only for local reviews.
+
+Open the PR row and check the diff, review feedback and checks on GitHub. To request a change, reply on the dashboard. For example, “Cover a failed payment followed by a retry.” Review the new commit before merging.
+
+## Choose something to try
+
+On the dashboard, open **Things to try** to compare demos, playtests and samples. Choose a combined session or an individual option. A time appears when the duration is known. Opening a preview shows instructions without starting work. Choosing a message or sending a reply puts that result away and can start a thread turn.
+
+Use **Save for later** (**Save** on a phone) to remove one result from the count. Expand **Saved for later** and choose **Restore** to bring it back. Older results stay in **Ready to look at** until you save them or choose **Move to Things to try**.
+
+## Finish the thread
+
+Merge on GitHub or explicitly ask the agent to merge. **Ship** previews what you’ll ask the agent to merge. Check every PR listed before sending, especially for a stack.
+
+Choose **Settle** to move a thread out of the active list. Nimis normally settles it after its PR merges. By default, cleanup can delete eligible settled threads, their branches and worktrees after 72 hours, including ignored files. Save anything important first or change **Clean up settled threads** in Settings.
