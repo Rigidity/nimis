@@ -1,7 +1,9 @@
 import { hash } from "node:crypto";
 import { chmodSync, existsSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
+import { build } from "vite";
 import { describe, expect, it } from "vitest";
+import { buildManifest } from "../../scripts/buildManifest";
 import { commit, makeClone, makeProject, makeRepo, sh, tempDir, waitFor } from "../test/helpers";
 import { workAtRisk } from "./git";
 import { removalRisk } from "./hiddenWork";
@@ -21,6 +23,11 @@ function write(path: string, text = "x\n"): string {
   mkdirSync(dirname(path), { recursive: true });
   writeFileSync(path, text);
   return path;
+}
+
+function manifest(folder: string, names: string[]) {
+  const hashes = Object.fromEntries(names.map((name) => [name, hash("sha256", readFileSync(join(folder, name)))]));
+  return write(join(folder, ".nimis-build.json"), JSON.stringify(hashes));
 }
 
 /** What only removalRisk sees. */
@@ -52,7 +59,7 @@ describe("removalRisk", () => {
 
   it.each([
     ".env", "out/report.md", "node_modules/notes.txt", "out/data.db", "out/notes/.env.local", "out/config.json",
-    "out/report/index.html", "out/local.js", "out/.gradle/signing.jks", "out/.gradle/gradle.properties", "empty/.gitignore",
+    "out/report/index.html", "out/bundle.js", "out/local.js", "out/.gradle/signing.jks", "out/.gradle/gradle.properties", "empty/.gitignore",
     "out/app.min.backup.js", "out/renderer/assets/theme-my-theme.css", "out/renderer/assets/local-12-27-26.js", "out/main/chunks/debug-pre-prod.js",
     "out/renderer/assets/theme-original.css", "out/renderer/assets/local-20261227.js", "out/main/chunks/local-20261227.js", "out/notes/main/index.js",
     "out/renderer/assets/shot-20261227.png", "out/renderer/assets/diagram-original.svg", "out/main/local.js",
@@ -74,6 +81,12 @@ describe("removalRisk", () => {
     write(join(path, "out/main/index.js"), 'import("./chunks/relaunch-BtRH2r9D.js");');
     write(join(path, "out/main/backend.js"));
     write(join(path, "out/main/chunks/relaunch-BtRH2r9D.js"));
+    manifest(join(path, "out/renderer"), [
+      "index.html", "assets/index-D7IRt6Pp.js", "assets/icon-BUjx60nz.png", "assets/reviewWorker-C38mhWnh.js",
+      "assets/code-CLvhMVsD.js", "assets/html-derivative-CIEIIILR.js",
+    ]);
+    manifest(join(path, "out/main"), ["index.js", "backend.js", "chunks/relaunch-BtRH2r9D.js"]);
+    manifest(join(path, "out/preload"), ["index.cjs"]);
     write(join(path, "out/app.min.js"));
     write(join(path, "out/app.js"));
     write(join(path, "out/app.js.map"));
@@ -89,6 +102,9 @@ describe("removalRisk", () => {
     write(join(path, "out/preload/index.cjs"));
     write(join(path, "out/renderer/index.html"), '<script type="module" src="./assets/index-D7IRt6Pp.js"></script>');
     write(join(path, "out/renderer/assets/index-D7IRt6Pp.js"));
+    manifest(join(path, "out/main"), ["index.js"]);
+    manifest(join(path, "out/preload"), ["index.cjs"]);
+    manifest(join(path, "out/renderer"), ["index.html", "assets/index-D7IRt6Pp.js"]);
     const file = "out/renderer/even-hub.html";
     const html = "<title>Nimis → Even Hub</title>";
     const generated = html + `<!-- nimis-even ${hash("sha256", html)} -->`;
@@ -100,7 +116,42 @@ describe("removalRisk", () => {
     }
   });
 
-  it.each(["local-20261227.js", "report-original.js"])("keeps a report with a local script named %s", async (name) => {
+  it("accepts a genuine Vite build, protects edits and never certifies pre-existing files", async () => {
+    const { path, dir } = worktree();
+    const root = join(dir, "source");
+    const outDir = join(path, "out");
+    write(join(root, "index.html"), '<script type="module" src="./index.js"></script>');
+    write(join(root, "index.js"), 'console.log("hello");');
+    const local = write(join(outDir, "assets/shot-preview1.png"), "personal");
+    await build({ configFile: false, root, plugins: [buildManifest()], logLevel: "silent", build: { outDir, emptyOutDir: false } });
+    expect(await hidden(path)).toContain("shot-preview1.png");
+    renameSync(local, join(dir, "saved"));
+    expect(await hidden(path)).toBeNull();
+    const file = join(outDir, "index.html");
+    write(file, readFileSync(file, "utf8") + "local edit");
+    expect(await hidden(path)).toContain("out/index.html");
+  });
+
+  it("keeps modified assets, symlinks and malformed manifests", async () => {
+    const { path, dir } = worktree();
+    const folder = join(path, "out");
+    const name = "assets/icon-BUjx60nz.png";
+    const file = write(join(folder, name), "image");
+    write(join(folder, "index.html"));
+    const record = manifest(folder, ["index.html", name]);
+    expect(await hidden(path)).toBeNull();
+    write(file, "other");
+    expect(await hidden(path)).toContain(name);
+    renameSync(file, join(dir, "saved"));
+    symlinkSync(write(join(dir, "same"), "image"), file);
+    expect(await hidden(path)).toContain(name);
+    for (const bad of ["{", "{}", JSON.stringify({ "../index.html": hash("sha256", "image") })]) {
+      write(record, bad);
+      expect(await hidden(path)).toContain(".nimis-build.json");
+    }
+  });
+
+  it.each(["local-20261227.js", "report-original.js", "report-Original.js", "report-2026-Dec.js", "chart-2026-dec.js"])("keeps a report with a local script named %s", async (name) => {
     const { path } = worktree();
     write(join(path, "out/assets", name));
     write(join(path, "out/index.html"), `<script type="module" src="./assets/${name}"></script>`);
@@ -116,6 +167,14 @@ describe("removalRisk", () => {
     const { path } = worktree();
     write(join(path, "out/assets/local-D7IRt6Pp.js"));
     write(join(path, "out/index.html"), html);
+    expect(await hidden(path)).toContain("out/index.html");
+  });
+
+  it.each(["shot-preview1.png", "shot-2026-W52.png"])("does not trust an unmarked bundle that mentions %s only in comments", async (name) => {
+    const { path } = worktree();
+    write(join(path, "out/index.html"), '<script type="module" crossorigin src="./assets/index-D7IRt6Pp.js"></script>');
+    write(join(path, "out/assets/index-D7IRt6Pp.js"), `// See "./${name}"\n/* new URL("${name}", import.meta.url) */`);
+    write(join(path, "out/assets", name), "personal");
     expect(await hidden(path)).toContain("out/index.html");
   });
 
@@ -550,6 +609,43 @@ describe("removalRisk", () => {
   });
 });
 
+it.each(["report-Original.js", "report-2026-Dec.js", "shot-preview1.png", "shot-2026-W52.png"])(
+  "protects %s through manual and automatic cleanup", async (name) => {
+    let now = Date.now();
+    const t = await makeProject({ backend: { sweepIntervalMs: 0, now: () => now } });
+    commit(t.repo, ".gitignore", "out/\n");
+    const { id } = await t.backend.createThread({ projectId: t.project.id, prompt: "hello", workspace: "worktree" });
+    await waitFor(() => t.statusOf(id) === "idle", "the first turn");
+    const path = t.thread(id)!.worktreePath!;
+    const screenshot = name.endsWith(".png");
+    const script = screenshot ? "index-D7IRt6Pp.js" : name;
+    const html = `<script type="module" crossorigin src="./assets/${script}"></script>`;
+    const index = write(join(path, "out/index.html"), html);
+    if (screenshot) {
+      write(join(path, "out/assets", script), `// See "./${name}"\n/* new URL("${name}", import.meta.url) */`);
+      manifest(join(path, "out"), ["index.html", "assets/" + script]);
+      expect(await hidden(path)).toBeNull();
+    }
+    const file = write(join(path, "out/assets", name), "personal");
+    const reason = screenshot ? name : "out/index.html";
+    await expect(t.backend.deleteThread(id, true)).rejects.toThrow(reason);
+    await t.backend.settleThread(id);
+    await expect(t.backend.removeDiskWorktree(path)).rejects.toThrow(reason);
+    now += 4 * 24 * 3_600_000;
+    await t.backend.sweepSettled();
+    expect(t.thread(id)?.cleanupBlocked).toContain(reason);
+    expect(readFileSync(index, "utf8")).toBe(html);
+    expect(readFileSync(file, "utf8")).toBe("personal");
+    if (screenshot) {
+      renameSync(file, join(t.dir, "saved"));
+      now += 3_600_000;
+      await t.backend.sweepSettled();
+      expect(t.thread(id)).toBeUndefined();
+      expect(existsSync(path)).toBe(false);
+    }
+  },
+);
+
 it.each([true, false])("keeps hidden work through delete, automatic cleanup and disk cleanup (tracked ignore: %s)", async (tracked) => {
   let now = Date.now();
   const t = await makeProject({ backend: { sweepIntervalMs: 0, now: () => now } });
@@ -559,6 +655,7 @@ it.each([true, false])("keeps hidden work through delete, automatic cleanup and 
   const path = t.thread(thread.id)!.worktreePath!;
   write(join(path, "node_modules/lib/index.js"));
   write(join(path, "dist/bundle.js"));
+  write(join(path, "dist/bundle.js.map"));
   const file = write(join(path, tracked ? ".env" : "notes/plan.md"), "local\n");
   if (!tracked) write(join(path, "notes/.gitignore"), "*\n");
   const why = tracked ? /ignored or untracked files.*git status --ignored/ : /untracked notes\/\.gitignore/;
