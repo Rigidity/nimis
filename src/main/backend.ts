@@ -5198,6 +5198,10 @@ export class Backend {
     const action = dashboardAction(threadId, { target, text });
     const requests = this.dashboardActions();
     if (action.ship) {
+      // A local preview can outlive the review it showed after reconnect.
+      if (this.desktops.state().peers?.some(peer => action.reviews.some(pr => peer.readyElsewhere?.includes(pr.ref)))) {
+        throw new Error("This review moved to another computer. Check the dashboard again.");
+      }
       const targets = "stack" in target ? target.stack : "ref" in target ? [target] : [];
       if (targets.some(pr => requests.editedShips.has(pr.ref) || requests.edits[pr.ref] !== pr.afterEdit)) {
         throw new Error("The earlier Ship request was edited or removed. Review it again before sending.");

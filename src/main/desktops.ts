@@ -613,8 +613,12 @@ export class Desktops {
   // A local prerequisite may have changed since the owner last polled.
   private checkReadyRow(p: Peer, mark: string, worker?: string) {
     const rows = this.state().peers?.find(v => v.device === p.device)?.readyPrs;
-    requireThat(mark && rows?.some(r => r.dismiss === mark && (worker === undefined || r.threadId === worker)),
-      "This list changed. Check the owning computer.");
+    const row = rows?.find(r => r.dismiss === mark && (worker === undefined || r.threadId === worker));
+    // The displayed token includes any local withdrawal. Forward only the
+    // owner's original token, never a local message ID.
+    const original = row && p.readyPrs?.find(r => r.ref === row.ref && r.threadId === row.threadId)?.dismiss;
+    requireThat(mark && original, "This list changed. Check the owning computer.");
+    return original;
   }
 
   private clearReady(p: Peer) {
@@ -902,11 +906,12 @@ export class Desktops {
         requireThat(a.trustId === this.trustId(p), "Pairing changed. Reopen the paired thread.");
         requireThat(p.online && p.features.includes("threads/1") && p.directory?.grant === a.grant,
           "Offline or access changed. Reopen the paired thread.");
+        let request = a.request;
         if (a.request.kind === "replyReady") {
           requireThat(p.directory?.control, "View only. Reply on the owning computer.");
-          this.checkReadyRow(p, a.request.mark, a.request.id);
+          request = { ...a.request, mark: this.checkReadyRow(p, a.request.mark, a.request.id) };
         }
-        const result = await this.send(p, "human", a);
+        const result = await this.send(p, "human", { ...a, request });
         requireThat(p.directory?.grant === a.grant, "Access changed. Check the owning computer.");
         const thread: Thread | undefined = result.conversation?.thread;
         if (thread) {
@@ -1036,11 +1041,11 @@ export class Desktops {
       case "dismissReady": {
         const p = this.check(this.byTrust(a.trustId));
         requireThat(p.device === a.device && p.online && p.directory?.control, "This list changed. Check the owning computer.");
-        this.checkReadyRow(p, a.dismiss);
-        await this.send(p, "human", { op: "dismissReady", device: p.device, dismiss: a.dismiss });
+        const dismiss = this.checkReadyRow(p, a.dismiss);
+        await this.send(p, "human", { op: "dismissReady", device: p.device, dismiss });
         // The owner confirmed success. A stale poll or a failed refresh
         // cannot undo the dismissal or make that action safe to retry.
-        const invalidate = () => { p.readyPrs = p.readyPrs?.filter(row => row.dismiss !== a.dismiss); };
+        const invalidate = () => { p.readyPrs = p.readyPrs?.filter(row => row.dismiss !== dismiss); };
         invalidate();
         await p.refreshing?.catch(() => {});
         invalidate();
@@ -2016,7 +2021,11 @@ export class Desktops {
     const rows = [...stack.values()].filter(row => homes.get(prIdentity(row.ref)!) === p);
     const bases = new Set(local.links.flatMap(link => link.pr?.below ? [prIdentity(link.ref)!.replace(/\d+$/, String(link.pr.below))] : []));
     return {
-      readyPrs: rows.filter(row => !row.snoozed), readyElsewhere: keys,
+      readyPrs: rows.filter(row => !row.snoozed).map(row => {
+        const edit = local.edits[prIdentity(row.ref)!];
+        return edit && row.dismiss ? { ...row, dismiss: digest([row.dismiss, edit]) } : row;
+      }),
+      readyElsewhere: keys,
       readyBases: rows.flatMap(row => row.snoozed && bases.has(prIdentity(row.ref)!) ? [prIdentity(row.ref)!] : []),
     };
   }

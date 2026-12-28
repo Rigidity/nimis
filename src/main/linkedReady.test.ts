@@ -557,8 +557,24 @@ it("blocks a stale linked reply when the viewer has already queued Ship for the 
   await x.poll();
   expect(x.state().readyElsewhere).toEqual([ref]);
   expect(x.state().readyPrs).toEqual([]);
-  await expect(x.ui({ ...base, request: { kind: "replyReady", id: remote.id, mark, text: "Ship it",
-    revision: conversation!.revision, operation: crypto.randomUUID() } })).rejects.toThrow(/list changed/);
+  const ship = (token: string) => x.ui({ ...base, request: { kind: "replyReady", id: remote.id, mark: token, text: "Ship it",
+    revision: conversation!.revision, operation: crypto.randomUUID() } });
+  await expect(ship(mark)).rejects.toThrow(/list changed/);
   expect(a.backend.getDashboard().actions).toMatchObject([{ threadId: local.id, status: "paused" }]);
   expect(b.backend.getDashboard().actions).toEqual([]);
+
+  a.backend.snoozeThread(local.id, 5);
+  expect(a.backend.getDashboard().actions).toEqual([]);
+  expect(x.state().readyPrs).toEqual([]);
+  await expect(ship(mark)).rejects.toThrow(/list changed/);
+  a.backend.unsnoozeThread(local.id);
+  const [queued] = a.backend.getQueue(local.id).items;
+  a.backend.removeQueuedMessage(queued.id);
+  const fresh = x.state().readyPrs![0].dismiss!;
+  expect(fresh).not.toBe(mark);
+  const afterEdit = a.backend.getDashboard().edits[ref];
+  expect(() => a.backend.dashboardReply(local.id, { target: { ...target, afterEdit }, text: "Ship it" })).toThrow(/another computer/);
+  await expect(ship(mark)).rejects.toThrow(/list changed/);
+  expect(b.backend.getDashboard().actions).toEqual([]);
+  expect((await ship(fresh)).sent).toBe("sent");
 });
