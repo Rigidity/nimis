@@ -127,7 +127,17 @@ Messages steered in meanwhile appear right away, but Claude only reads them once
 
 ### Messages a stop left unread
 
-A message the agent never read because the turn was stopped, crashed or reached the usage stop says **Not read** under it. Nothing sends your message again by itself, unless only another thread’s agent stopped the turn: then it goes back to the front of the queue. If you stopped it, the queue pauses if something was already waiting there, so that it doesn't start without your message. Send it again, then **Resume** the queue. **Send again** sends it as it was, with its files, and at the end of the queue if the thread is busy. If another thread sent it, it still counts as that thread's message, not yours. A next step you chose on the dashboard still counts as your choice. Answers from [the dashboard](dashboard.md) are sent again or changed there, on the computer the thread is on. The dashboard has them as you gave them there, without edits you made in the queue. Updates from Nimis and scheduled messages are labeled too, but can't be sent again. An update on checks or a pull request that had [joined the turn](#writing-while-an-agent-works) comes again. After **Stop**, one on checks can start a new turn at once, unless a message of yours went unread too. **Stop and pause** always holds it.
+A message the agent never read because the turn was stopped, crashed or reached the usage stop says **Not read** under it. What happens next depends on whose it was:
+
+- **Yours:** nothing sends it again by itself. If something was already waiting, the queue pauses so that it doesn't start without your message. Use **Send again**, then **Resume** the queue. If the thread is busy, your message goes ahead of what waits.
+- **Yours, but only another thread's agent stopped the turn:** it goes back to the front of the queue by itself, along with what you said after it.
+- **A next step you chose on the dashboard:** the same as yours, and it still counts as your choice.
+- **Your answers from [the dashboard](dashboard.md):** send them again or change them there, on the computer the thread is on. The dashboard has them as you gave them there, without edits you made in the queue. The queue pauses for them too.
+- **Another thread's:** **Send again** sends it at the end of the queue if the thread is busy. It still counts as that thread's message, not yours.
+- **An update on checks or a pull request that had [joined the turn](#writing-while-an-agent-works):** it comes again. After **Stop**, one on checks can start a new turn at once, unless a message of yours went unread too. **Stop and pause** always holds it.
+- **Other updates from Nimis and scheduled messages:** they're labeled, but can't be sent again.
+
+**Send again** sends a message as it was, with its files.
 
 When Nimis quotes the conversation to the agent, for example after a compaction or a switch to another provider, it leaves an unread message out and only says that one was discarded, and when it was sent.
 

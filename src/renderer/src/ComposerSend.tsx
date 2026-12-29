@@ -31,6 +31,7 @@ export function ComposerSend({ turnBoundary, queue, keepStop, threadId, busy, jo
   const hasDraft = hasText || hasAttachments;
   const held = queueHeld(queue);
   const showSend = !busy || (hasDraft && !sending);
+  const sendLabel = !busy ? "Send" : joinsTurn ? "Send to the current turn" : held ? "Queue until you resume" : "Queue for after this turn";
   return (
     <>
       {/* Hidden when Send queues too, but Alt+Enter still says the message isn't about this turn. It isn't next to Send, so that a double-click doesn't press Stop, which takes these buttons' place. */}
@@ -86,7 +87,7 @@ export function ComposerSend({ turnBoundary, queue, keepStop, threadId, busy, jo
         </div>
       )}
       {showSend && (
-        <PromptInputSubmit className="rounded-full" disabled={!canSend || !hasDraft} aria-label={joinsTurn ? "Send to the current turn" : "Send"} title={joinsTurn ? "Send to the current turn" : undefined}>
+        <PromptInputSubmit className="rounded-full" disabled={!canSend || !hasDraft} aria-label={sendLabel} title={busy ? sendLabel : undefined}>
           <ArrowUp />
         </PromptInputSubmit>
       )}

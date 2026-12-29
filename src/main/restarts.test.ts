@@ -5,7 +5,7 @@ import { codexInput } from "./codex/events";
 import { DatabaseSync } from "node:sqlite";
 import { join } from "node:path";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
-import { type StoredEvent, type Thread, type ThreadEvent, USER_PAUSE } from "@shared/types";
+import { type StoredEvent, type Thread, type ThreadEvent, UNREAD_PAUSE, USER_PAUSE } from "@shared/types";
 import { buildItems, currentTurnStart } from "../renderer/src/timelineItems";
 import { FakeRunner } from "../sandbox/fakeRunner";
 import { commit, crash, isAlive, makeBackend, makeProject, sh, stubbornChildScript, tempDir, waitFor, waitForPid } from "../test/helpers";
@@ -596,13 +596,53 @@ describe("resuming after a restart", () => {
     expect(second.runnerThreads.map((r) => r.id)).toEqual([thread.id]);
   });
 
-  it.each(["while it waits to resume", "as Nimis quit"])("holds the queue if the user stopped the turn %s with something of theirs unread", async (when) => {
+  /** A thread that Nimis quit on before its agent read "do not merge", with something queued. */
+  function cutOffUnread() {
     const { dir, store } = cutOffThreads([{ id: "t", sessionId: "s", events: [
       { kind: "user", text: "do it", uuid: "first", fromUser: true },
       { kind: "reply", blocks: [{ type: "tool", id: "call", name: "Bash", input: {} }] } as never,
       { kind: "user", text: "do not merge", uuid: "second", fromUser: true },
     ] }]);
     store.enqueue({ id: "q", threadId: "t", text: "then merge it", attachments: [], createdAt: 1, fromUser: true });
+    return { dir, store };
+  }
+
+  it("holds the queue if resuming fails with something of the user's unread", async () => {
+    const { dir } = cutOffUnread();
+    let failed = false;
+    const t = await makeBackend(dir, { runner: (thread, hooks) => {
+      if (!failed) { failed = true; throw new Error("Claude Code couldn't start."); }
+      return new FakeRunner(thread, hooks, { timeScale: 0.02 });
+    }, backend: { readTranscript: async () => ({ received: new Set(["first"]), compactedAt: null }) } });
+    await t.backend.resumeInterrupted();
+    await new Promise((r) => setTimeout(r, 50));
+    expect(failed).toBe(true);
+    expect([t.queued("t"), t.backend.getQueue("t").paused, t.statusOf("t")]).toEqual([["then merge it"], UNREAD_PAUSE, "idle"]);
+  });
+
+  it.each([false, true])("puts the user's unread words first if another agent stops the turn before it resumes (and pauses: %s)", async (pauseQueue) => {
+    const { dir } = cutOffUnread();
+    const t = await makeBackend(dir);
+    await t.backend.interruptThread("t", { fromThread: "lead", pauseQueue });
+    if (pauseQueue) return expect(t.queued("t")).toEqual(["do not merge", "then merge it"]);
+    await t.backend.resumeInterrupted();
+    await waitFor(() => !t.queued("t").length && t.statusOf("t") === "idle", "the queue");
+    expect(t.backend.getEvents("t").flatMap(({ event }) => (event.kind === "user" ? [event.text] : []))).toEqual(["do it", "do not merge", "do not merge", "then merge it"]);
+  });
+
+  it.each([undefined, "lead"])("still marks what went unread if something was typed before a stop ended the resume (by %s)", async (fromThread) => {
+    const { dir } = cutOffUnread();
+    const t = await makeBackend(dir);
+    t.store.dequeue("q");
+    t.backend.sendUserMessage("t", "and lint");
+    await t.backend.interruptThread("t", { fromThread, pauseQueue: true });
+    expect(t.store.unreadMessages("t").has("second")).toBe(true);
+    expect(t.queued("t")).toEqual([...(fromThread ? ["do not merge"] : []), "and lint"]);
+    expect(t.backend.getQueue("t").paused).not.toBeNull();
+  });
+
+  it.each(["while it waits to resume", "as Nimis quit"])("holds the queue if the user stopped the turn %s with something of theirs unread", async (when) => {
+    const { dir, store } = cutOffUnread();
     if (when === "as Nimis quit") store.setSetting("queuePauses", { reasons: {}, stopping: ["t"], failuresLift: true });
     const t = await makeBackend(dir);
     if (when !== "as Nimis quit") await t.backend.interruptThread("t");

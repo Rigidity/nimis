@@ -608,6 +608,24 @@ describe("news of the thread's own PR while a turn runs", () => {
   });
 });
 
+it("news of the thread's own PR never goes ahead of what the user queued", async () => {
+  const t = await ghProject();
+  await t.backend.updateSettings({ notifyPrActivity: true });
+  const id = await t.start("openpr");
+  await t.backend.refreshLinks(id);
+  const runner = t.runners.at(-1)!;
+  const release = holdNextTurn(runner);
+  t.backend.sendUserMessage(id, "the task");
+  t.backend.sendUserMessage(id, "do not push");
+  t.github.setStatus("acme/app", t.pr(id).number, { checks: "failing", failed: [{ name: "test", url: null, summary: null }], running: 0 });
+  await t.backend.refreshLinks(id);
+  expect((runner.send as ReturnType<typeof vi.fn>).mock.calls).toHaveLength(1);
+  expect(t.queued(id)[0]).toBe("do not push");
+  release();
+  await waitFor(() => t.statusOf(id) === "idle", "idle");
+  t.backend.shutdown();
+});
+
 describe("notes that joined a turn which ends before they're read", () => {
   it.each(["stop", "usage stop"])("tell of the thread's PR on a later look (%s)", async (how) => {
     const t = await ghProject({}, { timeScale: 0.2 });

@@ -7,8 +7,8 @@ import { TooltipProvider } from "@/components/ui/tooltip";
 import { ComposerSend } from "./ComposerSend";
 import { joinsTurn, QUEUE_LATER } from "./queueLater";
 
-const render = (joins: boolean, hasText: boolean) => renderToStaticMarkup(createElement(TooltipProvider, null,
-  createElement(PromptInput, { onSubmit: () => {}, children: createElement(ComposerSend, { queue: null, keepStop: false, threadId: "t", busy: true, joinsTurn: joins, sending: false, canSend: true, hasText }) })));
+const render = (joins: boolean, hasText: boolean, queue: ThreadQueue | null = null) => renderToStaticMarkup(createElement(TooltipProvider, null,
+  createElement(PromptInput, { onSubmit: () => {}, children: createElement(ComposerSend, { queue, keepStop: false, threadId: "t", busy: true, joinsTurn: joins, sending: false, canSend: true, hasText }) })));
 
 it("shows a way to queue a draft only while a turn would take it instead, and says what Send does", () => {
   const button = (html: string) => html.match(new RegExp(`<button[^>]*name="${QUEUE_LATER}"[^>]*>`))?.[0];
@@ -18,7 +18,8 @@ it("shows a way to queue a draft only while a turn would take it instead, and sa
   expect(button(render(true, false))).toBeUndefined();
   // Alt+Enter still finds it.
   expect(button(render(false, true))).toMatch(hidden);
-  expect(render(false, true)).toContain('aria-label="Send"');
+  expect(render(false, true)).toContain('aria-label="Queue for after this turn" title="Queue for after this turn"');
+  expect(render(false, true, { threadId: "t", items: [], paused: "The turn was stopped." })).toContain('aria-label="Queue until you resume" title="Queue until you resume"');
 });
 
 it("keeps the queue button clear of where Stop shows once the message is sent, for a double-click", () => {

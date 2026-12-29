@@ -3508,7 +3508,7 @@ export class Store {
   /** After the queue pause is durable, close the interrupted batch and put its
    * unresolved inputs first together. Preserve restrictions on direct input
    * without granting fresh consent or promoting automated reports to edits. */
-  holdInterrupted(threadId: string, text: string, closes: string[], messages: { seq: number; direct: boolean; unsentUser?: boolean; report: boolean; text: string; attachments?: MessageAttachment[]; origin?: QueuedOrigin }[]): StoredEvent {
+  holdInterrupted(threadId: string, text: string, closes: string[], messages: { seq: number; direct: boolean; unsentUser?: boolean; report: boolean; text: string; attachments?: MessageAttachment[]; origin?: QueuedOrigin }[], unread: string[] = []): StoredEvent {
     this.db.exec("BEGIN");
     try {
       // Only inputs typed by the user and still waiting in memory can carry
@@ -3516,7 +3516,7 @@ export class Store {
       const restored = this.requeue(threadId, messages.map(m => ({ ...m, fromUser: m.unsentUser, directEdit: m.direct && !m.unsentUser,
         origin: m.direct ? { plainNames: m.origin?.plainNames, resends: m.origin?.resends, dashboard: m.origin?.dashboard, editedAt: m.origin?.editedAt } : m.origin })));
       const restoredSeqs = restored.map(m => m.seq);
-      const event = this.appendEvent(threadId, { kind: "error", text, closes, restoredSeqs, cutOff: true });
+      const event = this.appendEvent(threadId, { kind: "error", text, closes, restoredSeqs, ...(unread.length && { unread }), cutOff: true });
       this.db.exec("COMMIT");
       return event;
     } catch (err) {

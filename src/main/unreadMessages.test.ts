@@ -2,10 +2,10 @@
 
 import { withSenderNote } from "@shared/threadRefs";
 import { chosenStep, watchNoteLines } from "@shared/watchNote";
-import { type StoredEvent, type ThreadEvent, USER_PAUSE } from "@shared/types";
+import { type StoredEvent, type ThreadEvent, UNREAD_PAUSE, USER_PAUSE } from "@shared/types";
 import { expect, it, vi } from "vitest";
 import { buildItems } from "../renderer/src/timelineItems";
-import { FakeRunner } from "../sandbox/fakeRunner";
+import { FakeRunner, setFakeUsage } from "../sandbox/fakeRunner";
 import { makeProject, waitFor } from "../test/helpers";
 import { ALL } from "../test/watching";
 import { GOAL_WORKER_NOTICE_KEY, Store } from "./db";
@@ -44,7 +44,16 @@ async function start(others: string[] = []) {
     .filter((note) => note.includes(" stopped."));
   /** What an agent's tool says of the thread. */
   const tool = async (name: "get_events" | "get_thread", threadId = id) => JSON.parse((await nimisMcp(t.backend, id).call(name, { threadId })).content[0].text) as Record<"items" | "recentMessages", { text: string }[]>;
-  return { ...t, id, idle, messages, sent, steerMine, steerFrom, stop, unread, news, tool };
+  /** Asks the user a question on the dashboard, which they answer. */
+  const answer = async (choice: string) => {
+    await t.backend.updateSettings({ questionModes: { agents: "dashboard", own: "dashboard" } });
+    const asked = await nimisMcp(t.backend, id).call("ask_user", {
+      question: "Should the branch be pushed now?", context: "Its checks pass.", recommended: "Push it", why: "Others can see it.", held: "The push",
+      options: [{ label: "Push it", consequence: "It goes public." }, { label: "Wait", consequence: "It stays here." }],
+    }, { toolUseId: "toolu_1" });
+    t.backend.dashboard.answer({ id: JSON.parse(asked.content[0].text).itemId, revision: 1, choice });
+  };
+  return { ...t, id, idle, answer, messages, sent, steerMine, steerFrom, stop, unread, news, tool };
 }
 
 it("marks what a Stop left unread, still after a restart, and sends it again once with its files", async () => {
@@ -150,7 +159,9 @@ it("gives what it puts back its own time and what the user said since, and keeps
     expect(t.queued(t.id)).toEqual(["hold", "do not merge it", "use green"]);
     // As of when it was sent, so it doesn't lift the hold that followed.
     expect(lift.mock.calls.map(([, at]) => at)).toEqual([t.sent("fix the tests").sentAt ?? t.backend.getEvents(t.id).find(({ event: e }) => e.kind === "user" && e.text === "fix the tests")!.at]);
-    expect(send.mock.calls[0][0].text).toMatch(/^fix the tests\n\n[^]*said more since[^]*- "hold"\n- "do not merge it"\n/);
+    // Each once, though they were sent and wait again.
+    expect(send.mock.calls[0][0].text).toMatch(/^fix the tests\n\n/);
+    expect(send.mock.calls[0][0].text.match(/^- .*/gm)).toEqual(['- "hold"', '- "do not merge it"']);
     await waitFor(() => !t.queued(t.id).length && t.statusOf(t.id) === "idle", "the rest");
     // The user's edit of another thread's message stays that.
     expect(t.messages().findLast((m) => m.text === "do not merge it")).toMatchObject({ directEdit: true, resends: expect.any(String) });
@@ -161,6 +172,94 @@ it("gives what it puts back its own time and what the user said since, and keeps
   }
 });
 
+it("keeps the last word last when it puts back one the user had edited", async () => {
+  const t = await start(["hello"]);
+  t.backend.sendUserMessage(t.id, "fix the tests");
+  const [{ id }] = t.backend.getQueue(t.id).items;
+  t.backend.sendUserMessage(t.id, "merge it when green", undefined, false, undefined, true);
+  await new Promise((r) => setTimeout(r, 5));
+  t.backend.updateQueuedMessage(id, { editor: "w", text: "fix the tests and do not merge it" });
+  await t.backend.sendQueuedMessage(id, "steer");
+  const send = vi.spyOn(FakeRunner.prototype, "send");
+  try {
+    await t.backend.interruptThread(t.id, { fromThread: t.idle[0] });
+    await waitFor(() => send.mock.calls.length === 2, "both to go again");
+    for (const [{ text }] of send.mock.calls) {
+      const said = text.match(/^- .*/gm);
+      if (said) expect(said.at(-1)).toBe('- "fix the tests and do not merge it"');
+    }
+    expect(send.mock.calls.map(([{ text }]) => /^- /m.test(text))).toContain(true);
+    await waitFor(() => t.statusOf(t.id) === "idle", "the rest");
+  } finally {
+    send.mockRestore();
+  }
+});
+
+it.each(["the user stops it", "its session crashes"])("holds what the user queued if a turn ends with their correction unread (%s)", async (how) => {
+  const t = await start();
+  t.backend.sendUserMessage(t.id, "then merge it");
+  await t.steerMine("do not merge");
+  if (how === "the user stops it") await t.stop();
+  else {
+    (t.runners.at(-1) as unknown as { crash(): void }).crash();
+    await waitFor(() => t.statusOf(t.id) === "error", "the crash");
+  }
+  expect(t.backend.getQueue(t.id).paused).toBe(UNREAD_PAUSE);
+  // Not lifted by a later turn, which doesn't bring it either.
+  t.backend.sendUserMessage(t.id, "continue");
+  await waitFor(() => t.messages().at(-1)!.text === "continue" && t.statusOf(t.id) === "idle", "the next turn");
+  expect([t.queued(t.id), t.backend.getQueue(t.id).paused]).toEqual([["then merge it"], UNREAD_PAUSE]);
+});
+
+it("goes ahead of what waits when sent again, in the order the user sends them", async () => {
+  const t = await start(["hello"]);
+  t.backend.sendMessage(t.id, "a new assignment", t.idle[0]);
+  for (const text of ["make it blue", "do not push", "use tabs"]) await t.steerMine(text);
+  await t.stop();
+  for (const text of ["make it blue", "do not push", "use tabs"]) t.backend.resendMessage(t.id, t.sent(text).uuid!);
+  expect(t.queued(t.id)).toEqual(["do not push", "use tabs", "a new assignment"]);
+  t.backend.resumeQueue(t.id);
+  await waitFor(() => !t.queued(t.id).length && t.statusOf(t.id) === "idle", "the queue");
+  expect(t.messages().slice(-4).map((m) => m.text.split("\n")[0])).toEqual(["make it blue", "do not push", "use tabs", expect.stringContaining("a new assignment")]);
+});
+
+it("holds the queue if another agent's stop leaves the user's dashboard answer unread, as only they can send it again", async () => {
+  const t = await start(["hello"]);
+  const [lead] = t.idle;
+  await t.answer("Wait");
+  t.backend.sendMessage(t.id, "a new assignment", lead);
+  await t.backend.interruptThread(t.id, { fromThread: lead, pauseQueue: false });
+  await waitFor(() => t.statusOf(t.id) === "idle", "the stop");
+  expect([t.queued(t.id), t.backend.getQueue(t.id).paused]).toEqual([["a new assignment"], UNREAD_PAUSE]);
+});
+
+it.each(["user", "agent"])("treats a next step the user chose like their own words (stopped by the %s)", async (by) => {
+  const t = await start(["hello"]);
+  const [lead] = t.idle;
+  const step = chosenStep("Do not push until I have reviewed it");
+  t.store.enqueue({ id: "step", threadId: t.id, text: step, attachments: [], createdAt: Date.now(), origin: { fromNimis: true } });
+  expect(t.backend["newsCanJoin"](t.id)).toBe(false);
+  await t.backend.sendQueuedMessage("step", "steer");
+  t.backend.sendMessage(t.id, "push it", lead);
+  await t.backend.interruptThread(t.id, by === "agent" ? { fromThread: lead, pauseQueue: true } : {});
+  await waitFor(() => t.statusOf(t.id) === "idle", "the stop");
+  if (by === "user") expect([t.queued(t.id), t.backend.getQueue(t.id).paused]).toEqual([["push it"], UNREAD_PAUSE]);
+  else expect(t.store.listQueue(t.id).map(({ text, fromUser, origin }) => [text, fromUser, origin?.fromNimis])).toEqual([[step, undefined, true], [expect.stringContaining("push it"), undefined, undefined]]);
+});
+
+it("still keeps later words behind the user's message once an agent edits it for them", async () => {
+  const t = await start(["hello"]);
+  const steers = vi.spyOn(t.backend as unknown as { canSteerTurn(): boolean }, "canSteerTurn").mockReturnValue(false);
+  t.backend.sendUserMessage(t.id, "merge it", undefined, false, undefined, true);
+  steers.mockRestore();
+  const tools = nimisMcp(t.backend, t.idle[0]);
+  const { revision } = JSON.parse((await tools.call("get_queue", { threadId: t.id })).content[0].text) as { revision: string };
+  const edited = await tools.call("edit_queued", { threadId: t.id, messageId: t.backend.getQueue(t.id).items[0].id, revision, text: "merge it with squash", userRequested: true });
+  expect(edited.isError).toBeFalsy();
+  t.backend.sendUserMessage(t.id, "actually do not merge", undefined, false, undefined, true);
+  expect(t.queued(t.id)).toEqual(["merge it with squash", "actually do not merge"]);
+});
+
 it.each(["edited", "answer"])("pauses the queue too if the user stops it with an %s of theirs unread", async (what) => {
   const t = await start(["hello"]);
   const [lead] = t.idle;
@@ -169,13 +268,7 @@ it.each(["edited", "answer"])("pauses the queue too if the user stops it with an
     t.backend.updateQueuedMessage(t.backend.getQueue(t.id).items[0].id, { editor: "w", text: "do not push" });
     await t.backend.sendQueuedMessage(t.backend.getQueue(t.id).items[0].id, "steer");
   } else {
-    await t.backend.updateSettings({ questionModes: { agents: "dashboard", own: "dashboard" } });
-    const asked = await nimisMcp(t.backend, t.id).call("ask_user", {
-      question: "Should the branch be pushed now?", context: "Its checks pass.", recommended: "Push it", why: "Others can see it.", held: "The push",
-      options: [{ label: "Push it", consequence: "It goes public." }, { label: "Wait", consequence: "It stays here." }],
-    }, { toolUseId: "toolu_1" });
-    const { itemId } = JSON.parse(asked.content[0].text);
-    t.backend.dashboard.answer({ id: itemId, revision: 1, choice: "Wait" });
+    await t.answer("Wait");
   }
   t.backend.sendMessage(t.id, "a new assignment", lead);
   await t.stop();
@@ -307,10 +400,11 @@ it("keeps who sent or edited it when it waits in the queue", async () => {
   t.backend.resendMessage(t.id, queued.id);
   // An agent's edit still sends the same message again, not a second one.
   const { revision } = JSON.parse((await nimisMcp(t.backend, sender).call("get_queue", { threadId: t.id })).content[0].text) as { revision: string };
-  await nimisMcp(t.backend, sender).call("edit_queued", { threadId: t.id, messageId: t.backend.getQueue(t.id).items[0].id, revision, text: "use the release build", userRequested: true });
-  expect(t.backend.getQueue(t.id).items.map((m) => m.origin?.resends)).toEqual([uuid, queued.id]);
+  await nimisMcp(t.backend, sender).call("edit_queued", { threadId: t.id, messageId: t.backend.getQueue(t.id).items[1].id, revision, text: "use the release build", userRequested: true });
+  // What the user wrote goes ahead of what waits.
+  expect(t.backend.getQueue(t.id).items.map((m) => m.origin?.resends)).toEqual([queued.id, uuid]);
   await waitFor(() => t.messages().filter((m) => m.resends).length === 2, "both to go");
-  const [first, second] = t.messages().filter((m) => m.resends);
+  const [second, first] = t.messages().filter((m) => m.resends);
   expect(first).toMatchObject({ text: expect.stringContaining("use the release build"), delegatedBy: sender });
   expect(second).toMatchObject({ text: "and lint twice", directEdit: true });
   expect(second).not.toHaveProperty("fromUser");
@@ -545,6 +639,8 @@ it("doesn't tell the agent it's unread once recovery puts it back, since it may 
 });
 
 it("sends another thread's message again past the usage stop only as the user could", async () => {
+  // It climbs with each turn in this file and starts over at 100%.
+  setFakeUsage({ weekly: 0.5 });
   const t = await start(["hello"]);
   const { uuid } = await t.steerFrom(t.idle[0], "use the dev build");
   await t.stop();

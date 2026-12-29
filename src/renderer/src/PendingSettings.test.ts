@@ -57,8 +57,8 @@ it("keeps one Stop alongside a draft while the current sandbox still applies", (
     children: createElement(ComposerSend, { threadId: "t", queue: null, busy: true, joinsTurn: false, sending: false, canSend: true, hasText, keepStop }),
   }));
   for (const draft of [true, false]) expect(buttons(draft, false)).toContain('aria-label="Stop options"');
-  expect(buttons(true, true)).toMatch(/aria-label="Stop".*aria-label="Send"/);
+  expect(buttons(true, true)).toMatch(/aria-label="Stop".*aria-label="Queue for after this turn" title/);
   expect(buttons(true, false)).not.toContain('aria-label="Stop"');
   expect(buttons(false, true).match(/aria-label="Stop"/g)).toHaveLength(1);
-  expect(buttons(false, true)).not.toContain('aria-label="Send"');
+  expect(buttons(false, true)).not.toContain('title="Queue for after this turn"');
 });
