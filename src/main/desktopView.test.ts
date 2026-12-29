@@ -6,7 +6,7 @@ import { referenceText, replyBlock } from "@shared/messageRefs";
 import { WATCHER_ANSWER, withSenderNote } from "@shared/threadRefs";
 import { frameWatchNote } from "@shared/watchNote";
 import { makeProject, waitFor } from "../test/helpers";
-import { HIDDEN_NOTE, othersWorking } from "./desktopView";
+import { DesktopView, HIDDEN_NOTE, othersWorking } from "./desktopView";
 import { nimisMcp, RELAUNCH_TOOL } from "./mcp";
 import { BRIEFING_CONTEXT_START } from "./resume";
 
@@ -73,7 +73,7 @@ it("takes a hidden thread out of messages Nimis put together, and keeps the rest
   const typed: ThreadEvent = { kind: "user", fromUser: true, text: `Look at ${secret.id}` };
   expect(view.event({ threadId: open.id, seq: 1, event: typed }).event).toBe(typed);
   expect(view.queue({ paused: null, items: [{ id: "q", text: withSenderNote("queued", secret.id) }] } as never)).toMatchObject({ items: [{ text: "queued" }] });
-  expect(view.queue({ threadId: "t", paused: null, items: [], holdingForHandoff: true })).toEqual({ threadId: "t", paused: null, items: [] });
+  expect(view.queue({ threadId: "t", paused: null, items: [], holdingForHandoff: true })).toEqual({ threadId: "t", paused: null, items: [], holdingForHandoff: true });
 });
 
 it("takes messages quoted from a hidden thread out of what the user wrote, and keeps the rest", async () => {
@@ -285,4 +285,10 @@ it("keeps what a dashboard reply quotes off linked computers while a thread is h
   expect(view.event(message).event).toMatchObject({ text: shown, fromUser: true });
   store.updateThread(secret.id, { hideFromComputers: false });
   expect(view.event(message)).toEqual(message);
+});
+
+it("names no thread as the reason a folder is taken, as it may be a hidden one", () => {
+  const view = new DesktopView({ hasHiddenThreads: () => true, isHiddenFromComputers: () => false, isPrivateHome: () => false } as never);
+  for (const [why, shown] of [["is working in this folder.", "Another thread is working in this folder."], ["has worked in this folder since then, and this would undo that too.", "Another thread has worked in this folder since then, and this would undo that too."]])
+    expect(view.problem(`The thread “Sentinel heron” ${why}`)).toBe(shown);
 });

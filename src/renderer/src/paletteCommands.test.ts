@@ -43,6 +43,7 @@ function input(patch: Partial<PaletteInput> = {}): PaletteInput {
     compacting: new Set(),
     attention: [],
     settings: null,
+    threadSettings: patch.settings ?? null,
     defaultProjectId: "p1",
     openThread: vi.fn(),
     newThread: vi.fn(),

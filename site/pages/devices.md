@@ -17,7 +17,7 @@ Pairing works without notifications. For alerts, set a **Phone notification addr
 
 ## Link another computer
 
-Use **Settings → Devices → Linked computers** on both desktops. Linking grants mutual access, including the ability to run work. Verify the fingerprint on both screens. Each thread uses the files, sign-in and question settings of the computer running it.
+Use **Settings → Devices → Linked computers** on both desktops. Linking grants mutual access, including the ability to run work. Verify the fingerprint on both screens. A thread opened from the other computer has the same page and controls as there, with that computer’s name in the header. It uses the files, sign-in and question settings of the computer running it.
 
 When you or an agent start a visible thread on another computer, look under **Questions from** on your dashboard. With control access and both computers updated, you can answer dashboard questions on either computer or its paired phone. The first answer counts. If the link is offline, answer on the computer running the thread. Older versions can ask in chat instead.
 

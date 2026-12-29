@@ -1577,16 +1577,17 @@ export function usageStopFor(provider: ProviderId, usage: PlanUsage | null | und
 
 /**
  * Why work is stopped and how it can start again, for a stopped thread's timeline, a refused
- * message or thread, and the UI. `resetsIn` says when the limit resets ("3d 4h"), if known.
+ * message or thread, and the UI. `resetsIn` says when the limit resets ("3d 4h"), if known, and
+ * `machine` which linked computer it's about.
  */
-export function describeUsageStop(stop: UsageStop, resetsIn?: string): string {
+export function describeUsageStop(stop: UsageStop, resetsIn?: string, machine?: string): string {
   const name = providerLabel(stop.provider);
   const limit = `${name}'s ${usageWindowLabel(stop.window.id).toLowerCase()} limit`;
   const again =
     stop.liftsAt === null
       ? `Its threads can start again when you raise or turn off that setting (${name} didn't say when the limit resets).`
       : `Its threads can start again when ${limit} resets${resetsIn ? ` in ${resetsIn}` : ""}, or when you raise or turn off that setting.`;
-  return `Nimis stopped ${name}'s threads: ${limit} is at ${formatPercent(stop.window.utilization)}, and Settings say to stop at ${stop.percent}%. ${again}`;
+  return `Nimis stopped ${name}'s threads: ${limit} is at ${formatPercent(stop.window.utilization)}, and Settings${machine ? ` on ${machine}` : ""} say to stop at ${stop.percent}%. ${again}`;
 }
 
 /**
@@ -2307,9 +2308,10 @@ export interface NimisApi {
   /**
    * Starts copying a file too big to send inline (over MAX_INLINE_UPLOAD_BYTES) to nimis, `size`
    * bytes long, and returns its id. Send it with uploadChunk, then attach it as a StagedUpload, which
-   * names it. One left untouched for a day is deleted.
+   * names it. One left untouched for a day is deleted. `threadId` is the thread or project it's for,
+   * whose computer it's copied to.
    */
-  startUpload(size: number): Promise<string>;
+  startUpload(size: number, threadId: string | null | undefined): Promise<string>;
   /** Adds the next piece (at most UPLOAD_CHUNK_BYTES, as base64) of an upload, which starts at byte `offset`. */
   uploadChunk(id: string, offset: number, data: string): Promise<void>;
   /** Deletes an upload that won't be attached. Unknown ones are ignored. */
@@ -2469,9 +2471,10 @@ export interface NimisApi {
   /**
    * A bounded UTF-8 prefix of a local text file a message links to (a file: URL), on the Mac or a
    * paired device. Refuses hidden, secret-looking, executable and symlinked files, anything outside
-   * the home folder and the projects' and threads' folders, and ~/Library.
+   * the home folder and the projects' and threads' folders, and ~/Library. `threadId` is the thread the
+   * message is in, whose computer has the file.
    */
-  previewLocalFile(url: string): Promise<import("./textPreview").TextPreview>;
+  previewLocalFile(url: string, threadId: string | null | undefined): Promise<import("./textPreview").TextPreview>;
   /**
    * A PNG, JPEG, GIF or WebP file as a data URL, from any path the user can read, on the computer the thread is
    * on. Relative paths use the thread's folder. Fails with why it can't be shown.
@@ -2521,9 +2524,9 @@ export interface NimisApi {
   /**
    * Removes a worktree no thread has, or a settled thread's (which keeps the thread, settled, with its
    * history). Refuses if that would lose work; a branch with commits that aren't merged, or checked out elsewhere, is kept, and
-   * named in the result.
+   * named in the result. `threadId` is the thread that has it, if one does.
    */
-  removeDiskWorktree(path: string): Promise<{ keptBranch: string | null }>;
+  removeDiskWorktree(path: string, threadId: string | null): Promise<{ keptBranch: string | null }>;
   /**
    * What builds left in the worktrees of this computer's threads, settled or not. Sizes are measured in
    * the background as in getStorage. Never includes a linked desktop's threads.

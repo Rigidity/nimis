@@ -2,7 +2,7 @@
 
 Link the computers you own, Macs and Linux PCs alike, to see each one's threads in the others' sidebars and carry on with them from there. A thread stays on the computer it was started on: its files, sign-ins and usage are that computer's.
 
-- **Only link computers you own.** Each one gets full access to all the others: read threads and assistant conversations, answer approvals, run paid work and setup scripts, update Nimis, and add or remove computers.
+- **Only link computers you own.** Each one gets full access to all the others: read threads and assistant conversations, open images and text files on them, answer approvals, run paid work and setup scripts, update Nimis, and add or remove computers.
 - **There's no main computer.** Any of them can add or remove others.
 - **[Hidden threads](#hide-threads-from-other-computers) aren't shown** on the others.
 
@@ -53,27 +53,28 @@ It doesn't stop work already running there, delete anything it copied, or change
 
 For work started on one computer from another, [dashboard questions](dashboard.md#linked-computers) can be answered on either computer or its paired phone when both are up to date and share control.
 
-Click a linked computer's thread to open it. You can read its whole history, send messages, answer its requests and see its changes.
+Click a linked computer's thread to open it. It looks and works like a thread on this computer, with the same header, message box, queue, shortcuts and panels. The computer's name is in the header, and everything you do there happens on that computer.
 
-- **Start one** with the **+** beside a project in that computer's section, or choose the computer under **Run on**. Check **Run on** first: the new-thread page can open on the computer you last used for that repository. The thread uses the project's defaults on that computer, or else that computer's own.
-- **Send:** **Queue** waits for the current work to finish, **Steer** adds to it, **Stop** ends just the turn, and **Stop and pause** also holds waiting messages. **Pause queue** [holds them](conversations.md#pausing-a-queue-yourself) without stopping the turn. If the owning computer runs an older version, some of these are missing. On the oldest, only Stop and pause is available. An older client’s Stop still pauses the queue. If Codex can't take a message mid-turn, it can start another turn with it there.
-- **Changes** shows the files as they are on that computer. Choose **Refresh changes** to check again. It can also show [one turn's changes](turn-changes.md).
-- **Unsent text** is kept until you close the Nimis window, quit Nimis on this computer or the link is removed. The other computer restarting doesn't clear it.
+- **Start one** with the **+** beside a project in that computer's section, or choose the computer under **Run on**. Check **Run on** first: the new-thread page can open on the computer you last used for that repository. The page offers that computer's models, templates and defaults. You can also fork one of its threads there. Links can be added once the thread has started.
+- **Permission mode, model and effort** are that computer's, and changing them there works as it does here. Its sign-ins and usage pay for the work.
+- **Files you attach** are copied to that computer. One from a message is saved here when you open it, up to 12 MB.
+- **Commit & PR** uses that computer's Git and GitHub sign-ins.
+- **How it looks** follows this computer's settings, such as **Tool calls** and themes. Dictation and read aloud use this computer's microphone, speakers and speech models.
+- **Unsent text** is kept on this computer, even if you restart Nimis, until you send it, delete the thread from here or remove the link. Files you attached but didn't send aren't kept.
 
 **Nothing you do there runs here instead.** If the computer is offline, you can't send, approve or stop anything on it, and Nimis doesn't save it for later. The exceptions are **Cancel work** under **Desktop work** and dismissed notifications, which are passed on when it's back.
 
-**If the connection drops while you send,** Nimis says it can't tell whether the message arrived. Look at the thread and its queue first, then choose **I've checked** to send again.
+**If the connection drops while you do something,** Nimis finds out how it went once it can. If it can't tell whether a message arrived or a thread started, look for it in the conversation, queue or sidebar once the computer is back, clear your unsent copy if it's there, then choose **I've checked**. Until then, Nimis doesn't send another. A hands-free conversation with an assistant there ends when the connection drops.
 
-Some things can be done only on the thread's own computer:
+**Both computers need a version of Nimis with this.** If the other one is older, its threads open on a simpler page that says so, and unsent text there is lost when you close Nimis. Update it to get the rest.
 
-- changing its model, effort or permission mode from its page
-- previewing files, attaching files and seeing [images in replies](conversations.md#images-in-replies) that are files there
-- answering a form from one of Codex's MCP servers
-- forking it, and editing, moving or removing its queued messages
-- stopping one background task
-- [side chats](conversations.md#side-chats), [rolling back](conversations.md#rolling-back-to-an-earlier-turn), [importing a session](conversations.md#importing-a-claude-code-session) and [switching providers](conversations.md#continuing-a-thread-on-the-other-provider)
+Some things still differ:
 
-You can ask an agent here to do some of these: stop a task, change the queue, answer a form that doesn't ask for a secret, or change the thread's model, permission mode or provider.
+- **On the other computer's screen:** **Open in…** says which computer it opens the folder on. A web page the thread has open is drawn there. Here you can see its address, go to another and close it. A development server's port opens there too.
+- **Only on the thread's own computer:** answering a form from one of Codex's MCP servers, the cards in a chat for [dashboard questions](dashboard.md#linked-computers), an assistant's memory and tracking, reviewing settings and worker roles an agent proposes, [importing a session](conversations.md#importing-a-claude-code-session), managing templates, clearing build output, and [hiding a thread](#hide-threads-from-other-computers).
+- **After you reload Nimis,** it opens on the dashboard instead of the linked thread you had open.
+
+If a computer shares its threads only to view, as some linked with old versions of Nimis do, you can read the conversation, its attachments and its changes, and nothing else.
 
 ### Notifications
 
@@ -90,7 +91,7 @@ Each linked computer has its own section with its assistants, projects and threa
 - **Arrange:** drag computers, projects and threads, or pin a project to keep it above **More projects**. Each device keeps its own layout, and dragging never moves work. You can arrange only this computer's assistants.
 - **Right-click a thread** to rename, snooze or settle it. What's offered depends on the thread's state. **Regenerate name** can spend that computer's usage. Settling can stop work and lets that computer clean up the worktree later.
 - **Search** covers this computer's messages, but only the titles of threads on linked computers that are online.
-- **Only on the thread's own computer:** opening its folder, editor or terminal, changing project settings and tasks, and renaming threads in bulk.
+- **Only on the thread's own computer:** changing project settings and tasks, and renaming threads in bulk. To open a thread's folder, editor or terminal on its computer, use the menu in the thread.
 
 ## Updating a linked computer
 
@@ -184,6 +185,7 @@ It can't do that for everything:
 
 - What you or an agent wrote isn't changed. A shared dashboard question, reply, title, branch, commit or PR can still mention the thread.
 - An approval about something else shows its call in full.
+- A file its agent wrote outside the thread's own folder, such as in the project's, can still be opened.
 - **Versions and updates** shows the branch and commit of a Nimis build, even one a hidden thread made.
 - When a hidden thread's agent messages, watches, starts or schedules a thread on another computer, its ID shows there.
 

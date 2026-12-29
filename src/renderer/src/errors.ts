@@ -14,3 +14,9 @@ export function showError(err: unknown) {
   const text = errorText(err);
   return text === UNREACHABLE ? toast.error(text, { id: "unreachable" }) : toast.error(text);
 }
+
+/** A call to a linked computer whose answer never came, so it may or may not have been carried out. */
+export class NoAnswer extends Error {}
+
+/** An error the page says already, beside what it holds up (see HostNotices), so it needs no toast there. */
+export class AlreadyShown extends Error {}

@@ -2,6 +2,7 @@ import { editedNames, joinMessage, trimMessage, type MessageText } from "@shared
 import type { ProviderId } from "@shared/providers";
 import { applyPresets, type PromptTemplate, type ComposerChoices } from "@shared/templates";
 import { EFFORT_LEVELS, NO_PROJECT, upgradePermissionMode, PERMISSION_MODES } from "@shared/types";
+import { pairedRef } from "./pairedId";
 import { insertTranscript } from "./voice";
 import { useCallback, useSyncExternalStore } from "react";
 
@@ -201,12 +202,21 @@ export class DraftStore {
     else if (text && now.startsWith(text)) this.set(key, now.slice(text.length).trimStart());
   }
 
-  /** Drops the drafts of threads and projects that no longer exist. */
+  /** Drops the drafts of threads and projects that no longer exist. Those on linked computers aren't listed (see pruneUnlinked). */
   prune(threadIds: ReadonlySet<string>, projectIds: ReadonlySet<string>): void {
     this.discard((key) => {
       const owner = draftOwner(key);
-      if (!owner) return false;
+      if (!owner || pairedRef("thread" in owner ? owner.thread : owner.project)) return false;
       return "thread" in owner ? !threadIds.has(owner.thread) : !projectIds.has(owner.project);
+    });
+  }
+
+  /** Drops the drafts for computers that aren't linked any more. */
+  pruneUnlinked(trustIds: ReadonlySet<string>): void {
+    this.discard((key) => {
+      const owner = draftOwner(key);
+      const ref = owner && pairedRef("thread" in owner ? owner.thread : owner.project);
+      return !!ref && !trustIds.has(ref.trustId);
     });
   }
 

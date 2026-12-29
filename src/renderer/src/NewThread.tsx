@@ -38,6 +38,7 @@ import { draftChoices, readRoleDraft, roleDraft, roleKey, selectRoleDraft, draft
 import { showSendFailure } from "./attachmentFiles";
 import { AttachButton, COMPOSER_ATTACHMENT_PROPS, ComposerAttachments, ComposerDropZone, pageOpen, sendWithComposerFiles, useComposerSend, useOpenPage, useOpenRef } from "./ComposerAttachments";
 import { PermissionSelect } from "./FormParts";
+import { ownId } from "./pairedId";
 import { ImportSessionButton } from "./ImportSession";
 import { pillTrigger } from "./OptionSelect";
 import { newThreadDefaults } from "@shared/projectDefaults";
@@ -127,6 +128,8 @@ export function NewThread({
   usage,
   upsertThread,
   onCreated,
+  machine,
+  held = false,
 }: {
   project: Project;
   /** Where the thread was asked to run; asking again (a new `request`) applies it again, keeping the prompt. Without one, the page keeps its own. */
@@ -151,7 +154,14 @@ export function NewThread({
   upsertThread: (response: Promise<Thread>) => Promise<Thread | null>;
   /** With whether a page for its draft is open: it may have been left while the thread's files copied. */
   onCreated: (t: Thread, stillHere: boolean) => void;
+  /** The linked computer the project is on, whose templates and sessions are managed there. */
+  machine?: string;
+  /** It can be typed in but not started yet. */
+  held?: boolean;
 }) {
+  // The project as its own computer knows it, which its templates name.
+  const projectId = ownId(project.id);
+  const noProject = projectId === NO_PROJECT;
   // A fork starts out like the thread it's forked from.
   const parent = fork?.thread;
   // Saved as it's typed (see drafts.ts), so leaving the page or quitting doesn't lose it.
@@ -168,11 +178,11 @@ export function NewThread({
     });
   };
   const offered = useMemo(() => [
-    ...templatesFor(templates, "template", project.id),
-    ...(!fork ? templatesFor(templates, "role", project.id).map(t =>
-      project.id === NO_PROJECT ? { ...t, workspace: "local" as const } : t,
+    ...templatesFor(templates, "template", projectId),
+    ...(!fork ? templatesFor(templates, "role", projectId).map(t =>
+      noProject ? { ...t, workspace: "local" as const } : t,
     ) : []),
-  ], [templates, project.id, fork]);
+  ], [templates, projectId, noProject, fork]);
   const selected = restored && templatesLoaded ? offered.find(t => t.kind === "role" && roleKey(t) === restored.key) : undefined;
   const staleRole = !!selection && !selected;
   // Only persist explicit edits. Leave inherited defaults free to follow settings on remount.
@@ -193,7 +203,7 @@ export function NewThread({
     if (current) saveRole(roleDraft(current.key, { ...current.overrides, ...patch }));
   };
   const { permissionMode: mode, model, effort } = choices;
-  const workspace = project.id === NO_PROJECT ? "local" : choices.workspace;
+  const workspace = noProject ? "local" : choices.workspace;
   // A fork carries on its parent's session, so it runs with the parent's provider.
   const provider = parent?.provider ?? providerOfModel(model);
   // Set from the submit on, while the files are read and the thread is made.
@@ -228,7 +238,7 @@ export function NewThread({
       return;
     }
     if (t.kind === "role") {
-      if (fork || (t.projectId !== null && t.projectId !== project.id)) return;
+      if (fork || (t.projectId !== null && t.projectId !== projectId)) return;
       saveRole(selectRoleDraft(t, manualEdits));
       setTimeout(() => promptRef.current && focusAtEnd(promptRef.current), 0);
       return;
@@ -264,7 +274,7 @@ export function NewThread({
         guard.cancel();
         throw signal?.reason;
       }
-      const created = await upsertThread(sendWithComposerFiles(files, { onProgress: guard.onProgress, signal, commit: guard.commit }, (attachments) => window.nimis.createThread({
+      const created = await upsertThread(sendWithComposerFiles(files, { about: project.id, onProgress: guard.onProgress, signal, commit: guard.commit }, (attachments) => window.nimis.createThread({
         projectId: project.id,
         workerRole: selected && { id: selected.id, updatedAt: selected.updatedAt },
         prompt,
@@ -301,7 +311,7 @@ export function NewThread({
             <h1 className="text-[22px] font-semibold tracking-tight">
               {parent ? (
                 <>
-                  What should the fork of <span className="text-muted-foreground">{parent.title}</span> try?
+                  What should the fork of <span className="text-muted-foreground">{parent.title}</span> try{machine && ` on ${machine}`}?
                 </>
               ) : (
                 "The thread to fork has been deleted"
@@ -318,7 +328,7 @@ export function NewThread({
           </div>
         ) : (
           <h1 className="text-center text-[22px] font-semibold tracking-tight">
-            What should {agentName(provider)} work on{project.id === NO_PROJECT ? "?" : <> in <span className="text-muted-foreground">{project.name}</span>?</>}
+            What should {agentName(provider)} work on{noProject ? "?" : <> in <span className="text-muted-foreground">{project.name}</span>?</>}
           </h1>
         )}
         {selection && <div className="rounded-md border p-3 text-sm">
@@ -335,7 +345,7 @@ export function NewThread({
         </div>}
         {retryTemplates && <p role="alert" className="text-sm">Could not load templates and roles. <Button variant="outline" size="sm" onClick={retryTemplates}>Retry</Button></p>}
         {issue && <p className="text-center text-xs text-muted-foreground">Links the thread to <a className="underline" href={issueUrl(issue)} target="_blank" rel="noreferrer">{issue}</a> as implementing.</p>}
-        <UsageStopBanner provider={provider} usage={usage} stopPercent={settings.usageStopPercent} />
+        <UsageStopBanner provider={provider} usage={usage} stopPercent={settings.usageStopPercent} machine={machine} />
         <PromptInput className={composerClass} onSubmitCapture={guard.onSubmitCapture} onSubmit={(message) => submit(message.files)} {...COMPOSER_ATTACHMENT_PROPS}>
           <ComposerDropZone zone={page} disabled={submitting} />
           <ComposerAttachments progress={guard.progress} cancelState={guard.cancelState} onCancel={guard.cancel} />
@@ -347,7 +357,7 @@ export function NewThread({
           <PromptInputFooter className="@container/composer flex-wrap">
             <PromptInputTools className="min-w-0 flex-wrap gap-2">
               {/* A fork always gets a worktree of its own, so it can't change the original's files. */}
-              {!fork && project.id !== NO_PROJECT && (
+              {!fork && !noProject && (
                 <ToggleGroup
                   type="single"
                   variant="outline"
@@ -378,11 +388,11 @@ export function NewThread({
             </PromptInputTools>
             <div className="ml-auto flex min-w-0 items-center gap-1">
               <VoiceInput enabled={settings.voiceModel !== "off"} disabled={submitting} context={{ projectId: project.id }} draftKey={draftKey} onText={insertIntoDraft(promptRef, prompt, setPrompt)} />
-              <TemplateMenu templates={offered} onPick={applyTemplate} onManage={() => setManaging(true)} returnFocus={focusPrompt} disabled={submitting || !templatesLoaded} />
+              <TemplateMenu templates={offered} onPick={applyTemplate} onManage={machine ? undefined : () => setManaging(true)} returnFocus={focusPrompt} disabled={submitting || !templatesLoaded} />
               <AttachButton disabled={submitting} />
               <PromptInputSubmit
                 className="rounded-full"
-                disabled={!prompt.trim() || staleRole || submitting || (fork && !parent)}
+                disabled={!prompt.trim() || staleRole || submitting || held || (fork && !parent)}
                 status={submitting ? "submitted" : undefined}
                 aria-label={fork ? "Start fork" : "Start thread"}
               >
@@ -398,16 +408,16 @@ export function NewThread({
         <p className="text-center text-xs text-muted-foreground/80">
           {fork ? (
             <>
-              Creates a <code className="font-mono">{settings.branchPrefix}…</code> branch from the commit the original was on at that reply. The original thread is left as it is.{" "}
+              Creates a <code className="font-mono">{settings.branchPrefix}…</code> branch{machine && ` on ${machine}`} from the commit the original was on at that reply. The original thread is left as it is.{" "}
             </>
-          ) : project.id === NO_PROJECT ? (
-            <>Runs in its own folder without a Git repository. </>
+          ) : noProject ? (
+            <>Runs in its own folder{machine && ` on ${machine}`} without a Git repository. </>
           ) : workspace === "worktree" ? (
             <>
-              Creates a <code className="font-mono">{settings.branchPrefix}…</code> branch from the latest default branch.{" "}
+              Creates a <code className="font-mono">{settings.branchPrefix}…</code> branch{machine && ` on ${machine}`} from the latest default branch.{" "}
             </>
           ) : (
-            <>Runs directly in {project.path}. </>
+            <>Runs directly in {project.path}{machine && ` on ${machine}`}. </>
           )}
           {touchScreen() ? (
             <>Tap ↑ to start. Return adds a new line.</>
@@ -415,7 +425,7 @@ export function NewThread({
             <><Kbd>↩</Kbd> to start, <Kbd>⇧</Kbd> <Kbd>↩</Kbd> for a new line</>
           )}
         </p>
-        {!fork && project.id !== NO_PROJECT && settings.providers.includes("claude") && (
+        {!fork && !machine && !noProject && settings.providers.includes("claude") && (
           <ImportSessionButton project={project} disabled={submitting} upsertThread={upsertThread} onImported={(t) => onCreated(t, true)} />
         )}
       </div>

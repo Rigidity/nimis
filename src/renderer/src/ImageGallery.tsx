@@ -4,7 +4,7 @@ import type { CardItem } from "./cardAnswer";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog";
 import { type Capture, captureLabel, capturePosition, galleryIndex, PAGE, pageStart, provenance, selectedSource, type Source } from "./gallery";
-import { type LocalImage, watchLocalImage, watchSavedImage } from "./localImages";
+import { type LocalImage, useImageRetry, watchLocalImage, watchSavedImage } from "./localImages";
 import { LoadFailure } from "./LoadFailure";
 import { timeOfDay, timeOnDay } from "./time";
 import type { Timeline } from "./timelineItems";
@@ -22,11 +22,12 @@ function Preview({ capture, threadId, large = false }: { capture: Capture; threa
   const revision = capture.sources.at(-1)?.key;
   const local = image.kind === "local" ? image.path : undefined;
   const file = image.kind === "file" ? image.name : undefined;
+  const retry = useImageRetry(loaded?.url);
   useEffect(() => {
     if (file) return watchSavedImage(threadId, file, setLoaded);
     // Always check a mutable path afresh when opening it, even if chat still shows an old copy.
     if (local) return watchLocalImage(threadId, local, setLoaded, large ? "viewer" : "gallery:" + revision);
-  }, [threadId, local, file, large, attempt, revision]);
+  }, [threadId, local, file, large, attempt, revision, retry]);
   if (image.kind === "remote" && !attempt) {
     const host = new URL(image.url).host;
     return large

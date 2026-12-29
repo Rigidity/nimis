@@ -7,7 +7,7 @@
 // Text an agent or the user wrote is left alone, except as the input of a call to one of Nimis's own tools,
 // and the references to messages in it, which Nimis wrote (see messageRefs.ts).
 
-import type { ApprovalRequest, ImportedMessage, Schedule, ScheduledInput, StoredEvent, Thread, ThreadEvent, ThreadQueue, ToolResult, TurnChanges } from "@shared/types";
+import type { ApprovalRequest, ImportedMessage, QueuedMessage, Schedule, ScheduledInput, StoredEvent, Thread, ThreadEvent, ThreadQueue, ToolResult, TurnChanges } from "@shared/types";
 import type { PrAssignment } from "@shared/workDecision";
 import type { WatchDisplay } from "@shared/watchUpdate";
 import { withoutHiddenRefs } from "@shared/messageRefs";
@@ -47,6 +47,8 @@ const ACTIVE = /("activeThreads":\s*)\d+/g;
 /** What a briefing, from when Nimis made them, says of the threads past the ones it lists. */
 const UNLISTED = /^- … and \d+ more\.$/gm;
 const REQUEST = /^(Nimis · [\w ]+): "[\s\S]*"$/;
+/** How a rollback says which thread is in its way. Whether that one is hidden can't be told from its title. */
+const OTHER_THREAD = /The thread “[\s\S]*” (?=(?:is working|has worked) in this folder)/;
 const FORK = new RegExp(`^${FORKED_FROM}[\\s\\S]*”\\.`);
 
 /** get_usage's answer without what merged PRs took, which adds up hidden threads' work too. */
@@ -81,14 +83,19 @@ export class DesktopView {
       // The dashboard is this computer's own.
       questionMode: undefined,
       startedByAgent: undefined,
-      // Linked desktops' message box doesn't offer it.
-      suggestedReply: undefined,
+      suggestedReply: this.mentions(t.suggestedReply) ? undefined : t.suggestedReply,
       parentId: this.hidden(t.parentId) ? null : t.parentId,
       // Its folders include earlier ancestors', which can be hidden, and only a session here needs them and its files.
       forkedFrom: !t.forkedFrom || this.hidden(t.forkedFrom.threadId) ? null : { ...t.forkedFrom, cwds: [], files: undefined },
       error: this.mentions(t.error) ? HIDDEN_NOTE : t.error,
       ...(t.watchedThreadIds && { watchedThreadIds: t.watchedThreadIds.filter((id) => !this.hidden(id)) }),
     };
+  }
+
+  /** Why something here failed or can't be done, without naming a hidden thread (see Rollbacks.checkFree). */
+  problem(text: string): string {
+    if (!this.store.hasHiddenThreads()) return text;
+    return this.mentions(text) ? HIDDEN_NOTE : text.replace(OTHER_THREAD, "Another thread ");
   }
 
   /** A record by thread id, without hidden threads. */
@@ -112,10 +119,23 @@ export class DesktopView {
   }
 
   queue(q: ThreadQueue): ThreadQueue {
-    // Only these fields: a stored item also has where it came from, which can be a hidden thread's schedule.
-    // Linked desktops don't show holdingForHandoff, and it would change the revision their actions check.
-    return { threadId: q.threadId, paused: q.paused, ...(q.lifts && { lifts: true }), ...(q.heldUpdates && { heldUpdates: true }), items: q.items.map(({ id, threadId, text, attachments, position, createdAt, editor, sending, origin }) =>
-      ({ id, threadId, text: this.hidesAnswers(origin?.dashboard) ? HIDDEN_ANSWERS : this.messageText(this.quotes(text)), attachments, position, createdAt, editor, sending, ...(origin?.resends && { origin: { resends: origin.resends } }) })) };
+    const { threadId, paused, lifts, heldUpdates, waitingForCreator, holdingForHandoff } = q;
+    return {
+      threadId, paused, ...(lifts && { lifts }), ...(heldUpdates && { heldUpdates }), ...(waitingForCreator && { waitingForCreator }), ...(holdingForHandoff && { holdingForHandoff }),
+      items: q.items.map((item) => this.queued(item)),
+    };
+  }
+
+  /** Only these fields: a stored item also has where it came from, which can be a hidden thread's schedule. */
+  private queued({ id, threadId, text, attachments, position, createdAt, editor, sending, staleSchedule, fromUser, origin }: QueuedMessage): QueuedMessage {
+    const shown = this.hidesAnswers(origin?.dashboard) ? HIDDEN_ANSWERS : this.messageText(this.quotes(text));
+    // Which of its names are plain text, by place, so editing it there keeps the rest. That's only right for the text as written.
+    const resends = origin?.resends;
+    const plainNames = shown === text ? origin?.plainNames : undefined;
+    return {
+      id, threadId, text: shown, attachments, position, createdAt, editor, sending, ...(staleSchedule && { staleSchedule }), ...(fromUser && shown === text && { fromUser }),
+      ...((resends || plainNames) && { origin: { ...(resends && { resends }), ...(plainNames && { plainNames }) } }),
+    };
   }
 
   events(all: StoredEvent[]): StoredEvent[] {

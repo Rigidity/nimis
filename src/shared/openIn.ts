@@ -68,7 +68,7 @@ export function openLabel(target: OpenTarget, apps: OpenApps | null, platform: s
   return `${target === "finder" ? "Show" : "Open"} in ${openAppName(target, apps, platform)}`;
 }
 
-/** What a device using nimis from afar is told once the folder opened, on the Mac's screen. */
-export function openedNote(target: OpenTarget, apps: OpenApps | null, platform: string | null): string {
-  return `${target === "finder" ? "Shown" : "Opened"} in ${openAppName(target, apps, platform)} on the computer running Nimis.`;
+/** What someone using nimis from afar is told once the folder opened, on the screen of the thread's computer (`machine`). */
+export function openedNote(target: OpenTarget, apps: OpenApps | null, platform: string | null, machine = "the computer running Nimis"): string {
+  return `${target === "finder" ? "Shown" : "Opened"} in ${openAppName(target, apps, platform)} on ${machine}.`;
 }

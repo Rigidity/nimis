@@ -21,6 +21,8 @@ it.each([
   [{ paused: true, stopped: true as const, attempts: 3, blocked: true }, /^Limit reached/],
 ])("says why a PR's conflicts are paused and what resumes them (%#)", (state, note) => expect(conflictNote(state)).toMatch(note));
 
+it("says whose settings a linked computer's PR goes by", () => expect(conflictNote(undefined, "Studio")).toContain("in Settings → Pull requests on Studio, is set"));
+
 describe("ResponseLink", () => {
   it("shows a link written as its own ref once, however it's written", () => {
     const url = "https://github.com/acme/app/pull/12";

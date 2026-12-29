@@ -55,7 +55,8 @@ const api: NimisApi = {
   },
 };
 
-contextBridge.exposeInMainWorld("nimis", api);
+// main.tsx makes window.nimis from it, which also reaches linked computers. What's exposed here can't be replaced.
+contextBridge.exposeInMainWorld("nimisHost", api);
 contextBridge.exposeInMainWorld("onServerForm", (listener: NonNullable<typeof onForm>) => {
   onForm = listener;
   for (const [id, prompt] of forms) listener(id, prompt);

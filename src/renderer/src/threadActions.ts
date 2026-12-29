@@ -1,13 +1,15 @@
 // Actions on a thread that the sidebar, the thread's header and the command palette all offer,
 // each reporting a failure as a toast.
 
-import { type OpenApps, openedNote, type OpenTarget } from "@shared/openIn";
+import { type OpenApps, openedNote, openLabel, type OpenTarget } from "@shared/openIn";
 import { otherProvider, type ProviderId } from "@shared/providers";
 import { autoSettles, hiddenFromComputers, COMPACT_COMMAND, DEFAULT_SETTLE_MERGED, DEFAULT_SNOOZE_MINUTES, type EffortLevel, type PermissionMode, queueHeld, type Settings, type Thread, type ThreadQueue } from "@shared/types";
 import { toast } from "sonner";
 import { showError } from "./errors";
 import { hostPlatform } from "./hostPlatform";
 import { viaHttp } from "./httpBridge";
+import { machineOf, pairedPlatform } from "./pairedApi";
+import { isPaired } from "./pairedId";
 
 /** The lengths a thread can be snoozed for, in minutes, from Settings (the defaults until they've loaded). */
 export function snoozeChoices(settings: Settings | null): readonly number[] {
@@ -92,6 +94,12 @@ export function switchChoice(thread: Pick<Thread, "assistant" | "settledAt" | "p
 export const setPermissionMode = (threadId: string, mode: PermissionMode) => window.nimis.setPermissionMode(threadId, mode).catch(showError);
 export const setEffort = (threadId: string, effort: EffortLevel) => window.nimis.setEffort(threadId, effort).catch(showError);
 export const setModel = (threadId: string, model: string) => window.nimis.setModel(threadId, model).catch(showError);
-/** Opens the thread's folder on the Mac. On a device using nimis from afar nothing shows, so it's told where it opened. */
+const platformFor = (threadId: string) => pairedPlatform(threadId) ?? (isPaired(threadId) ? null : hostPlatform());
+/** What a control that opens the thread's folder says. It opens on the thread's own computer. */
+export const openInLabel = (threadId: string, target: OpenTarget, apps: OpenApps | null) => {
+  const machine = machineOf(threadId);
+  return openLabel(target, apps, platformFor(threadId)) + (machine ? ` on ${machine}` : "");
+};
+/** Opens the thread's folder on its computer. From afar nothing shows, so the user is told where it opened. */
 export const openThreadIn = (threadId: string, target: OpenTarget, apps: OpenApps | null) =>
-  window.nimis.openThreadIn(threadId, target).then(() => void (viaHttp() && toast(openedNote(target, apps, hostPlatform()))), showError);
+  window.nimis.openThreadIn(threadId, target).then(() => void ((viaHttp() || isPaired(threadId)) && toast(openedNote(target, apps, platformFor(threadId), machineOf(threadId) ?? undefined))), showError);

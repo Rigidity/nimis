@@ -1,6 +1,7 @@
 import { type AttachmentInput, type AttachmentUpload, base64Bytes, MAX_IMAGE_BYTES, MAX_INLINE_UPLOAD_BYTES, type NimisApi, UPLOAD_CHUNK_BYTES } from "@shared/types";
 import { toast } from "sonner";
-import { errorText, showError } from "./errors";
+import { AlreadyShown, errorText, showError } from "./errors";
+import { isPaired } from "./pairedId";
 
 /**
  * The most one message sends inline, in bytes, so its call stays well under remote access's 64 MB
@@ -16,7 +17,11 @@ export interface PendingFile {
 }
 
 /** What uploading uses of `window.nimis`. */
-export type UploadApi = Pick<NimisApi, "startUpload" | "uploadChunk" | "cancelUpload">;
+export interface UploadApi extends Pick<NimisApi, "uploadChunk" | "cancelUpload"> {
+  startUpload(size: number): Promise<string>;
+  /** Nothing goes inline: a linked computer reads less at once than a message with a file in it takes. */
+  pieces?: boolean;
+}
 
 export interface PrepareOptions {
   api: UploadApi;
@@ -55,6 +60,8 @@ export function showSendFailure(err: unknown, signal: AbortSignal | undefined, f
     if (files.length && !open.current) toast.info("Sending cancelled. Attach the files again to send them.");
     return;
   }
+  // The page says it, until the composer it's about is closed.
+  if (err instanceof AlreadyShown && open.current) return;
   showError(sendError(err, files, open));
 }
 
@@ -150,6 +157,14 @@ export function totalProgress(progresses: Iterable<UploadProgress>): UploadProgr
   return { sent, total };
 }
 
+/** Copies files to the computer that `about`, a thread or a project, is on. */
+export const uploadsFor = (about: string): UploadApi => ({
+  pieces: isPaired(about),
+  startUpload: (size) => window.nimis.startUpload(size, about),
+  uploadChunk: (id, offset, data) => window.nimis.uploadChunk(id, offset, data),
+  cancelUpload: (id) => window.nimis.cancelUpload(id),
+});
+
 /**
  * Files the user attached as uploads (see prepareUploads), with images too big to send as images
  * scaled down.
@@ -204,7 +219,7 @@ export async function prepareUploads(files: PendingFile[], { api, resize, onProg
   let inline = inlineBytes;
   const staged = new Set<PendingFile>();
   for (const f of ready) {
-    if (f.blob.size <= MAX_INLINE_UPLOAD_BYTES && inline + f.blob.size <= MAX_INLINE_MESSAGE_BYTES) inline += f.blob.size;
+    if (!api.pieces && f.blob.size <= MAX_INLINE_UPLOAD_BYTES && inline + f.blob.size <= MAX_INLINE_MESSAGE_BYTES) inline += f.blob.size;
     else staged.add(f);
   }
   const total = [...staged].reduce((n, f) => n + f.blob.size, 0);

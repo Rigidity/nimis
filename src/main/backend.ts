@@ -3077,6 +3077,8 @@ export class Backend {
 
   // Use the same discovered choices as Settings without launching a provider for a proposal.
   discoveredCodexModels: () => ModelChoice[] | undefined = () => undefined;
+  /** What serves this computer's own window, for a linked computer's thread page (see PairedCalls). Set by createHandlers. */
+  handlers?: import("@shared/apiCalls").Handlers;
 
   private hasActiveTurn(t: Thread) {
     return isBusy(t.status) || !!this.runners.get(t.id)?.activeSettings;
@@ -5170,6 +5172,11 @@ export class Backend {
     if (!this.images) throw new Error("Attachments can't be saved here.");
     if (typeof data !== "string" || !BASE64.test(data)) throw new Error("An upload's piece couldn't be read.");
     this.images.uploadChunk(id, offset, Buffer.from(data, "base64"));
+  }
+
+  /** A finished upload's bytes, or null (see PairedCalls.attaching). */
+  readUpload(id: string, max?: number): Buffer | null {
+    return this.images?.readUpload(id, max) ?? null;
   }
 
   /** See NimisApi.cancelUpload. */

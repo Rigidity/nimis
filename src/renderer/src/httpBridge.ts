@@ -6,7 +6,7 @@ import { UNREACHABLE } from "./errors";
 import { forgetThemeImages } from "./themeImage";
 
 /**
- * `window.nimis` for the browser sandbox (src/sandbox/server.ts) and for remote access from a paired
+ * The backend's calls for the browser sandbox (src/sandbox/server.ts) and for remote access from a paired
  * device (src/main/remote.ts). The Electron app gets the same API from its preload script over IPC;
  * this one goes over HTTP and server-sent events.
  */
@@ -148,7 +148,7 @@ function pairAgain(): void {
   window.location.replace("/pair");
 }
 
-export function installHttpBridge(): void {
+export function httpBridge(): NimisApi {
   installed = true;
   // The response type is whatever the named handler returns; NimisApi types the callers.
   async function call<T>(name: string, ...args: unknown[]): Promise<T> {
@@ -205,5 +205,5 @@ export function installHttpBridge(): void {
       return () => listeners.delete(listener);
     },
   };
-  window.nimis = api;
+  return api;
 }

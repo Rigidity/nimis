@@ -62,9 +62,11 @@ it("takes a linked Mac's threads from its full list, a phone's basic one while c
   const [phone] = linkedThreads([peer({})], basic([at("a")]), open).elsewhere;
   if (!("open" in phone)) throw new Error("not openable");
   phone.open("a");
-  expect(open).toHaveBeenCalledWith("a", "t");
+  expect(open).toHaveBeenCalledWith("a", "t", undefined);
   // One that couldn't be refreshed keeps its titles, until the Mac goes offline.
-  expect(linkedThreads([peer({})], basic([at("a")], true), open).elsewhere).toEqual([{ where: "Studio · d", trustId: "t", known: [{ id: "a", title: "Work" }] }]);
+  expect(linkedThreads([peer({})], basic([at("a")], true), open).elsewhere).toEqual([{ where: "Studio", trustId: "t", known: [{ id: "a", title: "Work" }] }]);
+  // Two of the same name are told apart as in the sidebar.
+  expect(linkedThreads([peer({}), peer({ device: "e", trustId: "u" })], basic([at("a")]), open).elsewhere).toMatchObject([{ where: "Studio · d" }]);
   expect(linkedThreads([peer({ online: false })], basic([at("a")], true), open).elsewhere).toEqual([]);
   expect(linkedThreads([peer({ online: false, known: [{ id: "a", title: "Old" }] })], basic([at("a")]), open).elsewhere).toMatchObject([{ known: [{ title: "Old" }] }]);
   // Anything shown changes the key; a poll that brings the same doesn't.

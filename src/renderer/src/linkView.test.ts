@@ -61,7 +61,8 @@ describe("linkTooltip", () => {
   });
 
   it("explains why a Jira ticket with no site can't be opened", () => {
-    expect(linkTooltip(link({ kind: "jira", ref: "CLD-9", url: null })).at(-1)).toMatch(/doesn't know your Jira site/);
+    expect(linkTooltip(link({ kind: "jira", ref: "CLD-9", url: null })).at(-1)).toMatch(/doesn't know your Jira site.* Set it in Settings\.$/);
+    expect(linkTooltip(link({ kind: "jira", ref: "CLD-9", url: null }), "Studio").at(-1)).toMatch(/Set it in Settings on Studio\.$/);
   });
 });
 

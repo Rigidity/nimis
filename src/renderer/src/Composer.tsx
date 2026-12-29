@@ -17,6 +17,7 @@ import { insertIntoDraft, VoiceInput } from "./VoiceInput";
 import { useInConversation, VoiceConversationControl } from "./VoiceConversation";
 import { AutoReadButton } from "./ReadAloud";
 import { setModel } from "./threadActions";
+import { Lockable } from "./Lockable";
 
 export const composerClass = "rounded-xl bg-card shadow-lg [&_[data-slot=input-group]]:rounded-xl";
 
@@ -35,6 +36,8 @@ export const Composer = memo(function Composer({
   settingUp,
   waiting,
   canSend,
+  held = false,
+  locked = false,
   placeholder,
   suggestion,
   textareaRef,
@@ -56,6 +59,10 @@ export const Composer = memo(function Composer({
   /** Whether the thread is waiting on the user: an approval or a question. */
   waiting: boolean;
   canSend: boolean;
+  /** It can be typed in but not sent yet. */
+  held?: boolean;
+  /** Nothing else can be done to the thread now either, like stopping it. */
+  locked?: boolean;
   placeholder: string;
   suggestion?: string;
   textareaRef: RefObject<HTMLTextAreaElement | null>;
@@ -89,7 +96,7 @@ export const Composer = memo(function Composer({
       const signal = guard.signal();
       try {
         checkCommand(text, provider, !!sessionId, files.length > 0);
-        await sendWithComposerFiles(files, { onProgress: guard.onProgress, signal, commit: guard.commit }, (uploads) => window.nimis.sendMessage(threadId, text, uploads, settingUp, plainNames));
+        await sendWithComposerFiles(files, { about: threadId, onProgress: guard.onProgress, signal, commit: guard.commit }, (uploads) => window.nimis.sendMessage(threadId, text, uploads, settingUp, plainNames));
       } catch (err) {
         // The text and quotes are still in the draft to send again.
         showSendFailure(err, signal, files, open);
@@ -130,13 +137,15 @@ export const Composer = memo(function Composer({
         </PromptInputBody>
         {/* The buttons take a second row when the settings' labels wouldn't fit beside them. */}
         <PromptInputFooter className="@container/composer flex-wrap">
-          <ComposerOptions model={model} activeSettings={activeSettings} permissionChange={permissionChange} provider={provider} threadId={threadId} permissionMode={permissionMode} effort={effort} />
+          <Lockable locked={locked}>
+            <ComposerOptions model={model} activeSettings={activeSettings} permissionChange={permissionChange} provider={provider} threadId={threadId} permissionMode={permissionMode} effort={effort} />
+          </Lockable>
           <div className="ml-auto flex min-w-0 flex-wrap justify-end items-center gap-1">
             {readAloud && !conversing && <AutoReadButton />}
-            {assistant && voice && <VoiceConversationControl threadId={threadId} busy={busy} waiting={waiting} readAloud={readAloud} disabled={!canSend} />}
+            {assistant && voice && <VoiceConversationControl threadId={threadId} busy={busy} waiting={waiting} readAloud={readAloud} disabled={!canSend} held={held} />}
             <VoiceInput assistant={assistant} enabled={voice && !conversing} disabled={!canSend || guard.sending} context={{ threadId }} draftKey={threadDraftKey(threadId)} onText={insertIntoDraft(textareaRef, draft, setDraft)} />
             <AttachButton disabled={!canSend || guard.sending} />
-            <ComposerSend key={turnBoundary} turnBoundary={turnBoundary} queue={queue} keepStop={!!activeSettings && activeSettings.permissionMode !== permissionMode} threadId={threadId} busy={busy} sending={guard.sending} canSend={canSend && !guard.sending} hasText={!!draft.trim() || quotes.length > 0} />
+            <Lockable locked={locked}><ComposerSend key={turnBoundary} turnBoundary={turnBoundary} queue={queue} keepStop={!!activeSettings && activeSettings.permissionMode !== permissionMode} threadId={threadId} busy={busy} sending={guard.sending} canSend={canSend && !guard.sending && !held} hasText={!!draft.trim() || quotes.length > 0} /></Lockable>
           </div>
         </PromptInputFooter>
       </PromptInput>

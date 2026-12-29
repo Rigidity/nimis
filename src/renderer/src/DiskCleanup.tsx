@@ -114,7 +114,7 @@ export function WorktreesPart({
     let removed = 0;
     for (const w of items) {
       try {
-        const { keptBranch } = await window.nimis.removeDiskWorktree(w.path);
+        const { keptBranch } = await window.nimis.removeDiskWorktree(w.path, null);
         removed++;
         if (keptBranch) kept.push(keptBranch);
       } catch (err) {

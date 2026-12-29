@@ -98,7 +98,7 @@ function FillDialog({
  * is picked, the focus goes to `returnFocus` (the composer) rather than back to the button, where the
  * next Enter would open the menu again. Closing it without a pick (Escape) hands it back to the button.
  */
-export function TemplateMenu(props: { templates: PromptTemplate[]; onPick: (t: PromptTemplate) => void; onManage: () => void; returnFocus: () => void; disabled?: boolean }) {
+export function TemplateMenu(props: { templates: PromptTemplate[]; onPick: (t: PromptTemplate) => void; /** Undefined where they can't be managed from here. */ onManage?: () => void; returnFocus: () => void; disabled?: boolean }) {
   const picked = useRef<"template" | "manage">(undefined);
   const tooltip = "Start from a template or worker role";
   return (
@@ -144,15 +144,17 @@ export function TemplateMenu(props: { templates: PromptTemplate[]; onPick: (t: P
             );
           })
         )}
-        <DropdownMenuSeparator />
-        <DropdownMenuItem
-          onSelect={() => {
-            picked.current = "manage";
-            props.onManage();
-          }}
-        >
-          <Pencil /> Manage templates and roles…
-        </DropdownMenuItem>
+        {props.onManage && <>
+          <DropdownMenuSeparator />
+          <DropdownMenuItem
+            onSelect={() => {
+              picked.current = "manage";
+              props.onManage!();
+            }}
+          >
+            <Pencil /> Manage templates and roles…
+          </DropdownMenuItem>
+        </>}
       </DropdownMenuContent>
     </DropdownMenu>
   );

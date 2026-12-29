@@ -4,6 +4,7 @@
 
 import { Bot, CheckCircle, ChevronRight, CircleStop, Clock, Square, SquareArrowDown, XCircle } from "lucide-react";
 import { type ReactNode, useCallback, useEffect, useState } from "react";
+import { useLocked } from "./decisionOwner";
 import { useNow } from "./time";
 import { StatusBadge } from "@/components/ai-elements/tool";
 import { Badge } from "@/components/ui/badge";
@@ -83,7 +84,8 @@ export function SubagentControls({
   status: SubagentStatus;
   onError: (err: unknown) => void;
 }) {
-  const [busy, setBusy] = useState(false);
+  const [acting, setBusy] = useState(false);
+  const busy = useLocked() || acting;
   if (status !== "running" || !agent.taskId || agent.codex) return null;
   const taskId = agent.taskId;
   const act = (what: () => Promise<unknown>) => {

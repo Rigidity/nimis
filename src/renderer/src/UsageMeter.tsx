@@ -188,13 +188,13 @@ function ProviderMeter({
 }
 
 /** describeUsageStop, with how long until the limit resets. */
-const stopText = (stop: UsageStop) => describeUsageStop(stop, stop.liftsAt !== null ? timeUntil(stop.liftsAt) : undefined);
+const stopText = (stop: UsageStop, machine?: string) => describeUsageStop(stop, stop.liftsAt !== null ? timeUntil(stop.liftsAt) : undefined, machine);
 
 /**
  * Above a composer while its provider's work is stopped (see usageStopFor): why, and until when.
  * Nothing otherwise. Keeps its own minute tick, so it goes once the limit resets.
  */
-export function UsageStopBanner({ provider, usage, stopPercent }: { provider: ProviderId; usage: ProviderUsage; stopPercent: number | null }) {
+export function UsageStopBanner({ provider, usage, stopPercent, machine }: { provider: ProviderId; usage: ProviderUsage; stopPercent: number | null; /** The linked computer whose usage and settings these are. */ machine?: string }) {
   useMinuteTick();
   const now = Date.now();
   const stop = usageStopFor(provider, usage[provider], stopPercent, now);
@@ -202,7 +202,7 @@ export function UsageStopBanner({ provider, usage, stopPercent }: { provider: Pr
   return (
     <div role="status" className="mb-2 flex items-start gap-2 rounded-lg border border-destructive/30 bg-destructive/10 px-3 py-2 text-xs">
       <OctagonPause className="mt-px size-3.5 shrink-0 text-destructive" />
-      <span className="min-w-0 flex-1">{stopText(stop)}</span>
+      <span className="min-w-0 flex-1">{stopText(stop, machine)}</span>
     </div>
   );
 }

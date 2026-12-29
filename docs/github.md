@@ -56,7 +56,7 @@ Each conflict can start up to three paid attempts with the worker’s current pe
 - **Other pauses** stay until you resume the PR from its menu: a failed checkout check, a withdrawn follow-up, a deleted coordinator, or any pause from before Nimis recorded why. Threads held back before then also have PRs they take on later paused.
 - **If the stop interrupted an attempt,** check the worktree, then allow a paid retry from the PR menu.
 - **If several open threads implement a PR,** it stays paused while one of them is stopped. Reopening a settled thread that's still stopped pauses its PRs again.
-- **On linked computers** this works the same for the thread you stop or message and threads it started on that computer. Pressing Stop doesn't reach threads it started on another one. Sending it “stop” pauses the PRs it follows there until you resume them from the PR menu on that computer.
+- **On linked computers** this works the same for the thread you stop or message and threads it started on that computer. Pressing Stop doesn't reach threads it started on another one. Sending it “stop” pauses the PRs it follows there until you resume them from the PR menu in those threads.
 
 The conflict prompt asks the worker to verify the PR and revisions, preserve both sides, retest and get independent review of substantive resolutions. The user’s instructions determine what happens next.
 

@@ -4,7 +4,13 @@ type Methods = { getEvents: (id: string, seq?: number) => ReturnType<NimisApi["g
   NimisApi,
   "resolveApproval" | "answerQuestion"
 >;
-export const Owner = createContext<{ device: string; trustId: string; grant?: string; disabled?: boolean } | undefined>(undefined);
+/** The linked computer whose thread this is. `disabled`: nothing can be decided from here. `held`: not now, but answers can be written meanwhile. */
+export const Owner = createContext<{ device: string; trustId: string; grant?: string; disabled?: boolean; held?: boolean } | undefined>(undefined);
+/** Whether nothing can be done to the thread now, for the parts of its page that aren't given `locked`. */
+export function useLocked(): boolean {
+  const owner = useContext(Owner);
+  return !!owner?.disabled || !!owner?.held;
+}
 export function useDecisionOwner(): Methods {
   const owner = useContext(Owner);
   if (!owner)
@@ -14,8 +20,8 @@ export function useDecisionOwner(): Methods {
       answerQuestion: (...args) => window.nimis.answerQuestion(...args),
     };
   const respond = async (method: keyof Methods, args: unknown[]) => {
-    const { disabled, ...target } = owner;
-    if (disabled) throw new Error("Paired decisions are disabled.");
+    const { disabled, held, ...target } = owner;
+    if (disabled || held) throw new Error("Paired decisions are disabled.");
     return window.nimis.desktop({ op: "human", ...target, method, args });
   };
   return {

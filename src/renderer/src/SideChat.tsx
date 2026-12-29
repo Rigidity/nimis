@@ -11,6 +11,7 @@ import { Button } from "@/components/ui/button";
 import { Textarea } from "@/components/ui/textarea";
 import { endsInDiagram } from "@/lib/mermaid";
 import { parseChatBlocks } from "@/lib/markdownPlugins";
+import { useLocked } from "./decisionOwner";
 import { drafts, sideDraftKey, useDraft } from "./drafts";
 import { showError } from "./errors";
 import { type Missing, useFirstLoad } from "./firstLoad";
@@ -99,7 +100,8 @@ export function SideChatPanel({ threadId, agent, tab, focus, onSend, onPlacement
   const composing = useRef(false);
   const input = useRef<HTMLTextAreaElement>(null);
   const running = exchanges.at(-1)?.status === "running";
-  const canAsk = !!question.trim() && !running && !asking;
+  const held = useLocked();
+  const canAsk = !!question.trim() && !running && !asking && !held;
   const focusInput = () => {
     if (!touchScreen()) input.current?.focus();
   };
@@ -174,7 +176,7 @@ export function SideChatPanel({ threadId, agent, tab, focus, onSend, onPlacement
             }}
           />
           {running ? (
-            <Button type="button" size="icon" variant="secondary" aria-label="Stop answering" title="Stop answering" onClick={() => {
+            <Button type="button" size="icon" variant="secondary" aria-label="Stop answering" title="Stop answering" disabled={held} onClick={() => {
               focusInput();
               void window.nimis.stopSideChat(threadId).catch(showError);
             }}>

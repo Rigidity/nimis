@@ -7,6 +7,7 @@ import { accessDescription } from "./accessDescription";
 import { errorText } from "./errors";
 import { type Missing, useFirstLoad } from "./firstLoad";
 import { LoadFailure } from "./LoadFailure";
+import { machineOf } from "./pairedApi";
 import { EffortSelect, ModelSelect, SettingWarning } from "./FormParts";
 import { useThreadQueue } from "./state";
 
@@ -71,13 +72,14 @@ export function SwitchProviderView({ thread, to, settings, preview, missing, mod
 }) {
   const name = providerLabel(to);
   const ports = thread.listeningPorts ?? [];
+  const there = machineOf(thread.id);
   const problem = error ?? (switching ? null : preview?.blocked);
   return (
     <Dialog open onOpenChange={(open) => !open && !switching && onClose()}>
       <DialogContent className="sm:max-w-md">
         <DialogTitle>Continue in {name}</DialogTitle>
         <DialogDescription>
-          Same folder, branch and timeline. Your next message starts a new {name} session with your instructions, recent messages and the state of the branch. Earlier tool output and attachments stay in the timeline only.
+          Same folder, branch and timeline. Your next message starts a new {name} session with your instructions, recent messages and the state of the branch. Earlier tool output and attachments stay in the timeline only.{there && ` It runs on ${there}, with the sign-in and usage there.`}
         </DialogDescription>
         {!preview && (missing
           ? <div className="text-sm"><LoadFailure text={`Couldn't check what this thread would run with. ${missing.reason}`} retry={missing.retry} /></div>

@@ -37,6 +37,7 @@ describe("usageStopFor", () => {
     expect(stop).toMatchObject({ liftsAt: null });
     expect(describeUsageStop(stop)).toMatch(/Its threads can start again when you raise or turn off that setting \(Claude Code didn't say when the limit resets\)\.$/);
     const known = usageStopFor("claude", usage([["seven_day", 0.95, 5000]]), 90, 0)!;
+    expect(describeUsageStop(known, "3d 4h", "Studio")).toContain("and Settings on Studio say to stop at");
     expect(describeUsageStop(known, "3d 4h")).toMatch(/Its threads can start again when Claude Code's weekly limit resets in 3d 4h, or when you raise or turn off that setting\.$/);
   });
 });

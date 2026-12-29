@@ -2710,7 +2710,7 @@ New features ship for threads on this computer first. Linked-desktop support com
 
 ## Conventions
 
-- Add each call to NimisApi, main/api, shared/apiCalls (bindings for both preload and httpBridge) and the separate REMOTE_CALLS policy in main/remote. Keep Electron imports out of the backend. Append SQLite migrations.
+- Add each call to NimisApi, main/api, shared/apiCalls (bindings for both preload and httpBridge) and the separate REMOTE_CALLS policy in main/remote. shared/pairedCalls says whether it goes to a linked thread's computer, which checks its arguments by ARGS in main/pairedCalls. Show a control whose call doesn't go there only if `offered()`. Keep Electron imports out of the backend. Append SQLite migrations.
 - Share renderer.vite.ts across hosts. Use Tailwind, styles.css theme tokens and existing shadcn/ui and AI Elements. Move registry additions into src/renderer/src/components, preserve existing UI files and import cn from @/lib/utils.
 - Streamdown renders replies. Only completed messages persist.
 ~~~~

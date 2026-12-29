@@ -10,6 +10,9 @@ import { saveAs } from "./saveAs";
 import { type FilePreview, FilePreviewDialog } from "./FilePreview";
 import { renderPreviewMarkdown } from "./Links";
 import { viaHttp } from "./httpBridge";
+import { machineOf } from "./pairedApi";
+import { isPaired } from "./pairedId";
+import { PAIRED_DOWNLOAD_BYTES } from "@shared/pairedCalls";
 import { ImageLightbox, SavedThumbnail } from "./ToolImages";
 
 /**
@@ -63,14 +66,19 @@ export function AttachmentList({
 
 /**
  * Opens a file attached to a message: in its app on the Mac, or, on a device using nimis from afar
- * (a phone), as a download there, where the browser shows it if it can.
+ * (a phone) and for a linked computer's thread, as a download there, where the browser shows it if it can.
  */
 async function openAttachment(threadId: string, path: string, name: string, size: number): Promise<void> {
-  if (!viaHttp()) return window.nimis.openAttachment(threadId, path);
+  const machine = machineOf(threadId);
+  if (!machine && !viaHttp()) return window.nimis.openAttachment(threadId, path);
   // Said before asking for it, rather than after the Mac refuses (see MAX_REMOTE_DOWNLOAD_BYTES).
+  if (machine && size > PAIRED_DOWNLOAD_BYTES) throw new Error(`${name} is too big to open from here. Open it on ${machine}.`);
   checkRemoteDownload(name, size);
   saveAs(name, base64Blob(await window.nimis.readAttachment(threadId, path), ""));
 }
+
+/** The biggest file that comes here whole from the thread's computer. */
+const downloadLimit = (threadId: string) => (isPaired(threadId) ? PAIRED_DOWNLOAD_BYTES : MAX_REMOTE_DOWNLOAD_BYTES);
 
 /** How an attachment shows as an image, or null if it's a file. An upload is only an image if nimis would send it as one. */
 function imageOf(a: AttachmentInput, threadId: string): ToolImage | null {
@@ -105,14 +113,16 @@ export function attachmentPreview(a: AttachmentInput, threadId: string, canOpen:
     // Sanitizing the saved name can strip the extension, so the saved path says what it is.
     const kind = previewKind(a.path);
     if (!kind) return;
-    // From afar, nothing over MAX_REMOTE_DOWNLOAD_BYTES downloads, so it isn't offered.
-    const open = canOpen && !(viaHttp() && a.size > MAX_REMOTE_DOWNLOAD_BYTES) ? () => void openAttachment(threadId, a.path, a.name, a.size).catch(showError) : undefined;
+    const limit = downloadLimit(threadId);
+    // From afar, nothing over the limit downloads, so it isn't offered.
+    const downloads = viaHttp() || isPaired(threadId);
+    const open = canOpen && !(downloads && a.size > limit) ? () => void openAttachment(threadId, a.path, a.name, a.size).catch(showError) : undefined;
     const media = previewMediaType(a.path);
-    if (!media) return { kind, open, path: a.path, renderMarkdown: renderPreviewMarkdown, read: () => window.nimis.previewAttachment(threadId, a.path) };
+    if (!media) return { kind, open, downloads, path: a.path, renderMarkdown: renderPreviewMarkdown, read: () => window.nimis.previewAttachment(threadId, a.path) };
     // Players read the whole file as base64 in one reply (see MAX_REMOTE_DOWNLOAD_BYTES). A bigger one
     // opens as before: in its app on the Mac, and with the reason it can't from afar.
-    if (a.size > MAX_REMOTE_DOWNLOAD_BYTES) return;
-    return { kind, open, read: async () => base64Blob(await window.nimis.readAttachment(threadId, a.path), media) };
+    if (a.size > limit) return;
+    return { kind, open, downloads, read: async () => base64Blob(await window.nimis.readAttachment(threadId, a.path), media) };
   }
   if (a.kind === "upload") return uploadPreview(a.name, a.data);
 }

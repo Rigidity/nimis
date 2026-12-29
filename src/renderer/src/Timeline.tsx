@@ -1,5 +1,5 @@
 import { askedBy, externalApproval } from "./askedBy";
-import {Owner, useDecisionOwner} from "./decisionOwner";
+import {Owner, useDecisionOwner, useLocked} from "./decisionOwner";
 import { useCodexModels } from "./codexModels";
 import { AlertCircle, ArrowRightLeft, Bot, ChevronRight, CircleStop, Clock, FilePen, FileText, FoldVertical, FolderGit2, GitFork, Globe, HardDrive, ListTodo, LoaderCircle, MessageCircleQuestion, RotateCcw, Search, ShieldAlert, ShieldCheck, ShieldX, SquareTerminal, Undo2, XCircle, type LucideIcon } from "lucide-react";
 import { type ComponentProps, memo, type ReactNode, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
@@ -92,6 +92,8 @@ import { type CardItem, unfinished } from "./cardAnswer";
 import type { Asked } from "./dashboardItems";
 import { ItemCard } from "./QuestionCard";
 import { forkAnchors as anchorsFor, type ForkRef, forksByReply } from "./forkView";
+import { ownId } from "./pairedId";
+import { machineOf } from "./pairedApi";
 import { ReadAloudButton, useAutoRead } from "./ReadAloud";
 import { type TurnReply, turnReplies } from "./readAloudView";
 
@@ -134,6 +136,7 @@ function Approval({ request, who = "Claude", listed }: { request: ApprovalReques
       || changes.some(c => !c?.path || (!c.diff && c.kind === "update" && !c.movePath))));
   const [reason, setReason] = useState("");
   const [sending, setSending] = useState(false);
+  const off = sending || !!useContext(Owner)?.held;
   async function decide(allow: boolean) {
     setSending(true);
     try {
@@ -156,10 +159,10 @@ function Approval({ request, who = "Claude", listed }: { request: ApprovalReques
         {!externalApproval(request) && (
           <Input className="h-8 flex-1 bg-background" placeholder="Reason for denying (optional)" value={reason} onChange={(e) => setReason(e.target.value)} />
         )}
-        <Button size="sm" variant="outline" className="text-destructive" disabled={sending} onClick={() => decide(false)}>
+        <Button size="sm" variant="outline" className="text-destructive" disabled={off} onClick={() => decide(false)}>
           Deny
         </Button>
-        {!missing && <Button size="sm" variant="outline" disabled={sending} onClick={() => decide(true)}>
+        {!missing && <Button size="sm" variant="outline" disabled={off} onClick={() => decide(true)}>
           Allow
         </Button>}
       </div>
@@ -196,7 +199,7 @@ function ToolCall({ item, approval, live, ctx, grouped = false }: { grouped?: bo
   const urls = useMemo(() => item.name === "Bash" && output ? localUrls(output, truncated) : [], [item.name, output, truncated]);
   // The thread one of nimis's own tools read, messaged, started or changed, unless it's this one.
   const named = toolThreadId(item.name, item.input, item.result?.text, item.result?.isError);
-  const otherThread = named !== threadId ? named : null;
+  const otherThread = named !== ownId(threadId) ? named : null;
   // Pending decisions show the full input. Questions already have a separate form below.
   const open = toolCallOpen(item.id, ctx, !!approval && !questions);
   const withheld = item.input === null && item.name.startsWith("mcp__");
@@ -475,7 +478,7 @@ export const Timeline = memo(function Timeline({
   onRetry?: () => void;
   /** Shows an error from a sub-agent control. */
   onError: (err: unknown) => void;
-  /** Fetches tool output the events left out; undefined for ones that never do, a linked desktop's. */
+  /** Fetches tool output the events left out; undefined for ones that never do, an older linked computer's. */
   loadOutput: LoadOutput | undefined;
   events: StoredEvent[];
   approvals: ApprovalRequest[];
@@ -607,8 +610,8 @@ export const Timeline = memo(function Timeline({
       onRollBack,
       turnLink: (key) => <TurnLink turn={turns?.find((t) => t.seq === Number(key))} onOpen={onOpenTurn} />,
       onDraftReply,
-      // Not in a linked desktop's threads: references are for this computer's.
-      quote: remote ? undefined : (seq, selected) => quoteMessage({ threadId, title, agent, events }, seq, selected),
+      // Not on the simpler page for an older computer's threads (see PairedConversation).
+      quote: remote ? undefined : (seq, selected) => quoteMessage({ threadId: ownId(threadId), title, agent, events }, seq, selected),
       onReply,
       onResend,
       queuedResends,
@@ -673,6 +676,7 @@ export const Timeline = memo(function Timeline({
 
   const { commands } = timeline;
   const [stopping, setStopping] = useState<string | null>(null);
+  const held = useLocked();
   const agents = [...timeline.agents.values()];
   const shown = openAgent ? timeline.agents.get(openAgent) : undefined;
 
@@ -701,7 +705,7 @@ export const Timeline = memo(function Timeline({
                       <pre className="whitespace-pre-wrap break-all">{description}</pre>
                       <span className="break-all text-muted-foreground">{commandCwd} · {taskId.slice(-8)}</span>
                     </div>
-                    <Button size="xs" variant="destructive" aria-label={`Stop ${description} · ${taskId.slice(-8)}`} disabled={!!stopping} onClick={() => {
+                    <Button size="xs" variant="destructive" aria-label={`Stop ${description} · ${taskId.slice(-8)}`} disabled={!!stopping || held} onClick={() => {
                       setStopping(taskId);
                       void window.nimis.stopTask(threadId, taskId).catch(onError).finally(() => setStopping(null));
                     }}>{stopping === taskId ? "Stopping…" : "Stop"}</Button>
@@ -997,7 +1001,7 @@ function ToolRow({ row, ctx, renderText }: { row: Activity; ctx: Ctx; renderText
  * turn that is still being worked on; null when none is. A number rather than a callback, so the
  * memo can tell when it changes. Rows before `from` aren't mounted.
  */
-const ItemList = memo(function ItemList({
+export const ItemList = memo(function ItemList({
   items,
   from = 0,
   ctx,
@@ -1041,7 +1045,7 @@ const ItemList = memo(function ItemList({
         const updates = threadNews(item);
         const card = updates ? null : describeInput(item);
         const queued = !!item.unread && isQueuedAgain(item.unread.uuid, item, ctx.queuedResends?.split(",") ?? []);
-        const unread = item.unread && <NotRead unread={item.unread} text={(card && card.kind !== "notice" ? card.body : item.text).replace(`${CHOSEN_STEP}: `, "")} queued={queued} dashboard={item.dashboardAnswers && (ctx.remote ? "the dashboard on that computer" : "the dashboard")} edited={item.directEdit}
+        const unread = item.unread && <NotRead unread={item.unread} text={(card && card.kind !== "notice" ? card.body : item.text).replace(`${CHOSEN_STEP}: `, "")} queued={queued} dashboard={item.dashboardAnswers && (ctx.remote ? "the dashboard on that computer" : ["the dashboard", machineOf(ctx.threadId)].filter(Boolean).join(" on "))} edited={item.directEdit}
           onResend={canResend(item) ? ctx.onResend : undefined} />;
         if (updates) return <ThreadNews key={item.key} seq={item.key} at={item.at} sentAt={item.sentAt} updates={updates} text={item.text}>{unread}</ThreadNews>;
         const restored = item.restored && <div className="pb-0.5 text-muted-foreground">Returned to the queue</div>;

@@ -1,3 +1,5 @@
+import { useContext } from "react";
+import { Owner } from "./decisionOwner";
 import { errorText } from "./errors";
 
 /** An image read for a reply, or why it can't be shown. */
@@ -63,4 +65,9 @@ function watchPreview(key: string, read: () => Promise<string | null>, listener:
     preview.listeners.delete(listener);
     if (!preview.listeners.size && previews.get(key) === preview && (queued.delete(preview) || preview.image)) previews.delete(key);
   };
+}
+
+/** For the effect that watches an image, which runs again when this changes: once its computer is back, for one that couldn't be read. */
+export function useImageRetry(url: string | null | undefined): boolean {
+  return !!useContext(Owner)?.held && !url;
 }

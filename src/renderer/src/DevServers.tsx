@@ -16,9 +16,10 @@ export function localPortsReachable(http: boolean, hostname: string): boolean {
 /** How many chips the header shows; the rest are summed up, so a thread with many listeners doesn't crowd it. */
 export const SHOWN_PORTS = 2;
 
-export function DevServerChips({ ports, onOpen }: { ports: number[] | undefined; onOpen: (url: string) => void }) {
+/** `machine` is the linked computer they're on, whose localhost this one can't show. */
+export function DevServerChips({ ports, machine, onOpen }: { ports: number[] | undefined; machine?: string; onOpen: (url: string) => void }) {
   if (!ports?.length) return null;
-  const reachable = localPortsReachable(viaHttp(), location.hostname);
+  const reachable = !machine && localPortsReachable(viaHttp(), location.hostname);
   const rest = ports.slice(SHOWN_PORTS);
   const chips = ports.slice(0, SHOWN_PORTS).map((port) =>
     reachable ? (
@@ -32,9 +33,9 @@ export function DevServerChips({ ports, onOpen }: { ports: number[] | undefined;
         localhost:{port}
       </button>
     ) : (
-      <span key={port} className="flex items-center gap-1.5 font-mono" title={`A command in this thread is listening on port ${port} on the computer running Nimis. Open it there.`}>
+      <span key={port} className="flex items-center gap-1.5 font-mono" title={`A command in this thread is listening on port ${port} on ${machine ?? "the computer running Nimis"}. Open it there.`}>
         <Globe />
-        localhost:{port} <span className="font-sans">(on the computer)</span>
+        localhost:{port} <span className="font-sans">(on {machine ?? "the computer"})</span>
       </span>
     ),
   );

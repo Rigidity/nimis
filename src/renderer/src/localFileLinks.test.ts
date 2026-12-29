@@ -66,4 +66,6 @@ it("has no folder button anywhere else", async () => {
   expect(preview.reveal).toBeUndefined();
   expect(html).not.toContain("Show in folder");
   await expect(preview.read()).resolves.toEqual({ text: "# a", truncated: false });
+  // By its thread, whose computer has the file.
+  expect(nimis.previewLocalFile).toHaveBeenCalledWith("file:///home/u/a.md", "t");
 });

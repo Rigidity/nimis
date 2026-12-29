@@ -22,9 +22,12 @@ import {
 import { Input } from "@/components/ui/input";
 import { cn } from "@/lib/utils";
 import { PanelButton, PanelNotice, PlacementButtons, SidePanel } from "./SidePanel";
+import { useLocked } from "./decisionOwner";
 import { type Missing, useFirstLoad } from "./firstLoad";
 import { viaHttp } from "./httpBridge";
+import { machineOf } from "./pairedApi";
 import { LoadFailure } from "./LoadFailure";
+import { Lockable } from "./Lockable";
 
 /**
  * Whether the user opened (true) or hid (false) each thread's panel, kept while the app runs so
@@ -227,11 +230,14 @@ export function BrowserPanel({
     if (!editing) setDraft(url);
   }, [url, editing]);
 
+  const held = useLocked();
   const navigate = (navigation: Parameters<typeof window.nimis.navigateBrowser>[1]) =>
     window.nimis.navigateBrowser(threadId, navigation).catch(onError);
 
   const submit = (e: FormEvent) => {
     e.preventDefault();
+    // What was typed stays for when it can be opened.
+    if (held) return;
     const target = normalizeUrl(draft);
     if (!target) {
       onError(new Error(`"${draft.trim()}" isn't a URL.`));
@@ -272,7 +278,9 @@ export function BrowserPanel({
   // Tell the host where to draw the native page, following every resize; hide it when it can't show.
   // A blank page would cover the "No page open" notice.
   // A page drawn natively is drawn in the desktop app's window; a paired device (over HTTP) can't show it.
-  const elsewhere = state?.display === "native" && viaHttp();
+  // Nor can this one show a linked computer's page, whose localhost is its own.
+  const machine = machineOf(threadId);
+  const elsewhere = !!state && (machine !== null || (state.display === "native" && viaHttp()));
   const showNative = state?.display === "native" && !elsewhere && !state.error && url !== "" && !dragging && !covered;
   useLayoutEffect(() => {
     if (!showNative || !placeholder.current) return;
@@ -308,13 +316,13 @@ export function BrowserPanel({
   return (
     <SidePanel widthKey={WIDTH_KEY} label="Resize the browser" onDragging={setDragging} tab={tab}>
       <div className="flex items-center gap-0.5 border-b px-2 py-1.5">
-        <PanelButton label="Back" onClick={() => void navigate({ kind: "back" })} disabled={!state?.canGoBack}>
+        <PanelButton label="Back" onClick={() => void navigate({ kind: "back" })} disabled={held || !state?.canGoBack}>
           <ArrowLeft />
         </PanelButton>
-        <PanelButton label="Forward" onClick={() => void navigate({ kind: "forward" })} disabled={!state?.canGoForward}>
+        <PanelButton label="Forward" onClick={() => void navigate({ kind: "forward" })} disabled={held || !state?.canGoForward}>
           <ArrowRight />
         </PanelButton>
-        <PanelButton label="Reload" onClick={() => void navigate({ kind: "reload" })} disabled={!state}>
+        <PanelButton label="Reload" onClick={() => void navigate({ kind: "reload" })} disabled={held || !state}>
           {state?.loading ? <Loader2 className="animate-spin" /> : <RotateCw />}
         </PanelButton>
         <form className="mx-1 min-w-0 flex-1" onSubmit={submit}>
@@ -338,22 +346,24 @@ export function BrowserPanel({
             }}
           />
         </form>
+        <Lockable locked={held}>
         {state && <ViewportMenu viewport={state.viewport} onChange={(v) => void window.nimis.setBrowserViewport(threadId, v).catch(onError)} />}
         {state && (
           <PanelButton label="Close page" onClick={() => void window.nimis.closeBrowser(threadId).catch(onError)}>
             <X />
           </PanelButton>
         )}
+        </Lockable>
         <PlacementButtons tab={tab} name="browser" onPlacement={onPlacement} onHide={onHide} />
       </div>
       <div ref={placeholder} className="relative min-h-0 flex-1 bg-muted/30">
-        {state?.display === "frame" && !state.error && url && frameSize && (
+        {state?.display === "frame" && !elsewhere && !state.error && url && frameSize && (
           <ScaledFrame url={url} title={state.title || url} viewport={state.viewport} size={frameSize} dragging={dragging} />
         )}
         {state?.error ? (
           <PanelNotice className={NOTICE} icon={<TriangleAlert className="text-warning" />} title="The page didn't load">
             <span className="break-all">{state.error}</span>
-            <Button size="sm" variant="outline" className="mt-2" onClick={() => void navigate({ kind: "reload" })}>
+            <Button size="sm" variant="outline" className="mt-2" disabled={held} onClick={() => void navigate({ kind: "reload" })}>
               Try again
             </Button>
           </PanelNotice>
@@ -366,10 +376,10 @@ export function BrowserPanel({
             When browsing is enabled, enter a URL above. Pages opened by the agent also appear here.
           </PanelNotice>
         ) : (
-          state.display === "native" &&
+          (elsewhere || state.display === "native") &&
           !showNative && (
             <PanelNotice className={NOTICE} icon={<Globe />} title={state.title || url}>
-              {elsewhere ? "This page shows on the computer running Nimis." : dragging ? "Resizing…" : "Hidden while a dialog, menu or notification is over it."}
+              {elsewhere ? `This page shows on ${machine ?? "the computer running Nimis"}.` : dragging ? "Resizing…" : "Hidden while a dialog, menu or notification is over it."}
             </PanelNotice>
           )
         )}
