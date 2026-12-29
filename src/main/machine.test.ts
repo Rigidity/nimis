@@ -263,55 +263,10 @@ describe("room for another heavy run", () => {
   });
 });
 
-describe("whether the computer is calm", () => {
-  function setup() {
-    const t = { now: 0, level: "normal" as MemoryPressure, idle: 0, total: 0 };
-    const monitor = new MachineMonitor({ pressure: async () => t.level, available: async () => 0 }, () => [], () => {}, () => false, () => t.now, () => ({ idle: t.idle, total: t.total }));
-    /** Reads after `ms` in which the processors were idle for that share of the time. */
-    const after = async (ms: number, idle: number) => {
-      t.now += ms;
-      t.total += 8 * ms;
-      t.idle += 8 * ms * idle;
-      await monitor.read();
-    };
-    return Object.assign(t, { monitor, after });
-  }
-
-  it("goes by how short memory was lately, and how busy the processors were if asked", async () => {
-    const t = setup();
-    await t.after(5_000, 0);
-    // Nothing to compare the first look with.
-    expect(t.monitor.quietFor(20_000, true)).toBe(true);
-    await t.after(5_000, 0.1);
-    expect([t.monitor.quietFor(20_000, true), t.monitor.quietFor(20_000, false)]).toEqual([false, true]);
-    await t.after(19_000, 0.2);
-    expect(t.monitor.quietFor(20_000, true)).toBe(false);
-    await t.after(1_000, 0.2);
-    expect([t.monitor.quietFor(20_000, true), t.monitor.quietFor(21_000, true)]).toEqual([true, false]);
-    t.level = "raised";
-    await t.after(5_000, 1);
-    t.level = "normal";
-    await t.after(19_000, 1);
-    expect(t.monitor.quietFor(20_000, false)).toBe(false);
-    await t.after(1_000, 1);
-    expect(t.monitor.quietFor(20_000, false)).toBe(true);
-  });
-
-  it("doesn't go by what the processors did within a second", async () => {
-    const t = setup();
-    await t.after(5_000, 1);
-    await t.after(500, 0);
-    expect(t.monitor.quietFor(20_000, true)).toBe(true);
-    // Counted as part of the next look instead.
-    await t.after(500, 0);
-    expect(t.monitor.quietFor(20_000, true)).toBe(false);
-  });
-
-  it("reads this computer's processors", () => {
-    const { idle, total } = realCpuTimes();
-    expect(idle).toBeGreaterThan(0);
-    expect(total).toBeGreaterThan(idle);
-  });
+it("reads this computer's processors for display", () => {
+  const { idle, total } = realCpuTimes();
+  expect(idle).toBeGreaterThan(0);
+  expect(total).toBeGreaterThan(idle);
 });
 
 it("waits as long and keeps as much as the docs say", () => {

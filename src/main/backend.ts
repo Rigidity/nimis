@@ -535,8 +535,6 @@ export interface BackendOptions extends LinkStatusOptions {
   memoryLimits?: MemoryLimits;
   /** How memory is read; tests pass a fake. */
   memorySystem?: MemorySystem;
-  /** How busy the processors have been; tests pass a fake. */
-  cpuTimes?: () => CpuTimes;
   /** False runs no timer for memory or what commands use, though a slot request may still read memory; tests call commandMemory.look(). */
   memoryTimer?: boolean;
   /** Which processes listen on what TCP ports, for the threads' dev servers; tests pass a fake. */
@@ -1353,7 +1351,7 @@ export class Backend {
     const memorySystem = options.memorySystem ?? realMemorySystem;
     this.commandMemory = new CommandMemory(this.processes, options.processSystem ?? realProcessSystem, memorySystem, (notice) => this.tellOfMemory(notice),
       () => [...this.runners.keys()].some((id) => this.inTurn(id) || this.agentsWorking(id) || this.hasActiveTasks(id)), options.memoryLimits);
-    this.machine = new MachineMonitor(memorySystem, () => this.commandMemory.used, () => this.slots.pump(), () => this.runners.size > 0 && this.getSettings().buildSlots !== null, undefined, options.cpuTimes);
+    this.machine = new MachineMonitor(memorySystem, () => this.commandMemory.used, () => this.slots.pump(), () => this.runners.size > 0 && this.getSettings().buildSlots !== null);
     if (options.memoryTimer !== false) {
       this.commandMemory.start();
       this.machine.start();
@@ -1873,9 +1871,8 @@ export class Backend {
       const [next] = this.toResume();
       return this.quitting || !next || this.resumeSoon.has(next);
     };
-    for (let started = false; ; ) {
-      // Until something started there's nothing to wait for.
-      if (started) await pace.next(ready);
+    for (;;) {
+      await pace.next(ready);
       const [threadId] = this.toResume();
       if (this.quitting || !threadId) break;
       this.resumingNow = threadId;
@@ -1884,7 +1881,6 @@ export class Backend {
       this.resumingNow = null;
       const status = this.store.getThread(threadId)?.status;
       if (status === undefined || !(isBusy(status) || isSettingUp(status))) continue;
-      started = true;
       pace.resumed();
     }
     this.resumePace = null;
