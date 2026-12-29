@@ -15,6 +15,7 @@ const ask = {
   options: [{ label: "Keep it", consequence: "Their list gets longer." }, { label: "Hide it", consequence: "The email link stops working." }],
   recommended: "Keep it", why: "The link keeps working.", held: "Cancellation emails",
 };
+const noImages = { question: "none", options: ["none", "none"] };
 const { held: _, ...unheld } = ask;
 const now = { costNow: "One short turn", costLater: "Moving files", until: "merge" as const };
 const choice = { ...unheld, decidedForNow: now };
@@ -40,7 +41,7 @@ describe("ask_user", () => {
     const t = await setup();
     const id = await t.start();
     const asked = await t.call(id, "ask_user", { ...ask, question: "Should guests still see\n a booking?", carryingOn: "Receipts" });
-    expect(asked).toEqual({ itemId: expect.any(String), note: "Recorded, not answered. Carry on with work that doesn't depend on this. If none is left, say what's held and finish your turn." });
+    expect(asked).toEqual({ images: noImages, itemId: expect.any(String), note: "Recorded, not answered. Carry on with work that doesn't depend on this. If none is left, say what's held and finish your turn." });
     expect(t.item(asked.itemId)).toMatchObject({
       state: "open", threadId: id, projectName: t.project.name, toolUseId: "toolu_1", revision: 1, pr: null, stage: null,
       body: { question: "Should guests still see a booking?", held: "Cancellation emails", carryingOn: "Receipts", decided: null },
@@ -151,7 +152,12 @@ describe("ask_user", () => {
     const image = { source: "attachment", number: 1, alt: "Original toolbar" };
     const options = ask.options.map((o, i) => ({ ...o, image: { source: "tool", number: i + 1, alt: i ? "Rocket" : "Ship" } }));
     const illustrated = { ...ask, image, options };
-    const { itemId } = await t.call(id, "ask_user", illustrated);
+    const { itemId, images } = await t.call(id, "ask_user", illustrated);
+    expect(images).toEqual({ question: "saved", options: ["saved", "saved"] });
+    expect((await t.call(id, "list_dashboard", {})).items[0].images).toEqual(images);
+    const missing = vi.spyOn(ImageFiles.prototype, "path").mockReturnValueOnce(null);
+    expect((await t.call(id, "list_dashboard", {})).items[0].images).toEqual({ ...images, question: "unavailable" });
+    missing.mockRestore();
     result("DDDD");
     const saved = t.item(itemId);
     expect(saved.images).toEqual([
@@ -164,7 +170,7 @@ describe("ask_user", () => {
     expect(JSON.stringify(saved.body)).not.toMatch(/\.png|Original toolbar|Ship|Rocket/);
     expect(JSON.stringify(await t.call(id, "list_dashboard", { scope: "all" }))).not.toMatch(/\.png|Original toolbar|Ship|Rocket/);
     const reversed = options.toReversed().map(o => ({ ...o, label: o.label.toUpperCase() }));
-    expect((await t.call(id, "ask_user", { ...illustrated, options: reversed })).itemId).toBe(itemId);
+    expect(await t.call(id, "ask_user", { ...illustrated, options: reversed })).toMatchObject({ itemId, images });
     const swapped = options.map((o, i) => ({ ...o, image: options[1-i].image }));
     const another = await t.call(id, "ask_user", { ...illustrated, options: swapped });
     expect(another.itemId).toEqual(expect.any(String));
@@ -177,7 +183,8 @@ describe("ask_user", () => {
     release();
     await waitFor(() => t.statusOf(id) === "idle", "the turn to end");
     expect((await t.call(id, "ask_user", { ...illustrated, itemId })).error).toMatch(/active turn/);
-    expect(await t.call(id, "ask_user", { ...ask, itemId })).toMatchObject({ itemId });
+    expect(await t.call(id, "ask_user", { ...ask, itemId })).toMatchObject({ itemId, images: noImages });
+    expect((await t.call(id, "list_dashboard", {})).items.find((i: { itemId: string }) => i.itemId === itemId).images).toEqual(noImages);
     expect(t.item(itemId).images).toBeUndefined();
     expect(t.item(itemId).revision).toBe(2);
   });
@@ -230,10 +237,10 @@ describe("ask_user", () => {
     const t = await setup();
     const id = await t.start();
     const { itemId } = await t.call(id, "ask_user", ask);
-    expect(await t.call(id, "ask_user", { ...ask, question: "should guests still see a  booking after they cancel it?" })).toEqual({ itemId, note: expect.stringContaining("already on the dashboard and unanswered") });
+    expect(await t.call(id, "ask_user", { ...ask, question: "should guests still see a  booking after they cancel it?" })).toEqual({ images: noImages, itemId, note: expect.stringContaining("already on the dashboard and unanswered") });
     t.answer(itemId, "Hide it", "for guests");
     await waitFor(() => t.statusOf(id) === "idle", "the answer's turn");
-    expect(await t.call(id, "ask_user", ask)).toEqual({ itemId, note: "The user already answered this: Hide it — for guests. To ask what's still open, pass this itemId." });
+    expect(await t.call(id, "ask_user", ask)).toEqual({ images: noImages, itemId, note: "The user already answered this: Hide it — for guests. To ask what's still open, pass this itemId." });
     // With other choices, or about another PR, it's another question.
     const others = await t.call(id, "ask_user", { ...ask, pr: "acme/harbor#1", options: [...ask.options, { label: "Grey it out", consequence: "Both work." }] });
     expect(others.itemId).not.toBe(itemId);

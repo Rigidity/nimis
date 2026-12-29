@@ -1569,7 +1569,9 @@ for (const path of ["server", "direct"] as const) {
     await invoke("share_outcome", demo, /No saved image/);
     await invoke("ask_user", illustrated, /No saved image/);
     screenshot(self);
-    await invoke("ask_user", illustrated);
+    const status = { question: "saved", options: ["none", "none"] };
+    expect(JSON.parse(await invoke("ask_user", illustrated)).images).toEqual(status);
+    expect(JSON.parse(await invoke("list_dashboard")).items[0].images).toEqual(status);
     expect(t.store.dashboard.get(askedId)?.images).toEqual([{ file: expect.stringMatching(/^[a-f0-9]{64}\.png$/), alt: image.alt, option: null }]);
     await invoke("close_item", { itemId: askedId, as: "answered-in-chat", note: "Never said" }, /copy the user's own words exactly/);
     await invoke("close_item", { itemId: askedId, as: "withdrawn", note: "Not needed" });
