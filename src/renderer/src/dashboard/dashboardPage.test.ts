@@ -720,7 +720,8 @@ it("labels linked questions, counts them once and hides stale actions while disc
   const threads = [readyPr(1, null), readyPr(2, null)];
   for (const t of threads) t.links[0].pr!.head = t.id.repeat(40);
   Object.assign(state, { live: live(threads), failed: null });
-  const items = store([marked("acme/web#1"), marked("acme/web#2"), saved("local", { pr: "acme/web#1" })],
+  const notes = threads.map(t => marked(t.links[0].ref, t.id));
+  const items = store([...notes, saved("local", { pr: "acme/web#1" })],
     [notSent("delivery", { threadId: threads[0].id })]);
   const together = page(threads, true, items, undefined, 0, linked);
   expect(together).toContain("2 waiting for you · 1 decided for now");
