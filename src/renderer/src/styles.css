@@ -234,7 +234,7 @@
     font-size: 13.5px;
   }
   ::highlight(chat-match) {
-    background-color: var(--primary);
+    background-color: var(--primary-fill);
     color: var(--primary-foreground);
   }
   ::selection {

@@ -33,7 +33,7 @@ export function useChatNavigation(items: Item[], external: MessageFocus | undefi
   const key = match?.key;
   const occurrence = match?.occurrence;
   const occurrences = match?.occurrences;
-  const found = useMemo(() => key && occurrence !== undefined && occurrences
+  const found = useMemo<MessageFocus | undefined>(() => key && occurrence !== undefined && occurrences
     ? { seq: parseInt(key, 10), match: { key, occurrence, occurrences, query: term } } : undefined,
     [key, occurrence, occurrences, term, local]);
   return {
@@ -103,7 +103,7 @@ export function ChatNavigation({ nav, items, events, incomplete }: {
               {entries.slice(0, limit).map(entry => (
                 <button type="button" key={entry.key} className="flex w-full gap-3 rounded-md px-3 py-2 text-left hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
                   onClick={() => { jumping.current = true; setOpen(false); nav.jump({ seq: Number(entry.key), turn: true }); }}>
-                  <span className={entry.other ? "mt-1 size-2 shrink-0 rounded-full border border-info" : "mt-1 size-2 shrink-0 rounded-full bg-info"} />
+                  <span className={entry.other ? "mt-1 size-2 shrink-0 rounded-full border border-primary" : "mt-1 size-2 shrink-0 rounded-full bg-primary"} />
                   <span className="min-w-0 flex-1">
                     <span className="flex justify-between gap-2 text-xs text-muted-foreground">
                       {entry.other ? "Another thread" : "You"}
