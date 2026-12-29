@@ -827,12 +827,21 @@ export function timelineRows(items: Item[], from: number, liveAfter: number | nu
   const rows: Row[] = [];
   // A completed reply can span several text blocks. A later call marks the preceding prose as progress.
   const intermediate = new Set<string>();
+  const boundary = (i: number) => {
+    const { kind } = items[i];
+    return kind === "result" || kind === "resumed" || kind === "user" || kind === "error" || i === liveAfter;
+  };
+  // A page can end before that call. Look only to the next call or turn boundary
+  // so scrolling forward doesn't suddenly fold the last visible paragraph.
   let beforeCall = false;
+  for (let i = to; mode !== "show" && i < items.length && !boundary(i); i++) {
+    if (items[i].kind === "tools") { beforeCall = true; break; }
+  }
   for (let i = to - 1; mode !== "show" && i >= from; i--) {
     const item = items[i];
     const live = liveAfter !== null && i > liveAfter;
     if (item.kind === "tools") beforeCall = true;
-    if (item.kind === "result" || item.kind === "resumed" || item.kind === "user" || item.kind === "error" || i === liveAfter) beforeCall = false;
+    if (boundary(i)) beforeCall = false;
     if (live && mode === "after") continue;
     if (item.kind === "assistant-text" && isProgress(item, live, beforeCall)) {
       intermediate.add(item.key);

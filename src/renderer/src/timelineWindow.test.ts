@@ -2,6 +2,19 @@ import { describe, expect, it } from "vitest";
 import { timelineRows, type Item } from "./timelineItems";
 import { FIRST_ROWS, firstShownRow, rowOfMessage, historyPages } from "./timelineWindow";
 
+it.each(["after", "hide"] as const)("keeps progress folded across a page break in %s mode", mode => {
+  const items: Item[] = [
+    { kind: "assistant-text", key: "1.0", text: "Checking the file." },
+    { kind: "assistant-text", key: "2.0", text: "Another question?" },
+    { kind: "tools", key: "3.0", tools: [] },
+  ];
+  const rows = (to?: number) => timelineRows(items, 0, null, mode, new Set(), to);
+  expect(rows(1)).toEqual(rows().slice(0, 1));
+  expect(rows(1)[0].kind).toBe("activity");
+  items.splice(2, 0, { kind: "user", key: "3", text: "Next turn" });
+  expect(rows(1)[0].kind).toBe("assistant-text");
+});
+
 it("keeps a folded match mounted when the preceding page loads", () => {
   const items: Item[] = [
     { kind: "user", key: "1", text: "Question" },
