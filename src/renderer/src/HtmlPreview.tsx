@@ -87,14 +87,16 @@ function GalleryImage({ linked, threadId, alt, attrs }: { linked: string; thread
     if (near || open) return watchHtmlImage(threadId, linked, setImage);
     setImage(undefined);
   }, [near, open, linked, threadId]);
+  // While the image is unloaded, let the measured dimensions override its inline sizing.
+  const placeholder = image ? undefined : previous;
   useLayoutEffect(() => {
-    if (attrs.style && ref.current) ref.current.style.cssText = attrs.style;
-  }, [ref, attrs.style, image]);
+    if (attrs.style && !placeholder && ref.current) ref.current.style.cssText = attrs.style;
+  }, [ref, attrs.style, placeholder]);
   const zoom = () => { if (image?.url) setOpen(true); };
   return <>
     <img ref={ref} src={image?.url} id={attrs.id} className={attrs.class} width={attrs.width} height={attrs.height}
       alt={image?.problem ? `Image unavailable · ${alt} · ${image.problem}` : alt}
-      style={image || attrs.style ? undefined : previous} onError={() => setImage({ problem: "The file is damaged." })}
+      style={placeholder} onError={() => setImage({ problem: "The file is damaged." })}
       role={image?.url ? "button" : undefined} tabIndex={image?.url ? 0 : undefined} onClick={zoom}
       onKeyDown={e => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); zoom(); } }} />
     {open && image?.url && <ImageLightbox url={image.url} alt={alt} onClose={() => setOpen(false)} />}
