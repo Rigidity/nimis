@@ -1182,7 +1182,7 @@ fromThread: self, delegated: true, unsnooze: false, steer: true, source: `Steeri
 
 ~~~~ts
 return { status: "Steering requested",
-  ...(held && { waiting: "Probably not read yet. A command or sub-agent is running, and the agent reads this only once it ends or moves to the background. interrupt_thread stops it but discards every unread steer, other senders' too. Send yours again without delivery after that." }),
+  ...(held && { waiting: "Probably not read yet. A command or sub-agent is running, and the agent reads this only once it ends or moves to the background. interrupt_thread stops it but discards unread steers from agents, yours too. The user's go first in the queue. Send yours again without delivery after that." }),
   fallback: "Delivery may be next. Verify with get_thread and get_queue before retrying unsent work.",
   ...(note && { note }) };
 ~~~~
@@ -1819,7 +1819,7 @@ function speaker({ event }: StoredEvent): string | null {
 }
 ~~~~
 
-### Messages a stop discarded, left out of history
+### Messages that went unread, left out of history
 
 [`src/main/rotation.ts`](src/main/rotation.ts)
 

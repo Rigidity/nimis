@@ -137,7 +137,7 @@ export function userMessagesSince(events: Iterable<StoredEvent>): { text: string
   return { text: lines.reverse().join("\n\n"), missed: 0 };
 }
 
-// @prompt Messages a stop discarded, left out of history
+// @prompt Messages that went unread, left out of history
 /** What stands in for them. One can have narrowed an earlier request that is quoted. */
 export function discardedNote(messages: Pick<StoredEvent, "at" | "event">[]): string {
   const last = agentTime(Math.max(...messages.map(eventSentAt)));

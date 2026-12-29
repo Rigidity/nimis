@@ -369,8 +369,8 @@ export const ThreadView = memo(function ThreadView({
   }, [canCompose]);
 
   // A queued turn can replace the current one without an idle render.
-  const boundary = (joins: boolean) => events.findLast(({ event }) => !("agent" in event && event.agent) &&
-    TURN_BOUNDARY_KINDS.includes(event.kind) && (joins || event.kind !== "user"))?.seq ?? 0;
+  const boundary = (withUser: boolean) => events.findLast(({ event }) => !("agent" in event && event.agent) &&
+    TURN_BOUNDARY_KINDS.includes(event.kind) && (withUser || event.kind !== "user"))?.seq ?? 0;
   const lastMessage = boundary(true);
   useEffect(() => {
     if (panels.shown !== "chat" || !chat.current || !composer.current) return;

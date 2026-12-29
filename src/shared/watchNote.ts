@@ -44,7 +44,7 @@ export function compactReports<T extends {
       continue;
     }
     const key = row ? JSON.stringify([row.id, row.rollup?.ref, row.rollup?.kind]) : "goal:" + item.legacyGoal;
-    // Shortened text can hide a difference, unless the thread has said nothing since.
+    // Shortened text can hide a difference, except in a turn's report, whose `key` is a digest of all of it.
     if (row && (row.warning || (!row.routine && !row.rollup) || (item.seq === undefined && (row.body.includes("…") || row.title.includes("…") || row.project?.includes("…"))))) {
       latest.delete(key);
       continue;

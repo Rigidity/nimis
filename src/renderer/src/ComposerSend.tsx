@@ -11,6 +11,8 @@ import { QUEUE_LATER, QUEUE_LATER_KEYS } from "./queueLater";
 
 /** Stop drops what the agent hasn’t read, unlike what waits in the queue. */
 const UNREAD = "Unread messages in this turn need Send again.";
+/** What runs next would otherwise miss it. */
+const UNREAD_PAUSES = "If something you sent is still unread, the queue pauses and you can send it again.";
 
 function StopButton({ onClick, label, held }: { onClick: () => void; label: string; held: boolean }) {
   return (
@@ -18,7 +20,7 @@ function StopButton({ onClick, label, held }: { onClick: () => void; label: stri
       <TooltipTrigger asChild>
         <PromptInputSubmit status="streaming" type="button" variant="secondary" className="rounded-full bg-foreground text-background hover:bg-foreground/85" aria-label={label} onClick={onClick} />
       </TooltipTrigger>
-      <TooltipContent className="max-w-xs">{label}. {held ? "Queued messages stay paused." : "Queued messages can run next."} {UNREAD}</TooltipContent>
+      <TooltipContent className="max-w-xs">{label}. {held ? `Queued messages stay paused. ${UNREAD}` : `Queued messages can run next. ${UNREAD_PAUSES}`}</TooltipContent>
     </Tooltip>
   );
 }
@@ -59,7 +61,7 @@ export function ComposerSend({ turnBoundary, queue, keepStop, threadId, busy, jo
                 <Square className="mt-0.5" />
                 <div>
                   <div className="font-medium">Stop</div>
-                  <div className="text-xs text-muted-foreground">End this turn. Queued messages can run immediately unless already paused. {UNREAD}</div>
+                  <div className="text-xs text-muted-foreground">End this turn. Queued messages can run immediately unless already paused. {UNREAD_PAUSES}</div>
                 </div>
               </DropdownMenuItem>
               <DropdownMenuItem className="items-start" onSelect={() => void interruptThread(threadId, true, turnBoundary)}>

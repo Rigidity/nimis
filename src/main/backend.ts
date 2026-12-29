@@ -894,11 +894,12 @@ export class Backend {
     return this.canJoinTurn(id) && !this.store.listQueue(id).some((m) => m.fromUser || m.directEdit);
   }
 
-  /** News of checks the thread asked about itself, or of CI on a PR its turn is already about. */
+  /** News of checks the thread asked about itself, or of CI on a PR its turn is already about. Not with a linked desktop's readiness offer, which can't be made again if this goes unread. */
   private newsJoinsTurn(id: string, items: WatchItem[]): boolean {
     const about = this.turnWatchTargets(id);
     return this.newsCanJoin(id) && !this.awaitingPrReport(id) && items.every(({ checks, event, update }) => checks
-      || (event === "pr-ci" && about.some(({ worker, pr }) => worker === update?.id && (!pr || pr === prIdentity(update.rollup?.ref ?? null)))));
+      || (event === "pr-ci" && about.some(({ worker, pr }) => worker === update?.id && (!pr || pr === prIdentity(update.rollup?.ref ?? null)))
+        && !(update?.rollup && this.desktops.readyConfirmation(id, update.id, update.rollup.ref, update.rollup.head))));
   }
 
   // A recovering session can hold input outside the queue. Only offer actions
@@ -1802,6 +1803,14 @@ export class Backend {
         console.error("Couldn't put back unread news:", err);
       }
     }
+  }
+
+  /** The user's own Stop wins over an agent's. Nothing queued starts by itself without what they wrote, which can be to leave the PR alone. */
+  private afterUnreadStop(threadId: string, unread: string[]): void {
+    const stop = this.pendingStops.get(threadId);
+    if (!stop?.manual) {
+      if (stop && this.stoppedBy.has(threadId)) this.queueUsersFirst(threadId, unread);
+    } else if (unread.some((uuid) => this.store.userEvent(threadId, uuid)?.fromUser)) this.pauseQueue(threadId, QUEUE_PAUSED.stopped);
   }
 
   /** Another agent can't discard what the user said by stopping the turn: that goes first in the queue, as if they had sent it again. */
@@ -5302,7 +5311,7 @@ export class Backend {
     const said = choice ?? text;
     const hold = holdsPrWork(said);
     if (stays && !hold && last?.key === key && Date.now() - last.at < 30_000) {
-      // One a stop discarded unread isn't sent.
+      // One that went unread isn't sent.
       if (this.store.getQueued(last.id) || (this.store.userMessage(threadId, last.id) && !this.store.unreadMessages(threadId).has(last.id))) {
         if (action.ship) throw new Error("Already asked to ship. Check the thread before trying again.");
         return state(last.id);
@@ -5802,7 +5811,7 @@ export class Backend {
       const held = [...(this.tasks.get(threadId)?.values() ?? [])].some((task) => !task.backgrounded && task.parent === null);
       // @prompt Steering receipt
       return { status: "Steering requested",
-        ...(held && { waiting: "Probably not read yet. A command or sub-agent is running, and the agent reads this only once it ends or moves to the background. interrupt_thread stops it but discards every unread steer, other senders' too. Send yours again without delivery after that." }),
+        ...(held && { waiting: "Probably not read yet. A command or sub-agent is running, and the agent reads this only once it ends or moves to the background. interrupt_thread stops it but discards unread steers from agents, yours too. The user's go first in the queue. Send yours again without delivery after that." }),
         fallback: "Delivery may be next. Verify with get_thread and get_queue before retrying unsent work.",
         ...(note && { note }) };
       // @endprompt
@@ -6360,7 +6369,7 @@ export class Backend {
    */
   private yieldTurn(threadId: string): void {
     const waits = this.inTurn(threadId) && this.messageWaits(threadId);
-    if (!waits && (!this.yields.unreadSteer(threadId) || this.conflicts.attempting(threadId) || this.followUps.get(threadId)?.automatic)) return;
+    if (!waits && (!this.yields.unreadSteer(threadId) || this.pendingStops.has(threadId) || this.interrupted.has(threadId) || this.forcing.has(threadId) || this.conflicts.attempting(threadId) || this.followUps.get(threadId)?.automatic)) return;
     if (waits && this.slotWaitHoldsTurn(threadId, this.slots.asker(threadId))) this.slots.interrupt(threadId);
     const runner = this.runners.get(threadId);
     if (waits) runner?.checkNotes?.();
@@ -7222,7 +7231,7 @@ export class Backend {
     if (own && record.kind === "turn-end" && this.pendingStops.has(threadId)) this.unreadAnswers(threadId, record.answers);
     if (own && record.kind === "turn-end" && record.unstarted) this.dashboard.unread(record.answers ?? []);
     if (own && record.kind === "turn-end") this.endSteeredNews(threadId, record.answers ?? [], record.unread);
-    if (own && record.kind === "turn-end" && record.unread && this.pendingStops.has(threadId) && this.stoppedBy.has(threadId)) this.queueUsersFirst(threadId, record.unread);
+    if (own && record.kind === "turn-end" && record.unread) this.afterUnreadStop(threadId, record.unread);
     const supplied: MemoryReceipt[] = [];
     if (own && record.kind === "turn-end" && record.ok) {
       // Stop can close unconfirmed steers as answered even on a successful Codex result.
@@ -9905,7 +9914,7 @@ export class Backend {
       resuming: (id) => this.resumes.has(id),
       handingOff: (id) => this.handoffs.has(id),
       canTakeNote: (thread) => this.canTakeNote(thread),
-      canJoinTurn: (id) => this.newsCanJoin(id),
+      newsCanJoin: (id) => this.newsCanJoin(id),
       sendNote: (id, text, unread) => this.sendNimisNote(id, text, undefined, { steer: this.newsCanJoin(id), unread }),
       startReview: (id, text, changes) => this.startReview(id, text, changes),
       appendEvent: (id, event) => void this.appendEvent(id, event),
@@ -10537,7 +10546,7 @@ export class Backend {
     // @endprompt
   }
 
-  /** A compaction's note still waiting can quote what a stop has discarded since. */
+  /** A compaction's note still waiting can quote what has gone unread since. */
   private requoteCompaction(id: string): void {
     const note = this.store.continuity(id);
     if (!note?.pending || note.before === undefined) return;

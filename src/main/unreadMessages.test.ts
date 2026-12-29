@@ -119,16 +119,50 @@ it.each([true, false])("keeps what the user wrote first in the queue if another 
   t.backend.sendMessage(t.id, "a new assignment", lead);
   await t.steerFrom(lead, "the lead's own");
   t.backend.sendUserMessage(t.id, "do not push", undefined, false, undefined, true);
-  t.backend.sendUserMessage(t.id, "and use tabs", undefined, false, undefined, true);
+  t.backend.sendUserMessage(t.id, "and use $tabs", [{ kind: "upload", name: "shot.png", mediaType: "image/png", data: PNG }], false, [8], true);
   await t.backend.interruptThread(t.id, { fromThread: lead, pauseQueue });
   if (pauseQueue) {
     await waitFor(() => t.statusOf(t.id) === "idle", "the stop");
-    expect(t.queued(t.id)).toEqual(["do not push", "and use tabs", "a new assignment"]);
-    expect(t.backend.queuedResends(t.id)).toEqual(["do not push", "and use tabs"].map((text) => t.sent(text).uuid));
+    expect(t.queued(t.id)).toEqual(["do not push", "and use $tabs", "a new assignment"]);
+    expect(t.backend.queuedResends(t.id)).toEqual(["do not push", "and use $tabs"].map((text) => t.sent(text).uuid));
     return;
   }
   await waitFor(() => t.queued(t.id).length === 0 && t.statusOf(t.id) === "idle", "the queue");
-  expect(t.messages().slice(-3).map(({ text, fromUser, resends }) => [text, fromUser, !!resends])).toEqual([["do not push", true, true], ["and use tabs", true, true], ["a new assignment", undefined, false]]);
+  expect(t.messages().slice(-3).map(({ text, fromUser, resends }) => [text, fromUser, !!resends])).toEqual([["do not push", true, true], ["and use $tabs", true, true], ["a new assignment", undefined, false]]);
+  expect(t.messages().at(-2)).toMatchObject({ plainNames: [8], attachments: t.sent("and use $tabs").attachments });
+  expect(t.sent("and use $tabs").attachments).toHaveLength(1);
+});
+
+it.each<[string, (stops: { user(): Promise<void>; agent(): Promise<void> }) => Promise<void>[]]>([
+  ["the agent first", ({ user, agent }) => [agent(), user()]],
+  ["the user first", ({ user, agent }) => [user(), agent()]],
+])("leaves it unread if the user stops the turn too (%s), and pauses the queue", async (_, stop) => {
+  const t = await start(["hello"]);
+  const [lead] = t.idle;
+  t.backend.sendMessage(t.id, "a new assignment", lead);
+  await t.steerMine("do not push");
+  await Promise.all(stop({ user: () => t.backend.interruptThread(t.id), agent: () => t.backend.interruptThread(t.id, { fromThread: lead, pauseQueue: false }) }));
+  await waitFor(() => t.statusOf(t.id) === "idle", "the stop");
+  expect(t.unread()).toEqual([t.sent("do not push").uuid]);
+  expect([t.queued(t.id), !!t.backend.getQueue(t.id).paused]).toEqual([["a new assignment"], true]);
+  // Sent again it goes first, and the rest follows once resumed.
+  t.backend.resendMessage(t.id, t.sent("do not push").uuid!);
+  await waitFor(() => t.messages().some((m) => m.resends) && t.statusOf(t.id) === "idle", "the answer");
+  expect(t.queued(t.id)).toEqual(["a new assignment"]);
+  t.backend.resumeQueue(t.id);
+  await waitFor(() => t.messages().at(-1)!.text === "a new assignment", "the queue");
+});
+
+it("lets the queue go on after a Stop that left nothing of the user's unread, and new messages after one that did", async () => {
+  const t = await start(["hello"]);
+  await t.steerFrom(t.idle[0], "the lead's own");
+  t.backend.sendUserMessage(t.id, "slow two");
+  await t.backend.interruptThread(t.id);
+  await waitFor(() => t.messages().at(-1)!.text === "slow two" && t.statusOf(t.id) === "running", "the queue");
+  await t.steerMine("use tabs");
+  await t.stop();
+  // With nothing waiting, there's nothing to hold.
+  expect(t.backend.getQueue(t.id).paused).toBeNull();
 });
 
 it("tells the thread that sent it after a usage stop too", async () => {

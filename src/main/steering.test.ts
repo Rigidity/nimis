@@ -211,6 +211,18 @@ describe("messages the user writes while a turn runs", () => {
   });
 });
 
+it.each(["pendingStops", "forcing"] as const)("leaves a CI watch where it is once the turn is being stopped (%s)", async (stopping) => {
+  const t = await busy();
+  const move = vi.spyOn(t.backend["yields"], "moveCiWaits");
+  t.say("use tabs");
+  expect(move).toHaveBeenCalledOnce();
+  t.backend[stopping].set(t.id, { id: "q" });
+  t.backend["yieldTurn"](t.id);
+  expect(move).toHaveBeenCalledOnce();
+  t.backend[stopping].delete(t.id);
+  t.release();
+});
+
 it("stops the turn the user saw, though a message has joined it since", async () => {
   const t = await makeProject();
   const { id } = await t.backend.createThread({ projectId: t.project.id, prompt: "slow one", workspace: "local" });
@@ -264,6 +276,23 @@ describe("dashboard replies while a turn runs", () => {
     expect(t.backend.unreadMessages(t.id, 0).size).toBe(2);
     expect(t.backend.getDashboard().actions).toMatchObject([{ ...(isShip && { ship: true }), status: "stopped" }]);
     expect(ship).not.toThrow();
+  });
+
+  it("wait first in the queue, once, if another agent stops the turn before a Ship is read", async () => {
+    const t = await onPr();
+    const runner = t.runners.at(-1)!;
+    const other = await t.backend.createThread({ projectId: t.project.id, prompt: "hello", workspace: "local" });
+    const ship = () => t.api.dashboardReply(t.id, { target: t.target, text: "Ship it" });
+    ship();
+    const [{ uuid }] = t.backend.getEvents(t.id).flatMap(({ event: e }) => e.kind === "user" && e.text.includes("Ship it") ? [e] : []);
+    t.backend["pendingStops"].set(t.id, {});
+    t.backend["stoppedBy"].set(t.id, other.id);
+    t.backend.pauseForUser(t.id);
+    runner["hooks"].onEvent({ type: "record", event: { kind: "turn-end", ok: false, durationMs: 0, turns: 0, sessionCostUsd: null, answers: [uuid!], unread: [uuid!] } });
+    expect(t.queued()).toEqual([expect.stringContaining("Ship it")]);
+    expect(t.backend.getDashboard().actions).toMatchObject([{ ship: true, status: "paused" }]);
+    ship();
+    expect(t.queued()).toHaveLength(1);
   });
 
   it("hold pushes at once, and refuse a second Ship once the turn that took the first is over", async () => {
@@ -370,6 +399,16 @@ describe("CI news while a turn runs", () => {
     t.release();
   });
 
+  it("waits if a linked desktop offers its readiness reminder with it, which can't be offered twice", async () => {
+    const t = await watching();
+    t.about();
+    const offer = vi.spyOn(t.backend.desktops, "readyConfirmation").mockReturnValue(() => {});
+    t.deliver(t.ci);
+    expect([t.steered(), t.queued().length]).toEqual([[], 1]);
+    offer.mockRestore();
+    t.release();
+  });
+
   it("still asks for a decision on a ready PR if the turn ends before it's read", async () => {
     const t = await watching();
     const receipt = "readyReminder:acme/app#1:" + t.ci.update.rollup!.head;
@@ -408,10 +447,13 @@ describe("CI news while a turn runs", () => {
     t.release();
   });
 
-  it("waits behind anything the user queued, which can say not to push", async () => {
+  it.each([false, true])("waits behind anything the user queued or edited, which can say not to push (edited: %s)", async (edited) => {
     const t = await watching();
     t.about();
-    t.backend.sendUserMessage(t.self, "do not push");
+    if (edited) {
+      t.backend.sendMessage(t.self, "push it", t.worker);
+      t.backend.updateQueuedMessage(t.backend.getQueue(t.self).items[0].id, { editor: "w", text: "do not push" });
+    } else t.backend.sendUserMessage(t.self, "do not push");
     t.deliver(t.ci);
     t.deliver(t.checks("Checks passed on acme/app@main."));
     expect(t.steered()).toEqual([]);
@@ -471,6 +513,22 @@ describe("CI news while a turn runs", () => {
     expect([t.notes(t.self).length, t.queued(t.self).length]).toEqual(how === "stopped" ? [2, 0] : how === "settled" ? [1, 0] : [1, 1]);
     // Read by the turn it started, so it doesn't go around again.
     expect(t.backend["steeredNews"].size).toBe(0);
+  });
+
+  it.each([true, false])("doesn't start the next turn if the user stops it with something of theirs unread too (news first: %s)", async (newsFirst) => {
+    const t = await setUp(5);
+    t.backend.sendUserMessage(t.self, "slow one");
+    await waitFor(() => t.statusOf(t.self) === "running", "the turn");
+    const deliver = () => t.backend["watchDelivery"].deliverWatchNews(t.self, [{ checks: true, event: "finished", source: "checks:acme/app@main", key: "k", line: "Checks passed on acme/app@main.", urgent: false }]);
+    if (newsFirst) deliver();
+    t.backend.sendUserMessage(t.self, "do not push", undefined, false, undefined, true);
+    if (!newsFirst) deliver();
+    expect(t.queued(t.self)).toEqual([]);
+    await t.backend.interruptThread(t.self);
+    await waitFor(() => t.statusOf(t.self) === "idle", "the stop");
+    await new Promise((r) => setTimeout(r, 50));
+    expect([t.statusOf(t.self), t.notes(t.self).length, t.queued(t.self).length]).toEqual(["idle", 1, 1]);
+    expect(t.backend.getQueue(t.self).paused).toBeTruthy();
   });
 
   it("goes back ahead of what came since, which can be later news of the same", async () => {

@@ -79,7 +79,7 @@ export interface LinkStatusHost {
   /** Whether a message from nimis could be sent to the thread now. */
   canTakeNote(thread: Thread): boolean;
   /** Whether a note on the thread's own PR can go into its running turn now. */
-  canJoinTurn(id: string): boolean;
+  newsCanJoin(id: string): boolean;
   /** Sends the thread a note from nimis, into its running turn if it can, or logs why it couldn't. `unread` runs if that turn ends before its agent reads it. */
   sendNote(id: string, text: string, unread: () => void): void;
   /** Starts a turn that reviews these PRs' new heads, and records them as reviewed. */
@@ -568,7 +568,7 @@ export class LinkStatus {
       const answered = !repo || !asks.has(repo) || answers.has(repo);
       if (saved.length) this.watchPrChanges(thread, saved, ownPrs);
       void this.followUps.routePrUpdate(threadId, saved, ownPrs, answered).catch(error => console.warn("PR follow-up failed", error));
-      const told = notify && notes.length > 0 && this.host.canTakeNote(thread) && (this.host.canJoinTurn(threadId) || (!isBusy(thread.status)
+      const told = notify && notes.length > 0 && this.host.canTakeNote(thread) && (this.host.newsCanJoin(threadId) || (!isBusy(thread.status)
         && !this.host.inTurn(threadId) && !this.store.listQueue(threadId).length && !this.host.handingOff(threadId)));
       // A conflict that's new since the last look: a held-back note may still say it, but it was news then.
       let newConflict = false;
