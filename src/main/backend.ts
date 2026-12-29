@@ -1145,7 +1145,7 @@ export class Backend {
    */
   private queuePaused = new Map<string, string>();
   /** A manual stop prevents an overlapping agent interrupt from claiming the pause. */
-  private pendingStops = new Map<string, { request?: Promise<void>; manual?: boolean }>();
+  private pendingStops = new Map<string, { at?: number; request?: Promise<void>; manual?: boolean }>();
   /** Schedules and PR checks can add messages before the host confirms this launch. */
   private startupQueues = new Set<string>();
   /** A paired request can arrive before recoverWork applies the process check. */
@@ -1555,7 +1555,7 @@ export class Backend {
       if (midTurn) {
         // Settled as nimis quit, before its session had stopped: it's done, so it isn't resumed.
         if (t.settledAt !== null) this.cutOff(t.id, QUIT_MID_TURN);
-        else if (pauses?.stopping.includes(t.id)) this.cutOff(t.id, QUEUE_PAUSED.stopped);
+        else if (pauses?.stopping.includes(t.id)) this.holdUnread(t.id, this.cutOff(t.id, QUEUE_PAUSED.stopped));
         else if (resumeOnLaunch && !resumedBefore.has(t.id)) {
           this.resumes.set(t.id, { held: [], ...(tasks.length ? { lost: { tasks, turnEnded: false } } : {}) });
         } else if (resumeOnLaunch) this.cutOff(t.id, `${QUIT_MID_TURN} It had already been resumed once after Nimis quit, so it wasn't resumed again. Send a message to carry on.`);
@@ -1733,10 +1733,10 @@ export class Backend {
 
   /**
    * Marks where a turn cut off by a quit ended and leaves the thread idle. The error keeps the
-   * timeline from treating the turn's unfinished tool calls as live during the next turn.
+   * timeline from treating the turn's unfinished tool calls as live during the next turn. Returns what went unread.
    */
-  private cutOff(threadId: string, text: string, keep: string[] = [], gone = false): void {
-    this.endTurnWithError(threadId, this.conflictCutOff(threadId, text), keep, true, gone);
+  private cutOff(threadId: string, text: string, keep: string[] = [], gone = false): string[] {
+    const unread = this.endTurnWithError(threadId, this.conflictCutOff(threadId, text), keep, true, gone);
     // A turn a quit cut off, and that wasn't resumed, never finished: like a stopped one, it needs a
     // look before the thread settles on its own (see Settling.autoSettle). Not one on something Nimis no
     // longer does: the thread's other work, such as its follow-ups, goes on.
@@ -1748,6 +1748,7 @@ export class Backend {
       const lost = before?.status === "idle" && before.attentionAt === null;
       this.update(threadId, { status: "idle", ...(lost && { activityAt: Date.now() }) });
     }
+    return unread;
   }
 
   /**
@@ -1768,7 +1769,7 @@ export class Backend {
    * are unanswered, except `keep`, which are being sent again) are closed, so no later restart
    * resumes them.
    */
-  private endTurnWithError(threadId: string, text: string, keep: string[] = [], cutOff = false, gone = false): void {
+  private endTurnWithError(threadId: string, text: string, keep: string[] = [], cutOff = false, gone = false): string[] {
     this.conflicts.finishConflict(threadId, false);
     // Like a failed turn's, a cut-off turn's passing remarks aren't where the thread got to.
     this.dropTurnHeadline(threadId);
@@ -1788,6 +1789,7 @@ export class Backend {
     if (unread.length) this.requoteCompaction(threadId);
     this.dashboard.unread(closes);
     this.endSteeredNews(threadId, closes, unread);
+    return unread;
   }
 
   /** Puts back news that went into a turn which is ending before its agent read it, as if it had waited all along. Latest first, as each goes ahead of what waits. */
@@ -1805,28 +1807,32 @@ export class Backend {
     }
   }
 
-  /** The user's own Stop wins over an agent's. Nothing queued starts by itself without what they wrote, which can be to leave the PR alone. */
+  /** The user's own Stop wins over an agent's. */
   private afterUnreadStop(threadId: string, unread: string[]): void {
     const stop = this.pendingStops.get(threadId);
-    if (!stop?.manual) {
-      if (stop && this.stoppedBy.has(threadId)) this.queueUsersFirst(threadId, unread);
-    } else if (unread.some((uuid) => this.store.userEvent(threadId, uuid)?.fromUser)) this.pauseQueue(threadId, QUEUE_PAUSED.stopped);
+    if (stop && !stop.manual && this.stoppedBy.has(threadId)) this.queueUsersFirst(threadId, unread);
+    else if (stop) this.holdUnread(threadId, unread, stop.at);
   }
 
-  /** Another agent can't discard what the user said by stopping the turn: that goes first in the queue, as if they had sent it again. */
+  /** Nothing that waited starts by itself without what the user wrote, which can be to leave the PR alone. What they wrote since the stop can. */
+  private holdUnread(threadId: string, unread: string[], since = Infinity): void {
+    const queue = this.store.listQueue(threadId);
+    if (queue.length && queue.every((m) => m.fromUser && m.createdAt >= since)) return;
+    if (unread.map((uuid) => this.store.userEvent(threadId, uuid)).some((m) => m?.fromUser || m?.directEdit || m?.dashboardAnswers)) this.pauseQueue(threadId, QUEUE_PAUSED.stopped);
+  }
+
+  /** Another agent can't discard what the user said by stopping the turn: that waits first in the queue, as of when they sent it. */
   private queueUsersFirst(threadId: string, unread: string[]): void {
-    const ids = unread.flatMap((uuid) => {
+    for (const uuid of unread.toReversed()) {
       const message = this.store.userEvent(threadId, uuid);
       // Answers go back to the dashboard.
-      if (!message?.fromUser || message.dashboardAnswers) return [];
-      const { text, attachments = [], plainNames, directEdit } = message, id = randomUUID();
-      this.store.enqueue({ id, threadId, text, attachments, createdAt: Date.now(), fromUser: true, ...(directEdit && { directEdit }), origin: { resends: uuid, ...(plainNames && { plainNames }) } });
+      if (!(message?.fromUser || message?.directEdit) || message.dashboardAnswers) continue;
+      const { text, attachments = [], plainNames, fromUser, directEdit } = message, id = randomUUID();
+      this.queueFirst({ id, threadId, text, attachments, createdAt: Date.now(), ...(fromUser && { fromUser }), ...(directEdit && { directEdit }),
+        origin: { resends: uuid, sentAt: eventSentAt({ at: message.at, event: message }), current: true, ...(plainNames && { plainNames }) } });
       if (requeueAction(this.store, threadId, uuid, id)) this.dashboard.changed();
-      return [id];
-    });
-    if (!ids.length) return;
-    this.store.reorderQueue(threadId, ids);
-    this.emitQueue(threadId);
+      this.emitQueue(threadId);
+    }
   }
 
   /** What a thread waiting to be resumed says it was cut off by, if it's not resumed after all. */
@@ -2385,7 +2391,7 @@ export class Backend {
   private stopResume(threadId: string, text: string, fromThread?: string): void {
     this.pauseQueue(threadId, QUEUE_PAUSED.stopped, fromThread);
     if (this.resumes.get(threadId)!.held.length) this.holdRecoveryInput(threadId, text);
-    else this.abandonResume(threadId, text);
+    else this.abandonResume(threadId, text, true, fromThread);
   }
 
   /** End the cut-off turn without starting messages entered during recovery. */
@@ -2402,14 +2408,16 @@ export class Backend {
   }
 
   /** Gives up on resuming a thread: closes the cut-off turn, then sends what was sent to it meanwhile. */
-  private abandonResume(threadId: string, text: string, drain = true): void {
+  private abandonResume(threadId: string, text: string, drain = true, fromThread?: string): void {
     const held = this.resumes.get(threadId)?.held ?? [];
     if (held.length && this.checkingSessions.has(threadId)) {
       this.startupQueues.add(threadId);
       return this.holdRecoveryInput(threadId, text);
     }
     this.dropResume(threadId);
-    this.cutOff(threadId, text, held.map((m) => m.uuid));
+    const unread = this.cutOff(threadId, text, held.map((m) => m.uuid));
+    if (fromThread) this.queueUsersFirst(threadId, unread);
+    else this.holdUnread(threadId, unread);
     for (const m of held) this.startTurn(threadId, m.text, m.uuid, 1, false, m.attachments);
     // Free again (if nothing was held) with no result to move the queue on.
     if (drain) this.drainQueue(threadId);
@@ -6350,13 +6358,17 @@ export class Backend {
   private waitingMessages(threadId: string): string[] {
     const thread = this.store.getThread(threadId);
     if (!thread || this.queueHeld(thread) || this.pendingStops.has(threadId) || this.interrupted.has(threadId)
-      || this.newsAwaitsHandoff(threadId)
-      // An attempt at a conflict that ends early counts as given up.
-      || this.conflicts.attempting(threadId)
-      // Its reply is the report on its PR, and news waits for that (see awaitingPrReport). Direct input takes the turn over.
-      || this.followUps.get(threadId)?.automatic) return [];
+      || this.newsAwaitsHandoff(threadId) || this.finishesFirst(threadId)) return [];
     const queue = this.store.listQueue(threadId).filter(canAutoSend);
     return queue.length && this.canGo(thread, queue[0]) ? queue.map((m) => m.id) : [];
+  }
+
+  /** Whether the turn isn't cut short for a message. */
+  private finishesFirst(threadId: string): boolean {
+    // An attempt at a conflict that ends early counts as given up.
+    return this.conflicts.attempting(threadId)
+      // Its reply is the report on its PR, and news waits for that (see awaitingPrReport). Direct input takes the turn over.
+      || !!this.followUps.get(threadId)?.automatic;
   }
 
   private messageWaits(threadId: string): boolean {
@@ -6365,11 +6377,11 @@ export class Backend {
 
   /**
    * Ends what the thread's turn only waits for, if a message waits for that turn to end, and tells the agent where the
-   * session can. For one that joined the turn, only a CI watch it would be read after. Attempts at a conflict finish first (see waitingMessages).
+   * session can. For one that joined the turn, only a CI watch it would be read after. Attempts at a conflict finish first (see finishesFirst).
    */
   private yieldTurn(threadId: string): void {
     const waits = this.inTurn(threadId) && this.messageWaits(threadId);
-    if (!waits && (!this.yields.unreadSteer(threadId) || this.pendingStops.has(threadId) || this.interrupted.has(threadId) || this.forcing.has(threadId) || this.conflicts.attempting(threadId) || this.followUps.get(threadId)?.automatic)) return;
+    if (!waits && (!this.yields.unreadSteer(threadId) || this.pendingStops.has(threadId) || this.interrupted.has(threadId) || this.forcing.has(threadId) || this.finishesFirst(threadId))) return;
     if (waits && this.slotWaitHoldsTurn(threadId, this.slots.asker(threadId))) this.slots.interrupt(threadId);
     const runner = this.runners.get(threadId);
     if (waits) runner?.checkNotes?.();
@@ -6483,7 +6495,7 @@ export class Backend {
   /** Neither kind of Stop should let a restart pick up the interrupted turn. */
   private markStopping(threadId: string, fromThread?: string): boolean {
     if ((!this.inTurn(threadId) && !this.hasPendingApproval(threadId)) || this.onlyAwaitingOwnTurn(threadId)) return false;
-    const stop = this.pendingStops.get(threadId) ?? {};
+    const stop = this.pendingStops.get(threadId) ?? { at: Date.now() };
     if (!fromThread) stop.manual = true;
     this.pendingStops.set(threadId, stop);
     return true;
@@ -6909,11 +6921,13 @@ export class Backend {
   }
 
   /**
-   * What the user said after a reply or next step from their dashboard that waited in the queue, to send along with it:
+   * What the user said after a reply or next step from their dashboard that waited in the queue, or a message put back
+   * there (see queueUsersFirst), to send along with it:
    * they can have taken it back, and an agent told to merge would otherwise read that too late.
    */
   private saidSince(threadId: string, uuid: string, { sentAt, text, fromUser, directEdit, note, resends }: NonNullable<ReturnType<Store["userMessage"]>>): string {
-    if (!(note && chosenSource(text)) && !((fromUser || directEdit) && splitReply(text).reply?.seq === null)) return "";
+    const putBack = !!resends && this.store.userMessage(threadId, resends)?.sentAt === sentAt;
+    if (!(note && chosenSource(text)) && !((fromUser || directEdit) && (putBack || splitReply(text).reply?.seq === null))) return "";
     const quote = (words: string, max = REPLY_CHARS) => asPlainText(JSON.stringify(clip(words, max)));
     type Said = { sentAt: number; unheard?: boolean; text?: string; fromUser?: boolean; directEdit?: boolean; fromNimis?: boolean; denial?: string; edited?: string; answer?: { kind?: string; question: string; answer: string } };
     // One message can carry answers given at different times. One the user edited says more than those.
@@ -7908,7 +7922,7 @@ export class Backend {
       this.conflicts.holdTurns(threadId);
       const text = `${this.quitNote(threadId)} It was stopped before it resumed.`;
       if (pauseQueue) this.stopResume(threadId, text, fromThread);
-      else this.abandonResume(threadId, text);
+      else this.abandonResume(threadId, text, true, fromThread);
       return;
     }
     const runner = this.runners.get(threadId);

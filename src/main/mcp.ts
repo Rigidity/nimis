@@ -411,13 +411,13 @@ const TOOLS = {
 
   create_thread: def({
     description:
-      "Start a visible paid session for separate work and return its ID. Unless explicitly asked to work in chat, assistants reuse or start a visible thread for requested code or PR reviews and substantial creative or asset work. Workers use native subagents for independent reviews within their thread. Defaults to the project's workspace (else a new worktree) and new-thread permissions capped by yours. Pass workspace \"worktree\" for isolation. Watch events arrive after your turn.",
+      "Start a visible paid session for separate work and return its ID. Unless explicitly asked to work in chat, assistants reuse or start a visible thread for requested code or PR reviews and substantial creative or asset work. Workers use native subagents for independent reviews within their thread. Defaults to the project's workspace (else a new worktree) and new-thread permissions capped by yours. Pass workspace \"worktree\" for isolation. Watch events arrive after your turn, except CI your turn is about.",
     shape: {
       overrideUsageStop: overrideArg,
       roleId: roleArg,
       prompt: promptArg,
       watch: watchEvents.describe(
-        `Events to receive after your turn. [] disables watching. Options: ${watchKinds}.`,
+        `Events to receive. [] disables watching. Options: ${watchKinds}.`,
       ),
       project: z.string().optional().describe("Project ID or name, inherited by default. Use @no-project for isolated general work. With device, one of that desktop's projects, by default the one named as yours, which must be for the same GitHub repository when both have one. A name or ID there is used as given."),
       device: z.string().optional().describe("Start it on a paired desktop instead: its name or ID, as list_threads shows it."),

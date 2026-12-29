@@ -123,11 +123,15 @@ describe("messages the user writes while a turn runs", () => {
     expect([...t.backend.unreadMessages(t.id, 0).values()]).toMatchObject([{ resent: true }]);
   });
 
-  it("don't say so once read because an earlier turn left a call unfinished", async () => {
+  it.each<[string, object]>([
+    ["stopped", { kind: "turn-end", ok: false, durationMs: 0, turns: 1, sessionCostUsd: null, answers: [] }],
+    ["failed", { kind: "error", text: "The session crashed." }],
+    ["was cut off", { kind: "resumed", text: "Carry on.", uuid: "r", covers: [] }],
+  ])("don't say so once read because an earlier turn that %s left a call unfinished", async (_, ended) => {
     const t = await busy();
     const add = (...events: object[]) => { for (const event of events) t.store.appendEvent(t.id, event as never); };
     const call = (id: string) => ({ kind: "reply", blocks: [{ type: "tool", id, name: "Bash", input: {} }] });
-    add(call("left"), { kind: "turn-end", ok: false, durationMs: 0, turns: 1, sessionCostUsd: null, answers: [] });
+    add(call("left"), ended);
     t.say("use tabs");
     add(call("done"), { kind: "tool-results", results: [{ toolId: "done" }] });
     t.backend["stopProviderWork"]({ provider: "claude", percent: 90, window: { id: "seven_day", utilization: 95, resetsAt: null }, liftsAt: null } as never);
@@ -276,6 +280,17 @@ describe("dashboard replies while a turn runs", () => {
     expect(t.backend.unreadMessages(t.id, 0).size).toBe(2);
     expect(t.backend.getDashboard().actions).toMatchObject([{ ...(isShip && { ship: true }), status: "stopped" }]);
     expect(ship).not.toThrow();
+  });
+
+  it("aren't said to be stopped once the user said something else in a later turn, stopped or not", async () => {
+    const t = await onPr();
+    t.api.dashboardReply(t.id, { target: t.target, text: "Ship it" });
+    const usageStop = () => t.backend["stopProviderWork"]({ provider: "claude", percent: 90, window: { id: "seven_day", utilization: 95, resetsAt: null }, liftsAt: null } as never);
+    usageStop();
+    expect(t.backend.getDashboard().actions).toMatchObject([{ status: "stopped" }]);
+    t.store.appendEvent(t.id, { kind: "user", text: "do not ship", uuid: "later", fromUser: true });
+    t.store.appendEvent(t.id, { kind: "turn-end", ok: false, durationMs: 0, turns: 1, sessionCostUsd: null, answers: ["later"] });
+    expect(t.backend.getDashboard().actions).toMatchObject([{ status: "unconfirmed" }]);
   });
 
   it("wait first in the queue, once, if another agent stops the turn before a Ship is read", async () => {

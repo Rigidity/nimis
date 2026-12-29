@@ -596,6 +596,22 @@ describe("resuming after a restart", () => {
     expect(second.runnerThreads.map((r) => r.id)).toEqual([thread.id]);
   });
 
+  it.each(["while it waits to resume", "as Nimis quit"])("holds the queue if the user stopped the turn %s with something of theirs unread", async (when) => {
+    const { dir, store } = cutOffThreads([{ id: "t", sessionId: "s", events: [
+      { kind: "user", text: "do it", uuid: "first", fromUser: true },
+      { kind: "reply", blocks: [{ type: "tool", id: "call", name: "Bash", input: {} }] } as never,
+      { kind: "user", text: "do not merge", uuid: "second", fromUser: true },
+    ] }]);
+    store.enqueue({ id: "q", threadId: "t", text: "then merge it", attachments: [], createdAt: 1, fromUser: true });
+    if (when === "as Nimis quit") store.setSetting("queuePauses", { reasons: {}, stopping: ["t"], failuresLift: true });
+    const t = await makeBackend(dir);
+    if (when !== "as Nimis quit") await t.backend.interruptThread("t");
+    await t.backend.resumeInterrupted();
+    await new Promise((r) => setTimeout(r, 50));
+    expect(t.store.unreadMessages("t").has("second")).toBe(true);
+    expect([t.queued("t"), !!t.backend.getQueue("t").paused, t.statusOf("t")]).toEqual([["then merge it"], true, "idle"]);
+  });
+
   it("doesn't send again at a later restart a message the user gave up on by stopping", async () => {
     // A queued follow-up the session never saw, then a Stop before the resume.
     const first = await makeProject();

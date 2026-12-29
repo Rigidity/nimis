@@ -133,6 +133,74 @@ it.each([true, false])("keeps what the user wrote first in the queue if another 
   expect(t.sent("and use $tabs").attachments).toHaveLength(1);
 });
 
+it("gives what it puts back its own time and what the user said since, and keeps later corrections behind it", async () => {
+  const t = await start(["hello"]);
+  const [lead] = t.idle;
+  await t.steerMine("fix the tests");
+  await t.steerMine("hold");
+  t.backend.sendMessage(t.id, "merge it", lead);
+  t.backend.updateQueuedMessage(t.backend.getQueue(t.id).items[0].id, { editor: "w", text: "do not merge it" });
+  await t.backend.sendQueuedMessage(t.backend.getQueue(t.id).items[0].id, "steer");
+  const lift = vi.spyOn(t.backend["conflicts"], "resumeStopped");
+  const send = vi.spyOn(FakeRunner.prototype, "send");
+  try {
+    await t.backend.interruptThread(t.id, { fromThread: lead });
+    await waitFor(() => send.mock.calls.length === 1, "the first to go again");
+    t.backend.sendUserMessage(t.id, "use green", undefined, false, undefined, true);
+    expect(t.queued(t.id)).toEqual(["hold", "do not merge it", "use green"]);
+    // As of when it was sent, so it doesn't lift the hold that followed.
+    expect(lift.mock.calls.map(([, at]) => at)).toEqual([t.sent("fix the tests").sentAt ?? t.backend.getEvents(t.id).find(({ event: e }) => e.kind === "user" && e.text === "fix the tests")!.at]);
+    expect(send.mock.calls[0][0].text).toMatch(/^fix the tests\n\n[^]*said more since[^]*- "hold"\n- "do not merge it"\n/);
+    await waitFor(() => !t.queued(t.id).length && t.statusOf(t.id) === "idle", "the rest");
+    // The user's edit of another thread's message stays that.
+    expect(t.messages().findLast((m) => m.text === "do not merge it")).toMatchObject({ directEdit: true, resends: expect.any(String) });
+    expect(t.messages().findLast((m) => m.text === "do not merge it")).not.toHaveProperty("fromUser");
+  } finally {
+    send.mockRestore();
+    lift.mockRestore();
+  }
+});
+
+it.each(["edited", "answer"])("pauses the queue too if the user stops it with an %s of theirs unread", async (what) => {
+  const t = await start(["hello"]);
+  const [lead] = t.idle;
+  if (what === "edited") {
+    t.backend.sendMessage(t.id, "push it", lead);
+    t.backend.updateQueuedMessage(t.backend.getQueue(t.id).items[0].id, { editor: "w", text: "do not push" });
+    await t.backend.sendQueuedMessage(t.backend.getQueue(t.id).items[0].id, "steer");
+  } else {
+    await t.backend.updateSettings({ questionModes: { agents: "dashboard", own: "dashboard" } });
+    const asked = await nimisMcp(t.backend, t.id).call("ask_user", {
+      question: "Should the branch be pushed now?", context: "Its checks pass.", recommended: "Push it", why: "Others can see it.", held: "The push",
+      options: [{ label: "Push it", consequence: "It goes public." }, { label: "Wait", consequence: "It stays here." }],
+    }, { toolUseId: "toolu_1" });
+    const { itemId } = JSON.parse(asked.content[0].text);
+    t.backend.dashboard.answer({ id: itemId, revision: 1, choice: "Wait" });
+  }
+  t.backend.sendMessage(t.id, "a new assignment", lead);
+  await t.stop();
+  expect(t.unread()).toHaveLength(1);
+  expect([t.queued(t.id), !!t.backend.getQueue(t.id).paused]).toEqual([["a new assignment"], true]);
+});
+
+it("sends what the user wrote while their Stop was landing, unless something waited before it", async () => {
+  const t = await start(["hello"]);
+  await t.steerMine("use tabs");
+  const stopping = t.backend.interruptThread(t.id);
+  t.backend.sendUserMessage(t.id, "slow: write docs instead", undefined, false, undefined, true);
+  expect(t.queued(t.id)).toEqual(["slow: write docs instead"]);
+  await stopping;
+  await waitFor(() => t.messages().at(-1)!.text === "slow: write docs instead" && t.statusOf(t.id) === "running", "it to go");
+  expect(t.unread()).toHaveLength(1);
+  await t.steerMine("use green");
+  t.backend.sendMessage(t.id, "a new assignment", t.idle[0]);
+  const again = t.backend.interruptThread(t.id);
+  t.backend.sendUserMessage(t.id, "stop there", undefined, false, undefined, true);
+  await again;
+  await waitFor(() => t.statusOf(t.id) === "idle", "the stop");
+  expect([t.queued(t.id), !!t.backend.getQueue(t.id).paused]).toEqual([["a new assignment", "stop there"], true]);
+});
+
 it.each<[string, (stops: { user(): Promise<void>; agent(): Promise<void> }) => Promise<void>[]]>([
   ["the agent first", ({ user, agent }) => [agent(), user()]],
   ["the user first", ({ user, agent }) => [user(), agent()]],
