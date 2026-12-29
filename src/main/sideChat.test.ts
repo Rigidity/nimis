@@ -57,6 +57,24 @@ async function setup({ askSide, provider = "claude" }: { askSide?: SideAsker; pr
 }
 
 describe("side chats", () => {
+  it("keeps a reviewed assignment active while a side answer runs", async () => {
+    const t = await setup();
+    const lead = await t.start();
+    const { id } = await t.backend.createThread({ projectId: t.project.id, workspace: "local", prompt: "Investigate" }, lead);
+    await waitFor(() => t.results(id).length === 1, "worker report");
+    const release = holdNextTurn(t.runners[0]);
+    t.backend.sendMessage(lead, "Report");
+    const token = t.backend.reviewWorker(lead, id);
+    expect(token).toBeTruthy();
+    t.backend.confirmWorker(lead, id, token!);
+    await t.side.ask(id, "What did you find?");
+    release();
+    await waitFor(() => t.results(lead).length === 2, "lead report");
+    expect(t.thread(id)?.settledAt).toBeNull();
+    expect(t.last(id)?.status).toBe("running");
+    t.asks[0].finish();
+  });
+
   it("answers while the thread's turn runs, leaving no trace in the thread", async () => {
     const t = await setup();
     const id = await t.start();

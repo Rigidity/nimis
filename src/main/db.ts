@@ -3379,6 +3379,33 @@ export class Store {
     return this.lastSuccessfulEnd(threadId) !== undefined;
   }
 
+  /** A merge may be seen between checks updates, or even after them all.
+   * Each update needs a passing result and a final reply. A successful report
+   * can't resolve a Stop or failure since the last ordinary input. */
+  checksReported(threadId: string): boolean {
+    const rows = this.db.prepare(`SELECT seq, json FROM events WHERE thread_id = ?
+      AND json_extract(json, '$.agent') IS NULL
+      AND json_extract(json, '$.kind') IN ('user', 'turn-end', 'interrupted', 'error')${this.notUndone(threadId)}
+      ORDER BY seq DESC`).iterate(threadId);
+    let end: number | undefined;
+    let reported = false;
+    let failed = false;
+    for (const row of rows) {
+      const event = JSON.parse(String(row.json)) as ThreadEvent;
+      if (event.kind === "user") {
+        const checks = event.watchUpdates?.filter(update => "github" in update);
+        if (!checks?.length) break;
+        if (checks.some(update => update.warning) || !end || !this.finalReply(threadId, end, this.listMessageEvents(threadId, 1, end)[0])) return false;
+        reported = true;
+      } else if (event.kind === "turn-end" && event.ok) {
+        end = Number(row.seq);
+      } else {
+        failed = true;
+      }
+    }
+    return !reported || !failed;
+  }
+
   /** Whether the thread's last work was cut off for good, being something Nimis no longer does. */
   lastTurnGone(threadId: string): boolean {
     const row = this.db.prepare(`SELECT json_extract(json, '$.gone') AS gone FROM events WHERE thread_id = ? AND json_extract(json, '$.agent') IS NULL

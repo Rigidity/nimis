@@ -1398,7 +1398,12 @@ export class Backend {
       defaultRepo: async (id) => (await this.threadLinks.linkContext(this.mustThread(id).projectId)).repo,
       lookUp: (query, cwd) => this.githubAsker.lookUp((signal) => github.query(query, cwd, signal)),
       ready: (id) => this.eligibleWatcher(id)?.snoozedUntil === null,
-      deliver: (id, items) => this.watchDelivery.deliverWatchNews(id, items),
+      abandon: (id) => this.settling.clear(id),
+      deliver: (id, items) => {
+        this.watchDelivery.deliverWatchNews(id, items);
+        // A queued report can be edited or withdrawn without ever being read.
+        if (this.store.listQueue(id).length) this.settling.clear(id);
+      },
     });
     this.linkStatus = new LinkStatus(store, this.githubAsker, this.threadLinks, this.conflicts, this.followUps, this.watchDelivery, this.settling, this.checkWatches, options, this.linkStatusHost());
     this.desktopView = new DesktopView(store);
@@ -3057,6 +3062,7 @@ export class Backend {
     for (const [key, value] of Object.entries(patch)) {
       if (key in DEFAULT_SETTINGS) this.store.setSetting(key, value);
     }
+    if (patch.autoSettleMerged === false) this.settling.defaultOff();
     if (patch.routineUpdates || patch.alertPreview !== undefined ||
         patch.phoneQuietHours || patch.ntfyTopic !== undefined || patch.ntfyToken !== undefined) this.phoneDigest.refresh(patch.ntfyTopic);
     if (patch.suggestReplies !== undefined) {
@@ -4232,8 +4238,8 @@ export class Backend {
     if (request?.dashboard) this.dashboard.delivered(request.dashboard, uuid, id);
     if (fromThread) this.delegated(fromThread);
     if (request?.pairedDevice) this.store.setSetting("pairedLead:" + id, { device: request.pairedDevice, owner: lead });
-    if ((fromThread || request?.pairedDevice) && !recheckSchedule && !fork && workspace === "worktree") {
-      this.workerReviews.assign(id);
+    if ((fromThread || request?.pairedDevice) && !recheckSchedule && !fork) {
+      this.workerReviews.assign(id, workspace);
     }
     if (holdsPrWork(assignment)) this.store.holdConflictLinks(id, refusesFixes(assignment) ? null : { by: id, at: Date.now() });
     // Links the creator gave take the place of what detection would find in the prompt.
@@ -5486,12 +5492,13 @@ export class Backend {
     await setup.done;
   }
 
-  private memoryHolds(ref: string, ids: string[]) {
+  private memoryHolds(ref: string | string[], ids: string[]) {
     // Holds survive deletion of the primary, and apply across coordinators.
     const notes = this.store.listProjects().flatMap(home =>
       home.assistant ? savedHolds(this.store, home.id) : []);
     if (!notes.length) return false;
-    const related = this.listThreads().filter(t => ids.includes(t.id) || t.links.some(l => prIdentity(l.ref) === prIdentity(ref)));
+    const keys = new Set((typeof ref === "string" ? [ref] : ref).map(r => prIdentity(r)));
+    const related = this.listThreads().filter(t => ids.includes(t.id) || t.links.some(l => keys.has(prIdentity(l.ref))));
     return notes.some(note => {
       if (note.threadId && !this.store.getThread(note.threadId)?.assistant) {
         if (ids.includes(note.threadId) || related.some(t => t.id === note.threadId)) return true;
@@ -5793,7 +5800,10 @@ export class Backend {
     if (!how.watch && !how.direct && !how.note) this.prInput(threadId, trimmed, { direct: how.fromUser });
     // Writing to a settled thread means you're back on it, and to one about to settle, that it isn't
     // done, even if the message waits in the queue. With a question open it can be the answer to that.
-    if (this.dashboard.waitingOn(threadId).length) this.settling.answered(threadId);
+    const passed = how.watch?.length && how.watch.every(item => item.checks && !item.urgent);
+    // Only a merge is final. A closed PR can reopen while checks run without another link refresh.
+    if (passed ? !thread.links.some(l => l.kind === "github-pr" && l.role === "implementing" && l.state === "closed")
+      : this.dashboard.waitingOn(threadId).length) this.settling.answered(threadId);
     else this.settling.cancelAfterTurn(threadId);
     if (thread.settledAt !== null) this.unsettleThread(threadId);
     if (thread.snoozedUntil !== null && how.unsnooze) {
@@ -8805,9 +8815,11 @@ export class Backend {
       activeWork: (thread, self) => this.activeWork(thread, self),
       atWork: ({ id, status }) => isBusy(status) || this.pending.has(id) || this.hasActiveTasks(id) || this.hasPendingApproval(id),
       justStopped: (id) => this.attentionChecks.has(id),
-      turnStopped: (id) => this.lastTurnStopped.has(id),
+      turnStopped: (id) => this.conflicts.mustWait(id),
       hasActiveDelegation: (id) => this.scheduler.hasActiveDelegation(id),
       watchedChecks: (id) => this.checkWatches.list(id).map((w) => w.checks),
+      held: (thread) => this.settlementHeld(thread) || thread.links.some(l => l.reviewHead !== undefined)
+        || this.store.watching(thread.id, true).length > 0 || this.desktops.pairedWatching(thread.id).length > 0,
       awaitingNews: (id) => this.watchDelivery.gathering(id) || this.watchDelivery.holdsFor(id),
       undelivered: (id) => this.watchDelivery.undeliveredNews(id),
       followUps: () => this.followUps.all,
@@ -8850,6 +8862,19 @@ export class Backend {
     const id = thread.id;
     return isSettingUp(thread.status) || (!self && (isBusy(thread.status) || this.pending.has(id))) || this.resumes.has(id)
       || this.hasActiveTasks(id) || this.hasPendingApproval(id) || this.store.listQueue(id).some(m => m.id !== exceptQueued);
+  }
+
+  private settlementHeld(thread: Thread): boolean {
+    const { id } = thread;
+    if (this.occupied(thread) || this.queuePaused.has(id) || this.conflicts.mustWait(id)
+      || this.store.dashboard.open({ threadId: id }).some(item => item.body.kind === "question")
+      || this.scheduler.needsThread(id) || this.desktops.scheduleDependsOn(id, "needed")) return true;
+    try {
+      return this.memoryHolds(thread.links.filter(l => l.kind === "github-pr").map(l => l.ref), [id]);
+    } catch {
+      // An unreadable memory may contain a hold.
+      return true;
+    }
   }
 
   private quietForSettlement(id: string): boolean {
@@ -8909,10 +8934,11 @@ export class Backend {
       schedules: () => this.listSchedules(),
       changingPermissions: (id) => this.changingPermissions.has(id),
       quiet: (id) => this.quietForSettlement(id),
-      pendingWork: (thread) => this.settling.pendingWork(thread),
+      pendingWork: (thread) => this.settling.pendingWork(thread, "reviewed") || this.followUps.all.has(thread.id) || this.settlementHeld(thread),
+      hidden: (id) => this.desktopView.hidden(id),
       childOf: (worker, owner, device) => this.childOf(worker, owner, device),
       turnMessages: (id) => this.pending.get(id),
-      settle: (id, owner) => this.settleThread(id, owner),
+      settle: (id, owner) => this.settling.settle(id, owner, "reviewed"),
       desktops: () => this.desktops,
     };
   }

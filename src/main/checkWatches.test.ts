@@ -536,24 +536,124 @@ describe("alongside linked PRs", () => {
     expect(s.github.queries).toEqual([expect.objectContaining({ numbers: [7], commits: [MAIN] })]);
   });
 
-  it("keeps a thread open when its PR merges while it watches, even after the report", async () => {
+  async function endUnsuccessfully(s: Awaited<ReturnType<typeof setUp>>, stop: boolean) {
+    s.t.backend.sendMessage(s.self, stop ? "slow" : "fail");
+    if (stop) await s.t.backend.interruptThread(s.self);
+    await waitFor(() => s.t.statusOf(s.self) === (stop ? "idle" : "error"), "earlier turn ended");
+  }
+
+  function silenceReport(s: Awaited<ReturnType<typeof setUp>>) {
+    const runner = s.t.runners[0];
+    const send = runner.send.bind(runner);
+    vi.spyOn(runner, "send").mockImplementationOnce((input, uuid) => send({ ...input, text: "silent" }, uuid));
+  }
+
+  it("rechecks a finished PR without carrying an unmerged closure through checks", async () => {
+    const s = await setUp();
+    await s.t.backend.updateSettings({ autoLink: false });
+    s.github.put("acme/app", { kind: "github-pr", number: 7, title: "Seven", state: "open" });
+    await s.call("link", { target: "acme/app#7" });
+    await s.look();
+    await s.call("watch_thread", { checks: "main" });
+    s.github.setState("acme/app", 7, "closed");
+    await s.look();
+    expect(s.t.thread(s.self)!.links).toMatchObject([{ state: "closed" }]);
+    s.github.setState("acme/app", 7, "open");
+    s.checks(MAIN, PASSED);
+    await s.looks(2);
+    await s.reported(/Checks passed/);
+    await s.idle();
+    expect(s.t.thread(s.self)!.settledAt).toBeNull();
+  });
+
+  it.each(["warning", "warning then pass", "stop", "error", "both pass", "silent"])("rechecks a merge first seen after a report (%s)", async outcome => {
     const s = await setUp();
     s.github.put("acme/app", { kind: "github-pr", number: 7, title: "Seven", state: "open" });
     await s.call("link", { target: "acme/app#7" });
     await s.look();
     await s.call("watch_thread", { checks: "main" });
-    s.github.put("acme/app", { kind: "github-pr", number: 7, title: "Seven", state: "merged" });
+    const another = outcome !== "warning";
+    if (another) {
+      s.checks(B, { oid: B });
+      await s.call("watch_thread", { checks: B });
+    }
+    if (outcome === "stop" || outcome === "error") await endUnsuccessfully(s, outcome === "stop");
+    if (outcome === "silent") silenceReport(s);
+    const warning = outcome.startsWith("warning");
+    s.checks(MAIN, warning ? FAILED : PASSED);
+    await s.looks(2);
+    await s.idle();
+    expect(s.reports()[0]).toMatch(warning ? /Checks failed/ : /Checks passed/);
+    expect(!!s.t.store.finalReply(s.self, s.t.store.lastSuccessfulEnd(s.self))).toBe(outcome !== "silent");
+    s.github.setState("acme/app", 7, "merged");
     await s.look();
     expect(s.t.thread(s.self)!.links).toMatchObject([{ state: "merged" }]);
-    s.checks(MAIN, PASSED);
-    await s.looks(2);
-    await s.reported(/Checks passed/);
-    await s.idle();
-    await s.look();
-    expect(s.t.thread(s.self)!.settledAt).toBeNull();
-    expect((await s.call("settle_thread", { threadId: s.self })).error).toBe(false);
-    await waitFor(() => s.t.thread(s.self)!.settledAt !== null, "settled");
+    if (another) {
+      s.checks(B, { oid: B, ...PASSED });
+      await s.looks(2);
+      await s.idle();
+      expect(s.reports()[1]).toMatch(/Checks passed/);
+    }
+    expect(s.t.thread(s.self)!.settledAt !== null).toBe(outcome === "both pass");
   });
+
+  it.each(["pass", "fail", "cancel", "new input", "opt out", "default off", "same poll failure", "restart", "no reply", "prior failure", "prior stop", "restart after stop"])(
+    "rechecks a merge after the watch report (%s)", async outcome => {
+      const s = await setUp();
+      s.github.put("acme/app", { kind: "github-pr", number: 7, title: "Seven", state: "open" });
+      await s.call("link", { target: "acme/app#7" });
+      await s.look();
+      await s.call("watch_thread", { checks: "main" });
+      if (outcome === "prior failure" || outcome === "prior stop" || outcome === "restart after stop") {
+        await endUnsuccessfully(s, outcome !== "prior failure");
+      }
+      if (outcome === "restart after stop") {
+        await s.restart();
+        expect(s.t.store.stoppedSinceMessage(s.self)).toBe(true);
+      }
+      const fails = outcome === "fail" || outcome === "same poll failure";
+      if (outcome === "same poll failure") {
+        s.checks(MAIN, FAILED);
+        await s.look();
+      }
+      s.github.setState("acme/app", 7, "merged");
+      await s.look();
+      expect(s.t.thread(s.self)!.links).toMatchObject([{ state: "merged" }]);
+      expect(s.t.thread(s.self)!.settledAt).toBeNull();
+      if (outcome === "restart") await s.restart();
+      if (outcome === "opt out") {
+        s.t.backend.setAutoSettle(s.self, false);
+        s.t.backend.setAutoSettle(s.self, true);
+      }
+      if (outcome === "default off") {
+        await s.t.backend.updateSettings({ autoSettleMerged: false });
+        await s.t.backend.updateSettings({ autoSettleMerged: true });
+      }
+      if (outcome === "no reply") silenceReport(s);
+      if (outcome === "new input") {
+        s.t.backend.sendMessage(s.self, "Another assignment");
+        await s.idle();
+      }
+      if (outcome === "cancel") await s.call("unwatch_thread", { checks: "main" });
+      else {
+        s.checks(MAIN, fails ? FAILED : PASSED);
+        await s.looks(2);
+        await s.reported(fails ? /failed/i : /Checks passed/);
+        await s.idle();
+      }
+      await s.look();
+      if (outcome === "no reply") {
+        expect(s.t.store.lastTurnSucceeded(s.self)).toBe(true);
+        expect(s.t.store.listMessageEvents(s.self, 1)[0].event.kind).toBe("user");
+      }
+      const done = outcome === "pass" || outcome === "restart";
+      expect(s.t.thread(s.self)!.settledAt !== null).toBe(done);
+      expect(s.t.eventKinds(s.self).filter(k => k === "auto-settled")).toHaveLength(done ? 1 : 0);
+      if (!done) {
+        expect((await s.call("settle_thread", { threadId: s.self })).error).toBe(false);
+        await waitFor(() => s.t.thread(s.self)!.settledAt !== null, "settled");
+      }
+    });
 
   it("is named when the thread is settled at the user's request", async () => {
     const s = await setUp();

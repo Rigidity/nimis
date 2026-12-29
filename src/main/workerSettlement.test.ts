@@ -10,7 +10,7 @@ import { unchangedWorker } from "./git";
 import type { ThreadEvent } from "@shared/types";
 import { githubLink, type LinkRecord } from "./links";
 
-async function setup(holdApproval = false, ordinary = false) {
+async function setup(holdApproval = false, ordinary = false, workspace: "local" | "worktree" = "worktree") {
   const dir = tempDir();
   const { clone } = makeClone(dir);
   const t = await makeBackend(dir);
@@ -19,7 +19,7 @@ async function setup(holdApproval = false, ordinary = false) {
   const { id } = ordinary ? await t.backend.createThread({ projectId: project.id, prompt: "Hello", workspace: "local" }) : await t.backend.createAssistant({});
   if (!ordinary) t.backend.sendMessage(id, "Hello");
   await waitFor(() => t.results(id).length === 1, "assistant ready");
-  const input = { projectId: project.id, prompt: holdApproval ? "slow report" : "Explain this project", workspace: "worktree" as const };
+  const input = { projectId: project.id, prompt: holdApproval ? "slow report" : "Explain this project", workspace };
   const worker = await t.backend.createThread(input, id);
   const threadId = worker.id;
   if (holdApproval) {
@@ -249,7 +249,7 @@ it("excludes unrelated workers, opt-outs and open PRs", async () => {
   expect(await t.inspect()).toBeUndefined();
 });
 
-it("keeps open PRs active for implementation and review", async () => {
+it("keeps implementation and ongoing reviews active while allowing a one-off review", async () => {
   const t = await setup();
   t.backend.sendMessage(t.id, "slow report");
   const link = (ref: string, over: Partial<LinkRecord>): LinkRecord => ({
@@ -266,12 +266,58 @@ it("keeps open PRs active for implementation and review", async () => {
   t.store.saveLink(link("CLD-1", { kind: "jira", state: "Done", dismissed: true }));
   expect(await t.inspect()).toBeTruthy();
   t.store.saveLink(link("octo/demo#7", { role: "reviewing" }));
-  expect(await t.inspect()).toBeUndefined();
+  expect(await t.inspect()).toBeTruthy();
+  await expect(t.backend.settleThread(t.threadId, t.id)).rejects.toThrow(/Pending work/);
   t.store.saveLink(link("octo/demo#7", { role: "reviewing", state: "closed" }));
   expect(await t.inspect()).toBeTruthy();
   // Re-reviewing that PR on each push, which settling would stop.
   t.store.saveLink(link("octo/demo#7", { role: "reviewing", reviewHead: "" }));
   expect(await t.inspect()).toBeUndefined();
+});
+
+it.each([true, false])("completes a reviewed local investigation only after the lead reports (ordinary %s)", async ordinary => {
+  const t = await setup(false, ordinary, "local");
+  expect(t.current().worktreePath).toBeNull();
+  t.backend.sendMessage(t.id, "slow report");
+  expect(await t.inspect(true)).toBeUndefined();
+  const token = await t.inspect();
+  expect(token).toBeTruthy();
+  expect((await t.confirm(token)).isError).toBeFalsy();
+  expect(t.current().settledAt).toBeNull();
+  await waitFor(() => !!t.current().settledAt, "reviewed local assignment");
+  t.backend.unsettleThread(t.threadId);
+  expect(t.current().cwd).toBe(t.clone);
+  expect(await t.inspect()).toBeUndefined();
+});
+
+it("rechecks a hold saved after confirmation", async () => {
+  const t = await setup(false, false, "local");
+  t.backend.sendMessage(t.id, "slow report");
+  expect((await t.confirm(await t.inspect())).isError).toBeFalsy();
+  t.backend.changeAssistantMemory(t.backend.getAssistantMemory().version, {
+    action: "save", id: null, note: { category: "Holds", text: "Keep this investigation active", why: "", when: "",
+      projectId: t.current().projectId, threadId: t.threadId },
+  });
+  expect(await t.inspect()).toBeUndefined();
+  await waitFor(() => t.statusOf(t.id) === "idle", "lead report");
+  expect(t.current().settledAt).toBeNull();
+});
+
+it.each(["one-off", "re-review", "opt-out", "follow-up", "PR watch"])("rechecks a finished PR review after the lead reports (%s)", async change => {
+  const t = await setup();
+  const link: LinkRecord = { ...githubLink("o/r", "github-pr", 7), id: "review", threadId: t.threadId,
+    role: "reviewing", source: "agent", title: null, state: "open", pr: null, createdAt: 1, updatedAt: 1, dismissed: false };
+  t.store.saveLink(link);
+  t.backend.sendMessage(t.id, "slow report");
+  expect((await t.confirm(await t.inspect())).isError).toBeFalsy();
+  if (change === "PR watch") t.backend.watchThread(t.id, t.threadId, ["pr-review"]);
+  if (change === "re-review") t.store.saveLink({ ...link, reviewHead: "" });
+  if (change === "opt-out") t.backend.setAutoSettle(t.threadId, false);
+  if (change === "follow-up") t.backend.sendMessage(t.threadId, "Read again");
+  await waitFor(() => t.statusOf(t.id) === "idle", "lead report");
+  if (change === "one-off") await waitFor(() => !!t.current().settledAt, "finished review");
+  else expect(t.current().settledAt).toBeNull();
+  expect(t.current().links[0]).toMatchObject({ state: "open", role: "reviewing" });
 });
 
 it("ends an assignment when the worker takes on work as it runs, not when it links a PR it reviews", async () => {
