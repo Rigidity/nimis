@@ -100,8 +100,9 @@ it("steers or queues a message as chosen on the other computer, whatever else wa
   await waitFor(() => b.statusOf(id) === "running", "turn");
   const texts = () => b.backend.getQueue(id).items.map((m) => m.text);
   const said = () => b.backend.getEvents(id).flatMap(({ event: e }) => (e.kind === "user" ? [e.text] : []));
-  const send = (text: string, later: boolean, ...files: object[]) => act(id, "sendMessage", text, files, false, [], later);
-  await send("for later", true);
+  // Without names to mark, as the message box sends most.
+  const send = (text: string, later: boolean, ...files: object[]) => act(id, "sendMessage", text, files, false, undefined, later);
+  await act(id, "sendMessage", "for later", undefined, undefined, undefined, true);
   await send("use tabs", false);
   expect([texts(), said()]).toEqual([["for later"], ["hello", "use tabs"]]);
   await act(id, "pauseQueue");
