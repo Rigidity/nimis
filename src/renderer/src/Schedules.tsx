@@ -52,7 +52,8 @@ function useSchedules(): { schedules: Schedule[] | null; error: string | null; r
     };
     load();
     const off = window.nimis.onEvent((e) => {
-      if (e.type === "resync" || e.type === "queue-updated") return load();
+      // An account's settings can change which one a schedule stays on.
+      if (e.type === "resync" || e.type === "queue-updated" || e.type === "settings-changed") return load();
       if (e.type !== "schedules-changed") return;
       latest++;
       setError(null);
