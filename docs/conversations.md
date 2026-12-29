@@ -169,7 +169,7 @@ A message waits in the queue anyway when:
 
 If you write into a turn an assistant started, the assistant hears that it finished, failed or was stopped, but not what was said. If work it left running goes on in the background, the assistant hears once that's over, or after five minutes if only a command still runs, unless you write again before then.
 
-A message to a [linked computer's thread](linked-devices.md#using-threads-on-another-computer) has separate **Steer** and **Queue** buttons instead.
+For a [linked computer's thread](linked-devices.md#using-threads-on-another-computer), the message box has separate **Steer** and **Queue** buttons instead.
 
 ## Pausing a queue yourself
 
@@ -214,7 +214,7 @@ At startup, messages to an idle thread wait in its queue while Nimis checks whet
 
 While you edit a queued message, it's held. If you leave the thread or close Nimis before saving, it can go as it was. The text you were typing is kept on that device until the message goes or is changed some other way: **Continue editing** on the message brings it back. Files you added or removed aren't kept.
 
-On a [linked computer](linked-devices.md) with a slow connection, the editor says when it's still waiting to hold or save the message. **Cancel** takes back a save that hasn't been sent yet, and tells you if it was already on its way. What you type after **Save** stays in the editor for another save. If the message goes first, that text moves to the message box. If Nimis closes before the other computer has let the message go, it asks again the next time it's open and connected.
+On a [linked computer](linked-devices.md) with a slow connection, the editor says when it's still waiting to hold or save the message. **Cancel** takes back a save that hasn't been sent yet, and tells you if it was already on its way. What you type after **Save** stays in the editor for another save. If the message goes before your change reaches the other computer, your text moves to the message box. If Nimis closes before the other computer has let the message go, it asks again the next time it's open and connected.
 
 ## Picking up after a restart
 
