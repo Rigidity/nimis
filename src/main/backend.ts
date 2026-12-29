@@ -1864,7 +1864,7 @@ export class Backend {
 
   /** Resumes one thread after another, at the pace the computer can take (see ResumePace). */
   private async resumeInTurn(crashed: boolean): Promise<void> {
-    const pace = new ResumePace(this.machine, crashed, () => this.toResume().forEach((id) => this.emitThread(id)), this.options.resumeGapMs);
+    const pace = new ResumePace(this.options.memorySystem ?? realMemorySystem, crashed, () => this.toResume().forEach((id) => this.emitThread(id)), this.options.resumeGapMs);
     this.resumePace = pace;
     for (const id of this.toResume().slice(1)) this.emitThread(id);
     const ready = () => {

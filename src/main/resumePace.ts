@@ -7,7 +7,7 @@
 
 import type { ResumeWait } from "@shared/types";
 import type { Store } from "./db";
-import { type MachineMonitor, SAMPLE_MS } from "./machine";
+import { EASE_MS, type MemorySystem, SAMPLE_MS } from "./machine";
 
 /** How long after one thread is resumed the next may be, if memory pressure stays normal. */
 export const RESUME_GAP_MS = 3_000;
@@ -28,11 +28,12 @@ export function stoppedAgain(store: Pick<Store, "getValue" | "setSetting">, now:
 export class ResumePace {
   /** What the threads still to come are waiting for. */
   why: ResumeWait = "turn";
-  private lastAt: number | null = null;
+  private nextAt: number | null = null;
+  private lowUntil = -Infinity;
   private wakeUp: (() => void) | null = null;
 
   constructor(
-    private readonly machine: Pick<MachineMonitor, "read" | "memoryClearFor">,
+    private readonly memory: Pick<MemorySystem, "pressure">,
     /** Whether Nimis had stopped unexpectedly, until the second thread is resumed. */
     private crashed: boolean,
     /** Called when `why` changes. */
@@ -43,27 +44,33 @@ export class ResumePace {
 
   /** A thread was resumed just now. */
   resumed(): void {
-    this.lastAt = this.clock();
+    this.nextAt = this.clock() + (this.crashed ? CRASH_GAP_MS : this.gapMs);
     if (this.crashed) this.say("crash");
   }
 
   /** Waits until the next thread may be resumed, or `ready` says not to wait. It's asked again after wake(). */
   async next(ready: () => boolean): Promise<void> {
     while (!ready()) {
-      await this.machine.read();
-      // Check memory before the first start too, but only space out actual starts.
-      const crashWait = this.crashed && this.lastAt !== null;
-      const gap = crashWait ? CRASH_GAP_MS : this.gapMs;
-      const waited = this.lastAt === null ? Infinity : this.clock() - this.lastAt;
-      const clear = this.machine.memoryClearFor(gap);
-      if (clear && waited >= gap) {
+      // Read pressure independently. A failed free-byte count mustn't hide a critical reading.
+      const level = await this.memory.pressure().catch(() => null);
+      const now = this.clock();
+      const crashWait = this.crashed && this.nextAt !== null;
+      // Keep a recent warning through missed readings, but never wait forever on a broken sensor.
+      if (level === "normal") this.lowUntil = -Infinity;
+      else if (level !== null) {
+        this.lowUntil = now + EASE_MS;
+        if (crashWait) this.nextAt = now + CRASH_GAP_MS;
+      }
+      const low = now < this.lowUntil;
+      const remaining = (this.nextAt ?? now) - now;
+      if (!low && remaining <= 0) {
         if (crashWait) this.crashed = false;
         this.say("turn");
         return;
       }
-      this.say(crashWait && waited < gap ? "crash" : clear ? "turn" : "busy");
+      this.say(low ? "busy" : crashWait ? "crash" : "turn");
       if (ready()) return;
-      await this.sleep(Math.min(waited < gap ? gap - waited : gap, SAMPLE_MS));
+      await this.sleep(Math.min(remaining > 0 ? remaining : this.gapMs, SAMPLE_MS));
     }
   }
 

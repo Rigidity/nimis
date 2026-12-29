@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { MachineMonitor, type MemoryPressure, realCpuTimes, SAMPLE_MS } from "./machine";
+import { EASE_MS, type MemoryPressure, realCpuTimes, SAMPLE_MS } from "./machine";
 import { CRASH_GAP_MS, RESUME_GAP_MS, ResumePace, stoppedAgain } from "./resumePace";
 
 // The shared test setup has already loaded the monitor with the real OS module.
@@ -15,12 +15,14 @@ describe("the pace threads are resumed at", () => {
   afterEach(() => void vi.useRealTimers());
 
   function setup(crashed = false) {
-    const t = { level: "normal" as MemoryPressure, changes: [] as string[] };
-    const machine = new MachineMonitor(
-      { pressure: async () => t.level, available: async () => 1024 ** 4 },
-      () => [], () => {}, () => false, Date.now,
-    );
-    const pace = new ResumePace(machine, crashed, () => t.changes.push(pace.why), undefined, Date.now);
+    const t = { level: "normal" as MemoryPressure, fails: false, changes: [] as string[] };
+    const memory = {
+      pressure: async () => {
+        if (t.fails) throw new Error("no pressure reading");
+        return t.level;
+      },
+    };
+    const pace = new ResumePace(memory, crashed, () => t.changes.push(pace.why), undefined, Date.now);
     const wait = async (ms: number) => {
       const done = vi.fn();
       const next = pace.next(() => false).then(done);
@@ -68,6 +70,24 @@ describe("the pace threads are resumed at", () => {
     await t.wait(3_000);
   });
 
+  it("holds through a missed pressure reading until a normal sample", async () => {
+    const t = setup();
+    t.pace.resumed();
+    t.level = "critical";
+    setTimeout(() => { t.fails = true; }, 1_000);
+    setTimeout(() => { t.fails = false; t.level = "normal"; }, 4_000);
+    await t.wait(6_000);
+    expect(t.changes).toEqual(["busy", "turn"]);
+  });
+
+  it("expires a stale warning if pressure readings never recover", async () => {
+    const t = setup();
+    t.level = "raised";
+    setTimeout(() => { t.fails = true; }, 1_000);
+    await t.wait(EASE_MS);
+    expect(t.changes).toEqual(["busy", "turn"]);
+  });
+
   it("keeps the two-minute gap only after the first start following an unexpected stop", async () => {
     const t = setup(true);
     await t.pace.next(() => false);
@@ -85,7 +105,7 @@ describe("the pace threads are resumed at", () => {
     t.level = "raised";
     setTimeout(() => { t.level = "normal"; }, 30_001);
     await t.wait(30_000 + CRASH_GAP_MS);
-    expect(t.changes).toEqual(["crash", "busy", "turn"]);
+    expect(t.changes).toEqual(["crash", "busy", "crash", "turn"]);
   });
 
   it("goes on at once when told to, or woken for it", async () => {

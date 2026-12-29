@@ -215,11 +215,6 @@ export class MachineMonitor {
     return this.clock() - at < ms;
   }
 
-  /** Whether no reading in the last `ms` found memory short. */
-  memoryClearFor(ms: number): boolean {
-    return !this.lately(this.raisedAt, ms);
-  }
-
   /**
    * Whether another heavy run may start beside those of the threads given, each since the time given.
    * Each is taken to need RUN_BYTES in the end. With none running, one may start unless memory is

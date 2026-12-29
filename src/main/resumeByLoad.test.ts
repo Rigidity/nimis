@@ -34,9 +34,9 @@ async function start(threads: (Partial<Thread> & { id: string })[], { crashed = 
   if (crashed) store.setSetting("sessionProcesses", [{ launch: "before", pid: 100, started: T0, threadId: "gone", provider: "claude" }]);
   store.setSetting("unexpectedStops", before.map((minutes) => Date.now() - minutes * 60_000));
   prepare(store);
-  const memory = { level: "normal" as MemoryPressure };
+  const memory = { level: "normal" as MemoryPressure, available: vi.fn(async () => 1024 ** 4) };
   const none = async () => new Map();
-  const memorySystem: MemorySystem = { pressure: async () => memory.level, available: async () => 1024 ** 4, resident: none, footprint: none };
+  const memorySystem: MemorySystem = { pressure: async () => memory.level, available: memory.available, resident: none, footprint: none };
   const notes: { title?: string; message: string }[] = [];
   const events: BackendEvent[] = [];
   const t = await makeBackend(dir, {
@@ -73,11 +73,13 @@ describe("resuming after a restart", () => {
   it.each(["raised", "critical"] as const)("holds even the first thread under %s memory pressure and continues automatically", async (level) => {
     const t = await start([{ id: "a" }, { id: "b" }, { id: "c" }], { resumeGapMs: 50 });
     t.memory.level = level;
+    t.memory.available.mockRejectedValue(new Error("no free-byte count"));
     const resuming = t.backend.resumeInterrupted();
     await waitFor(() => t.wait("a") === "busy", "the reason");
     expect(["a", "b", "c"].map(t.wait)).toEqual(["busy", "busy", "busy"]);
     expect(t.events.some((e) => e.type === "thread-updated" && e.thread.id === "c" && e.thread.resumeWait === "busy")).toBe(true);
     expect(t.started()).toEqual([]);
+    expect(t.memory.available).not.toHaveBeenCalled();
     t.memory.level = "normal";
     await resuming;
     expect(t.started()).toHaveLength(3);
