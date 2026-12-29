@@ -157,7 +157,7 @@ it("leaves an assistant's memory and tracking to its own computer", () => {
 async function linked(patch: Partial<DesktopState> = {}, { control = true, error = "", failed }: { control?: boolean; error?: string; failed?: string } = {}) {
   const { PairedThread } = await import("./PairedThread");
   vi.stubGlobal("document", { hasFocus: () => true, addEventListener() {}, removeEventListener() {} });
-  const directory = { grant: "g", control, projects: [{ id: "p", name: "demo", path: "/demo" }], threads: [], tasks: {} } as unknown as DesktopDirectory;
+  const directory = { grant: "g", control, projects: [{ id: "p", name: "demo", path: "/demo" }], threads: [{ ...base }], tasks: {} } as unknown as DesktopDirectory;
   const peer = { trustId: "trust", device: "studio-device", name: "Studio", online: true, features: [PAIRED_CALLS_FEATURE], directory } as unknown as DesktopState;
   const conversation = {
     thread: { ...base, status: "awaiting-approval" }, approvals: [{ id: "a1", threadId: "t1", toolName: "Bash", input: { command: "ls" } }], partial: null, more: false, turns: [],
@@ -298,5 +298,8 @@ it("says what's on the other computer rather than opening it here", async () => 
     threadId: there, state: { threadId: there, url: "http://localhost:3000", title: "Demo", display: "frame", viewport: "fit", error: null }, missing: null, tab: false, onHide() {}, onError() {},
   } as never));
   expect(browser).toContain("This page shows on Studio.");
+  const none = (id: string) => text(createElement(BrowserPanel, { threadId: id, state: null, missing: null, tab: false, onHide() {}, onError() {} } as never));
+  expect(none(there)).toContain("to open it on Studio’s screen");
+  expect(none("t1")).toContain("Pages opened by the agent also appear here.");
   expect(browser).not.toContain("<iframe");
 });

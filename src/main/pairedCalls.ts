@@ -5,7 +5,7 @@
 import { realpathSync } from "node:fs";
 import { homedir } from "node:os";
 import { z } from "zod";
-import { type AttachmentUpload, EFFORT_LEVELS, MAX_ATTACHMENTS, MAX_INLINE_UPLOAD_BYTES, NO_PROJECT, PERMISSION_MODES, type Settings, type Thread, type ThreadQueue } from "@shared/types";
+import { type AttachmentUpload, EFFORT_LEVELS, base64Bytes, MAX_ATTACHMENTS, MAX_INLINE_MESSAGE_BYTES, MAX_INLINE_UPLOAD_BYTES, NO_PROJECT, PERMISSION_MODES, type Settings, type Thread, type ThreadQueue } from "@shared/types";
 import { localImageSource, localLinkPath } from "@shared/localLink";
 import { COMPUTER_SETTINGS, type ComputerSettings, PAIRED_ARGUMENTS_BYTES, PAIRED_CHUNK_BYTES, PAIRED_DOWNLOAD_BYTES, pairedRule, type PairedCall, type PairedFetch } from "@shared/pairedCalls";
 import type { PromptTemplate } from "@shared/templates";
@@ -183,7 +183,7 @@ export class PairedCalls {
       const [message, patch] = args as Parameters<Handlers["updateQueuedMessage"]>;
       // Saving what was shown there would lose what it was shown without.
       if (patch.text !== undefined && this.b.desktopView.queue(this.b.getQueue(id)).items.find((m) => m.id === message)?.text !== this.store.getQueued(message)?.text)
-        throw new Error("Part of this message isn't shown on linked computers, so edit it on this one's own.");
+        throw new Error("Part of this message isn't shown on linked computers. Edit it on the thread's own computer.");
       return this.attaching(patch.attachments, (attachments) => run(message, { ...patch, ...(attachments && { attachments }) }));
     }
     if (pairedRule(call).where === "none") return call === "providerStatus" ? run(true) : run();
@@ -269,7 +269,7 @@ export class PairedCalls {
    */
   private async attaching<T, A>(files: A[] | undefined, use: (files: (A | AttachmentUpload)[] | undefined) => Promise<T> | T): Promise<T> {
     const inlined: string[] = [];
-    let room = 3 * MAX_INLINE_UPLOAD_BYTES;
+    let room = MAX_INLINE_MESSAGE_BYTES;
     const ready = files?.map((file): A | AttachmentUpload => {
       const { kind, upload, name, size } = file as Partial<Extract<AttachmentUpload, { kind: "staged" }>>;
       if (kind !== "staged" || !upload || size! > MAX_INLINE_UPLOAD_BYTES || size! > room) return file;
@@ -300,7 +300,7 @@ export class PairedCalls {
       case "listTemplates": return (value as PromptTemplate[]).filter((t) => t.projectId === null || (t.projectId === id && !view.hidden(id)));
       case "getSettings": return computerSettings(value as Settings);
       case "readAttachment":
-        if ((value as string).length > (PAIRED_DOWNLOAD_BYTES * 4) / 3 + 4) throw new Error("That file is too big to open from another computer.");
+        if (base64Bytes(value as string) > PAIRED_DOWNLOAD_BYTES) throw new Error("That file is too big to open from another computer.");
         return value;
       default: return value;
     }

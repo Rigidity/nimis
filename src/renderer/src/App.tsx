@@ -698,7 +698,7 @@ export function App() {
           </QuestionDrafts.Provider>
         ) : route?.kind === "loading"
           ? <p role="status" className="m-auto p-5 text-sm text-muted-foreground">Loading thread…</p>
-          : <p role="status" className="m-auto max-w-md p-5 text-center text-sm">{peer && !peer.online ? `Can’t reach ${machineName(peer)}, where this thread is. It opens once that computer is back.` : "Paired thread unavailable. Check the connection and thread access on the owning computer."}</p>)}
+          : <p role="status" className="m-auto max-w-md p-5 text-center text-sm">{peer && !peer.online ? view.create ? `Can’t reach ${machineName(peer)}. You can start a thread there once it’s back. What you typed is kept until then.` : `Can’t reach ${machineName(peer)}, where this thread is. It opens once that computer is back.` : "Paired thread unavailable. Check the connection and thread access on the owning computer."}</p>)}
         {view.kind === "new-thread" && settings && currentProject && (
           <NewThread
             key={newThreadKey}

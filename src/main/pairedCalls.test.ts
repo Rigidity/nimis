@@ -1,11 +1,12 @@
 // What a linked desktop's thread page may do here, checked from the other desktop. x (on a) looks at y (on b).
 import { realpathSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { randomUUID } from "node:crypto";
 import { expect, it, vi } from "vitest";
 import { PAIRED_CALLS, PAIRED_CALLS_FEATURE, pairedRule, PAIRED_ARGUMENTS_BYTES, PAIRED_CHUNK_BYTES, PAIRED_DOWNLOAD_BYTES, type PairedCall, type PairedFetch } from "@shared/pairedCalls";
 import type { SideExchange } from "@shared/sideChat";
 import { replyBlock } from "@shared/messageRefs";
+import { forkPoints } from "@shared/forks";
 import { rollbackPoints } from "@shared/rollback";
 import { queueDraft } from "../renderer/src/queueView";
 import { NO_PROJECT, type NimisApi, type ProviderStatus, type RollbackPreview, type Settings, type ThreadEvent } from "@shared/types";
@@ -107,7 +108,7 @@ it("only touches queued messages of the thread it names", async () => {
 });
 
 it("attaches files that came in pieces, an image as an image", async () => {
-  const { b, act, fetch, start, upload } = await linked();
+  const { b, hold, act, fetch, start, upload } = await linked();
   const id = await start();
   const text = Buffer.alloc(PAIRED_CHUNK_BYTES + 1000, "words ");
   const [image, file] = [await upload(id, PNG), await upload(id, text)];
@@ -121,6 +122,15 @@ it("attaches files that came in pieces, an image as an image", async () => {
   expect(attachments).toMatchObject([{ kind: "image", name: "dot.png" }, { kind: "file", name: "notes.txt", path: expect.any(String) }]);
   expect(await fetch(id, "toolImage", attachments[0]!.file)).toContain("data:image/png;base64,");
   expect(Buffer.from(await fetch(id, "readAttachment", attachments[1]!.path) as string, "base64").equals(text)).toBe(true);
+  // Editing one that waits keeps the files it has.
+  hold.b = true;
+  const busy = await start();
+  await waitFor(() => b.statusOf(busy) === "running", "turn");
+  await act(busy, "sendMessage", "later", [{ kind: "staged", name: "notes.txt", upload: await upload(busy, text), size: text.length }, { kind: "staged", name: "dot.png", upload: await upload(busy, PNG), size: PNG.length }]);
+  const [queued] = b.backend.getQueue(busy).items;
+  expect(queued!.attachments).toHaveLength(2);
+  await act(busy, "updateQueuedMessage", queued!.id, { editor: "e", text: "even later", attachments: queued!.attachments });
+  expect(b.backend.getQueue(busy).items[0]).toMatchObject({ text: "even later", attachments: queued!.attachments });
 });
 
 it("starts and forks threads there, always visible, with the choices made here", async () => {
@@ -135,6 +145,12 @@ it("starts and forks threads there, always visible, with the choices made here",
   const secret = await start({ hideFromComputers: true });
   await expect(send(b.project.id, "createThread", [{ prompt: "x", fork: { threadId: secret, seq: 1 } }])).rejects.toThrow(/unavailable/);
   await expect(send(b.project.id, "createThread", [{ prompt: "x", hideFromComputers: true }])).rejects.toThrow();
+  // A fork's questions go to who forked it, whoever started the original.
+  const local = await start({ hideFromComputers: false });
+  const [{ seq }] = forkPoints(b.backend.getEvents(local), "claude");
+  const fork = await act(b.project.id, "createThread", { prompt: "another way", fork: { threadId: local, seq } }) as string;
+  expect(b.backend.getThread(fork)).toMatchObject({ forkedFrom: { threadId: local } });
+  expect([local, fork].map((id) => b.store.getValue(questionSource(id)) ?? null)).toEqual([null, y.state().trustId]);
 });
 
 it("goes on with the computer a repository's last thread was started on", async () => {
@@ -186,6 +202,10 @@ it("lets a view-only computer read what the conversation shows and nothing else"
   const { b, x, fetch, start, share, target } = await linked(true);
   const id = await start();
   await share("view");
+  // Written out, so that opening one more to view is a decision made here too.
+  expect(Object.keys(PAIRED_CALLS).filter((call) => pairedRule(call).access === "view").sort()).toEqual([
+    "getChanges", "getFileDiff", "previewAttachment", "readAttachment", "reviewCommits", "reviewFile", "reviewList", "toolImage", "viewedPaths",
+  ]);
   // Checked there as well, whatever the asking computer believes.
   const owner = new PairedThreads(b.backend, b.store, false);
   for (const call of Object.keys(PAIRED_CALLS)) {
@@ -261,6 +281,7 @@ it("gives and changes nothing of a hidden thread by any call", async () => {
 
 it("keeps a hidden thread's files out of previews asked for through another", async () => {
   const { b, fetch, send, start } = await linked();
+  const real = b.backend.getThread.bind(b.backend);
   const id = await start();
   const secret = await start({ hideFromComputers: true, workspace: "worktree", attachments: [{ kind: "upload", name: "plan.png", mediaType: "image/png", data: PNG.toString("base64") }, { kind: "upload", name: "notes.md", mediaType: "", data: Buffer.from("secret heron").toString("base64") }] });
   // Links name real paths; the temporary folder sits behind a symlink on macOS.
@@ -289,6 +310,16 @@ it("keeps a hidden thread's files out of previews asked for through another", as
   await expect(fetch(id, "previewLocalFile", `file://${cwd}/notes.md`)).rejects.toThrow(/isn't shared/);
   await start({ hideFromComputers: true });
   await expect(fetch(id, "previewLocalImage", `${worktreePath}/plan.png`)).rejects.toThrow(/isn't shared/);
+  // By the ways an image can be named without its whole path, too.
+  vi.stubEnv("HOME", join(worktreePath, ".."));
+  try {
+    await expect(fetch(id, "previewLocalImage", `~/${basename(worktreePath)}/plan.png`)).rejects.toThrow(/isn't shared/);
+  } finally {
+    vi.unstubAllEnvs();
+  }
+  const seen = vi.spyOn(b.backend, "getThread").mockImplementation((asked) => { const thread = real(asked); return asked === id && thread ? { ...thread, cwd: join(worktreePath, "..") } : thread; });
+  await expect(fetch(id, "previewLocalImage", `${basename(worktreePath)}/plan.png`)).rejects.toThrow(/isn't shared/);
+  seen.mockRestore();
   // What was attached to it is kept by its id.
   const attached = b.backend.getEvents(secret).flatMap(({ event }) => (event.kind === "user" ? event.attachments ?? [] : [])) as { kind: string; path?: string }[];
   const kept = attached.find((a) => a.kind === "file")!.path!;
@@ -413,7 +444,7 @@ it("shares only the settings the page needs, and the project's own templates", a
 });
 
 it("does a call once, and finds out how it went when the answer was lost", async () => {
-  const { b, x, y, send, start, target } = await linked();
+  const { b, x, y, fetch, send, start, target } = await linked();
   const id = await start();
   x.callRetryMs = 1;
   const add = vi.spyOn(b.backend, "renameThread");
@@ -430,6 +461,17 @@ it("does a call once, and finds out how it went when the answer was lost", async
   await expect(x.ui({ op: "thread", ...target(), request: { kind: "call", id, operation, call: "renameThread", args: ["Twice"] } })).rejects.toThrow(/Already attempted/);
   expect(b.backend.getThread(id)!.title).toBe("Once");
   expect(y.state().online).toBe(true);
+  // The same request can arrive again by another route. A read is answered again, and nothing else is done again.
+  x.transport = async (...args) => (await wire(...args), wire(...args));
+  expect(await fetch(id, "getChanges")).toBeTruthy();
+  await send(id, "renameThread", ["Thrice"]);
+  expect(add.mock.calls.map(([, title]) => title)).toEqual(["Once", "Thrice"]);
+  // How it went is only told about the thread it was for.
+  const owner = new PairedThreads(b.backend, b.store, true);
+  const other = await start();
+  const mine = randomUUID();
+  await owner.handle({ kind: "call", id, operation: mine, call: "renameThread", args: ["Mine"] }, () => {});
+  await expect(owner.handle({ kind: "outcome", id: other, operation: mine }, () => {})).rejects.toThrow(/Already attempted/);
 });
 
 it("says again that a call never arrived when that answer was lost too", async () => {

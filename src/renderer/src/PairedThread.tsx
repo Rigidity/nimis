@@ -53,7 +53,7 @@ function hostOf({ peer, directory, error }: Omit<There, "open">, failed: string 
     name, offline, viewOnly,
     blocked: offline || viewOnly,
     ...(unconfirmed && { unconfirmed: { text: unconfirmed, onChecked } }),
-    ...(offline && { notice: `Can’t reach ${name}. This is how the thread was when last seen, and nothing can be done to it until the connection is back. Nimis keeps trying.${failed && peer.online ? ` ${failed}` : ""}` }),
+    ...(offline && { notice: `Can’t reach ${name}. This is how the thread was when last seen${viewOnly ? "" : ", and nothing can be done to it until the connection is back"}. Nimis keeps trying.${failed && peer.online ? ` ${failed}` : ""}` }),
   };
 }
 

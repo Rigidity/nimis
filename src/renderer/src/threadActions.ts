@@ -5,7 +5,7 @@ import { type OpenApps, openedNote, openLabel, type OpenTarget } from "@shared/o
 import { otherProvider, type ProviderId } from "@shared/providers";
 import { autoSettles, hiddenFromComputers, COMPACT_COMMAND, DEFAULT_SETTLE_MERGED, DEFAULT_SNOOZE_MINUTES, type EffortLevel, type PermissionMode, queueHeld, type Settings, type Thread, type ThreadQueue } from "@shared/types";
 import { toast } from "sonner";
-import { showError } from "./errors";
+import { AlreadyShown, showError } from "./errors";
 import { hostPlatform } from "./hostPlatform";
 import { viaHttp } from "./httpBridge";
 import { machineOf, pairedPlatform } from "./pairedApi";
@@ -83,7 +83,9 @@ export async function toggleQueue(threadId: string, queue: ThreadQueue | null) {
 export const interruptThread = (threadId: string, pauseQueue: boolean, seenThrough?: number) => window.nimis.interruptThread(threadId, pauseQueue, seenThrough).catch(showError);
 
 /** Has Claude Code summarize the thread's conversation so far, as /compact does, to shrink its context. */
-export const compactThread = (threadId: string) => window.nimis.sendMessage(threadId, COMPACT_COMMAND).catch(showError);
+export const compactThread = (threadId: string) => window.nimis.sendMessage(threadId, COMPACT_COMMAND).catch((err: unknown) => {
+  if (!(err instanceof AlreadyShown)) showError(err);
+});
 
 /** The provider the user could continue the thread on, or null where that isn't offered. */
 export function switchChoice(thread: Pick<Thread, "assistant" | "settledAt" | "provider">, settings: Pick<Settings, "providers"> | null): ProviderId | null {

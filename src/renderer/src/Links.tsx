@@ -751,7 +751,7 @@ export function TextWithLinks({ text }: { text: string }) {
 }
 
 /** What the PR menu says about resolving the PR's conflicts, on the linked computer `machine` if it's for a thread there. */
-export function conflictNote(state: ThreadLink["conflictResolution"], machine?: string | null): string {
+export function conflictNote(state: ThreadLink["conflictResolution"], machine: string | null): string {
   const { attempts = 0, blocked, paused, stopped } = state ?? {};
   if (attempts === 3) return "Limit reached. Resolve manually.";
   const why = !paused ? "" : !stopped ? "Paused until you turn it on here. "

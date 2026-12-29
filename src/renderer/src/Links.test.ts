@@ -19,7 +19,7 @@ it.each([
   [{ paused: true, stopped: true as const, attempts: 0, blocked: false }, /^Paused by a stop .* any message that isn't a stop\. Uses paid turns/],
   [{ paused: true, stopped: true as const, attempts: 1, blocked: true }, /^Paused by a stop .* allow a retry\. Uses paid turns/],
   [{ paused: true, stopped: true as const, attempts: 3, blocked: true }, /^Limit reached/],
-])("says why a PR's conflicts are paused and what resumes them (%#)", (state, note) => expect(conflictNote(state)).toMatch(note));
+])("says why a PR's conflicts are paused and what resumes them (%#)", (state, note) => expect(conflictNote(state, null)).toMatch(note));
 
 it("says whose settings a linked computer's PR goes by", () => expect(conflictNote(undefined, "Studio")).toContain("in Settings → Pull requests on Studio, is set"));
 

@@ -373,7 +373,8 @@ export function BrowserPanel({
           </PanelNotice>
         ) : !state || !url ? (
           <PanelNotice className={NOTICE} icon={<Globe />} title="No page open">
-            When browsing is enabled, enter a URL above. Pages opened by the agent also appear here.
+            {machine ? `Enter a URL above to open it on ${machine}’s screen, where pages opened by the agent show too. You can see the address, change it and close the page from here.`
+              : "When browsing is enabled, enter a URL above. Pages opened by the agent also appear here."}
           </PanelNotice>
         ) : (
           (elsewhere || state.display === "native") &&

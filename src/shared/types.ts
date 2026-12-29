@@ -1080,6 +1080,11 @@ export const MAX_ATTACHMENTS = 50;
 export const MAX_ATTACHMENT_BYTES = 2 * 1024 ** 3;
 /** The largest file sent inline as base64 (InlineUpload); bigger ones are copied in pieces (StagedUpload). */
 export const MAX_INLINE_UPLOAD_BYTES = 8 * 1024 * 1024;
+/**
+ * The most one message sends inline, in bytes, so its call stays well under remote access's 64 MB
+ * (as base64). Files past it are copied in pieces first.
+ */
+export const MAX_INLINE_MESSAGE_BYTES = 24 * 1024 * 1024;
 /** The most bytes one `uploadChunk` call carries. */
 export const UPLOAD_CHUNK_BYTES = 4 * 1024 * 1024;
 /** The largest image sent to the session as an image, in bytes (5 MB as base64, the Messages API's limit). */

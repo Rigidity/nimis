@@ -47,6 +47,7 @@ import { presetPatch, type ComposerChoices, rolePrompt, ROLE_CONTEXT, roleSummar
 import { TemplateMenu, TemplatesDialog, type SyncTemplate, useTemplateFill } from "./Templates";
 import { focusAtEnd } from "./typeToFocus";
 import { insertIntoDraft, VoiceInput } from "./VoiceInput";
+import { offered } from "./pairedApi";
 import { UsageStopBanner } from "./UsageMeter";
 import { replyText } from "./forkView";
 
@@ -177,13 +178,13 @@ export function NewThread({
       id: selectionKey, duration: Infinity, closeButton: true,
     });
   };
-  const offered = useMemo(() => [
+  const usable = useMemo(() => [
     ...templatesFor(templates, "template", projectId),
     ...(!fork ? templatesFor(templates, "role", projectId).map(t =>
       noProject ? { ...t, workspace: "local" as const } : t,
     ) : []),
   ], [templates, projectId, noProject, fork]);
-  const selected = restored && templatesLoaded ? offered.find(t => t.kind === "role" && roleKey(t) === restored.key) : undefined;
+  const selected = restored && templatesLoaded ? usable.find(t => t.kind === "role" && roleKey(t) === restored.key) : undefined;
   const staleRole = !!selection && !selected;
   // Only persist explicit edits. Leave inherited defaults free to follow settings on remount.
   // The project's own defaults, where it has them, in place of Settings › New threads.
@@ -388,7 +389,7 @@ export function NewThread({
             </PromptInputTools>
             <div className="ml-auto flex min-w-0 items-center gap-1">
               <VoiceInput enabled={settings.voiceModel !== "off"} disabled={submitting} context={{ projectId: project.id }} draftKey={draftKey} onText={insertIntoDraft(promptRef, prompt, setPrompt)} />
-              <TemplateMenu templates={offered} onPick={applyTemplate} onManage={machine ? undefined : () => setManaging(true)} returnFocus={focusPrompt} disabled={submitting || !templatesLoaded} />
+              <TemplateMenu templates={usable} onPick={applyTemplate} onManage={offered(project.id, "createTemplate") ? () => setManaging(true) : undefined} returnFocus={focusPrompt} disabled={submitting || !templatesLoaded} />
               <AttachButton disabled={submitting} />
               <PromptInputSubmit
                 className="rounded-full"
@@ -425,7 +426,7 @@ export function NewThread({
             <><Kbd>↩</Kbd> to start, <Kbd>⇧</Kbd> <Kbd>↩</Kbd> for a new line</>
           )}
         </p>
-        {!fork && !machine && !noProject && settings.providers.includes("claude") && (
+        {!fork && !noProject && offered(project.id, "importSession") && settings.providers.includes("claude") && (
           <ImportSessionButton project={project} disabled={submitting} upsertThread={upsertThread} onImported={(t) => onCreated(t, true)} />
         )}
       </div>

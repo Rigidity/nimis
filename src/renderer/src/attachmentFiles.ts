@@ -1,13 +1,7 @@
-import { type AttachmentInput, type AttachmentUpload, base64Bytes, MAX_IMAGE_BYTES, MAX_INLINE_UPLOAD_BYTES, type NimisApi, UPLOAD_CHUNK_BYTES } from "@shared/types";
+import { type AttachmentInput, type AttachmentUpload, base64Bytes, MAX_IMAGE_BYTES, MAX_INLINE_MESSAGE_BYTES, MAX_INLINE_UPLOAD_BYTES, type NimisApi, UPLOAD_CHUNK_BYTES } from "@shared/types";
 import { toast } from "sonner";
 import { AlreadyShown, errorText, showError } from "./errors";
 import { isPaired } from "./pairedId";
-
-/**
- * The most one message sends inline, in bytes, so its call stays well under remote access's 64 MB
- * (as base64). Files past it are copied in pieces first.
- */
-export const MAX_INLINE_MESSAGE_BYTES = 24 * 1024 * 1024;
 
 /** A file to attach: its contents, name and media type (empty if unknown). */
 export interface PendingFile {

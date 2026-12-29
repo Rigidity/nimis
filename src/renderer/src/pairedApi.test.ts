@@ -8,7 +8,7 @@ import { fetchThere, machineOf, pairedSession, setPairedPeers, startKey, takesCa
 import { ownId, pairedId, pairedPart, pairedRef, pairedThread } from "./pairedId";
 
 const ID = pairedId("trust", "t1");
-const peer = { trustId: "trust", device: "studio-device", name: "Studio", online: true, features: [PAIRED_CALLS_FEATURE], directory: { grant: "g", control: true, projects: [], threads: [], tasks: {} } } as unknown as DesktopState;
+const peer = { trustId: "trust", device: "studio-device", name: "Studio", online: true, features: [PAIRED_CALLS_FEATURE], directory: { grant: "g", control: true, projects: [], threads: [{ id: "t1" }], tasks: {} } } as unknown as DesktopState;
 const stored = (seq: number): StoredEvent => ({ seq, threadId: "t1", at: seq, event: { kind: "user", text: `m${seq}` } } as StoredEvent);
 const conversation = (patch: Partial<DesktopConversation> = {}) => ({
   thread: { id: "t1", status: "idle", links: [{ id: "l", threadId: "t1" }] }, approvals: [], partial: null, tasks: [], turns: [], more: false, delivery: "send", revision: "r",
@@ -247,21 +247,47 @@ it("asks again to let go of a queued message only when that may help", async () 
       await new Promise((done) => setTimeout(done));
     }
   };
-  // Its computer said no, as for a message sent meanwhile.
+  // Its computer said no, as for a message sent meanwhile, or it had only just gone, which looks the same. A few tries tell.
   answer = () => { throw new Error("That message isn't in the queue any more."); };
   await expect(release()).rejects.toThrow(/isn't in the queue/);
   await render();
-  expect(asked).toHaveLength(1);
-  // It may only have been about to be offline.
+  await render();
+  expect(asked).toHaveLength(4);
+  // Back after being away, it's asked again.
   setPairedPeers([{ ...peer, online: false }]);
   await render();
-  expect(asked).toHaveLength(2);
+  expect(asked).toHaveLength(7);
   // Its answer never came.
   answer = () => ({ unconfirmed: true });
   await expect(release()).rejects.toThrow(/may or may not/);
   answer = () => ({ outcome: { state: "done", value: undefined } });
   await render();
-  expect(asked).toHaveLength(4);
+  expect(asked).toHaveLength(9);
+  // Nor did the one for opening an editor, which then stays closed.
+  answer = () => ({ unconfirmed: true });
+  await expect(api.updateQueuedMessage(pairedPart(ID, "q1"), { editor: "e", editing: true })).rejects.toThrow(/may or may not/);
+  answer = () => ({ outcome: { state: "done", value: undefined } });
+  await render();
+  expect(asked).toHaveLength(11);
+  expect(asked.at(-1)).toMatchObject({ args: ["q1", { editor: "e", editing: false }] });
+});
+
+it("keeps a closed page's conversation only while its thread is shared", async () => {
+  const session = pairedSession(ID);
+  await session.load();
+  setPairedPeers([{ ...peer, online: false, directory: undefined }]);
+  setPairedPeers([peer]);
+  expect(pairedSession(ID)).toBe(session);
+  // Hidden or deleted there.
+  setPairedPeers([{ ...peer, directory: { ...peer.directory!, threads: [] } }]);
+  expect(pairedSession(ID)).not.toBe(session);
+});
+
+it("counts the changes of a thread whose page is closed, for going back to it", async () => {
+  answer = () => ({ conversation: conversation({ page: { totals: { files: 2 }, settings: {} } as never }), events: [] });
+  await pairedSession(ID).load();
+  here.changeTotals!.mockResolvedValue({ t0: { files: 1 } });
+  expect(await api.changeTotals()).toEqual({ t0: { files: 1 }, [ID]: { files: 2 } });
 });
 
 it("keeps speech on this computer, which doesn't know the thread", async () => {

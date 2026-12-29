@@ -1,5 +1,6 @@
 // A linked computer's thread when that computer runs a version of Nimis from before PAIRED_CALLS_FEATURE. Newer
 // ones get this computer's own thread page (see PairedThread.tsx), so changes to that don't need repeating here.
+// RunOn, sharedProject and PeerView are for both.
 
 import { useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
 import { Monitor } from "lucide-react";

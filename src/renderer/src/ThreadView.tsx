@@ -486,7 +486,8 @@ export const ThreadView = memo(function ThreadView({
               <span className={cn("flex min-w-0 items-center gap-1.5 font-medium", host.blocked ? "text-warning" : "text-info")} title={`This thread runs on ${host.name}`}>
                 <Monitor />
                 <span className="truncate">{host.name}</span>
-                {host.viewOnly ? "· View only" : host.offline && "· Offline"}
+                {host.viewOnly && "· View only"}
+                {host.offline && "· Offline"}
               </span>
             )}
             {thread.parentId && <StartedBy parentId={thread.parentId} />}
@@ -579,7 +580,7 @@ export const ThreadView = memo(function ThreadView({
           <RoleReviewProviders.Provider value={settings?.providers}>
           <Profiler id="timeline" onRender={onProfilerRender}>
           <Timeline
-            assistantId={thread.assistant && !host ? thread.assistantId : undefined}
+            assistantId={thread.assistant && offered(thread.id, "inspectReplyMemory") ? thread.assistantId : undefined}
             autoReadAllowed={automaticReading}
             threadId={thread.id}
             agent={agentName(thread.provider)}

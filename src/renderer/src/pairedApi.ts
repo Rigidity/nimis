@@ -41,9 +41,10 @@ const KEPT = 5;
 
 /**
  * Queued messages whose editor closed while their computer couldn't be told, which would hold them for good. By message.
- * `answered`: their computer was there and said no, so it's only asked again after it has been away.
+ * An error doesn't say whether that computer refused or was just gone, so it's asked `tries` more times, and again after it was away.
  */
-const releases = new Map<string, { editor: string; answered: boolean }>();
+const releases = new Map<string, { editor: string; tries: number }>();
+const TRIES = 3;
 
 /** The linked computers as they were last heard from. Reads and calls go by these. */
 export function setPairedPeers(next: readonly DesktopState[]): void {
@@ -51,13 +52,14 @@ export function setPairedPeers(next: readonly DesktopState[]): void {
   for (const [message, release] of releases) {
     const { trustId } = pairedRef(message)!;
     if (!peerOf(trustId)) releases.delete(message);
-    else if (!reachable(trustId)) release.answered = false;
-    else if (!release.answered) void window.nimis.updateQueuedMessage(message, { editor: release.editor, editing: false }).catch(() => {});
+    else if (!reachable(trustId)) release.tries = TRIES;
+    else if (release.tries > 0) void window.nimis.updateQueuedMessage(message, { editor: release.editor, editing: false }).catch(() => {});
   }
-  for (const [id, session] of sessions) {
-    const peer = peerOf(pairedRef(id)!.trustId);
-    // Unlinked, or its threads aren't shared any more.
-    if (!session.isOpen && (!peer || (peer.online && !peer.directory))) sessions.delete(id);
+  for (const [thread, session] of sessions) {
+    const { trustId, id } = pairedRef(thread)!;
+    const peer = peerOf(trustId);
+    // Unlinked, or the thread isn't shared any more.
+    if (!session.isOpen && (!peer || (peer.online && !peer.directory?.threads.some((t) => t.id === id)))) sessions.delete(thread);
   }
 }
 
@@ -275,9 +277,13 @@ async function route(name: string, ref: PairedRef, given: unknown[]): Promise<un
       return act(ref, call, args, { once: message(ref) });
     case "updateQueuedMessage": {
       const patch = args[1] as Parameters<NimisApi["updateQueuedMessage"]>[1];
-      releases.delete(given[0] as string);
+      const message = given[0] as string;
+      const before = releases.get(message);
+      releases.delete(message);
       return act(ref, call, [ref.part, { ...patch, ...(patch.attachments && { attachments: ownFiles(ref, patch.attachments) }) }]).catch((error: unknown) => {
-        if (patch.editing === false) releases.set(given[0] as string, { editor: patch.editor, answered: reachable(ref.trustId) && !(error instanceof NoAnswer) });
+        // One that was to be opened isn't, though its computer may have been told.
+        const unsure = error instanceof NoAnswer;
+        if (patch.editing === false || (patch.editing && unsure)) releases.set(message, { editor: patch.editor, tries: unsure || !before ? TRIES : before.tries - 1 });
         throw error;
       });
     }
@@ -339,7 +345,8 @@ export function withPairedThreads(api: NimisApi): NimisApi {
       const tasks = s.get().conversation?.page?.tasks;
       return tasks ? [[s.thread, tasks]] : [];
     })) }),
-    changeTotals: async () => ({ ...(await api.changeTotals()), ...Object.fromEntries(open().flatMap((s) => {
+    // Also those kept from before: going back to one only says what changed since.
+    changeTotals: async () => ({ ...(await api.changeTotals()), ...Object.fromEntries([...sessions.values()].flatMap((s) => {
       const totals = s.get().conversation?.page?.totals;
       return totals ? [[s.thread, totals]] : [];
     })) }),

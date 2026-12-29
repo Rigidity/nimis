@@ -51,7 +51,7 @@ It doesn't stop work already running there, delete anything it copied, or change
 
 ## Using threads on another computer
 
-For work started on one computer from another, [dashboard questions](dashboard.md#linked-computers) can be answered on either computer or its paired phone when both are up to date and share control.
+For work started on one computer from another, [dashboard questions](dashboard.md#linked-computers) can be answered on either computer or its paired phone when both are up to date and share control. Answer another thread's on the dashboard of the computer running it.
 
 Click a linked computer's thread to open it. It looks and works like a thread on this computer, with the same header, message box, queue, shortcuts and panels. The computer's name is in the header, and everything you do there happens on that computer.
 
@@ -71,7 +71,7 @@ Click a linked computer's thread to open it. It looks and works like a thread on
 Some things still differ:
 
 - **On the other computer's screen:** **Open in…** says which computer it opens the folder on. A web page the thread has open is drawn there. Here you can see its address, go to another and close it. A development server's port opens there too.
-- **Only on the thread's own computer:** answering a form from one of Codex's MCP servers, the cards in a chat for [dashboard questions](dashboard.md#linked-computers), an assistant's memory and tracking, reviewing settings and worker roles an agent proposes, [importing a session](conversations.md#importing-a-claude-code-session), managing templates, clearing build output, and [hiding a thread](#hide-threads-from-other-computers).
+- **Only on the thread's own computer:** answering a form from one of Codex's MCP servers, the cards in a chat for [dashboard questions](dashboard.md#linked-computers), an assistant's memory and tracking, reviewing settings and worker roles an agent proposes, choosing what a thread does **When it has a question**, [importing a session](conversations.md#importing-a-claude-code-session), managing templates, clearing build output, and [hiding a thread](#hide-threads-from-other-computers).
 - **After you reload Nimis,** it opens on the dashboard instead of the linked thread you had open.
 
 If a computer shares its threads only to view, as some linked with old versions of Nimis do, you can read the conversation, its attachments and its changes, and nothing else.
@@ -170,7 +170,7 @@ Right-click a thread and check **Hide from other computers**, or use the command
 - **Assistants can't be hidden.** You can open them from linked computers, and what they say may mention hidden threads.
 - **Going back to an old version of Nimis** that doesn't have this setting shows hidden threads on linked computers again.
 
-Hiding takes effect within seconds. A computer that's offline can show the thread's last title until it reconnects. The thread keeps working, but this happens to what other computers set up for it:
+Hiding takes effect within seconds. A computer that's offline can show the thread's last title until it reconnects, and its conversation if it was open there. The thread keeps working, but this happens to what other computers set up for it:
 
 - Its open dashboard questions disappear from the other computer. You can still answer them on the computer running the thread. Questions from other visible threads stay shared.
 - Watches end with a note that the thread can't be reached.
