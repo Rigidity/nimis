@@ -137,7 +137,8 @@ it("never points agents at a tool they don't have", async () => {
     // Codex's native questions aren't among these tools.
     texts.push(questionGuidance(step, false), questionGuidance(step, true), inputInstructions(step).replace(/nimis_input|request_user_input/g, ""));
   }
-  const named = texts.flatMap((text) => text.match(/\b(?:[a-z]+_)+[a-z]+\b/g) ?? []);
+  // Nor are the GitHub API fields passed to gh api.
+  const named = texts.flatMap((text) => text.replace(/-f merge_\w+(=\w+)?/g, "").match(/\b(?:[a-z]+_)+[a-z]+\b/g) ?? []);
   expect(named).toEqual(expect.arrayContaining(["ask_user", "mark_ready"]));
   expect(tools).toEqual(expect.arrayContaining(named));
 });
