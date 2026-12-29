@@ -586,15 +586,16 @@ export class LinkStatus {
         else if (!held || thread.attentionAt === null) newConflict = true;
       }
       // Told on a later look, measured from what the thread last heard about.
-      const tellLater = () => {
-        for (const note of notes) if (!this.untoldSince.has(note.linkId)) {
+      const tellLater = (unread = false) => {
+        // What went unread is older than anything held back since.
+        for (const note of notes) if (unread || !this.untoldSince.has(note.linkId)) {
           this.untoldSince.set(note.linkId, note.before);
           this.store.setSetting("untoldPr", [...this.untoldSince]);
         }
       };
       if (told) {
         for (const note of notes) this.clearUntold(note.linkId);
-        this.host.sendNote(threadId, notes.map(note => note.text).join("\n"), tellLater);
+        this.host.sendNote(threadId, notes.map(note => note.text).join("\n"), () => tellLater(true));
       } else if (notify) tellLater();
       // The thread won't hear about a new conflict now: the user does.
       if (!told && newConflict) this.conflicts.callOverForConflict(threadId);

@@ -31,6 +31,18 @@ export function ComposerSend({ turnBoundary, queue, keepStop, threadId, busy, jo
   const showSend = !busy || (hasDraft && !sending);
   return (
     <>
+      {/* Hidden when Send queues too, but Alt+Enter still says the message isn't about this turn. It isn't next to Send, so that a double-click doesn't press Stop, which takes these buttons' place. */}
+      {busy && showSend && (
+        <Tooltip>
+          <TooltipTrigger asChild>
+            <PromptInputSubmit name={QUEUE_LATER} variant="ghost" size="sm" className={cn("rounded-full pointer-fine:px-2", !joinsTurn && "hidden")} disabled={!canSend} aria-label="Queue for after this turn">
+              <ListPlus />
+              <span className="pointer-fine:hidden">Queue</span>
+            </PromptInputSubmit>
+          </TooltipTrigger>
+          <TooltipContent>Queue for after this turn<span className="hidden pointer-fine:inline"> ({QUEUE_LATER_KEYS})</span></TooltipContent>
+        </Tooltip>
+      )}
       {busy && (
         <div className="flex items-center">
           {(!showSend || keepStop) && (
@@ -70,18 +82,6 @@ export function ComposerSend({ turnBoundary, queue, keepStop, threadId, busy, jo
             </DropdownMenuContent>
           </DropdownMenu>
         </div>
-      )}
-      {/* Hidden when Send queues too, but Alt+Enter still says the message isn't about this turn. */}
-      {busy && showSend && (
-        <Tooltip>
-          <TooltipTrigger asChild>
-            <PromptInputSubmit name={QUEUE_LATER} variant="ghost" size="sm" className={cn("rounded-full pointer-fine:px-2", !joinsTurn && "hidden")} disabled={!canSend} aria-label="Queue for after this turn">
-              <ListPlus />
-              <span className="pointer-fine:hidden">Queue</span>
-            </PromptInputSubmit>
-          </TooltipTrigger>
-          <TooltipContent>Queue for after this turn<span className="hidden pointer-fine:inline"> ({QUEUE_LATER_KEYS})</span></TooltipContent>
-        </Tooltip>
       )}
       {showSend && (
         <PromptInputSubmit className="rounded-full" disabled={!canSend || !hasDraft} aria-label={joinsTurn ? "Send to the current turn" : "Send"} title={joinsTurn ? "Send to the current turn" : undefined}>

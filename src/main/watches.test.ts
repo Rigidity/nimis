@@ -60,6 +60,20 @@ describe("direct turns on watched threads", () => {
     release();
   });
 
+  it("counts another thread's message as the user's once they edited it", async () => {
+    const t = await watchedWorker();
+    const release = holdNextTurn(t.runners[t.runnerThreads.findLastIndex(({ id }) => id === t.worker)]);
+    t.send("the assignment", false);
+    t.send("a correction", false);
+    const [{ id }] = t.backend.getQueue(t.worker).items;
+    t.backend.updateQueuedMessage(id, { editor: "w", text: "PRIVATE correction" });
+    await t.backend.sendQueuedMessage(id, "steer");
+    t.backend["watchDelivery"].tellWatchers(t.worker, { kind: "finished", lastReply: "PRIVATE", settled: false } as never);
+    await waitFor(() => t.notes(t.assistant).length > 0, "the bare report");
+    expect(t.notes(t.assistant)).toEqual([expect.stringMatching(/\) finished\.\n/)]);
+    release();
+  });
+
   it("tells an assistant once, when the work a joined assignment left running is over too", async () => {
     let finish!: () => void;
     const t = await watchedWorker(() => new Promise<void>((resolve) => { finish = resolve; }));

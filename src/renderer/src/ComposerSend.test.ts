@@ -21,11 +21,16 @@ it("shows a way to queue a draft only while a turn would take it instead, and sa
   expect(render(false, true)).toContain('aria-label="Send"');
 });
 
+it("keeps the queue button clear of where Stop shows once the message is sent, for a double-click", () => {
+  const html = render(true, true);
+  expect(html.indexOf(QUEUE_LATER)).toBeLessThan(html.indexOf("Stop options"));
+});
+
 it("knows when a message waits in the queue anyway", () => {
   const queue = (paused: string | null, ...origins: object[]) => ({ threadId: "t", paused, items: origins.map((origin) => ({ origin })) }) as unknown as ThreadQueue;
   const joins = (thread: object, q: ThreadQueue | null = null, compacting = false) => joinsTurn({ status: "running", permissionMode: "auto", ...thread } as Thread, compacting, q);
   expect([joins({}), joins({ activeSettings: { permissionMode: "auto" } }), joins({}, queue(null)), joins({}, queue(null, { resends: "a" }))]).toEqual([true, true, true, true]);
-  expect([joins({}, queue("Paused")), joins({}, queue(null, {}, { current: true })), joins({}, queue(null, { dashboard: [] }))]).toEqual([false, false, false]);
+  expect([joins({}, queue("Paused")), joins({}, queue(null, {}, { current: true })), joins({}, queue(null, { dashboard: [] })), joins({}, { ...queue(null), ownTurns: true })]).toEqual([false, false, false, false]);
   // Nor while it compacts or waits for an answer, or before a new permission mode applies.
   expect([joins({ status: "idle" }), joins({ status: "awaiting-approval" }), joins({}, null, true), joins({ permissionChange: {} }), joins({ activeSettings: { permissionMode: "bypassPermissions" } })]).toEqual([false, false, false, false, false]);
 });

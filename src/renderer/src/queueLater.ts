@@ -10,4 +10,4 @@ export const queuesForLater = (submit: Event) => (submit as SubmitEvent).submitt
 
 /** Whether a message goes into the running turn, as far as the window can tell (see the backend's canJoinTurn). */
 export const joinsTurn = (thread: Pick<Thread, "status" | "permissionChange" | "activeSettings" | "permissionMode">, compacting: boolean, queue: ThreadQueue | null) =>
-  thread.status === "running" && !compacting && !thread.permissionChange && (thread.activeSettings?.permissionMode ?? thread.permissionMode) === thread.permissionMode && !queue?.paused && !queue?.items.some(({ origin }) => origin?.current || origin?.dashboard);
+  thread.status === "running" && !compacting && !thread.permissionChange && (thread.activeSettings?.permissionMode ?? thread.permissionMode) === thread.permissionMode && !queue?.paused && !queue?.ownTurns && !queue?.items.some(({ origin }) => origin?.current || origin?.dashboard);

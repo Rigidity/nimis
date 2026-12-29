@@ -151,6 +151,7 @@ A message waits in the queue anyway when:
 - it's a command, such as `/compact`
 - something you said earlier for this turn is still waiting because the turn couldn't take it, so the agent hears you in order
 - the provider can't take a message at that moment
+- the thread works for one on a [linked computer](linked-devices.md), which can only stop or steer the turn while nobody else has written into it
 
 **[Dashboard](dashboard.md) replies about a pull request, including Ship,** and answers to dashboard questions join the turn too. Replies to results and suggested work wait, since they can start something else.
 

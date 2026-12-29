@@ -107,13 +107,14 @@ describe("messages the user writes while a turn runs", () => {
     ["claude", "nothing", null, true],
     ["claude", "a tool's results", { kind: "tool-results", results: [] }, false],
     ["claude", "a sub-agent's results", { kind: "tool-results", results: [], agent: "a" }, true],
-    ["claude", "a reply that was under way", { kind: "reply", text: "Looking" }, true],
+    ["claude", "a reply that was under way", { kind: "reply", blocks: [{ type: "text", text: "Looking" }] }, true],
+    ["claude", "the results of one of a step's two calls", ["a", "b"].map((id) => ({ kind: "reply", blocks: [{ type: "tool", id, name: "Bash", input: {} }] })).concat({ kind: "tool-results", results: [{ toolId: "a" }] } as never), true],
     ["claude", "the end of the turn before the one that took them in", { kind: "turn-end", ok: true, durationMs: 0, turns: 1, sessionCostUsd: null, answers: [] }, false],
     ["codex", "nothing", null, false],
   ])("say so if the turn fails before they're read (%s, after %s)", async (provider, _, step, unread) => {
     const t = await busy(provider);
     t.say("use tabs");
-    if (step) t.store.appendEvent(t.id, step as never);
+    for (const event of step ? [step].flat() : []) t.store.appendEvent(t.id, event as never);
     t.backend["stopProviderWork"]({ provider, percent: 90, window: { id: "seven_day", utilization: 95, resetsAt: null }, liftsAt: null } as never);
     const left = t.backend.unreadMessages(t.id, 0);
     expect([...left.values()].map(({ event }) => event.text)).toEqual(unread ? ["use tabs"] : []);
@@ -358,6 +359,20 @@ describe("CI news while a turn runs", () => {
     t.release();
   });
 
+  it("still asks for a decision on a ready PR if the turn ends before it's read", async () => {
+    const t = await watching();
+    const receipt = "readyReminder:acme/app#1:" + t.ci.update.rollup!.head;
+    vi.spyOn(t.backend as unknown as { readyPrompt(): object }, "readyPrompt").mockImplementation(() => ({ receipt, text: "Decide.", leads: [t.thread(t.self)] }));
+    const { getThread } = t.backend;
+    vi.spyOn(t.backend, "getThread").mockImplementation((id) => id === t.worker ? { ...t.thread(id)!, links: [{ ref: "acme/app#1", pr: { head: t.ci.update.rollup!.head } }] } as never : getThread.call(t.backend, id));
+    t.about();
+    t.deliver(t.ci);
+    expect(t.store.getValue(receipt)).toBe(t.worker);
+    t.backend["stopProviderWork"]({ provider: "claude", percent: 90, window: { id: "seven_day", utilization: 95, resetsAt: null }, liftsAt: null } as never);
+    expect([t.queued().length, t.store.getValue(receipt) ?? null]).toEqual([1, null]);
+    vi.restoreAllMocks();
+  });
+
   it("stays behind earlier news of the same checks or thread, and what the user said", async () => {
     const t = await watching();
     t.about();
@@ -442,12 +457,15 @@ describe("CI news while a turn runs", () => {
     const checks = (line: string, source = "checks:acme/app@main", more = {}) => ({ checks: true, event: "finished", source, key: line, line, urgent: false, ...more });
     const deliver = (...items: object[]) => t.backend["watchDelivery"].deliverWatchNews(t.self, items as never);
     deliver(checks("Checks failed on acme/app@main."));
+    deliver(checks("Checks were cancelled on acme/app@main."));
     expect(t.queued(t.self)).toEqual([]);
+    t.backend.sendUserMessage(t.self, "first");
     deliver(checks("Checks passed on acme/app@main."), checks("Another thread finished.", "turn", { checks: undefined }));
-    expect(t.queued(t.self)).toHaveLength(1);
+    t.backend.sendUserMessage(t.self, "last");
+    expect(t.queued(t.self)).toHaveLength(3);
     await t.backend.interruptThread(t.self, { pauseQueue: true });
     await waitFor(() => t.statusOf(t.self) === "idle", "the stop");
-    expect(t.queued(t.self)).toEqual([expect.stringMatching(/Checks failed[^]*Checks passed[^]*Another thread finished/)]);
+    expect(t.queued(t.self)).toEqual(["first", expect.stringMatching(/Checks failed[^]*Checks were cancelled[^]*Checks passed[^]*Another thread finished/), "last"]);
   });
 
   it("doesn't keep a usage stop from ending the other threads if it can't be put back", async () => {
@@ -518,6 +536,30 @@ describe("notes that joined a turn which ends before they're read", () => {
     expect(await again()).toBe(2);
     await waitFor(() => t.statusOf(id) === "idle", "its turn");
     expect(await again()).toBe(2);
+    t.backend.shutdown();
+  });
+
+  it("still tell of it after something newer about the PR was held back", async () => {
+    const t = await ghProject({}, { timeScale: 0.2 });
+    await t.backend.updateSettings({ notifyPrActivity: true });
+    const id = await t.start("openpr");
+    await t.backend.refreshLinks(id);
+    t.backend.sendUserMessage(id, "slow one");
+    await waitFor(() => t.statusOf(id) === "running", "the turn");
+    const { number } = t.pr(id);
+    t.github.setStatus("acme/app", number, { checks: "failing", failed: [{ name: "unit-tests", url: null, summary: null }], running: 0 });
+    await t.backend.refreshLinks(id);
+    const joins = vi.spyOn(t.backend as unknown as { canJoinTurn(): boolean }, "canJoinTurn").mockReturnValue(false);
+    t.github.setStatus("acme/app", number, { review: "changes-requested", unresolved: 2 });
+    await t.backend.refreshLinks(id);
+    joins.mockRestore();
+    await t.backend.interruptThread(id);
+    await waitFor(() => t.statusOf(id) === "idle", "the stop");
+    await t.backend.refreshLinks(id);
+    const told = t.backend.getEvents(id).flatMap(({ event: e }) => e.kind === "user" && e.fromNimis ? [e.text] : []);
+    expect(told).toHaveLength(2);
+    expect(told[1]).toMatch(/unit-tests/);
+    expect(told[1]).toMatch(/changes/i);
     t.backend.shutdown();
   });
 

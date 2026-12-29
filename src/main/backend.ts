@@ -245,7 +245,7 @@ import { DevServerWatch, lsofPorts, type PortLister } from "./devServers";
 import { commandOf, coveredInputs, LEFTOVER_NOTE, type RelaunchRecord, relaunchedNote, inOwnTurn, lostTaskResumesInARow, lostTasksNote, lastResultAt, onlyGoneWork, GONE_WORK, planResume, RESUME_NUDGE, type Transcript, type ResumePlan, type Unanswered, unansweredMessages, userMessageCount } from "./resume";
 import { type SlotAnswer, SlotQueue, SLOTS_RESUME_NOTE } from "./slots";
 import { SlotRuns } from "./slotRuns";
-import { CONTINUE_NOTE, type Left, slotYieldNote, TurnYields } from "./turnYields";
+import { CONTINUE_NOTE, type Left, slotYieldNote, Steps, TurnYields } from "./turnYields";
 import { applyPlanUsage, type Calibration, calibrate, claudeReadAgainst, estimateShares, turnCost, withoutReadings } from "./usage";
 
 
@@ -881,25 +881,18 @@ export class Backend {
 
   /**
    * Whether a message about the thread's current work can go into its running turn now. It never goes ahead of
-   * something the user said for that turn that still waits.
+   * something the user said for that turn that still waits. A lead on a linked desktop can stop or steer its worker's
+   * turn only while its own message is the latest there (see ownsTurn in desktops.ts), so there nothing joins by itself.
    */
   private canJoinTurn(id: string): boolean {
-    return this.desktopStream(this.mustThread(id)).canSteer && !this.interrupted.has(id) && !this.queuePaused.has(id)
+    return this.desktopStream(this.mustThread(id)).canSteer && !this.interrupted.has(id) && !this.queuePaused.has(id) && !this.desktops.inbound(id)
       && this.store.listQueue(id).every(({ origin }) => !origin?.current && !origin?.dashboard);
-  }
-
-  /**
-   * Whether news can too. A paired lead is in charge of its worker's turn only while its own message is the latest
-   * there (see ownsTurn in desktops.ts), so for one of those news waits.
-   */
-  private newsCanJoin(id: string): boolean {
-    return this.canJoinTurn(id) && !this.desktops.inbound(id);
   }
 
   /** News of checks the thread asked about itself, or of CI on a PR its turn is already about. */
   private newsJoinsTurn(id: string, items: WatchItem[]): boolean {
     const about = this.turnWatchTargets(id);
-    return this.newsCanJoin(id) && !this.awaitingPrReport(id) && items.every(({ checks, event, update }) => checks
+    return this.canJoinTurn(id) && !this.awaitingPrReport(id) && items.every(({ checks, event, update }) => checks
       || (event === "pr-ci" && about.some(({ worker, pr }) => worker === update?.id && (!pr || pr === prIdentity(update.rollup?.ref ?? null)))));
   }
 
@@ -1776,9 +1769,10 @@ export class Backend {
     const events = this.store.listEvents(threadId);
     const unanswered = (unansweredMessages(events) ?? []).map((m) => m.uuid);
     const closes = unanswered.filter((uuid) => !keep.includes(uuid));
-    // Claude Code reads what's sent into a turn with its next tool results, so with none since, it didn't. A reply can
+    // Claude Code reads what's sent into a turn once its step ends, so with none ended since, it didn't. A reply can
     // have been under way already, and one sent before that turn ended can have begun this one. Codex reads it at once.
-    const step = events.findLast(({ event: e }) => (e.kind === "tool-results" || e.kind === "turn-end") && !e.agent)?.seq ?? 0;
+    const steps = new Steps();
+    const step = events.filter(({ event: e }) => (e.kind === "turn-end" && !e.agent) || steps.ended(e)).at(-1)?.seq ?? 0;
     // The first was read as the turn began, unless it joined one that the session had started by itself.
     const began = inOwnTurn(events.slice(0, events.findIndex(({ event: e }) => e.kind === "user" && e.uuid === unanswered[0]))) ? undefined : unanswered[0];
     const unread = this.store.getThread(threadId)?.provider !== "claude" ? [] : events.flatMap(({ seq, event: e }) =>
@@ -1790,9 +1784,9 @@ export class Backend {
     this.endSteeredNews(threadId, closes, unread);
   }
 
-  /** Puts back news that went into a turn which is ending before its agent read it, as if it had waited all along. */
+  /** Puts back news that went into a turn which is ending before its agent read it, as if it had waited all along. Latest first, as each goes ahead of what waits. */
   private endSteeredNews(threadId: string, ended: string[], unread: string[] = []): void {
-    for (const uuid of ended) {
+    for (const uuid of ended.toReversed()) {
       const again = this.steeredNews.get(uuid);
       this.steeredNews.delete(uuid);
       if (!again || !unread.includes(uuid) || !this.eligibleWatcher(threadId)) continue;
@@ -5455,7 +5449,8 @@ export class Backend {
     const steer = how.steer || (current && this.canJoinTurn(threadId));
     if (steer && !stuck && !queueForSweep) {
       const uuid = this.sendNow(threadId, trimmed, attachments, { ...how, steer, plainNames, delegatedBy });
-      if (how.unread) this.steeredNews.set(uuid, how.unread);
+      const { unread } = how, remind = this.steeredNews.get(uuid);
+      if (unread) this.steeredNews.set(uuid, () => { remind?.(); unread(); });
       return uuid;
     }
     const hasQueued = this.store.listQueue(threadId).length > 0;
@@ -5629,6 +5624,7 @@ export class Backend {
       ...(reason && lifts(reason) && { lifts: true as const }),
       ...(this.queuePaused.has(threadId) && this.hasWaitingUpdates(threadId) && { heldUpdates: true }),
       holdingForHandoff: this.holdingForHandoff(threadId),
+      ...(this.desktops?.inbound(threadId) && { ownTurns: true as const }),
     };
   }
 
@@ -6872,6 +6868,8 @@ export class Backend {
     runner.send(input, uuid, steer ? "next" : undefined);
     for (const confirm of pairedReceipts) confirm();
     for (const [receipt, worker] of readyReceipts) this.store.setSetting(receipt, worker);
+    // Still to be reminded of if the turn ends before the agent reads it.
+    if (running && readyReceipts.size) this.steeredNews.set(uuid, () => { for (const receipt of readyReceipts.keys()) this.store.setSetting(receipt, null); });
     // The agent reads a message only once its tool call returns, so don't leave it waiting for a slot.
     this.slots.interrupt(threadId);
     if (running) {
@@ -7020,7 +7018,7 @@ export class Backend {
     return false;
   }
 
-  /** The events history up to `end` leaves out as a stop kept the agent from reading them, and a note for those not sent again by then. */
+  /** The events history up to `end` leaves out as the turn ended before the agent read them, and a note for those not sent again by then. */
   private discardedIn(id: string, since: number, end: number): { skip: number[]; note: string } {
     const unread = [...this.store.unreadMessages(id, since, end).values()];
     const left = unread.filter(({ live, resent, event }) => live && !resent && !isCompactCommand(event.text) && (event.dashboardAnswers || canResend(event)));
@@ -9885,8 +9883,8 @@ export class Backend {
       resuming: (id) => this.resumes.has(id),
       handingOff: (id) => this.handoffs.has(id),
       canTakeNote: (thread) => this.canTakeNote(thread),
-      canJoinTurn: (id) => this.newsCanJoin(id),
-      sendNote: (id, text, unread) => this.sendNimisNote(id, text, undefined, { steer: this.newsCanJoin(id), unread }),
+      canJoinTurn: (id) => this.canJoinTurn(id),
+      sendNote: (id, text, unread) => this.sendNimisNote(id, text, undefined, { steer: this.canJoinTurn(id), unread }),
       startReview: (id, text, changes) => this.startReview(id, text, changes),
       appendEvent: (id, event) => void this.appendEvent(id, event),
       emitThread: (id) => this.emitThread(id),

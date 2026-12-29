@@ -3793,14 +3793,14 @@ export class Store {
       .all(threadId, from).map((r) => storedEvent(threadId, r as Row)), until);
   }
 
-  /** How many messages from each thread its last turn was stopped before reading. */
+  /** How many messages from each thread its last turn ended before reading. */
   lastUnreadFrom(threadId: string): Record<string, number> {
     const from: Record<string, number> = {};
-    // A turn cut off by settling or a crash has an error, not an end. Then the last end is an earlier turn's.
+    // A turn cut off by settling, a crash or a usage stop has an error, not an end. Then the last end is an earlier turn's.
     const row = this.db.prepare(`SELECT json FROM events WHERE thread_id = ? AND json_extract(json, '$.kind') IN ('turn-end', 'error', 'user')
       AND json_extract(json, '$.agent') IS NULL ORDER BY seq DESC LIMIT 1`).get(threadId);
     const end = row && JSON.parse(row.json as string) as ThreadEvent;
-    if (end?.kind !== "turn-end") return from;
+    if (end?.kind !== "turn-end" && end?.kind !== "error") return from;
     for (const uuid of end.unread ?? []) {
       const sender = this.userEvent(threadId, uuid)?.delegatedBy;
       if (sender) from[sender] = (from[sender] ?? 0) + 1;

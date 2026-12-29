@@ -113,6 +113,16 @@ it("doesn't mark what Send now keeps", async () => {
   expect(() => t.backend.resendMessage(t.id, t.sent("follow-up").uuid!)).toThrow(/isn't marked as unread/);
 });
 
+it("tells the thread that sent it after a usage stop too", async () => {
+  const t = await start(["hello"]);
+  const [sender] = t.idle;
+  t.backend.watchThread(sender, t.id, ALL);
+  await t.steerFrom(sender, "use the dev build");
+  t.backend["stopProviderWork"]({ provider: "claude", percent: 90, window: { id: "seven_day", utilization: 95, resetsAt: null }, liftsAt: null } as never);
+  await waitFor(() => t.news(sender).length > 0, "the news");
+  expect(t.news(sender)[0]).toContain("It never read a message you sent");
+});
+
 it("tells the thread that sent it, and keeps it that thread's when the user sends it again", async () => {
   const t = await start(["hello", "hello"]);
   const [sender, other] = t.idle;

@@ -1009,6 +1009,8 @@ export interface ThreadQueue {
   heldUpdates?: boolean;
   /** Its thread updates wait for the assistant's background work, to reach a fresh session (see Backend.holdingForHandoff). */
   holdingForHandoff?: boolean;
+  /** The thread works for one on a linked desktop, so messages wait for a turn of their own (see Backend.canJoinTurn). */
+  ownTurns?: true;
 }
 
 /** Persisted even without queue rows. Only Resume clears this startup safety hold. */
@@ -2303,7 +2305,7 @@ export interface NimisApi {
    * finish after setup fails, so a follow-up can't start a turn on its own.
    */
   sendMessage(threadId: string, text: string, attachments?: AttachmentUpload[], duringSetup?: boolean, plainNames?: number[], later?: boolean): Promise<void>;
-  /** Sends a message again that a Stop discarded before the agent read it (see the "turn-end" event's `unread`), as sendMessage would. */
+  /** Sends a message again that the agent never read (see `unread` on the "turn-end" and "error" events). If the thread is busy, it waits in the queue. */
   resendMessage(threadId: string, uuid: string): Promise<void>;
   /**
    * Starts copying a file too big to send inline (over MAX_INLINE_UPLOAD_BYTES) to nimis, `size`
