@@ -1,4 +1,5 @@
-import type { ApprovalRequest, Project, Thread, RelaunchInfo, StoredEvent } from "./types";
+import type { ApprovalRequest, Project, Thread, RelaunchInfo, Settings, StoredEvent } from "./types";
+import type { CallOutcome, ComputerSettings, PairedCall, PairedFetch } from "./pairedCalls";
 import type { PrAssignment } from "./workDecision";
 
 /** The longest message, denial reason or answer an agent sends to a paired desktop. */
@@ -107,6 +108,12 @@ export interface DesktopResponse {
   answerDelivery?: import("./dashboard").AnswerDelivery;
   sent?: import("./dashboardReview").ReplySent;
   missingThread?: true;
+  /** A `fetch`'s answer. */
+  value?: unknown;
+  /** A `call`'s, which can still be running on its computer. The page only sees how it ended. */
+  outcome?: CallOutcome;
+  /** It isn't known whether a `call` was carried out: contact was lost, or the thread's computer restarted. */
+  unconfirmed?: true;
   directory?: DesktopDirectory;
   conversation?: DesktopConversation;
   changes?: import("./types").ThreadChanges | null;
@@ -210,6 +217,25 @@ export interface DesktopConversation {
   more: boolean;
   /** What its recent turns changed (see NimisApi.turnChanges). A Mac on an older version doesn't say, and can't be asked for one's changes. */
   turns?: import("./types").TurnChanges[];
+  /** What else the thread's page shows. Only computers with PAIRED_CALLS_FEATURE send it. */
+  page?: DesktopThreadPage;
+}
+
+/** What a thread's page gets from its own computer besides the conversation. */
+export interface DesktopThreadPage {
+  /** What the owner's operating system calls itself (see NimisApi.hostPlatform). */
+  platform: string;
+  compacting: boolean;
+  tasks: import("./types").LiveTasks | null;
+  totals: import("./types").ChangeTotals | null;
+  /** Changes whenever the side chat does, for asking for it again. Null while it's empty, and where it isn't shared. */
+  sideChat: string | null;
+  /** Null without control too. */
+  browser: import("./types").BrowserState | null;
+  /** Only VIEW_SETTINGS when the thread is shared to view. */
+  settings: Partial<ComputerSettings>;
+  /** The plan usage of the thread's account, under its provider's name, with control. */
+  usage: import("./types").ProviderUsage;
 }
 export type DesktopRequest =
   | { kind: "read"; id: string; after: number }
@@ -218,6 +244,11 @@ export type DesktopRequest =
   | { kind: "diff"; id: string; section: import("./types").ChangeSection; path: string; untracked: boolean; turn?: number }
   | { kind: "dismiss"; id: string; approval: string; wake?: string }
   | { kind: "seen"; id: string; at: number | string; wake?: string }
+  /** One of the thread page's calls (see PAIRED_CALLS). `id` is the thread it's about, or the project for a new one, and isn't repeated in `args`. */
+  | { kind: "fetch"; id: string; call: PairedFetch; args: unknown[] }
+  | { kind: "call"; id: string; operation: string; call: PairedCall; args: unknown[]; /** The arguments instead, as JSON, when they're too long for a request (see startUpload). */ upload?: string }
+  /** How a call this computer sent stands (see CallOutcome). */
+  | { kind: "outcome"; id: string; operation: string }
   | ({ operation: string; revision: string; id: string } & (
       | { kind: "sidebar"; command: SidebarAction }
       | { kind: "create"; text: string; workspace: "worktree" | "local" }

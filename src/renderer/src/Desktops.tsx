@@ -5,7 +5,7 @@ import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import { replyText, type StoredEvent, type Thread } from "@shared/types";
 import { unreadMessages } from "@shared/unreadMessages";
-import { desktopName, heldDirectories, withDirectories, type DesktopState, type DesktopView, type DesktopUpdate, type DesktopAction } from "@shared/desktop";
+import { desktopName, heldDirectories, withDirectories, type DesktopState, type DesktopView, type DesktopUpdate, type DesktopAction, type DesktopDirectory } from "@shared/desktop";
 import { FormPage } from "./FormParts";
 import { PendingApproval } from "./Timeline";
 import { signsBuild } from "@shared/packageSeal";
@@ -617,7 +617,7 @@ export function DesktopSettings({ pair, threads, openThread, openPeer }: {
       )}
       {(s.group || !s.device) && <section className="space-y-3 border-t pt-3">
         <h3 className="font-medium">Link a computer</h3>
-        <p>Only link computers you own. Every linked computer can read every thread except those you hide from other computers (right-click one, or use Hide threads from other computers below), answer approvals, run paid work and setup scripts, update apps, and add or remove computers.</p>
+        <p>Only link computers you own. Every linked computer can read every thread except those you hide from other computers (right-click one, or use Hide threads from other computers below), open images and text files on this one, answer approvals, run paid work and setup scripts, update apps, and add or remove computers.</p>
         {s.pending ? <>
           <p className="wrap-anywhere"><strong>{s.pending.name}</strong> wants to join. Confirm only if the new computer shows this fingerprint.</p>
           <code className="block select-all">{s.pending.fingerprint.slice(0, 16)}</code>
@@ -747,15 +747,19 @@ export type PeerRoute =
  * How to show a linked Mac's thread: its full conversation, the basic page, a wait for either, or unavailable.
  * A thread missing from a list fetched before it was opened (`openedAt`), such as a just-assigned worker,
  * waits for the next list. Before the first state poll it waits too, unless that poll failed.
+ * `last` is what the open thread's Mac shared last. It keeps the page while that Mac can't be reached, but
+ * not once it shares nothing or is unlinked.
  */
 export function peerRoute(poll: { state?: DesktopState; error: string; limited: Record<string, LimitedView> },
-  open: { trustId: string; id: string; create?: boolean }, openedAt: number): PeerRoute {
+  open: { trustId: string; id: string; create?: boolean }, openedAt: number, last?: { trustId: string; directory: DesktopDirectory }): PeerRoute {
   if (!poll.state) return { kind: poll.error ? "unavailable" : "loading" };
   const remote = remoteClient(poll.state);
   const peer = poll.state.peers?.find((p) => p.trustId === open.trustId);
   if (!peer) return { kind: "unavailable" };
   if (peer.directory) return { kind: "full", peer, directory: peer.directory };
-  if (awaitingDirectory(peer, remote)) return { kind: "loading" };
+  const waits = awaitingDirectory(peer, remote);
+  if (last?.trustId === open.trustId && (waits || !peer.online) && peer.peerSharing !== "off") return { kind: "full", peer, directory: last.directory };
+  if (waits) return { kind: "loading" };
   if (open.create) return { kind: "unavailable" };
   const limited = poll.limited[open.trustId];
   const thread = limited?.view?.threads.find((t) => t.id === open.id);

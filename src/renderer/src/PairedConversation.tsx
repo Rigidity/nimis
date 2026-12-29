@@ -1,3 +1,7 @@
+// A linked computer's thread when that computer runs a version of Nimis from before PAIRED_CALLS_FEATURE. Newer
+// ones get this computer's own thread page (see PairedThread.tsx), so changes to that don't need repeating here.
+// RunOn, sharedProject and PeerView are for both.
+
 import { useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
 import { Monitor } from "lucide-react";
 import { toast } from "sonner";
@@ -6,7 +10,7 @@ import { Button } from "@/components/ui/button";
 import { Textarea } from "@/components/ui/textarea";
 import { cn } from "@/lib/utils";
 import { pickedTurn, TurnOptions, turnScope, turnTime } from "./turnChanges";
-import { desktopName, type DesktopConversation, type DesktopDirectory, type DesktopRequest, type DesktopResponse, type DesktopState } from "@shared/desktop";
+import type { DesktopConversation, DesktopDirectory, DesktopRequest, DesktopResponse, DesktopState } from "@shared/desktop";
 import {
   checkCommand,
   hasQueueActions,
@@ -31,6 +35,8 @@ import { ThreadNavContext } from "./ThreadRefs";
 import { LinksContext } from "./Links";
 import { Owner } from "./decisionOwner";
 import { errorText, showError } from "./errors";
+import { machineName } from "./pairedApi";
+import { pairedId } from "./pairedId";
 import { type DraftStore, newThreadDraftKey, threadDraftKey, useDraft } from "./drafts";
 import { PairedSettings } from "./PendingSettings";
 import { Timeline } from "./Timeline";
@@ -40,7 +46,11 @@ import { tellIfGone } from "./threadActions";
 import { useWindowFocused } from "./alerts";
 import { queuedResends } from "./timelineItems";
 
-export type PeerView = { kind: "peer"; from?: "dashboard"; trustId: string; id: string; create?: boolean };
+/** `create` starts a thread in the project `id`, or with `fork`, a fork of a thread there. `at` and `request` are as in App's View. */
+export type PeerView = {
+  kind: "peer"; from?: "dashboard"; trustId: string; id: string; create?: boolean;
+  at?: import("./Timeline").MessageFocus; fork?: { threadId: string; seq: number }; request?: number;
+};
 
 // Names and checkout paths aren't repository identities. Ambiguous clones
 // remain separate so there's never a guessed destination for new work.
@@ -88,12 +98,12 @@ export function RunOn({
           </option>
         ))}
         {remoteId && !peers.some(p => p.trustId === trustId && p.directory?.projects.some(item => item.id === remoteId)) &&
-          <option disabled value={trustId + "/" + remoteId}>Project unavailable on {desktopName(peers.find(p => p.trustId === trustId) ?? {})}</option>}
+          <option disabled value={trustId + "/" + remoteId}>Project unavailable on {machineName(peers.find(p => p.trustId === trustId))}</option>}
         {peers.map(state => (
-          <optgroup key={state.trustId} label={desktopName(state)}>
+          <optgroup key={state.trustId} label={machineName(state)}>
             {state.directory?.projects.filter(p => !p.assistant).map(p => (
               <option key={p.id} disabled={!state.online || !state.directory?.control} value={state.trustId + "/" + p.id}>
-                {desktopName(state)} · {p.name} {p.githubRepo ?? ""}{!state.directory?.control ? " (view only)" : ""}
+                {machineName(state)} · {p.name} {p.githubRepo ?? ""}{!state.online ? " (offline)" : !state.directory?.control ? " (view only)" : ""}
               </option>
             ))}
           </optgroup>
@@ -313,7 +323,7 @@ export function PairedConversation({
   const elsewhere = useMemo(() => [{ threads: outer.threads, where: "this computer", open: outer.open }, ...(outer.elsewhere ?? []).filter(e => e.trustId !== trustId)],
     [outer, trustId]);
   const { grant, control, defaults } = directory;
-  const machine = desktopName(state);
+  const machine = machineName(state);
   const call: Call = useCallback(
     (request) => window.nimis.desktop({ op: "thread", grant, trustId, device: device!, request }),
     [grant, trustId, device],
@@ -563,7 +573,7 @@ export function PairedConversation({
           >
             <Owner.Provider value={{ device: device!, trustId, grant, disabled }}>
               <Timeline
-                threadId={"paired/" + trustId + "/" + id}
+                threadId={pairedId(trustId, id)}
                 title={current.thread.title}
                 agent={providerLabel(current.thread.provider)}
                 loaded

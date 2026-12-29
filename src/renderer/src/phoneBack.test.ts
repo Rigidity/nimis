@@ -12,6 +12,7 @@ describe("phoneBack", () => {
 
   it("goes from a thread to the sidebar, by button or swipe", () => {
     expect(phoneBack({ kind: "thread" })).toEqual({ label: "Threads", to: "sidebar", swipe: true });
+    expect(phoneBack({ kind: "peer", create: false })).toEqual({ label: "Threads", to: "sidebar", swipe: true });
   });
 
   it("goes from a thread opened from the dashboard back to it, and from there to the sidebar", () => {
@@ -20,6 +21,7 @@ describe("phoneBack", () => {
   });
 
   it("goes from other forms to the sidebar, by button only", () => {
+    expect(phoneBack({ kind: "peer", create: true })).toEqual({ label: "Threads", to: "sidebar", swipe: false });
     for (const kind of ["new-thread", "project-settings", "schedules", "usage-history"]) {
       expect(phoneBack({ kind })).toEqual({ label: "Threads", to: "sidebar", swipe: false });
     }

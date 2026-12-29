@@ -26,7 +26,7 @@ You can do this on this computer and from a paired phone. It isn't offered for p
 
 ## Continuing a thread on the other provider
 
-**More actions → Continue in Codex…** (or **Continue in Claude Code…**), also in the command palette, moves an idle thread to the other provider when both are on in **Settings → General → Providers**. It keeps the same folder, branch and timeline, along with its links, watches, schedules, queue and draft. It works on this computer and on a paired phone.
+**More actions → Continue in Codex…** (or **Continue in Claude Code…**), also in the command palette, moves an idle thread to the other provider when both are on in **Settings → General → Providers**. It keeps the same folder, branch and timeline, along with its links, watches, schedules, queue and draft. It works on this computer, on a paired phone and in threads on [linked computers](linked-devices.md#using-threads-on-another-computer).
 
 The dialog shows the model, effort and permissions the thread will get. You can change the model and effort. The model starts as the one this thread last used on that provider, or your default. The permission mode never changes in a switch, but what it allows differs by provider, so the dialog describes it.
 
@@ -73,7 +73,7 @@ Staged changes are unstaged. A turn from before a provider switch takes the thre
 
 If something fails partway, Nimis puts the files back. If it can't, or it closed partway, the timeline says so, the conversation stays where it was, and **Undo** restores the files. Until then the thread can't be rolled back again, switch provider or use Commit & PR, and every message waits in the queue, including those from Nimis and other agents. Resume the queue to carry on without undoing. If it was an Undo that stopped, you can undo the original rollback again afterwards.
 
-Agents can't roll threads back. A linked computer's thread can only be rolled back on that computer.
+Agents can't roll threads back. You can roll back a [linked computer's](linked-devices.md#using-threads-on-another-computer) thread from here, which changes the files on that computer.
 
 ## Replying to a message and referencing one
 
@@ -85,7 +85,7 @@ Select part of a message first to quote only that part. On a phone, **Select tex
 
 The agent gets who wrote the message, when, the quoted text (up to 2,000 characters for a reply and 500 for a reference), and the thread and event IDs, so it can [read the rest and what's around it](agent-tools.md#reading-other-threads). Quoted text is sent as plain text, as context rather than instructions: an `@` that starts a word and a `$` before a name get a space after them, and "ultrathink" is split in two. If the source was deleted or isn't on this computer, the quote says so and keeps its text, and Nimis asks before sending a message with it.
 
-This works in threads on this computer and from a paired phone. Messages in a [linked desktop's](linked-devices.md) threads don't offer Reply or Copy reference yet. A reference pasted there is sent as text, and one to a [hidden thread](linked-devices.md#hide-threads-from-other-computers) in a visible thread is left out of what linked desktops see. A quoted assistant message is part of the message quoting it, so linked desktops see it there.
+This works in threads on this computer, from a paired phone and in [linked computers'](linked-devices.md) threads. A reference works in threads on the computer its message is on. Pasted into another computer's thread it's sent as text, and one to a [hidden thread](linked-devices.md#hide-threads-from-other-computers) in a visible thread is left out of what linked desktops see. A quoted assistant message is part of the message quoting it, so linked desktops see it there.
 
 ## Suggested replies
 
@@ -101,7 +101,7 @@ New sessions use your choice. Turning suggestions off hides them immediately and
 
 Claude Code can skip turns, including the first turn of a session, Plan mode and failed turns. Its own suggestion settings and usage limits also apply.
 
-This works in Claude Code threads on this computer and from a paired phone. The assistant, Codex threads and [linked desktops'](linked-devices.md) threads don't have it.
+This works in Claude Code threads on this computer, from a paired phone and in [linked computers'](linked-devices.md) threads, following the setting on the thread's computer. The assistant and Codex threads don't have it.
 
 ## Side chats
 
@@ -115,7 +115,7 @@ Closing the panel discards the chat, on every device. So does quitting Nimis, ro
 
 Usage includes what each answer cost, except one you stop in Claude Code, which ends before its cost is known. In Claude Code, the first question can't use the thread's prompt cache, so on a long thread it costs more than the ones right after it. Side chats stop with the provider's threads at your usage limit.
 
-They work on a paired phone too. A linked computer's thread has side chats only on that computer. Agents can't use them.
+They work on a paired phone and in [linked computers'](linked-devices.md) threads too, where they use that computer's sign-in and usage. Agents can't use them.
 
 ## What a thread is waiting on
 
@@ -169,7 +169,7 @@ A message waits in the queue anyway when:
 
 If you write into a turn an assistant started, the assistant hears that it finished, failed or was stopped, but not what was said. If work it left running goes on in the background, the assistant hears once that's over, or after five minutes if only a command still runs, unless you write again before then.
 
-A message to a [linked computer's thread](linked-devices.md#using-threads-on-another-computer) has separate **Steer** and **Queue** buttons instead.
+For a [linked computer's thread](linked-devices.md#using-threads-on-another-computer), the message box has separate **Steer** and **Queue** buttons instead. Comments on changes and hands-free conversations there follow the rules above.
 
 ## Pausing a queue yourself
 
@@ -197,7 +197,7 @@ The computer that runs the thread does this, so it works the same for threads on
 
 Messages that don't [join the current turn](#writing-while-an-agent-works) wait in the queue and go one at a time. A paused queue says why, and new messages to the idle thread still go straight away, unless a rollback stopped partway or Nimis couldn’t verify that an earlier session stopped. Under [your own pause](#pausing-a-queue-yourself), only your messages and ones you send again do.
 
-Choose **Stop** to end the current turn. For threads on this computer, you can also choose **Stop current turn** in the command palette. Waiting messages can start the next turn immediately, using the thread’s current settings and usage. If the agent [hadn't read something you sent](#messages-a-stop-left-unread), they wait for **Resume** instead. An existing pause stays in place. Escape can dismiss a reply quote without stopping the turn.
+Choose **Stop** to end the current turn. You can also choose **Stop current turn** in the command palette, except for a thread on a linked computer with an older version or one that only lets you view. Waiting messages can start the next turn immediately, using the thread’s current settings and usage. If the agent [hadn't read something you sent](#messages-a-stop-left-unread), they wait for **Resume** instead. An existing pause stays in place. Escape can dismiss a reply quote without stopping the turn.
 
 For **Stop and pause**, open Stop options beside the Stop button or use the command palette. This ends the turn and holds waiting messages and watch updates for **Resume**. Messages that arrive while the turn is stopping wait too. If nothing is waiting when the turn ends, future messages go through as usual. Neither choice cancels every background task. Both pause [conflict resolution](github.md#automatic-base-conflict-resolution) in the thread, those it started and on PRs it follows. Your next message there, even a question, resumes it, which can start paid turns. There are [exceptions](github.md#automatic-base-conflict-resolution), like a message that’s a stop and PRs you paused yourself.
 
@@ -212,7 +212,9 @@ Removing the last queued message ends a pause unless you [paused the queue yours
 
 At startup, messages to an idle thread wait in its queue while Nimis checks whether the earlier session stopped. A successful check lets an unpaused queue continue. If Nimis warns about an earlier session, check that it stopped, then choose **Resume** even if the queue is empty. Until then, watch updates and dashboard answers wait, and new direct sends are refused.
 
-While you edit a queued message, it's held. If you leave the thread or close Nimis before saving, it can go as it was. The text you were typing is kept on that device until the message goes or is changed some other way: **Continue editing** on the message brings it back. Files you added or removed aren't kept. The view of a linked desktop's thread has no queue editor.
+While you edit a queued message, it's held. If you leave the thread or close Nimis before saving, it can go as it was. The text you were typing is kept on that device until the message goes or is changed some other way: **Continue editing** on the message brings it back. Files you added or removed aren't kept.
+
+On a [linked computer](linked-devices.md) with a slow connection, the editor says when it's still waiting to hold or save the message. **Cancel** takes back a save that hasn't been sent yet, and tells you if it was already on its way. What you type after **Save** stays in the editor for another save. If the message goes before your change reaches the other computer, your text moves to the message box. If Nimis closes before the other computer has let the message go, it asks again the next time it's open and connected.
 
 ## Picking up after a restart
 
@@ -222,7 +224,7 @@ Nimis resumes one thread every 3 seconds, even when the CPU is busy. The assista
 
 If Nimis stopped unexpectedly (it crashed, say, or the computer went down) while threads had sessions open, the second thread waits at least 2 minutes after the first and needs 2 minutes of normal memory pressure. If that happens twice within an hour, nothing resumes by itself. Nimis notifies you once. Each thread waits for a message from you, or **Resume** for its queue, and one that was still being set up has to be deleted and started again.
 
-A linked desktop does the same for its own threads, and says so when you open one from here. Until such a thread has resumed, stop it or write to it on that computer.
+A linked desktop does the same for its own threads, and says so when you open one from here. You can stop it or write to it from here too, unless that desktop runs an older Nimis.
 
 ## Questions that don't stop the thread
 
@@ -260,7 +262,7 @@ A **template** is a prompt to start a thread from, with the settings it should r
 
 On the new thread page, on desktop or phone, the page button beside the paperclip lists the ones for that project. Pick one to use it, or **Manage templates and roles** to add, edit or delete them. Changes to existing ones save as you type. The command palette starts a thread from a template too. Write `{{pr}}` in a template for something to fill in each time.
 
-Each computer has its own. To use or manage those of a [linked computer](linked-devices.md), open Nimis there.
+Each computer has its own. A new thread on a [linked computer](linked-devices.md) offers that computer's. To manage them, open Nimis there.
 
 ## Clearing build output
 
@@ -330,7 +332,7 @@ Diagrams never load anything from the web, their links don't work, and a theme s
 
 Choose **Images** under the thread title on the computer running the thread or on your phone. The newest turn comes first. Within a turn, scan from left to right in chat order. Repeated names are numbered by position within the turn. Tap an open image to zoom in or fit it again. Use the arrows or the left and right arrow keys to step through. **Images** or Escape returns to the grid. **Show in chat** opens the source, including folded steps and subagent chats. If the same image appears several times in one turn, the count on its thumbnail tells you how many sources you can choose from.
 
-The gallery includes attachments, images in completed messages (including updates during a live turn) and tool images Nimis received. It uses this thread’s history, including older turns. It can't retrieve omitted provider output, separate threads or unrecorded streams. It isn't available for a thread on another linked desktop.
+The gallery includes attachments, images in completed messages (including updates during a live turn) and tool images Nimis received. It uses this thread’s history, including older turns. It can't retrieve omitted provider output, separate threads or unrecorded streams. It works for threads on [linked computers](linked-devices.md) too.
 
 - **Saved** images include attachments and image data returned by tools, such as a Claude Read or a browser screenshot.
 - **Current file** shows the file at the referenced path now. It may have changed since the message or Codex view. This includes PNG, JPEG, GIF and WebP attachments sent as files because they exceeded the inline budget. The same 8 MB preview limit applies. Missing images still link to their source.
@@ -350,7 +352,7 @@ The agent picks the path, so a reply can show any image your account can read, o
 
 Nimis reads the file each time it shows the reply and keeps no copy, so an older reply loses its picture once the file is deleted, as the system does with temporary files. For a picture that should last, ask the agent to save it in a project or your home folder.
 
-Your phone shows the same images, read on the computer it's connected to. [Linked desktops](linked-devices.md) don't show images from another computer's files yet, and say to open the thread there.
+Your phone shows the same images, read on the computer it's connected to. A thread on a [linked computer](linked-devices.md) shows the images on that computer.
 
 ## Performance recordings
 

@@ -51,6 +51,7 @@ export function VoiceConversationControl({
   waiting,
   readAloud,
   disabled,
+  held = false,
 }: {
   threadId: string;
   busy: boolean;
@@ -59,6 +60,8 @@ export function VoiceConversationControl({
   /** Whether Read aloud is on in Settings: replies are spoken only then. */
   readAloud: boolean;
   disabled?: boolean;
+  /** Nothing can be sent to the thread now, so what's said would be lost. */
+  held?: boolean;
 }) {
   const [silent, setSilent] = useState(false);
   const [hasMore, setHasMore] = useState(false);
@@ -127,6 +130,12 @@ export function VoiceConversationControl({
 
   useEffect(() => conversation.current?.setSpeech(readAloud && !silent), [readAloud, silent]);
   useEffect(() => conversation.current?.setBusy(busy, waiting), [busy, waiting]);
+
+  useEffect(() => {
+    if (!held || !conversation.current) return;
+    end();
+    toast("The conversation ended, as nothing can be sent to this thread right now.", { position: "top-center" });
+  }, [held]);
 
   // Leaving the thread (or the composer) ends the conversation.
   useEffect(() => end, [threadId]);
@@ -199,7 +208,7 @@ export function VoiceConversationControl({
             className={cn("rounded-full", active ? ACTIVE : "text-muted-foreground")}
             aria-label={active ? "End conversation" : "Talk with the assistant"}
             aria-pressed={active}
-            disabled={!active && disabled}
+            disabled={!active && (disabled || held)}
             onClick={() => (active ? end() : start())}
           >
             <AudioLines />

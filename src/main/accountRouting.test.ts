@@ -2,11 +2,11 @@
 import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
-import { type AccountKey, threadAccount } from "@shared/accounts";
+import { type AccountKey, accountName, automaticBlocked, threadAccount } from "@shared/accounts";
 import { forkPoints } from "@shared/forks";
 import { PROVIDERS, type ProviderId } from "@shared/providers";
 import { DEFAULT_WORKER_MODELS } from "@shared/workerModels";
-import type { CreateThreadInput, ScheduleInput } from "@shared/types";
+import { type CreateThreadInput, describeUsageStop, type ScheduleInput } from "@shared/types";
 import { type FakeRunner, readFakeTranscript, resetFakeUsage, setFakeUsage } from "../sandbox/fakeRunner";
 import { fakeSignIn } from "../sandbox/fakeSignIn";
 import { FakeTitler } from "../sandbox/fakeTitler";
@@ -881,14 +881,28 @@ describe("a thread's account", () => {
     expect(JSON.stringify([t.backend.getEvents(id), t.backend.getQueue(id)])).toMatch(/Secret \(Client\)/);
     const shown = JSON.stringify([t.backend.desktopView.events(t.backend.getEvents(id)), t.backend.desktopView.queue(t.backend.getQueue(id))]);
     expect(shown).not.toMatch(/Secret|accountPinned|claude:/);
-    expect(shown).toContain("Claude Code is turned off.");
+    expect(shown).toContain("The Claude Code account this uses is turned off.");
     // Nor in why nothing starts, as desktops.ts answers one that asks.
     t.backend.updateAccount(work, { off: false });
     await t.backend.updateSettings({ usageStopPercent: 5 });
     const why = await t.start("claude").then(() => "", (err: Error) => err.message);
     expect(why).toMatch(/Secret \(Client\)\) is at/);
-    expect(withoutAccountNames(why)).toMatch(/Claude Code is at \d+%\. Claude Code is at/);
-    expect(withoutAccountNames(why)).not.toMatch(/Secret|Client|Existing/);
+    // Nor how many it has, and how much of each is used.
+    expect(withoutAccountNames(`${why} Report it.`)).toBe("Claude Code is stopped, as Settings on the computer it runs on say to at 5% of the weekly limit. New work can start when the limit resets, or when you raise or turn off that setting. Report it.");
+    // Whatever the user called it, and wherever it's said.
+    const existing = { key: "claude", provider: "claude", label: "Existing", automatic: true, off: false, checked: true };
+    for (const label of ["Secret (Client)", "Secret :(", "(Secret", "Secret) acme", "Secret :) mine", "((Secret) (a", "()"]) {
+      const accounts = [existing, { ...existing, key: "claude:x", label }] as never;
+      const name = accountName("claude:x", accounts);
+      expect(withoutAccountNames(`{"${name}":1} ${name}'s limit (5h) is near.`), label).toBe(`{"Claude Code":1} Claude Code's limit (5h) is near.`);
+    }
+    // Nor that there are others, when none is ready.
+    for (const own of [{ automatic: false }, { off: true }]) {
+      const { why } = automaticBlocked("claude", [{ ...existing, ...own }, { ...existing, ...own, key: "claude:x", label: "Secret" }] as never, () => null)!;
+      expect(withoutAccountNames(why)).toBe("Claude Code has no sign-in ready for new threads. Check Settings → General on the computer Nimis runs on.");
+    }
+    const stop = { name: "Claude Code (Secret)", percent: 80, window: { id: "seven_day", utilization: 0.85, resetsAt: null }, liftsAt: null };
+    expect(withoutAccountNames(describeUsageStop(stop as never))).toMatch(/^Threads using this Claude Code plan are stopped: its .* Settings say to stop at 80%/);
   });
 });
 
@@ -951,7 +965,7 @@ describe("schedules", () => {
     t.backend.updateAccount(work, { off: true });
     await expect(t.backend.runScheduleNow(id)).rejects.toThrow("Claude Code (Secret (Client)) is turned off.");
     const { schedules } = await receiveSchedule(t.backend, lead, "list_schedules", { projectId: t.project.id }) as { schedules: { lastError: string }[] };
-    expect(schedules.map((s) => s.lastError)).toEqual(["Claude Code is turned off. Turn it on in Settings → General on the computer Nimis runs on."]);
+    expect(schedules.map((s) => s.lastError)).toEqual(["The Claude Code account this uses is turned off. Turn it on in Settings → General on the computer Nimis runs on."]);
   });
 
   it("and assistants aren't Automatic's: theirs is always the existing sign-in", async () => {

@@ -58,7 +58,7 @@ describe("queueHint", () => {
 
 describe("editHold", () => {
   const opened = queue([item()]);
-  const edit = (claimed = false) => ({ id: "m", claimed, openedWith: opened });
+  const edit = (claimed = false) => ({ id: "m", answered: true, claimed, openedWith: opened });
 
   it("waits for its own hold to show up, without closing over the one it's taking over", () => {
     expect(editHold(edit(), opened, "me")).toEqual({ claimed: false, closed: false, takenOver: false });
@@ -68,10 +68,16 @@ describe("editHold", () => {
 
   it("isn't fooled by its own earlier hold still showing when it reopens the message", () => {
     const reopened = queue([item({ editor: "me" })]);
-    const again = { id: "m", claimed: false, openedWith: reopened };
+    const again = { id: "m", answered: true, claimed: false, openedWith: reopened };
     expect(editHold(again, reopened, "me").claimed).toBe(false);
     expect(editHold(again, queue([item({ editor: null })]), "me")).toEqual({ claimed: false, closed: false, takenOver: false });
     expect(editHold(again, queue([item({ editor: "me" })]), "me")).toEqual({ claimed: true, closed: false, takenOver: false });
+  });
+
+  it("doesn't take a hold for its own before its opening was answered, as it can be an earlier one", () => {
+    const waiting = { ...edit(), answered: false };
+    expect(editHold(waiting, queue([item({ editor: "me" })]), "me")).toEqual({ claimed: false, closed: false, takenOver: false });
+    expect(editHold(waiting, queue([]), "me").closed).toBe(true);
   });
 
   it("closes quietly when its hold is let go, as when a save lands before the save call returns", () => {

@@ -282,7 +282,7 @@ it("joins only unique GitHub identities and makes remote-only projects, attentio
   expect(sharedProject(local, [local], [{ ...local, githubRepo: null }])).toBeUndefined();
   const state = {
     url: "https://laptop.demo.ts.net", trustId: "peer", device: "other", online: false,
-    directory: { control: true, projects: [remote], threads: [
+    name: "laptop", directory: { control: true, projects: [remote], threads: [
       { id: "local", title: "Needs a decision", projectId: remote.id, status: "awaiting-approval", settledAt: null, snoozedUntil: null },
     ] },
   } as DesktopState;
@@ -753,6 +753,16 @@ it("shows a linked Mac's status, basic rows or loading in its sidebar section, a
   expect(kind(full, undefined, "remote", false, false, opened)).toBe("loading");
   expect(kind(full, undefined, "project", true, false, opened)).toBe("loading");
   expect(kind({ ...full, online: false }, undefined, "remote", false, false, opened)).toBe("unavailable");
+  // The open thread stays while its Mac can't be reached or reconnects, but not once it isn't shared.
+  const last = { trustId: "t", directory };
+  const kept = (peer: DesktopState | undefined, of = last) =>
+    peerRoute({ state: { ...base, localName: "Desk", peers: peer ? [peer] : [] }, error: "", limited: {} }, { trustId: "t", id: "remote" }, opened, of);
+  expect(kept({ ...full, online: false })).toMatchObject({ kind: "full", directory, peer: { online: false } });
+  expect(kept(full)).toMatchObject({ kind: "full", directory });
+  expect(kept({ ...full, online: false, peerSharing: "off" }).kind).toBe("unavailable");
+  expect(kept({ ...full, peerSharing: "off" }).kind).not.toBe("full");
+  expect(kept(undefined).kind).toBe("unavailable");
+  expect(kept({ ...full, online: false }, { ...last, trustId: "other" }).kind).toBe("unavailable");
   const failing = { ...full, error: "Incompatible work protocol" };
   // Then it falls back to the basic list.
   expect(needsLimitedView(failing, false)).toBe(true);

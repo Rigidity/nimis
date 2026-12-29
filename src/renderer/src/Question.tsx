@@ -58,7 +58,7 @@ export function QuestionForm({ request, questions, who = "Claude", listed }: { r
     });
 
   const send = async () => {
-    if (sending || unanswered) return;
+    if (sending || unanswered || owner?.held) return;
     setSending(true);
     try {
       await api.answerQuestion(request.id, answers);
@@ -152,7 +152,7 @@ export function QuestionForm({ request, questions, who = "Claude", listed }: { r
         value={said}
         onChange={(other) => change(SAID, () => ({ picked: [], other }))}
         onSend={() => void send()}
-        ready={!unanswered}
+        ready={!unanswered && !owner?.held}
         busy={sending}
       />
       {unanswered > 0 && picked && <span className="text-xs text-muted-foreground">{unanswered} left to answer</span>}

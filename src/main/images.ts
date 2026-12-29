@@ -198,6 +198,11 @@ export class ImageFiles {
     return !!upload && upload.written === upload.size;
   }
 
+  /** A finished upload's bytes, or null, also when it's over `max` bytes. It can still be attached. */
+  readUpload(id: string, max = Infinity): Buffer | null {
+    return this.uploadReady(id) && this.uploads.get(id)!.size <= max ? readFileSync(this.uploadPath(id)) : null;
+  }
+
   /**
    * Attaches a finished upload to a thread under `name`, moving it in with the thread's files, and
    * returns its path and size. It can't be attached again. Throws if it isn't ready or can't be moved.

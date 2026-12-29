@@ -55,7 +55,8 @@ const Chunk = memo(function Chunk({
   end: number;
   path: string;
   display: Display;
-  pick: PickLine;
+  /** Undefined where nothing can be done with a line. */
+  pick: PickLine | undefined;
 }) {
   const { ref, near } = useNearby();
   const { split, wrap, code: colors } = display;
@@ -125,9 +126,10 @@ const Chunk = memo(function Chunk({
         )}
       >
         <button
-          title="Select line · Shift-click for range"
-          className="flex shrink-0 gap-1 hover:bg-accent"
-          onClick={(e) => pick(side, n, e.shiftKey, quoteSide !== side ? quoteLine : undefined)}
+          title={pick && "Select line · Shift-click for range"}
+          disabled={!pick}
+          className="flex shrink-0 gap-1 enabled:hover:bg-accent"
+          onClick={(e) => pick?.(side, n, e.shiftKey, quoteSide !== side ? quoteLine : undefined)}
         >
           {split ? (
             gutter(n)
@@ -142,7 +144,7 @@ const Chunk = memo(function Chunk({
         <code
           className={cn("flex-1", wrap ? "whitespace-pre-wrap [overflow-wrap:anywhere]" : "whitespace-pre")}
           onClick={(e) => {
-            if (window.getSelection()?.isCollapsed) pick(side, n, e.shiftKey, quoteSide !== side ? quoteLine : undefined);
+            if (window.getSelection()?.isCollapsed) pick?.(side, n, e.shiftKey, quoteSide !== side ? quoteLine : undefined);
           }}
         >
           {highlighted(text(raw), tokens[side]?.get(n), marks)}
@@ -183,7 +185,7 @@ export const ReviewDiff = memo(function ReviewDiff({
   path: string;
   previousPath: string | null;
   display: Display;
-  select: (quotes: DiffQuote[]) => void;
+  select: ((quotes: DiffQuote[]) => void) | undefined;
 }) {
   const [result, set] = useState<{ input: ModelInput; model: Model }>();
   const [error, fail] = useState(false);
@@ -206,7 +208,7 @@ export const ReviewDiff = memo(function ReviewDiff({
   const oldPath = input.since && input.viewed !== null ? path : (previousPath ?? path);
   const pick = useCallback(
     (side: Side, n: number, extend: boolean, contextLine?: number) => {
-      if (!result) return;
+      if (!result || !select) return;
       const { model } = result;
       const first = extend && anchor.current?.side === side ? anchor.current.n : n;
       anchor.current = { side, n: first };
@@ -242,6 +244,7 @@ export const ReviewDiff = memo(function ReviewDiff({
   return (
     <div
       onMouseUp={(e) => {
+        if (!select) return;
         const selection = window.getSelection();
         if (!selection?.rangeCount || selection.isCollapsed) return;
         const range = selection.getRangeAt(0);
@@ -293,7 +296,7 @@ export const ReviewDiff = memo(function ReviewDiff({
                     path={path}
                     model={model}
                     display={display}
-                    pick={pick}
+                    pick={select && pick}
                   />
                 ))}
               </div>

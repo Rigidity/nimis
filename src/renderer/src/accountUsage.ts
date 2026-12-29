@@ -36,7 +36,7 @@ export function averageUsage(accounts: readonly ProviderAccount[], usage: Provid
 }
 
 /** describeUsageStop, with how long until the limit resets. */
-export const stopText = (stop: UsageStop) => describeUsageStop(stop, stop.liftsAt !== null ? timeUntil(stop.liftsAt) : undefined);
+export const stopText = (stop: UsageStop, machine?: string) => describeUsageStop(stop, stop.liftsAt !== null ? timeUntil(stop.liftsAt) : undefined, machine);
 
 const stopOf = (key: AccountKey, accounts: readonly ProviderAccount[] | undefined, usage: ProviderUsage, percent: number | null, now: number) =>
   usageStopFor(accountProvider(key), usage[key], percent, now, accountName(key, accounts));

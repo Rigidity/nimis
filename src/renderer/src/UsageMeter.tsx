@@ -316,11 +316,12 @@ export function AccountsCard({ provider, accounts, usage, stopPercent }: Pick<Me
  * `picking` is for a new thread, whose removed account can be swapped for another. Keeps its own minute tick,
  * so it goes once the limit resets.
  */
-export function UsageStopBanner({ picking, provider, account, accounts, usage, stopPercent }: { picking?: boolean; provider: ProviderId; account?: AccountKey; accounts: ProviderAccount[] | undefined; usage: ProviderUsage; stopPercent: number | null }) {
+export function UsageStopBanner({ picking, provider, account, accounts, usage, stopPercent, machine }: { picking?: boolean; provider: ProviderId; account?: AccountKey; accounts: ProviderAccount[] | undefined; usage: ProviderUsage; stopPercent: number | null; /** The linked computer whose usage and settings these are, which doesn't say what accounts it has. */ machine?: string }) {
   useMinuteTick();
   const now = Date.now();
   const removed = picking && account && !accountsOf(provider, accounts).some((a) => a.key === account);
-  const why = removed ? PICKED_REMOVED : account ? accountHalted(account, accounts, usage, stopPercent, now) : automaticHalted(provider, accounts, usage, stopPercent, now)?.why;
+  const stop = machine && usageStopFor(provider, usage[provider], stopPercent, now);
+  const why = machine ? stop && stopText(stop, machine) : removed ? PICKED_REMOVED : account ? accountHalted(account, accounts, usage, stopPercent, now) : automaticHalted(provider, accounts, usage, stopPercent, now)?.why;
   if (!why) return null;
   return (
     <div role="status" className="mb-2 flex items-start gap-2 rounded-lg border border-destructive/30 bg-destructive/10 px-3 py-2 text-xs">

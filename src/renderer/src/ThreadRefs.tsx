@@ -5,7 +5,7 @@
 import { CornerLeftUp, MessagesSquare } from "lucide-react";
 import { createContext, useContext, useRef } from "react";
 import { isWorking } from "./activity";
-import { desktopName, type DesktopState } from "@shared/desktop";
+import type { DesktopState } from "@shared/desktop";
 import type { LimitedView } from "./Desktops";
 import { isBusy, type Project, type TaskCounts, type Thread } from "@shared/types";
 import {
@@ -21,9 +21,10 @@ import {
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 import { useReturnFocus } from "./returnFocus";
+import { computerName } from "./sidebarLayout";
 import { ThreadStatusIcon, threadIndicator } from "./ThreadStatusIcon";
 
-/** Opens a thread, at a message if `seq` is given and the thread is on this computer. */
+/** Opens a thread, at a message if `seq` is given. */
 type OpenThread = (threadId: string, seq?: number) => void;
 
 /**
@@ -48,11 +49,11 @@ export const ThreadNavContext = createContext<{
  * The linked Macs' threads: those a Mac online now lists, in full or as the basic list a phone gets (no
  * task counts), else the titles it last listed. `key` changes when anything shown does.
  */
-export function linkedThreads(peers: readonly DesktopState[], limited: Readonly<Record<string, LimitedView>>, open: (threadId: string, trustId: string) => void) {
+export function linkedThreads(peers: readonly DesktopState[], limited: Readonly<Record<string, LimitedView>>, open: (threadId: string, trustId: string, seq?: number) => void) {
   const elsewhere = peers.flatMap((p): ElsewhereThreads[] => {
-    const trustId = p.trustId!, where = desktopName(p), basic = limited[trustId];
+    const trustId = p.trustId!, where = computerName(p, peers), basic = limited[trustId];
     const list = !p.online ? undefined : p.directory ?? (basic?.stale ? undefined : basic?.view);
-    if (list) return [{ where, trustId, threads: list.threads, tasks: p.directory?.tasks, open: (id) => open(id, trustId) }];
+    if (list) return [{ where, trustId, threads: list.threads, tasks: p.directory?.tasks, open: (id, seq) => open(id, trustId, seq) }];
     // A basic list that couldn't be refreshed still names its threads.
     const known = p.known ?? (p.online ? basic?.view?.threads.map(({ id, title }) => ({ id, title })) : undefined);
     return known?.length ? [{ where, trustId, known }] : [];

@@ -49,17 +49,18 @@ export function prStatusLines(pr: PrStatus): string[] {
   return lines;
 }
 
-/** Why a Jira link can't be opened: no Jira site is known yet. */
-export const NO_JIRA_SITE = "Nimis doesn't know your Jira site yet, so this ticket can't be opened. Set it in Settings.";
+/** Why a Jira link can't be opened: no Jira site is known yet. `machine` is the linked computer whose thread it's in. */
+export const noJiraSite = (machine: string | null): string =>
+  `Nimis doesn't know your Jira site yet, so this ticket can't be opened. Set it in Settings${machine ? ` on ${machine}` : ""}.`;
 
-/** A link's tooltip, one line each: what it is, its title, its state, what the thread does with it and who linked it. */
-export function linkTooltip(link: ThreadLink): string[] {
+/** A link's tooltip, one line each: what it is, its title, its state, what the thread does with it and who linked it. `machine` is as in noJiraSite. */
+export function linkTooltip(link: ThreadLink, machine: string | null): string[] {
   const lines = [`${KIND_NAME[link.kind]} ${link.ref}`];
   if (link.title) lines.push(link.title);
   lines.push([link.state, link.role, SOURCE_LABEL[link.source]].filter(Boolean).map((w) => `${w!.charAt(0).toUpperCase()}${w!.slice(1)}`).join(" · "));
   const pr = prStatus(link);
   if (pr) lines.push(...prStatusLines(pr));
-  if (!link.url) lines.push(NO_JIRA_SITE);
+  if (!link.url) lines.push(noJiraSite(machine));
   return lines;
 }
 

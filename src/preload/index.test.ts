@@ -44,7 +44,7 @@ describe("desktop actions", () => {
 
 it("queues calls until the port arrives and forwards each handler by its own name", async () => {
   await import("./index");
-  const api: NimisApi = exposeInMainWorld.mock.calls.find(([name]) => name === "nimis")![1];
+  const api: NimisApi = exposeInMainWorld.mock.calls.find(([name]) => name === "nimisHost")![1];
   const handlers = createHandlers({} as never, {} as never);
   expect(Object.keys(api).sort()).toEqual([...Object.keys(handlers), "onEvent"].sort());
 

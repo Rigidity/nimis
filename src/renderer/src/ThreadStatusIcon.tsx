@@ -31,11 +31,11 @@ export function threadIndicator(status: ThreadStatus, waiting: boolean, tasks?: 
   }
 }
 
-/** A few words for the thread's state, for tooltips and the thread header. */
-export function indicatorLabel(thread: Pick<Thread, "status" | "resumeWait">, indicator: Indicator, tasks?: TaskCounts): string {
+/** A few words for the thread's state, for tooltips and the thread header. `computer`: the one it runs on, if it isn't this one. */
+export function indicatorLabel(thread: Pick<Thread, "status" | "resumeWait">, indicator: Indicator, tasks?: TaskCounts, computer?: string): string {
   if (indicator === "pending") return `Waiting on ${tasksText(tasks)}`;
   if (indicator === "ready") return "Ready for you";
-  return statusLabel(thread);
+  return statusLabel(thread, computer);
 }
 
 /** Each state's color, for the icon and the label next to it: neutral unless the state wants the user. */

@@ -9,6 +9,7 @@ import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
 import { changedSince, type CommitPrEdit, type CommitPrText, committedFirst, dropCommitMessage, forgetCommitPr, keepCommitPr, keepTyped, keptCommitPr, openCommitPr, sameText, submitCommitPr } from "./commitPrEdits";
 import { errorText } from "./errors";
+import { machineOf } from "./pairedApi";
 
 const plural = (n: number, one: string) => `${n} ${one}${n === 1 ? "" : "s"}`;
 
@@ -24,6 +25,7 @@ export function commitPrAction(draft: Pick<CommitPrDraft, "uncommitted" | "pr">)
  * shows git's, the hook's or gh's output. Text the user edited is kept until it's used (see commitPrEdits.ts).
  */
 export function CommitPrDialog({ thread, onClose }: { thread: Thread; onClose: () => void }) {
+  const machine = machineOf(thread.id);
   const [draft, setDraft] = useState<CommitPrDraft | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [text, setText] = useState<CommitPrEdit>({ commitMessage: "", title: "", body: "", asDraft: false, changes: null });
@@ -148,6 +150,7 @@ export function CommitPrDialog({ thread, onClose }: { thread: Thread; onClose: (
       <DialogContent className="max-h-[calc(100dvh-2rem)] overflow-y-auto sm:max-w-2xl">
         <DialogTitle>{draft?.pr ? "Commit & push" : "Commit & PR"}</DialogTitle>
         <DialogDescription>
+          {machine && `On ${machine}: `}
           {draft ? (
             <>
               <span className="font-mono">{draft.branch}</span> → <span className="font-mono">{draft.base}</span>

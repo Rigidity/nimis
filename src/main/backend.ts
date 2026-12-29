@@ -226,7 +226,7 @@ import { inputInstructions } from "./codex/questions";
 import { findCodex } from "./codex/rpc";
 import { watcherForm } from "@shared/elicitation";
 import { type AgentEvent, type AgentRecord, type AgentRunner, deferredRunner, type PlanUsageReport, type RunnerFactory, type RunnerHooks, type SessionThread, type TranscriptReader } from "./runner";
-import { ACCOUNT_REMOVED, accountName, type AccountCheck, type AccountKey, accountProvider, automaticAccount, automaticBlocked, automaticPool, isExisting, PICKED_REMOVED, type ProviderAccount, threadAccount, usable } from "@shared/accounts";
+import { ACCOUNT_REMOVED, accountName, type AccountCheck, type AccountKey, accountProvider, automaticAccount, automaticBlocked, automaticChoices, automaticPool, isExisting, PICKED_REMOVED, type ProviderAccount, threadAccount, usable } from "@shared/accounts";
 import { Accounts, type SignInChecker } from "./accounts";
 import { claudeHomeDir, claudeSessionGone } from "./claude/sessions";
 import { askSide, checkSignIn, createRunner as providerRunner, forkSessionAt, ProviderTitler, readTranscript } from "./providers";
@@ -960,10 +960,18 @@ export class Backend {
     };
   }
 
-  steerDesktopUser(t: Thread, text: string, plainNames?: number[]) {
+  steerDesktopUser(t: Thread, text: string, plainNames?: number[], uploads?: AttachmentUpload[]) {
     if (!this.desktopStream(t).canSteer || isCompactCommand(text)) throw new Error("This turn cannot take steering now.");
     this.prInput(t.id, text, { direct: true });
-    this.deliverMessage(t.id, text, { direct: true, fromUser: true, plainNames, unsnooze: true, steer: true });
+    this.deliverMessage(t.id, text, { uploads, direct: true, fromUser: true, plainNames, unsnooze: true, steer: true });
+  }
+
+  /** Puts what the user wrote on a linked computer into the running turn. False if it has to be sent as any other message, as the turn can't take it. */
+  steerFromDesktop(id: string, text: string, plainNames?: number[], uploads?: AttachmentUpload[]): boolean {
+    const thread = this.mustThread(id);
+    if (!this.desktopStream(thread).canSteer || isSlashCommand(text.trim())) return false;
+    this.steerDesktopUser(thread, text, plainNames, uploads);
+    return true;
   }
 
   checkDesktopSteering(text: string) {
@@ -2489,6 +2497,20 @@ export class Backend {
     return this.shownUsages();
   }
 
+  /**
+   * Usage by provider, for linked computers, which aren't told of accounts: a thread's is its account's. A new
+   * thread's is that of an account Automatic could pick now, or with all of them stopped, of the first to start again.
+   */
+  usageForLinked(thread?: Thread): ProviderUsage {
+    const usage = this.getUsage();
+    const lifts = (key: AccountKey) => { const stop = this.stopped(key); return stop ? stop.liftsAt ?? Infinity : 0; };
+    return Object.fromEntries((thread ? [thread.provider] : PROVIDER_IDS).flatMap((provider) => {
+      const keys = thread ? [threadAccount(thread)] : automaticChoices(this.accounts.of(provider)).map((a) => a.key);
+      const key = keys.reduce<AccountKey | undefined>((best, k) => (best === undefined || lifts(k) < lifts(best) ? k : best), undefined);
+      return key && usage[key] ? [[provider, usage[key]]] : [];
+    }));
+  }
+
   /** Usage, read again first when older than USAGE_STALE_MS. On a failed read it's the last good usage. */
   async freshUsage(): Promise<ProviderUsage> {
     await this.usageRefresher?.refresh();
@@ -3402,6 +3424,8 @@ export class Backend {
 
   // Use the same discovered choices as Settings without launching a provider for a proposal.
   discoveredCodexModels: () => ModelChoice[] | undefined = () => undefined;
+  /** What serves this computer's own window, for a linked computer's thread page (see PairedCalls). Set by createHandlers. */
+  handlers?: import("@shared/apiCalls").Handlers;
 
   private hasActiveTurn(t: Thread) {
     return isBusy(t.status) || !!this.runners.get(t.id)?.activeSettings;
@@ -5549,6 +5573,11 @@ export class Backend {
     if (!this.images) throw new Error("Attachments can't be saved here.");
     if (typeof data !== "string" || !BASE64.test(data)) throw new Error("An upload's piece couldn't be read.");
     this.images.uploadChunk(id, offset, Buffer.from(data, "base64"));
+  }
+
+  /** A finished upload's bytes, or null (see PairedCalls.attaching). */
+  readUpload(id: string, max?: number): Buffer | null {
+    return this.images?.readUpload(id, max) ?? null;
   }
 
   /** See NimisApi.cancelUpload. */

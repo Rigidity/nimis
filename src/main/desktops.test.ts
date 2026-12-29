@@ -4234,5 +4234,5 @@ it("answers another computer's refused request without naming this one's account
   const { x, y } = await setup();
   vi.spyOn(y as unknown as { dispatch(): Promise<unknown> }, "dispatch").mockRejectedValue(new Error("Claude Code (Secret (Client)) is turned off. Turn it on in Settings → General on the computer Nimis runs on."));
   await expect(x.ui({ op: "human", trustId: x.state().trustId!, device: y.state().id, method: "getEvents", args: [randomUUID(), null] }))
-    .rejects.toThrow("Claude Code is turned off. Turn it on in Settings → General on the computer Nimis runs on.");
+    .rejects.toThrow("The Claude Code account this uses is turned off. Turn it on in Settings → General on the computer Nimis runs on.");
 });

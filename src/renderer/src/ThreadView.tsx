@@ -1,6 +1,6 @@
 import { CLEANUP_QUEUED, NO_PROJECT, queueHeld, TURN_BOUNDARY_KINDS } from "@shared/types";
 import { useCodexModels } from "./codexModels";
-import { AlarmClock, AlarmClockOff, ArrowRightLeft, Bot, ChevronDown, CircleCheck, Cpu, Ellipsis, FileDiff, GitBranch, GitFork, GitPullRequestArrow, Globe, HardDrive, Images, MessageCircleQuestion, MessageSquare, Pencil, Sparkles, Trash2, TriangleAlert, Undo2, UserRound } from "lucide-react";
+import { AlarmClock, AlarmClockOff, ArrowRightLeft, Bot, ChevronDown, CircleCheck, Cpu, Ellipsis, FileDiff, GitBranch, GitFork, GitPullRequestArrow, Globe, HardDrive, Images, MessageCircleQuestion, MessageSquare, Monitor, Pencil, Sparkles, Trash2, TriangleAlert, Undo2, UserRound } from "lucide-react";
 import { memo, Profiler, type ReactNode, type RefObject, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
 import { useAsked } from "./dashboardItems";
 import { toast } from "sonner";
@@ -46,7 +46,9 @@ import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip
 import { cn } from "@/lib/utils";
 import { accountLabel, accountsOf, isExisting, threadAccount } from "@shared/accounts";
 import { agentName, capabilities, type ProviderId, providerLabel } from "@shared/providers";
-import { showError } from "./errors";
+import { AlreadyShown, errorText, NoAnswer, showError } from "./errors";
+import { Lockable } from "./Lockable";
+import { offered, type PairedHost } from "./pairedApi";
 import { LinkChips, LinksContext } from "./Links";
 import { jiraSites } from "./linkView";
 import { BrowserPanel, useBrowserPanel } from "./BrowserPanel";
@@ -151,7 +153,9 @@ export const ThreadView = memo(function ThreadView({
   family,
   onFork,
   onOpenThread,
+  onOpenReading = onOpenThread,
   onOpenStorage,
+  host,
 }: {
   thread: Thread;
   acknowledgeReply: boolean;
@@ -180,8 +184,12 @@ export const ThreadView = memo(function ThreadView({
   onFork: (projectId: string, threadId: string, seq: number) => void;
   /** Opens a thread, at a message if `seq` is given. */
   onOpenThread: (threadId: string, seq?: number) => void;
+  /** Opens the thread being read aloud, which can be on another computer than this one's. */
+  onOpenReading?: (threadId: string) => void;
   /** Opens Settings' storage section. */
-  onOpenStorage: () => void;
+  onOpenStorage?: () => void;
+  /** The linked computer the thread is on, or undefined for one on this computer. */
+  host?: PairedHost;
 }) {
   const codexModels = useCodexModels();
   const { events, loaded, missing, gaps, retry, loadOutput } = useThreadEvents(thread.id, showError, settings?.collapseToolCalls);
@@ -283,7 +291,8 @@ export const ThreadView = memo(function ThreadView({
   /** Closes the side chat for good. Another panel opening over it only hides it. */
   const endSideChat = () => {
     apply(showPanel(panelState, "sideChat", false));
-    void window.nimis.closeSideChat(thread.id).catch(showError);
+    void window.nimis.closeSideChat(thread.id).catch((err) =>
+      showError(err instanceof NoAnswer ? err : new Error(`The side chat was only hidden, not discarded. ${errorText(err)}`)));
   };
   const toggle = (id: PanelId) => {
     const { action, change } = togglePanel(panelState, id);
@@ -331,8 +340,12 @@ export const ThreadView = memo(function ThreadView({
   const settingUp = isSettingUp(thread.status);
   // A worktree thread without its worktree (never created, or removed) has nowhere safe to run.
   const stranded = thread.workspace === "worktree" && !thread.worktreePath && !settingUp;
-  const canCompose = !thread.assistantDisabled && !stranded && !removing;
-  const canSend = canCompose && !settingUp;
+  const canCompose = !thread.assistantDisabled && !stranded && !removing && !host?.viewOnly;
+  // Contact with a linked computer can come and go, so what's being typed there stays open meanwhile.
+  const locked = removing || !!host?.blocked;
+  /** Another message would be sent twice if the last one did arrive. */
+  const unsure = !!host?.unconfirmed;
+  const canSend = canCompose && !settingUp && !locked;
 
   // Kept with the draft, so leaving the thread doesn't drop them from an unsent message.
   const quotesKey = quotesDraftKey(thread.id);
@@ -348,6 +361,13 @@ export const ThreadView = memo(function ThreadView({
   // something else is taking keys (a title being renamed, a queued message being edited, a dialog).
   // Not on a touch screen, where it would bring up the keyboard over the thread you came to read.
   const composer = useRef<HTMLTextAreaElement>(null);
+  const panelStart = useRef<HTMLDivElement>(null);
+  /** Where focus goes in a tab once a notice above its panel is gone: the side chat's box, or else before the panel. */
+  const focusPanel = () => {
+    const start = panelStart.current;
+    const box = touchScreen() ? null : start?.parentElement?.querySelector<HTMLElement>(`${SIDE_CHAT} textarea`);
+    (box ?? start)?.focus();
+  };
   const draftReply = useCallback((text: string) => {
     if (!composer.current || composer.current.readOnly || composer.current.disabled) return;
     const key = threadDraftKey(thread.id);
@@ -357,7 +377,7 @@ export const ThreadView = memo(function ThreadView({
   const queueLoad = useQueueLoad(thread.id);
   const { queue } = queueLoad;
   const resend = useCallback((uuid: string) => window.nimis.resendMessage(thread.id, uuid).then(() => true, (err: unknown) => {
-    showError(err);
+    if (!(err instanceof AlreadyShown)) showError(err);
     return false;
   }), [thread.id]);
   const replyTo = useCallback((ref: MessageRef) => {
@@ -415,9 +435,12 @@ export const ThreadView = memo(function ThreadView({
     [commands, thread.id],
   );
 
-  const joins = joinsTurn(thread, compacting, queue);
+  // On a linked computer Steer is a choice of its own, so what waits in the queue doesn't matter.
+  const joins = host ? !!host.canSteer : joinsTurn(thread, compacting, queue);
   const composerPlaceholder = () => {
     if (removing) return "Deleting this thread…";
+    if (host?.offline) return "You can send this once the connection is back…";
+    if (host?.unconfirmed) return "Check on your last message before sending another…";
     if (settingUp && !queueHeld(queue)) return "Queue a follow-up for after the first turn…";
     if (stranded) return "This thread has no worktree to run in. Delete it and start a new thread.";
     if (thread.settledAt !== null) return "Reply to take this thread back from settled…";
@@ -449,9 +472,9 @@ export const ThreadView = memo(function ThreadView({
             <div className="flex h-7 min-w-0 items-center">
               {/* Rename is also in the More menu, for the keyboard and touch. */}
               <h1
-                className="no-drag flex min-w-0 cursor-text text-[15px] font-semibold tracking-tight"
-                onDoubleClick={() => setRenaming(true)}
-                title="Double-click to rename"
+                className={cn("no-drag flex min-w-0 text-[15px] font-semibold tracking-tight", !locked && "cursor-text")}
+                onDoubleClick={() => !locked && setRenaming(true)}
+                title={locked ? undefined : "Double-click to rename"}
               >
                 <ThreadTitle thread={thread} titling={titling} />
               </h1>
@@ -463,8 +486,16 @@ export const ThreadView = memo(function ThreadView({
               title={thread.status === "error" ? (thread.error ?? undefined) : undefined}
             >
               <ThreadStatusIcon indicator={indicator} />
-              {indicatorLabel(thread, indicator, tasks)}
+              {indicatorLabel(thread, indicator, tasks, host?.name)}
             </span>
+            {host && (
+              <span className={cn("flex min-w-0 items-center gap-1.5 font-medium", host.blocked ? "text-warning" : "text-info")} title={`This thread runs on ${host.name}`}>
+                <Monitor />
+                <span className="truncate">{host.name}</span>
+                {host.viewOnly && "· View only"}
+                {host.offline && "· Offline"}
+              </span>
+            )}
             {thread.parentId && <StartedBy parentId={thread.parentId} />}
             {thread.branch ? (
               <span className="flex min-w-0 items-center gap-1.5 font-mono" title="Branch">
@@ -491,7 +522,7 @@ export const ThreadView = memo(function ThreadView({
               ref={imagesButton} disabled={!loaded} aria-haspopup="dialog" onClick={() => setImagesOpen(true)}>
               <Images /> Images
             </button>
-            <DevServerChips ports={thread.listeningPorts} onOpen={onOpenLocal} />
+            <DevServerChips ports={thread.listeningPorts} machine={host?.name} locked={locked} onOpen={onOpenLocal} />
             {thread.model && (
               <span className="flex items-center gap-1.5" title="Model">
                 <Cpu />
@@ -508,15 +539,18 @@ export const ThreadView = memo(function ThreadView({
             )}
             {/* On a plan, usage is measured against limits rather than in dollars. */}
             {!usage[threadAccount(thread)]?.windows.length && thread.costUsd > 0 && <span className="tabular-nums">${thread.costUsd.toFixed(2)}</span>}
-            {thread.assistantId && <AssistantMemory key={thread.id} assistantId={thread.assistantId} threadId={thread.id} openThread={onOpenThread} />}
-            {thread.assistant && <AssistantTracking thread={thread} />}
+            {/* What an assistant remembers and follows is only on its own computer. */}
+            {thread.assistantId && offered(thread.id, "getAssistantMemory") && <AssistantMemory key={thread.id} assistantId={thread.assistantId} threadId={thread.id} openThread={onOpenThread} />}
+            {thread.assistant && offered(thread.id, "getAssistantTracking") && <AssistantTracking thread={thread} />}
             {family && <ForkLinks family={family} onOpenThread={onOpenThread} />}
-            {thread.projectId !== NO_PROJECT && <LinkChips threadId={thread.id} links={thread.links} repo={repo} />}
+            {thread.projectId !== NO_PROJECT && <LinkChips threadId={thread.id} links={thread.links} repo={repo} locked={locked} />}
           </div>
         </div>
         {panels.tabs.length > 1 && <ThreadTabs tabs={panels.tabs} shown={panels.shown} onShow={setTab} />}
         {(["changes", "browser", "sideChat"] as const).map((id) => {
           if (id === "changes" && thread.projectId === NO_PROJECT) return null;
+          // Neither is shared to view.
+          if (id !== "changes" && host?.viewOnly) return null;
           const { action } = togglePanel(panelState, id);
           return (
             <IconButton key={id} label={id === "sideChat" && action === "hide" ? "Close side chat" : panelActionLabel(action, TAB_LABELS[id].label.toLowerCase())} onClick={() => toggle(id)} className={cn(action !== "show" && "bg-accent text-foreground")}>
@@ -525,16 +559,16 @@ export const ThreadView = memo(function ThreadView({
           );
         })}
         {!thread.assistant && thread.projectId !== NO_PROJECT && (
-          <IconButton label="Commit & PR" onClick={() => setCommitPrOpen(true)} disabled={settingUp || removing}>
+          <IconButton label="Commit & PR" onClick={() => setCommitPrOpen(true)} disabled={settingUp || locked}>
             <GitPullRequestArrow />
           </IconButton>
         )}
         {thread.assistant ? null : thread.settledAt === null ? (
-          <IconButton label="Settle thread" onClick={() => void settleThread(thread.id)} disabled={settingUp || removing}>
+          <IconButton label="Settle thread" onClick={() => void settleThread(thread.id)} disabled={settingUp || locked}>
             <CircleCheck />
           </IconButton>
         ) : (
-          <IconButton label="Unsettle thread" onClick={() => void unsettleThread(thread.id)} disabled={removing}>
+          <IconButton label="Unsettle thread" onClick={() => void unsettleThread(thread.id)} disabled={locked}>
             <Undo2 />
           </IconButton>
         )}
@@ -542,7 +576,7 @@ export const ThreadView = memo(function ThreadView({
           thread={thread}
           titling={titling}
           settings={settings}
-          removing={removing}
+          locked={locked}
           // Not the assistant, whose forks would be threads in its own project (see forkSeqs).
           fork={capabilities(thread.provider).fork && !thread.assistant && thread.projectId !== NO_PROJECT ? (latestForkPoint === null ? null : () => forkAt(latestForkPoint)) : undefined}
           onRename={() => setRenaming(true)}
@@ -559,7 +593,7 @@ export const ThreadView = memo(function ThreadView({
           <RoleReviewProviders.Provider value={settings?.providers}>
           <Profiler id="timeline" onRender={onProfilerRender}>
           <Timeline
-            assistantId={thread.assistant ? thread.assistantId : undefined}
+            assistantId={thread.assistant && offered(thread.id, "inspectReplyMemory") ? thread.assistantId : undefined}
             autoReadAllowed={automaticReading}
             threadId={thread.id}
             agent={agentName(thread.provider)}
@@ -572,7 +606,7 @@ export const ThreadView = memo(function ThreadView({
             events={events}
             approvals={approvals}
             running={busy}
-            waiting={thread.resumeWait && resumeWaitText(thread.resumeWait)}
+            waiting={thread.resumeWait && resumeWaitText(thread.resumeWait, host?.name)}
             compacting={compacting}
             settingUp={settingUp}
             focus={focus}
@@ -582,17 +616,17 @@ export const ThreadView = memo(function ThreadView({
               else if (source) setTab("chat");
               else requestAnimationFrame(() => imagesButton.current?.focus());
             } : undefined}
-            forkSeqs={forkSeqs}
+            forkSeqs={locked ? NO_SEQS : forkSeqs}
             forks={family?.forks ?? NO_FORKS}
             onFork={forkAt}
-            rollbackSeqs={rollbackSeqs}
-            undoSeq={undoSeq}
+            rollbackSeqs={locked ? NO_SEQS : rollbackSeqs}
+            undoSeq={locked ? null : undoSeq}
             onRollBack={rollBackTo}
             turns={turns}
             onOpenTurn={onOpenTurn}
             onDraftReply={canCompose ? draftReply : undefined}
             onReply={canCompose ? replyTo : undefined}
-            onResend={canCompose ? resend : undefined}
+            onResend={canCompose && !locked && !unsure ? resend : undefined}
             queuedResends={queuedResends(queue)}
             onOpenLocal={onOpenLocal}
             onOpenThread={onOpenThread}
@@ -614,15 +648,24 @@ export const ThreadView = memo(function ThreadView({
             text box itself, so it's kept when there's more here than fits. */}
         <div className="flex min-h-0 flex-col overflow-y-auto px-6 pt-1 max-md:px-3">
           <div className="see-through mx-auto flex min-h-0 w-full max-w-3xl flex-col">
+            {host && <HostNotices host={host} focus={() => touchScreen() || composer.current?.focus()} />}
+            <Lockable locked={locked}>
             {thread.settledAt !== null && <SettledBanner thread={thread} settings={settings} queue={queue} />}
             {thread.settledAt === null && thread.snoozedUntil !== null && <SnoozedBanner thread={thread} />}
-            {thread.assistantDisabled && <p className="mb-2 text-sm text-muted-foreground">Assistant disabled. Turn it on in Settings → Assistant to continue.</p>}
-            <QueuePanel key={thread.id} codex={thread.provider === "codex"} threadId={thread.id} load={queueLoad} busy={busy || settingUp} waiting={thread.resumeWait && resumeWaitText(thread.resumeWait)} canSend={canSend} onError={showError} />
-            <UsageStopBanner provider={thread.provider} account={threadAccount(thread)} accounts={settings?.accounts} usage={usage} stopPercent={settings?.usageStopPercent ?? null} />
+            {thread.assistantDisabled && <p className="mb-2 text-sm text-muted-foreground">Assistant disabled. Turn it on in Settings → Assistant{host && ` on ${host.name}`} to continue.</p>}
+            </Lockable>
+            {/* Its attachments and their links are the thread's computer's. */}
+            <LinksContext.Provider value={linksContext}>
+            <QueuePanel key={thread.id} locked={locked} codex={thread.provider === "codex"} threadId={thread.id} load={queueLoad} busy={busy || settingUp} waiting={thread.resumeWait && resumeWaitText(thread.resumeWait, host?.name)} canSend={canSend} onError={showError} />
+            </LinksContext.Provider>
+            <UsageStopBanner provider={thread.provider} account={threadAccount(thread)} accounts={settings?.accounts} usage={usage} stopPercent={settings?.usageStopPercent ?? null} machine={host?.name} />
             {showIdleCompactNotice(thread.provider, thread.assistant, settings?.assistantHandoff) && (
               <CompactNotice threadId={thread.id} events={events} show={capabilities(thread.provider).compact && !busy && !compacting && canSend && thread.settledAt === null} />
             )}
-            <ReadAloudBar threadId={thread.id} onOpenThread={onOpenThread} />
+            <ReadAloudBar threadId={thread.id} onOpenThread={onOpenReading} />
+            {host?.viewOnly ? (
+              <p className="shrink-0 pb-5 text-center text-xs text-muted-foreground max-md:pb-3">{host.name} only shares its threads to view. Reply there.</p>
+            ) : (
             <div className="shrink-0 pb-5 max-md:pb-3">
             <Profiler id="composer" onRender={onProfilerRender}>
             <Composer
@@ -636,9 +679,12 @@ export const ThreadView = memo(function ThreadView({
               effort={thread.effort}
               busy={busy}
               joinsTurn={joins}
+              linked={!!host}
               settingUp={settingUp}
               waiting={thread.status === "awaiting-approval"}
               canSend={canCompose}
+              held={locked || unsure}
+              locked={locked}
               placeholder={composerPlaceholder()}
               // Not where the placeholder says a message would bring the thread back.
               suggestion={busy || thread.settledAt !== null || thread.snoozedUntil !== null ? undefined : thread.suggestedReply}
@@ -652,17 +698,27 @@ export const ThreadView = memo(function ThreadView({
             />
             </Profiler>
             </div>
+            )}
           </div>
         </div>
       </div>
       {panel && (
-        <div className={cn("row-span-2 row-start-2 flex min-h-0", panels.shown === "chat" ? "col-start-2" : "col-span-2 col-start-1")}>
+        <div className={cn("row-span-2 row-start-2 flex min-h-0 flex-col", panels.shown === "chat" ? "col-start-2" : "col-span-2 col-start-1")}>
+          {/* The chat, which has them otherwise, is out of sight. */}
+          {host && panels.shown !== "chat" && (
+            <>
+              <div className="px-3 pt-2 empty:hidden"><HostNotices host={host} focus={focusPanel} /></div>
+              {/* Takes focus when a notice goes. The panel itself can't: clicking its text would focus it, and typing and scrolling go by that. Its focus outline only shows if it has a height. */}
+              <div ref={panelStart} tabIndex={-1} role="group" aria-label={TAB_LABELS[panel].label} className="h-px" />
+            </>
+          )}
+          <div className="flex min-h-0 flex-1">
           {panel === "changes" ? (
-            <ChangesPanel onQuote={(added) => {
+            <ChangesPanel onQuote={host?.viewOnly ? undefined : (added) => {
               addQuotes(added);
               setTab("chat");
               requestAnimationFrame(() => composer.current?.focus());
-            }} thread={thread} turns={turns} picked={pickedChanges} onPick={pickChanges} tab={panels.shown === "changes"} onPlacement={narrow ? undefined : (inTab) => place("changes", inTab)} onHide={() => showChanges(false)} />
+            }} thread={thread} locked={locked} offline={!!host?.offline} unsure={unsure} turns={turns} picked={pickedChanges} onPick={pickChanges} tab={panels.shown === "changes"} onPlacement={narrow ? undefined : (inTab) => place("changes", inTab)} onHide={() => showChanges(false)} />
           ) : panel === "sideChat" ? (
             <LinksContext.Provider value={linksContext}>
               <SideChatPanel
@@ -696,6 +752,7 @@ export const ThreadView = memo(function ThreadView({
               onError={showError}
             />
           )}
+          </div>
         </div>
       )}
 
@@ -713,7 +770,7 @@ export const ThreadView = memo(function ThreadView({
           <AlertDialogHeader>
             <AlertDialogTitle>Delete this thread?</AlertDialogTitle>
             <AlertDialogDescription className="max-h-60 overflow-y-auto wrap-anywhere">
-              "{thread.title}" and its history will be removed from Nimis.
+              "{thread.title}" and its history will be removed from Nimis{host && ` on ${host.name}`}.
               {thread.projectId === NO_PROJECT && <> Saved files will remain in {thread.cwd}.</>}
             </AlertDialogDescription>
           </AlertDialogHeader>
@@ -741,7 +798,26 @@ export const ThreadView = memo(function ThreadView({
   );
 });
 
+/** Why nothing can be done to a linked computer's thread now, above its composer. */
+export function HostNotices({ host, focus }: { host: PairedHost; /** Where the cursor goes when the button that had it goes. */ focus: () => void }) {
+  const row = (text: string, action?: ReactNode) => (
+    <div role="alert" className="mb-2 flex flex-wrap items-center gap-2 rounded-lg border border-warning/30 bg-warning/10 px-3 py-2 text-xs">
+      <TriangleAlert className="size-3.5 shrink-0 text-warning" />
+      <span className="min-w-0 flex-1 basis-60 wrap-anywhere">{text}</span>
+      {action}
+    </div>
+  );
+  return (
+    <>
+      {host.notice && row(host.notice)}
+      {/* There's nothing to check it against until the computer is back. */}
+      {host.unconfirmed && row(host.unconfirmed.text, <Button size="xs" variant="outline" disabled={host.offline} onClick={() => { host.unconfirmed!.onChecked(); focus(); }}>I’ve checked</Button>)}
+    </>
+  );
+}
+
 const NO_FORKS: ForkRef[] = [];
+const NO_SEQS: ReadonlySet<number> = new Set();
 
 /** In a thread's header: the thread it was forked from, and its forks. */
 function ForkLinks({ family, onOpenThread }: { family: ThreadFamily; onOpenThread: (threadId: string, seq?: number) => void }) {
@@ -793,7 +869,7 @@ export function ThreadMenu({
   thread,
   titling,
   settings,
-  removing,
+  locked,
   fork,
   onRename,
   onDelete,
@@ -804,7 +880,8 @@ export function ThreadMenu({
   thread: Thread;
   titling: boolean;
   settings: Settings | null;
-  removing: boolean;
+  /** Nothing can be done to it now. */
+  locked: boolean;
   fork: (() => void) | null | undefined;
   onRename: () => void;
   onDelete: () => void;
@@ -844,24 +921,24 @@ export function ThreadMenu({
           if (action) requestAnimationFrame(action);
         }}
       >
-        <DropdownMenuItem onSelect={away(onRename)} disabled={removing}>
+        <DropdownMenuItem onSelect={away(onRename)} disabled={locked}>
           <Pencil /> Rename
         </DropdownMenuItem>
         {/* The assistant keeps its name. */}
         {!thread.assistant && (
-          <DropdownMenuItem onSelect={() => void regenerateTitle(thread.id)} disabled={titling || removing}>
+          <DropdownMenuItem onSelect={() => void regenerateTitle(thread.id)} disabled={titling || locked}>
             <Sparkles /> Regenerate name
           </DropdownMenuItem>
         )}
         {fork !== undefined && (
-          <DropdownMenuItem onSelect={() => fork?.()} disabled={fork === null || removing}>
+          <DropdownMenuItem onSelect={() => fork?.()} disabled={fork === null || locked}>
             <GitFork /> {thread.provider === "codex"
               ? (fork === null ? "Fork (needs a recorded final answer)" : "Fork from the latest eligible reply")
               : (fork === null ? "Fork (once a turn has finished)" : "Fork from the latest reply")}
           </DropdownMenuItem>
         )}
         {switchTo && (
-          <DropdownMenuItem onSelect={away(() => onSwitch(switchTo))} disabled={removing}>
+          <DropdownMenuItem onSelect={away(() => onSwitch(switchTo))} disabled={locked}>
             <ArrowRightLeft /> Continue in {providerLabel(switchTo)}…
           </DropdownMenuItem>
         )}
@@ -869,7 +946,7 @@ export function ThreadMenu({
         {thread.settledAt === null &&
           (thread.snoozedUntil === null ? (
             <DropdownMenuSub>
-              <DropdownMenuSubTrigger disabled={removing}>
+              <DropdownMenuSubTrigger disabled={locked}>
                 <AlarmClock /> Snooze
               </DropdownMenuSubTrigger>
               <DropdownMenuSubContent className="w-36">
@@ -882,19 +959,19 @@ export function ThreadMenu({
               </DropdownMenuSubContent>
             </DropdownMenuSub>
           ) : (
-            <DropdownMenuItem onSelect={() => void unsnoozeThread(thread.id)} disabled={removing}>
+            <DropdownMenuItem onSelect={() => void unsnoozeThread(thread.id)} disabled={locked}>
               <AlarmClockOff /> Unsnooze
             </DropdownMenuItem>
           ))}
-        {thread.settledAt === null && <QuestionSubmenu thread={thread} menu="dropdown" disabled={removing} />}
-        <OpenInMenuItems threadId={thread.id} apps={settings} menu="dropdown" folder={thread.cwd} />
-        <DropdownMenuItem onSelect={away(onStorage)}>
+        {thread.settledAt === null && offered(thread.id, "setQuestionMode") && <QuestionSubmenu thread={thread} menu="dropdown" disabled={locked} />}
+        <OpenInMenuItems threadId={thread.id} apps={settings} menu="dropdown" folder={thread.cwd} disabled={locked} />
+        <DropdownMenuItem onSelect={away(onStorage)} disabled={locked}>
           <HardDrive /> Storage…
         </DropdownMenuItem>
         {!thread.assistant && (
           <>
             <DropdownMenuSeparator />
-            <DropdownMenuItem variant="destructive" onSelect={away(onDelete)} disabled={removing}>
+            <DropdownMenuItem variant="destructive" onSelect={away(onDelete)} disabled={locked}>
               <Trash2 /> Delete thread…
             </DropdownMenuItem>
           </>
