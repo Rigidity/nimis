@@ -5801,7 +5801,9 @@ export class Backend {
     // Writing to a settled thread means you're back on it, and to one about to settle, that it isn't
     // done, even if the message waits in the queue. With a question open it can be the answer to that.
     const passed = how.watch?.length && how.watch.every(item => item.checks && !item.urgent);
-    if (passed || this.dashboard.waitingOn(threadId).length) this.settling.answered(threadId);
+    // Only a merge is final. A closed PR can reopen while checks run without another link refresh.
+    if (passed ? !thread.links.some(l => l.kind === "github-pr" && l.role === "implementing" && l.state === "closed")
+      : this.dashboard.waitingOn(threadId).length) this.settling.answered(threadId);
     else this.settling.cancelAfterTurn(threadId);
     if (thread.settledAt !== null) this.unsettleThread(threadId);
     if (thread.snoozedUntil !== null && how.unsnooze) {

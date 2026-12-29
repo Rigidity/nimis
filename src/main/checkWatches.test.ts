@@ -548,6 +548,24 @@ describe("alongside linked PRs", () => {
     vi.spyOn(runner, "send").mockImplementationOnce((input, uuid) => send({ ...input, text: "silent" }, uuid));
   }
 
+  it("rechecks a finished PR without carrying an unmerged closure through checks", async () => {
+    const s = await setUp();
+    await s.t.backend.updateSettings({ autoLink: false });
+    s.github.put("acme/app", { kind: "github-pr", number: 7, title: "Seven", state: "open" });
+    await s.call("link", { target: "acme/app#7" });
+    await s.look();
+    await s.call("watch_thread", { checks: "main" });
+    s.github.setState("acme/app", 7, "closed");
+    await s.look();
+    expect(s.t.thread(s.self)!.links).toMatchObject([{ state: "closed" }]);
+    s.github.setState("acme/app", 7, "open");
+    s.checks(MAIN, PASSED);
+    await s.looks(2);
+    await s.reported(/Checks passed/);
+    await s.idle();
+    expect(s.t.thread(s.self)!.settledAt).toBeNull();
+  });
+
   it.each(["warning", "warning then pass", "stop", "error", "both pass", "silent"])("rechecks a merge first seen after a report (%s)", async outcome => {
     const s = await setUp();
     s.github.put("acme/app", { kind: "github-pr", number: 7, title: "Seven", state: "open" });
