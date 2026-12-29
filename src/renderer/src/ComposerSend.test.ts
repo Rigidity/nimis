@@ -7,8 +7,8 @@ import { TooltipProvider } from "@/components/ui/tooltip";
 import { ComposerSend } from "./ComposerSend";
 import { joinsTurn, QUEUE_LATER } from "./queueLater";
 
-const render = (joins: boolean, hasText: boolean, queue: ThreadQueue | null = null, linked = false) => renderToStaticMarkup(createElement(TooltipProvider, null,
-  createElement(PromptInput, { onSubmit: () => {}, children: createElement(ComposerSend, { queue, keepStop: false, threadId: "t", busy: true, joinsTurn: joins, linked, sending: false, canSend: true, hasText }) })));
+const render = (joins: boolean, hasText: boolean, queue: ThreadQueue | null = null, linked = false, sending = false) => renderToStaticMarkup(createElement(TooltipProvider, null,
+  createElement(PromptInput, { onSubmit: () => {}, children: createElement(ComposerSend, { queue, keepStop: false, threadId: "t", busy: true, joinsTurn: joins, linked, sending, canSend: !sending, hasText }) })));
 
 it("shows a way to queue a draft only while a turn would take it instead, and says what Send does", () => {
   const button = (html: string) => html.match(new RegExp(`<button[^>]*name="${QUEUE_LATER}"[^>]*>`))?.[0];
@@ -26,9 +26,14 @@ it("has a button each for Steer and Queue on a linked computer's thread, and onl
   /** What the buttons that send say, in order. */
   const says = (html: string) => [...html.matchAll(/<button([^>]*type="submit"[^>]*)>([\s\S]*?)<\/button>/g)].flatMap(([, tag, content]) =>
     (/[" ]hidden[" ]/.test(tag) || /<span class="[^"]*hidden/.test(content) ? [] : [content.replace(/<[^>]*>/g, "")]));
-  expect([says(render(true, true, null, true)), says(render(false, true, null, true)), says(render(true, false, null, true))]).toEqual([["Queue", "Steer"], ["Queue"], []]);
+  expect([says(render(true, true, null, true)), says(render(false, true, null, true)), says(render(true, false, null, true))]).toEqual([["Queue", "Steer"], ["Queue"], ["Queue", "Steer"]]);
   expect(render(true, true, null, true)).toContain('aria-label="Steer the current turn"');
   expect(render(false, true, null, true)).toContain('aria-label="Queue for after this turn" title="Queue for after this turn"');
+  // Both wait for something to send.
+  expect(render(true, false, null, true).match(/<button[^>]*type="submit"[^>]* disabled=""/g)).toHaveLength(2);
+  const paused = render(true, true, { threadId: "t", items: [], paused: "You paused the queue." }, true);
+  expect(paused).toContain('aria-label="Queue until you resume"');
+  expect(paused).not.toContain("Queue for after this turn");
   // Here they're as they were.
   expect(says(render(true, true))).toEqual([""]);
 });
@@ -36,6 +41,16 @@ it("has a button each for Steer and Queue on a linked computer's thread, and onl
 it("keeps the queue button clear of where Stop shows once the message is sent, for a double-click", () => {
   const html = render(true, true);
   expect(html.indexOf(QUEUE_LATER)).toBeLessThan(html.indexOf("Stop options"));
+  // Those of a linked thread are wider, so nothing takes their place: they come last, whether there's a draft, it's being sent or it's gone.
+  for (const joins of [true, false]) {
+    const after = [[true, false], [true, true], [false, false]].map(([hasText, sending]) => {
+      const shown = render(joins, hasText!, null, true, sending);
+      expect(/aria-label="Stop(?! options)/.test(shown)).toBe(!hasText || sending);
+      return shown.slice(shown.indexOf("Stop options")).replaceAll(' disabled=""', "").replace(/[\s\S]*?<\/button>/, "").replace(/ id="[^"]*"/g, "");
+    });
+    expect(after[0]).toContain(joins ? "Steer" : "Queue");
+    expect(new Set(after).size).toBe(1);
+  }
 });
 
 it("knows when a message waits in the queue anyway", () => {

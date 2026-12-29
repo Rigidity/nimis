@@ -1,4 +1,5 @@
-// A queued message's editor while its computer is slow to answer. State is kept between renders here, and effects run.
+// A queued message's editor while its computer is slow to answer. The panel's state is kept between renders here, and its effects
+// run. Those of the editor inside it don't, so what becomes of a file's copy when that closes isn't tested here.
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -8,7 +9,8 @@ import { PAIRED_CALLS, PAIRED_CALLS_FEATURE } from "@shared/pairedCalls";
 import type { BackendEvent, NimisApi, ThreadQueue } from "@shared/types";
 import { pairedSession, setPairedPeers, withPairedThreads } from "./pairedApi";
 import { toast } from "sonner";
-import { drafts, threadDraftKey } from "./drafts";
+import { replyBlock } from "@shared/messageRefs";
+import { drafts, replyDraftKey, threadDraftKey } from "./drafts";
 import { pairedId, pairedPart } from "./pairedId";
 import { QueuePanel } from "./QueuePanel";
 import { queueEdits } from "./queueEdits";
@@ -117,7 +119,7 @@ async function linked(way: number[]) {
   [kept.values, kept.refs, kept.effects] = [[], [], []];
   const delays = [...way], onError = vi.fn();
   /** What its computer has: the message, or none once it was sent. */
-  const there = { text: "Later", held: null as string | null, sent: false, starts: false, saves: [] as string[], attached: [] as string[], staged: [] as string[][], refuses: "", away: false, answersLate: 0 };
+  const there = { text: "Later", held: null as string | null, sent: false, starts: false, saves: [] as string[], attached: [] as string[], staged: [] as string[][], refuses: "", away: false, answersLate: 0, answerLost: false };
   let queue: ThreadQueue | null = null;
   const travel = () => new Promise((done) => setTimeout(done, (delays.push(delays.shift()!), delays.at(-1))));
   const nimis = {
@@ -134,6 +136,7 @@ async function linked(way: number[]) {
         if (there.sent) refused = "That message isn't queued any more; it may have been sent.";
         else if (text !== undefined && there.refuses) [refused, there.refuses] = [there.refuses, ""];
         else if (editing) there.held = editor;
+        else if (text !== undefined && there.held !== null && there.held !== editor) refused = "This message is being edited in another window.";
         else if (there.held === null || there.held === editor) {
           there.held = null;
           if (text !== undefined) {
@@ -145,6 +148,7 @@ async function linked(way: number[]) {
             }
             there.sent = there.starts;
             await new Promise((done) => setTimeout(done, there.answersLate));
+            if (there.answerLost) refused = "It may or may not have happened.";
           }
         }
       }
@@ -310,6 +314,46 @@ describe("on a slow linked computer", () => {
       expect([vi.mocked(toast.info).mock.calls.length, onError.mock.calls.length]).toEqual([1, 0]);
       await end();
     }
+  });
+
+  it("doesn't bring back an edit that arrived without an answer", async () => {
+    const { there, press, pass, type, open, onError, end } = await linked([200]);
+    drafts.set(threadDraftKey(ID), "");
+    there.answerLost = true;
+    there.answersLate = 3000;
+    press("Edit");
+    await pass(2500, 50);
+    type("One");
+    press("Save");
+    await pass(8000, 50);
+    expect([there.saves, open(), onError.mock.calls.length]).toEqual([["One"], false, 1]);
+    there.sent = true;
+    await pass(3000, 50);
+    expect([drafts.get(threadDraftKey(ID)), vi.mocked(toast.info).mock.calls]).toEqual(["", []]);
+    await end();
+  });
+
+  it("moves the message it replies to along with the text", async () => {
+    const quote = replyBlock({ threadId: "x", seq: 3, title: "Login", author: "Claude", sent: "Tue", text: "It expires early." });
+    const { there, press, pass, type, end } = await linked([200]);
+    there.text = `${quote}\n\nWhy?`;
+    await pass(3000, 50);
+    press("Edit");
+    type("Why now?");
+    there.sent = true;
+    await pass(4000, 50);
+    expect([drafts.get(replyDraftKey(ID)), drafts.get(threadDraftKey(ID))]).toEqual([quote, "Why now?"]);
+    await end();
+  });
+
+  it("says when another window takes the message over", async () => {
+    const { there, press, pass, open, end } = await linked([200]);
+    press("Edit");
+    await pass(2500, 50);
+    there.held = "another";
+    await pass(3000, 50);
+    expect([open(), there.held, vi.mocked(toast.info).mock.calls]).toEqual([false, "another", [["That message is being edited in another window now."]]]);
+    await end();
   });
 
   it("goes on with what's typed after Save", async () => {

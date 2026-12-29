@@ -89,6 +89,11 @@ it("sends each kind of call with the ids its computer knows", async () => {
   await expect(api.reorderQueue(ID, [pairedPart(pairedId("trust", "t2"), "q1")])).rejects.toThrow("That isn't part of this thread.");
 });
 
+it("passes on whether a message was meant for the turn, for later or neither", async () => {
+  for (const later of [false, true, undefined]) await api.sendMessage(ID, "hi", [], false, [], later);
+  expect(asked.map((r) => (r as { args: unknown[] }).args)).toEqual([["hi", [], false, [], false], ["hi", [], false, [], true], ["hi", [], false, []]]);
+});
+
 it("copies files ahead in pieces the other computer can take, and drops them when sending fails", async () => {
   const data = Buffer.alloc(PAIRED_CHUNK_BYTES * 2 + 5, 7);
   const file = (data: Uint8Array, name: string) => ({ blob: new Blob([data as never]), name, mediaType: "" });

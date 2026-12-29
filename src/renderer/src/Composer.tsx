@@ -96,7 +96,7 @@ export const Composer = memo(function Composer({
   const joinsNow = joinsTurn && (quotes.length > 0 || !!reply || !isSlashCommand(draft.trim()));
 
   // Rejects when it fails, so the composer keeps the attachments to try again.
-  const send = async (files: PromptInputMessage["files"], later: boolean) => {
+  const send = async (files: PromptInputMessage["files"], later: boolean | undefined) => {
     try {
       const key = threadDraftKey(threadId);
       const body = joinMessage([...quotes.map(quoteBlock), trimMessage(readDraft(snapshot))]);
@@ -128,8 +128,8 @@ export const Composer = memo(function Composer({
       <PromptInput
         className={composerClass}
         onSubmitCapture={guard.onSubmitCapture}
-        // What's sent by a button that says Queue mustn't steer a turn that takes messages by the time it arrives.
-        onSubmit={(message, event) => send(message.files, queuesForLater(event.nativeEvent) || (linked && busy && !joinsNow))}
+        // What's sent by a button that says Queue mustn't steer a linked turn that takes messages by the time it arrives. Nor does a plain Send choose Steer.
+        onSubmit={(message, event) => send(message.files, queuesForLater(event.nativeEvent) || (linked ? (busy ? !joinsNow : undefined) : false))}
         {...COMPOSER_ATTACHMENT_PROPS}
       >
         <ComposerDropZone zone={dropZone} disabled={!canSend || guard.sending} />

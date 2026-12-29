@@ -84,6 +84,17 @@ describe("an unsaved queue edit", () => {
     expect(edits.prune("t", [])).toEqual([]);
   });
 
+  it("is done with once the message is seen as it was saved, though no answer came", () => {
+    const { edits } = setUp();
+    const kept = (text: string, seen: string) => {
+      edits.keep(item(), { ...typed(text), sent: "hi there", refused: true });
+      edits.arrived(item({ text: seen }));
+      return edits.prune("t", []).length;
+    };
+    // The last was typed back to what's there while the save may still arrive.
+    expect([kept("hi there", "hi there"), kept("hi there, all", "hi there"), kept("hi there", "hi"), kept("hi", "hi")]).toEqual([0, 1, 1, 1]);
+  });
+
   it("goes once saved, unless more was typed while the save was on its way", () => {
     const { edits } = setUp();
     edits.keep(item(), typed("hi there"));

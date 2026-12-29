@@ -169,7 +169,7 @@ A message waits in the queue anyway when:
 
 If you write into a turn an assistant started, the assistant hears that it finished, failed or was stopped, but not what was said. If work it left running goes on in the background, the assistant hears once that's over, or after five minutes if only a command still runs, unless you write again before then.
 
-For a [linked computer's thread](linked-devices.md#using-threads-on-another-computer), the message box has separate **Steer** and **Queue** buttons instead.
+For a [linked computer's thread](linked-devices.md#using-threads-on-another-computer), the message box has separate **Steer** and **Queue** buttons instead. Comments on changes and hands-free conversations there follow the rules above.
 
 ## Pausing a queue yourself
 

@@ -48,6 +48,19 @@ export class QueueEdits {
     if (kept) this.store.save(key, { text: JSON.stringify({ ...JSON.parse(kept), refused: true }) });
   }
 
+  /** Forgets an edit that `item` has by now, though the answer to saving it was lost. */
+  arrived(item: QueuedMessage): void {
+    const key = queueEditKey(item.threadId, item.id);
+    const kept = this.store.get(key);
+    if (!kept) return;
+    try {
+      const edit = JSON.parse(kept);
+      if (edit.sent?.trim() === item.text.trim() && same(item, edit)) this.forget(item);
+    } catch {
+      // Left for prune.
+    }
+  }
+
   keep(item: QueuedMessage, edit: QueueEdit): void {
     this.store.save(queueEditKey(item.threadId, item.id), { text: serialize(item, edit) });
   }

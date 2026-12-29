@@ -46,7 +46,8 @@ it("does what the button said on a linked computer's thread, though its turn may
     return (sendMessage.mock.calls as unknown[][]).map((args) => args[5]);
   };
   // Steer and Queue, then Queue alone, then Send with no turn running.
-  expect([await sent({}), await sent({ joinsTurn: false }), await sent({ joinsTurn: false, busy: false })]).toEqual([[true, false], [true, true], [true, false]]);
+  // That one isn't Steer: a turn may have started there meanwhile, and the usual rules say whether it joins.
+  expect([await sent({}), await sent({ joinsTurn: false }), await sent({ joinsTurn: false, busy: false })]).toEqual([[true, false], [true, true], [true, undefined]]);
   expect(await sent({ linked: false, joinsTurn: false })).toEqual([true, false]);
 });
 

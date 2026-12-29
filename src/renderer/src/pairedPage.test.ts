@@ -173,6 +173,11 @@ it("offers to steer a linked computer's turn when that computer says it can, wha
   queue = { threadId: "t1", paused: "You paused the queue.", items: [] } as never;
   expect([asks({ ...studio, canSteer: true }), asks(studio)]).toEqual(["Add to what Claude is doing…", expect.stringContaining("Queue a follow-up")]);
   expect(asks()).toContain("Queue a follow-up");
+  // The buttons say so too, and here too it's the queue that decides.
+  const sends = (host?: PairedHost) => Object.keys(page(host, { status: "running" }).buttons).filter((name) => /Queue (for|until)|Steer|Send to/.test(name));
+  expect([sends({ ...studio, canSteer: true }), sends(studio)]).toEqual([["Queue until you resume", "Steer the current turn"], ["Queue until you resume"]]);
+  queue = null;
+  expect(asks()).toBe("Add to what Claude is doing…");
 });
 
 it("holds written review comments while they can't be sent", async () => {

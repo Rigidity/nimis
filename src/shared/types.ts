@@ -2309,7 +2309,8 @@ export interface NimisApi {
   testNotification(topic: string, token: string): Promise<void>;
   /**
    * Sends the message. If the thread is busy it goes into the running turn, or waits in the queue if the turn
-   * can't take it now or it's for `later`.
+   * can't take it now or it's for `later`. On a linked computer's thread, false is the user's choice to steer, which
+   * goes ahead of what waits in the queue. Left out, the usual rules apply.
    * The text can be empty when there are attachments. Preserve setup intent if uploads
    * finish after setup fails, so a follow-up can't start a turn on its own.
    */

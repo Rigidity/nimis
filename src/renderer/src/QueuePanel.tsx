@@ -47,7 +47,8 @@ export function QueuePanel({ threadId, load: { queue, missing }, codex, busy, wa
   // Unsaved text is kept, but not attachments, so reopening the editor finds it.
   useEffect(() => {
     if (editing) queueEdits.keep(editing.item, editing);
-  }, [editing]);
+    queue?.items.forEach((m) => queueEdits.arrived(m));
+  }, [editing, queue]);
   /** Moves what messages that have left the queue went without to the message box, and says whether there was any. */
   const collect = (): boolean => {
     if (!queueRef.current) return false;
@@ -122,7 +123,8 @@ export function QueuePanel({ threadId, load: { queue, missing }, codex, busy, wa
   const run = (p: Promise<unknown>) => void p.catch(onError);
   const startEditing = (m: QueuedMessage) => {
     // One editor at a time: opening another lets the first go as it was.
-    if (editing && editing.id !== m.id) run(release(editing.id));
+    // After a save, which lets go too, the message can be gone, and the save's own answer says how that went.
+    if (editing && editing.id !== m.id) release(editing.id).catch((err: unknown) => editing.saving || onError(err));
     openEditor(m, { ...(queueEdits.find(m) ?? queueDraft(m)), attachments: m.attachments });
   };
   const openEditor = (m: QueuedMessage, draft: QueueEdit & { attachments: AttachmentInput[] }) => {
@@ -291,7 +293,7 @@ export function QueuePanel({ threadId, load: { queue, missing }, codex, busy, wa
                 onAttachmentsChange={(update) => setEditing((e) => (e?.id === editing.id ? { ...e, attachments: update(e.attachments) } : e))}
                 locked={locked}
                 saving={saving}
-                status={machine && locked ? `You can save once ${machine} is back.` : saving ? `Saving${machine ? ` on ${machine}` : ""}…` : machine && !editing.answered ? `Asking ${machine} to hold it…` : "Held until you save or cancel."}
+                status={machine && locked && saving ? `Waiting to hear from ${machine} whether this was saved.` : machine && locked ? `You can save once ${machine} is back.` : saving ? `Saving${machine ? ` on ${machine}` : ""}…` : machine && !editing.answered ? `Asking ${machine} to hold it…` : "Held until you save or cancel."}
                 onSave={saveEditing}
                 onCancel={cancelEditing}
               />
