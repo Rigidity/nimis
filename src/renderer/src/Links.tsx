@@ -553,8 +553,8 @@ function UrlChip({ item, text }: { item: UrlItem; text?: ReactNode }) {
 const DefaultLink = defaultComponents.a;
 const InsideLink = createContext(false);
 
-/** Whether the address is on the computer that opens it. */
-const isLoopback = (href: string) => URL.canParse(href) && /^(localhost|.+\.localhost|127\.[\d.]+|0\.0\.0\.0|\[::1?\])$/.test(new URL(href).hostname);
+/** Whether the address is on the computer that opens it, as browsers write such addresses. */
+const isLoopback = (href: string) => URL.canParse(href) && /^((.+\.)?localhost\.?|127\.[\d.]+|0\.0\.0\.0|\[::1?\]|\[::ffff:(7f[\da-f]{2}:[\da-f]+|0:0)\])$/.test(new URL(href).hostname);
 
 /** Streamdown's link: GitHub issue/PR and Jira ticket URLs as chips, anything else as usual. */
 function ResponseLink(props: ComponentProps<"a"> & ExtraProps) {

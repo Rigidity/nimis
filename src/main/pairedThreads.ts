@@ -8,7 +8,7 @@ import type { DesktopDirectory, DesktopRequest, DesktopResponse, DesktopThreadPa
 import { type CallOutcome, pairedAccess, type PairedCall, type PairedFetch, VIEW_SETTINGS } from "@shared/pairedCalls";
 import type { Backend } from "./backend";
 import type { Store } from "./db";
-import { computerSettings, PairedCalls, unreadable } from "./pairedCalls";
+import { computerSettings, PairedCalls, UNAVAILABLE, unreadable } from "./pairedCalls";
 
 const id = z.string().min(1);
 const turn = z.number().int().positive();
@@ -38,7 +38,6 @@ const request = z.discriminatedUnion("kind", [
   z.strictObject({ kind: z.enum(["interrupt", "stopTurn", "pause", "resume"]), ...change }),
 ]);
 const revision = (...values: unknown[]) => createHash("sha256").update(JSON.stringify(values)).digest("hex");
-const unavailable = "Thread unavailable on the owning computer.";
 const changed = "State changed on the owning computer. Refresh and review before continuing.";
 /** How long a call may take before its answer says it's still running. The asking computer stops waiting after 12 seconds (see desktopLan.ts). */
 const ANSWER_WITHIN_MS = 6000;
@@ -93,7 +92,7 @@ export class PairedThreads {
     if (kept?.id === id) {
       const now = await this.settled(kept);
       // It may have been hidden since. That it was deleted is what deleting it answers.
-      if (this.b.desktopView.hidden(id)) throw new Error(unavailable);
+      if (this.b.desktopView.hidden(id)) throw new Error(UNAVAILABLE);
       return now;
     }
     if (this.used.has(operation)) throw new Error("Already attempted. Check the owning computer before sending again.");
@@ -216,7 +215,7 @@ export class PairedThreads {
     const page = a.kind === "read" && this.shared(id) ? await this.page(id) : undefined;
     const thread = this.shared(id);
     if (!thread && a.kind === "read") return { missingThread: true };
-    if (!thread) throw new Error(unavailable);
+    if (!thread) throw new Error(UNAVAILABLE);
     if (a.kind === "sidebar") {
       recheck();
       if (a.revision !== this.rowRevision(thread, this.sidebarSettings(), b.liveTasks(), b.pendingApprovals())) throw new Error(changed);
@@ -239,7 +238,7 @@ export class PairedThreads {
         ? a.turn ? { turn: await b.reviewList(id, turnSource(a.turn)) } : { changes: await b.getChanges(id) }
         : { diff: await (a.turn ? b.turnDiff(id, a.turn, a.path) : b.getFileDiff(id, a.section, a.path, a.untracked)) };
       // It may have been hidden meanwhile.
-      if (!this.shared(id)) throw new Error(unavailable);
+      if (!this.shared(id)) throw new Error(UNAVAILABLE);
       return response;
     }
     // Silent replies have no inbox timestamp. Bind their acknowledgement to

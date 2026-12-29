@@ -280,7 +280,10 @@ type OwnSettings = "collapseToolCalls" | "intermediateText" | "loadRemoteImages"
   | "worktreesDir" | "clonesDir" | "utilityModel" | "relaunchPolicy" | "autoTitle" | "clearBuildAfterHours" | "resumeOnLaunch" | "autoLink" | "questionModes"
   | "suggestReplies" | "hideFromComputers" | "notifyPrActivity" | "resolveConflicts" | "editorCommand" | "terminalCommand" | "commitInstructions" | "buildSlots"
   | "workerModels" | "assistantProfiles";
-/** Fails to compile while a setting is in neither list, as a linked thread's page would silently use this computer's. */
+/**
+ * Fails to compile while a setting is in neither list. A page still sees this computer's value of the ones in `OwnSettings`,
+ * so move one to the list above before a thread's page goes by it.
+ */
 export const EVERY_SETTING_DECIDED: [Exclude<keyof Settings, keyof ComputerSettings | OwnSettings>] extends [never] ? true : never = true;
 /** The ones a page that only shows the thread has a use for. */
 export const VIEW_SETTINGS = ["autoSettleMerged", "cleanUpAfterHours"] as const satisfies readonly (keyof ComputerSettings)[];

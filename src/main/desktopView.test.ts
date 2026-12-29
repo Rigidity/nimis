@@ -262,6 +262,11 @@ it("keeps a hidden name out of a coordinator’s dashboard choice in the queue a
   const queue = backend.getQueue(open.id);
   expect(queue.items[0].text).toContain(TITLE);
   expect(view.queue(queue).items[0].text).not.toContain(TITLE);
+  // Names are plain text by their place, which is another once something was taken out.
+  const names = (text: string) => view.queue({ ...queue, items: [{ ...queue.items[0], text, fromUser: true, origin: { plainNames: [0] } }] }).items[0];
+  expect(names("$docs")).toMatchObject({ fromUser: true, origin: { plainNames: [0] } });
+  expect(names(queue.items[0].text)).not.toHaveProperty("origin");
+  expect(names(queue.items[0].text)).not.toHaveProperty("fromUser");
   await waitFor(() => !backend.getQueue(open.id).items.length, "dispatch");
   const message = backend.getEvents(open.id).findLast(e => e.event.kind === "user")!;
   expect(message.event).toMatchObject({ text: expect.stringContaining(TITLE) });

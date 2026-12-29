@@ -132,7 +132,8 @@ export const computerSettings = (all: Settings, only: readonly (keyof ComputerSe
 export const unreadable = (error: z.ZodError) => new Error(error.issues.some((i) => i.code === "too_big" && i.origin === "string")
   ? "That's too long for a linked computer." : "The linked computer couldn't read this request. Check that both run the same version of Nimis.");
 
-const UNAVAILABLE = "Thread unavailable on the owning computer.";
+/** What's said about a hidden thread as well as a missing one. */
+export const UNAVAILABLE = "Thread unavailable on the owning computer.";
 
 export class PairedCalls {
   constructor(private readonly b: Backend, private readonly store: Store, private readonly control: boolean) {}

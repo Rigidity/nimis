@@ -75,6 +75,21 @@ it("tells the thread's computer what was seen here, while it's looked at and can
   expect(told()).toEqual([]);
 });
 
+it("tells the app how the thread stands, and gives the page what its computer sent with it", async () => {
+  read = { ...read, conversation: { ...(read as { conversation: object }).conversation, thread: { ...thread, attentionAt: null }, replyReceipt: "r1", page: { settings: {}, usage: {}, tasks: { subagents: 2, otherTasks: 0 } } } };
+  await pairedSession(ID).load();
+  const onStatus = vi.fn();
+  const fork = { ...thread, id: "t2", title: "Fork", forkedFrom: { threadId: "t1", seq: 3 } };
+  const { props, close } = show({}, { onStatus, directory: { ...directory, threads: [thread, fork] } });
+  expect(onStatus).toHaveBeenCalledWith({ id: "t1", status: "idle", attentionAt: null });
+  // Without a time to wait on, what it's told it saw is the reply.
+  expect(asked[0]).toMatchObject({ kind: "seen", at: "r1" });
+  expect(props).toMatchObject({ tasks: { subagents: 2, otherTasks: 0 }, onOpenThread: open });
+  expect(JSON.stringify(props.family)).toContain('"t2"');
+  close();
+  expect(onStatus).toHaveBeenLastCalledWith();
+});
+
 it("lets another message go once the user has checked on an unsure one", async () => {
   await pairedSession(ID).load();
   unsure.set(ID, "It may not have arrived.");

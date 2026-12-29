@@ -295,6 +295,59 @@ it("lets go of a queued message by itself when that's found to have failed only 
   }
 });
 
+it("leaves a queued message's editor open when it was opened again before an earlier release turned out to have failed", async () => {
+  vi.useFakeTimers();
+  try {
+    const q = pairedPart(ID, "q1");
+    const told = () => asked.flatMap((r) => (r.kind === "call" ? [(r.args[1] as { editing: boolean }).editing] : []));
+    const change = (editing: boolean) => api.updateQueuedMessage(q, { editor: "e", editing });
+    /** Lets the editor's release hang, does `meanwhile`, and only then has the release fail. */
+    const late = async (meanwhile: () => Promise<unknown>) => {
+      asked = [];
+      let fail!: () => void;
+      answer = () => new Promise((_, reject) => (fail = () => reject(new Error("The other computer didn't get this. Try again."))));
+      const closing = expect(change(false)).rejects.toThrow(/didn't get this/);
+      await vi.advanceTimersByTimeAsync(0);
+      answer = () => ({ outcome: { state: "done" } });
+      await meanwhile();
+      fail();
+      await closing;
+      answer = () => ({ outcome: { state: "done" } });
+      await vi.advanceTimersByTimeAsync(20_000);
+      return told();
+    };
+    expect(await late(() => change(true))).toEqual([false, true]);
+    // Not opened after all, it's still held.
+    expect(await late(() => {
+      answer = () => { throw new Error("The other computer didn't get this. Try again."); };
+      return expect(change(true)).rejects.toThrow(/didn't get this/);
+    })).toEqual([false, true, false]);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it("doesn't use up its tries at letting go when the app only renders again", async () => {
+  vi.useFakeTimers();
+  try {
+    const same = [peer];
+    setPairedPeers(same);
+    let failing = true;
+    answer = () => { if (failing) throw new Error("The other computer didn't get this. Try again."); return { outcome: { state: "done" } }; };
+    await expect(api.updateQueuedMessage(pairedPart(ID, "q1"), { editor: "e", editing: false })).rejects.toThrow(/didn't get this/);
+    for (let i = 0; i < 10; i++) {
+      setPairedPeers(same);
+      await vi.advanceTimersByTimeAsync(10);
+    }
+    expect(asked).toHaveLength(1);
+    failing = false;
+    await vi.advanceTimersByTimeAsync(20_000);
+    expect(asked).toHaveLength(2);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
 it("answers a paused queue with ids this computer can act on", async () => {
   answer = () => ({ outcome: { state: "done", value: { threadId: "t1", paused: "user", items: [{ id: "q1", threadId: "t1", text: "later" }] } } });
   expect(await api.pauseQueue(ID)).toMatchObject({ threadId: ID, items: [{ id: pairedPart(ID, "q1"), threadId: ID }] });

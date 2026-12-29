@@ -1,6 +1,7 @@
 // `window.nimis` for threads on linked computers too. A call that names such a thread (see pairedId.ts) goes
 // to its computer, so the thread page's components work there unchanged, and so will new ones. A call that
-// can't go there fails: it's never carried out on this computer instead.
+// can't go there fails: it's never carried out on this computer instead. One that names no thread or project,
+// like getSettings, is about this computer, so shared pages take its value as a prop or use `fetchThere`.
 
 import type { DesktopRequest, DesktopResponse, DesktopState } from "@shared/desktop";
 import { type PAIRED_CALLS, PAIRED_CALLS_FEATURE, PAIRED_CHUNK_BYTES, pairedRule, type PairedCall, type PairedFetch } from "@shared/pairedCalls";
@@ -40,26 +41,31 @@ export const takesCalls = (peer: Pick<DesktopState, "features"> | undefined): bo
 const KEPT = 5;
 
 /**
- * Queued messages whose editor closed while their computer couldn't be told, which would hold them for good. By message and editor.
- * An error doesn't say whether that computer refused or was just gone, so it's asked `tries` more times, and again after it was away.
+ * Queued messages whose editor's last change isn't settled, by message and editor. One whose editor closed while its computer couldn't
+ * be told is `owed` a release, or it would be held for good. An error doesn't say whether that computer refused or was just gone, so
+ * it's asked `tries` more times, and again after it was away. Only the `latest` change decides: an editor opened again stays open.
  */
-const releases = new Map<string, { message: string; editor: string; tries: number }>();
+const edits = new Map<string, { message: string; editor: string; tries: number; owed: boolean; latest: number; busy: boolean }>();
 const TRIES = 3;
 /** When it's asked again if nothing else has the app look at the linked computers. */
 const RELEASE_RETRY_MS = 2500;
 function release(): void {
-  for (const [key, entry] of releases) {
-    const { trustId } = pairedRef(entry.message)!;
-    if (!peerOf(trustId)) releases.delete(key);
-    else if (!reachable(trustId)) entry.tries = TRIES;
-    else if (entry.tries > 0) void window.nimis.updateQueuedMessage(entry.message, { editor: entry.editor, editing: false }).catch(() => {});
+  for (const [key, edit] of edits) {
+    if (edit.busy) continue;
+    const { trustId } = pairedRef(edit.message)!;
+    if (!peerOf(trustId)) edits.delete(key);
+    else if (!reachable(trustId)) edit.tries = TRIES;
+    else if (edit.tries > 0) void window.nimis.updateQueuedMessage(edit.message, { editor: edit.editor, editing: false }).catch(() => {});
   }
 }
 
 /** The linked computers as they were last heard from. Reads and calls go by these. */
 export function setPairedPeers(next: readonly DesktopState[]): void {
-  peers = next;
-  release();
+  // The app says so each time it renders, which mustn't use up the tries.
+  if (next !== peers) {
+    peers = next;
+    release();
+  }
   for (const [thread, session] of sessions) {
     const { trustId, id } = pairedRef(thread)!;
     const peer = peerOf(trustId);
@@ -217,17 +223,17 @@ async function carried(ref: PairedRef, call: PairedCall, args: unknown[]): Promi
   return { args: [], upload: pairedRef(upload)!.part };
 }
 
-/** Whether a piece arrived doesn't matter: what it's part of won't be used. */
-const piece = (ref: PairedRef) => ({ lost: `Contact with ${machineName(peerOf(ref.trustId))} was lost.` });
+/** For what leaves nothing in doubt, like a file's piece or a draft: whether it arrived doesn't matter, as it won't be used. */
+const onlyLost = (ref: PairedRef) => ({ lost: `Contact with ${machineName(peerOf(ref.trustId))} was lost.` });
 
 /** Sends a file's piece in smaller ones, as a linked computer reads less at once than this one does. */
 async function sendPiece(ref: PairedRef, offset: number, data: string): Promise<void> {
   // Whole groups of 4 characters stand for 3 bytes each, so a cut between them needs no padding.
   const step = (Math.floor(PAIRED_CHUNK_BYTES / 3)) * 4;
-  for (let at = 0; at < data.length; at += step) await act(ref, "uploadChunk", [ref.part, offset + (at / 4) * 3, data.slice(at, at + step)], piece(ref));
+  for (let at = 0; at < data.length; at += step) await act(ref, "uploadChunk", [ref.part, offset + (at / 4) * 3, data.slice(at, at + step)], onlyLost(ref));
 }
 
-const start = async (ref: PairedRef, size: number) => pairedPart(ref.thread, (await act(ref, "startUpload", [size], piece(ref))) as string);
+const start = async (ref: PairedRef, size: number) => pairedPart(ref.thread, (await act(ref, "startUpload", [size], onlyLost(ref))) as string);
 
 /** A file on its way there is only copied: whatever it was for hasn't been sent, so it's safe to try again. */
 const copying = <T>(ref: PairedRef, copy: Promise<T>): Promise<T> => copy.catch((error: unknown) => {
@@ -285,23 +291,32 @@ async function route(name: string, ref: PairedRef, given: unknown[]): Promise<un
       const patch = args[1] as Parameters<NimisApi["updateQueuedMessage"]>[1];
       const message = given[0] as string;
       const key = `${message} ${patch.editor}`;
-      const before = releases.get(key);
-      releases.delete(key);
-      return act(ref, call, [ref.part, { ...patch, ...(patch.attachments && { attachments: ownFiles(ref, patch.attachments) }) }]).catch((error: unknown) => {
+      const edit = edits.get(key) ?? { message, editor: patch.editor, tries: TRIES + 1, owed: false, latest: 0, busy: false };
+      edits.set(key, edit);
+      const mine = ++edit.latest;
+      edit.busy = true;
+      if (patch.editing === false) edit.owed = true;
+      try {
+        const done = await act(ref, call, [ref.part, { ...patch, ...(patch.attachments && { attachments: ownFiles(ref, patch.attachments) }) }]);
+        if (mine === edit.latest) edits.delete(key);
+        return done;
+      } catch (error) {
+        if (mine !== edit.latest) throw error;
+        edit.busy = false;
+        const lost = error instanceof NoAnswer;
         // One that was to be opened isn't, though its computer may have been told.
-        const unsure = error instanceof NoAnswer;
-        if (patch.editing === false || (patch.editing && unsure)) {
-          releases.set(key, { message, editor: patch.editor, tries: unsure || !before ? TRIES : before.tries - 1 });
-          setTimeout(release, RELEASE_RETRY_MS);
-        } else if (before) releases.set(key, before);
+        if (patch.editing && lost) edit.owed = true;
+        if (lost) edit.tries = TRIES;
+        else if (patch.editing === false) edit.tries--;
+        if (edit.owed) setTimeout(release, RELEASE_RETRY_MS);
+        else edits.delete(key);
         throw error;
-      });
+      }
     }
     case "reorderQueue":
       return act(ref, call, [(args[0] as string[]).map((id) => ownPart(ref, id))]);
     case "draftCommitPr":
-      // It only writes a draft, so nothing is in doubt.
-      return act(ref, call, args, piece(ref));
+      return act(ref, call, args, onlyLost(ref));
     case "createThread": {
       const { projectId: _, hideFromComputers: _hide, links, fork, ...input } = given[0] as Parameters<NimisApi["createThread"]>[0];
       if (links?.length) throw new Error("Links can't be added to a new thread on another computer. Add them once it has started.");

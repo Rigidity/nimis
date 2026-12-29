@@ -417,6 +417,12 @@ it("takes arguments too long for a request ahead in pieces", async () => {
   const read = vi.spyOn(b.backend, "readUpload");
   await call(id, await upload(id, Buffer.from(JSON.stringify(["k", null]))));
   expect(read).toHaveBeenCalledWith(expect.any(String), PAIRED_ARGUMENTS_BYTES);
+  read.mockRestore();
+  const kept = await upload(id, Buffer.from("[1]"));
+  expect([b.backend.readUpload(kept, 2), b.backend.readUpload(kept, 3)?.toString()]).toEqual([null, "[1]"]);
+  // What came ahead is only read once.
+  await expect(call(id, kept)).rejects.toThrow(/couldn't read this request/);
+  expect(b.backend.readUpload(kept)).toBeNull();
 });
 
 it("limits what it starts, removes and downloads to what linked computers may have", async () => {

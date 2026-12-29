@@ -9,6 +9,7 @@ import type { ApprovalRequest, Settings, Thread } from "@shared/types";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { MessageResponse } from "@/components/ai-elements/message";
 import { drafts, threadDraftKey } from "./drafts";
+import { Owner } from "./decisionOwner";
 import { LinksContext, RESPONSE_COMPONENTS } from "./Links";
 import { NewThread } from "./NewThread";
 import { type PairedHost, pairedSession, setPairedPeers, startKey, unsure, withPairedThreads } from "./pairedApi";
@@ -77,6 +78,10 @@ it("has every header and message box control of a thread here on a linked comput
   expect(there.buttons).toEqual(here.buttons);
   expect(there.html).toContain("This thread runs on Studio");
   expect(here.html).not.toContain("This thread runs on");
+  const waiting = { status: "running", resumeWait: "busy" } as const;
+  expect(page(studio, waiting).html).toContain("Waiting to resume: Studio is low on memory");
+  expect(page(studio, waiting).html).not.toContain("this computer is low");
+  expect(page(undefined, waiting).html).toContain("Waiting to resume: this computer is low on memory");
 });
 
 it("keeps the page while the computer is away, says so and holds what acts on it", () => {
@@ -225,6 +230,23 @@ it("names the dashboard an unread answer is on", async () => {
   expect(text(pairedId("trust", "t1"))).toContain("See the dashboard on Studio for this answer");
 });
 
+it("opens a server a command started in its own computer's browser, once that can be told", async () => {
+  const { ItemList } = await vi.importActual<typeof import("./Timeline")>("./Timeline");
+  setPairedPeers([{ trustId: "trust", device: "studio-device", name: "Studio", online: true, features: [PAIRED_CALLS_FEATURE] } as unknown as DesktopState]);
+  const button = (threadId: string, held?: boolean) => {
+    const list = createElement(TooltipProvider, null, createElement(ItemList as never, {
+      items: [{ kind: "tools", key: "1", tools: [{ key: "1", id: "b", name: "Bash", at: 1, input: { command: "pnpm dev" }, denied: false, result: { text: "ready on http://localhost:3000/", isError: false } }] }],
+      liveAfter: null, days: false, ctx: { threadId, undone: [], intermediateText: "show", collapseToolCalls: "none", approvalFor: new Map(), revealed: new Map(), toolOverrides: new Map(), timeline: { agents: new Map() }, reveal() {}, onOpenLocal() {} },
+    } as never));
+    const html = renderToStaticMarkup(held === undefined ? list : createElement(Owner.Provider, { value: { device: "studio-device", trustId: "trust", grant: "g", disabled: false, held } }, list));
+    return html.split("<button").find((part) => part.includes("Open <span"))!.split("</button>")[0];
+  };
+  const there = pairedId("trust", "t1");
+  expect(button("t1")).not.toMatch(/on Studio| disabled=""/);
+  expect(button(there, false)).toMatch(/^(?!.* disabled="").* on Studio$/s);
+  expect(button(there, true)).toMatch(/ disabled="".* on Studio$/s);
+});
+
 it("doesn't send a draft again until an unsure message has been checked", () => {
   const sends = (host?: PairedHost) => {
     const id = host ? pairedId("trust", "t1") : "t1";
@@ -281,7 +303,8 @@ it("says what's on the other computer rather than opening it here", async () => 
   const link = (markdown: string) => renderToStaticMarkup(createElement(LinksContext.Provider, { value: { repo: null, links: [], jiraSites: [], threadId: there } }, createElement(MessageResponse, { components: RESPONSE_COMPONENTS }, markdown)));
   expect(link("[notes](file:///x/a.md)")).toContain("<button");
   expect(link("[the app](http://localhost:5173/a)")).toMatch(/^(?!.*(?:<button|href=)).*the app.*\(on Studio\)/s);
-  expect(link("[docs](https://example.com/localhost)")).toContain("href=");
+  for (const host of ["127.0.0.1", "127.1", "localhost.", "app.localhost", "0.0.0.0", "[::1]", "[::]", "[::ffff:127.0.0.1]"]) expect(link(`[the app](http://${host}:5173/a)`), host).not.toContain("href=");
+  for (const url of ["https://example.com/localhost", "https://localhost.example.com", "http://192.168.1.20:5173"]) expect(link(`[docs](${url})`), url).toContain("href=");
   expect(link("[app](file:///x/a.zip)")).toMatch(/^(?!.*(?:<button|href=)).*\(on Studio\)/s);
   const group = (id: string) => paletteGroups({
     page: null, search: "", projects: [], threads: [], currentThread: { ...base, id }, view: null, titling: new Set(), compacting: new Set(), attention: [], settings: { ...settings, editor: "vscode" },
@@ -292,7 +315,10 @@ it("says what's on the other computer rather than opening it here", async () => 
   expect(labels).toEqual(expect.arrayContaining([expect.stringMatching(/Cursor on Studio$/)]));
   expect([labels.some((l) => /other computers/.test(l)), group("t1").some((i) => /other computers/.test(i.label))]).toEqual([false, true]);
   const text = (element: ReactElement) => renderToStaticMarkup(createElement(TooltipProvider, null, element));
-  expect(text(createElement(DevServerChips, { ports: [3000], machine: "Studio", onOpen() {} }))).toMatch(/^(?!.*<button).*\(on Studio\)/s);
+  // Its browser opens a port's page, even from where this computer's own ports can't be shown.
+  vi.stubGlobal("location", { hostname: "192.168.1.20" });
+  const chip = (locked: boolean) => text(createElement(DevServerChips, { ports: [3000], machine: "Studio", locked, onOpen() {} }));
+  expect([chip(false), chip(true)]).toEqual([expect.stringMatching(/<button(?![^>]* disabled="").*\(on Studio\)/s), expect.stringMatching(/<button[^>]* disabled="".*\(on Studio\)/s)]);
   expect(openInLabel(there, "terminal", null)).toMatch(/ on Studio$/);
   const file = (size: number, id: string) => attachmentPreview({ kind: "file", name: "a.md", path: "/x/a.md", size }, id, true);
   expect([file(PAIRED_DOWNLOAD_BYTES, there)?.open, file(PAIRED_DOWNLOAD_BYTES + 1, there)?.open, file(PAIRED_DOWNLOAD_BYTES + 1, "t1")?.open]).toEqual([expect.any(Function), undefined, expect.any(Function)]);

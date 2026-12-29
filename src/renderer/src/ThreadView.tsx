@@ -45,7 +45,7 @@ import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { cn } from "@/lib/utils";
 import { agentName, capabilities, type ProviderId, providerLabel } from "@shared/providers";
-import { AlreadyShown, showError } from "./errors";
+import { AlreadyShown, errorText, NoAnswer, showError } from "./errors";
 import { Lockable } from "./Lockable";
 import { offered, type PairedHost } from "./pairedApi";
 import { LinkChips, LinksContext } from "./Links";
@@ -290,7 +290,8 @@ export const ThreadView = memo(function ThreadView({
   /** Closes the side chat for good. Another panel opening over it only hides it. */
   const endSideChat = () => {
     apply(showPanel(panelState, "sideChat", false));
-    void window.nimis.closeSideChat(thread.id).catch(showError);
+    void window.nimis.closeSideChat(thread.id).catch((err) =>
+      showError(err instanceof NoAnswer ? err : new Error(`The side chat was only hidden, not discarded. ${errorText(err)}`)));
   };
   const toggle = (id: PanelId) => {
     const { action, change } = togglePanel(panelState, id);
@@ -359,7 +360,13 @@ export const ThreadView = memo(function ThreadView({
   // something else is taking keys (a title being renamed, a queued message being edited, a dialog).
   // Not on a touch screen, where it would bring up the keyboard over the thread you came to read.
   const composer = useRef<HTMLTextAreaElement>(null);
-  const panelArea = useRef<HTMLDivElement>(null);
+  const panelStart = useRef<HTMLDivElement>(null);
+  /** Where focus goes in a tab once a notice above its panel is gone: the side chat's box, or else before the panel. */
+  const focusPanel = () => {
+    const start = panelStart.current;
+    const box = touchScreen() ? null : start?.parentElement?.querySelector<HTMLElement>(`${SIDE_CHAT} textarea`);
+    (box ?? start)?.focus();
+  };
   const draftReply = useCallback((text: string) => {
     if (!composer.current || composer.current.readOnly || composer.current.disabled) return;
     const key = threadDraftKey(thread.id);
@@ -480,7 +487,7 @@ export const ThreadView = memo(function ThreadView({
               title={thread.status === "error" ? (thread.error ?? undefined) : undefined}
             >
               <ThreadStatusIcon indicator={indicator} />
-              {indicatorLabel(thread, indicator, tasks)}
+              {indicatorLabel(thread, indicator, tasks, host?.name)}
             </span>
             {host && (
               <span className={cn("flex min-w-0 items-center gap-1.5 font-medium", host.blocked ? "text-warning" : "text-info")} title={`This thread runs on ${host.name}`}>
@@ -516,7 +523,7 @@ export const ThreadView = memo(function ThreadView({
               ref={imagesButton} disabled={!loaded} aria-haspopup="dialog" onClick={() => setImagesOpen(true)}>
               <Images /> Images
             </button>
-            <DevServerChips ports={thread.listeningPorts} machine={host?.name} onOpen={onOpenLocal} />
+            <DevServerChips ports={thread.listeningPorts} machine={host?.name} locked={locked} onOpen={onOpenLocal} />
             {thread.model && (
               <span className="flex items-center gap-1.5" title="Model">
                 <Cpu />
@@ -687,9 +694,15 @@ export const ThreadView = memo(function ThreadView({
         </div>
       </div>
       {panel && (
-        <div ref={panelArea} tabIndex={-1} className={cn("row-span-2 row-start-2 flex min-h-0 flex-col outline-none", panels.shown === "chat" ? "col-start-2" : "col-span-2 col-start-1")}>
+        <div className={cn("row-span-2 row-start-2 flex min-h-0 flex-col", panels.shown === "chat" ? "col-start-2" : "col-span-2 col-start-1")}>
           {/* The chat, which has them otherwise, is out of sight. */}
-          {host && panels.shown !== "chat" && <div className="px-3 pt-2 empty:hidden"><HostNotices host={host} focus={() => panelArea.current?.focus()} /></div>}
+          {host && panels.shown !== "chat" && (
+            <>
+              <div className="px-3 pt-2 empty:hidden"><HostNotices host={host} focus={focusPanel} /></div>
+              {/* Takes focus when a notice goes. The panel itself can't: clicking its text would focus it, and typing and scrolling go by that. */}
+              <div ref={panelStart} tabIndex={-1} className="outline-none" />
+            </>
+          )}
           <div className="flex min-h-0 flex-1">
           {panel === "changes" ? (
             <ChangesPanel onQuote={host?.viewOnly ? undefined : (added) => {
