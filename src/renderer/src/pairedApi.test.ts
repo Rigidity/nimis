@@ -311,7 +311,7 @@ it("never leaves a queued message held without its editor, nor lets go of one th
     expect(cases.length).toBeGreaterThan(2000);
     for (const [changes, answers, waits] of cases) {
       const name = JSON.stringify([changes, answers, waits]);
-      let held = false, open: number | null = null;
+      let held = false, open: number | null = null, saves = 0;
       const told: [editing: boolean | undefined, way: Way][] = [];
       const left = [...answers];
       asked = [];
@@ -321,7 +321,7 @@ it("never leaves a queued message held without its editor, nor lets go of one th
         const way = left.shift() ?? "done";
         const { editing } = (request as unknown as { args: [string, { editing?: boolean }] }).args[1];
         told.push([editing, way]);
-        if (way === "refused" || (editing === undefined && !held)) throw new Error("The other computer didn't get this. Try again.");
+        if (way === "refused") throw new Error("The other computer didn't get this. Try again.");
         held = !!editing;
         return (way === "lost" ? { unconfirmed: true } : { outcome: { state: "done" } }) as never;
       };
@@ -333,6 +333,7 @@ it("never leaves a queued message held without its editor, nor lets go of one th
         const edit = change === "open" ? i : open;
         if (change === "open") open = i;
         if (change === "close") open = null;
+        if (change === "save") saves++;
         const patch = change === "save" ? { text: "x" } : { editing: change === "open" };
         void api.updateQueuedMessage(q, { editor: "e", ...patch }).then(() => { if (change === "save" && open === edit) open = null; }, () => { if (change === "open" && open === edit) open = null; });
       };
@@ -343,9 +344,11 @@ it("never leaves a queued message held without its editor, nor lets go of one th
       }
       await vi.advanceTimersByTimeAsync(15_000);
       if (held) expect(open, name).not.toBeNull();
+      // What was typed is sent, even if the editor was closed or opened again since.
+      expect(told.filter(([editing]) => editing === undefined), name).toHaveLength(saves);
       // Nothing comes after an opening that worked, if that was the last change.
       const opened = told.findLastIndex(([editing]) => editing);
-      if (open !== null && told[opened]![1] === "done" && !told.some(([editing]) => editing === undefined)) expect([held, told.length], name).toEqual([true, opened + 1]);
+      if (open !== null && told[opened]![1] === "done" && !told.slice(opened).some(([editing]) => editing === undefined)) expect([held, told.length], name).toEqual([true, opened + 1]);
     }
   } finally {
     vi.useRealTimers();

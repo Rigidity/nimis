@@ -699,8 +699,8 @@ export const ThreadView = memo(function ThreadView({
           {host && panels.shown !== "chat" && (
             <>
               <div className="px-3 pt-2 empty:hidden"><HostNotices host={host} focus={focusPanel} /></div>
-              {/* Takes focus when a notice goes. The panel itself can't: clicking its text would focus it, and typing and scrolling go by that. */}
-              <div ref={panelStart} tabIndex={-1} />
+              {/* Takes focus when a notice goes. The panel itself can't: clicking its text would focus it, and typing and scrolling go by that. Its focus outline only shows if it has a height. */}
+              <div ref={panelStart} tabIndex={-1} role="group" aria-label={TAB_LABELS[panel].label} className="h-px" />
             </>
           )}
           <div className="flex min-h-0 flex-1">

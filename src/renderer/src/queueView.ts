@@ -23,7 +23,9 @@ export function queueHint(queue: ThreadQueue, busy: boolean, canSend = true, wai
 /** A message open in a queue panel's editor, as far as deciding whether it's still this editor's. */
 export interface OpenEdit {
   id: string;
-  /** The backend has shown it held by this editor. */
+  /** The backend has answered that it's open. Until then a linked computer's queue may still show an earlier hold of this editor's. */
+  answered: boolean;
+  /** The backend has shown it held by this editor since. */
   claimed: boolean;
   /** The queue as it was when the editor opened (an older hold of this editor's may still show there). */
   openedWith: ThreadQueue | null;
@@ -38,7 +40,7 @@ export interface OpenEdit {
 export function editHold(edit: OpenEdit | null, queue: ThreadQueue | null | undefined, editor: string): { claimed: boolean; closed: boolean; takenOver: boolean } {
   if (!edit || !queue) return { claimed: !!edit?.claimed, closed: false, takenOver: false };
   const open = queue.items.find((m) => m.id === edit.id);
-  const claimed = edit.claimed || (queue !== edit.openedWith && open?.editor === editor);
+  const claimed = edit.claimed || (edit.answered && queue !== edit.openedWith && open?.editor === editor);
   if (!open) return { claimed, closed: true, takenOver: false };
   const closed = claimed && open.editor !== editor;
   return { claimed, closed, takenOver: closed && open.editor !== null };

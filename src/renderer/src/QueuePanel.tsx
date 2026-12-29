@@ -12,6 +12,7 @@ import { cancelStaged, inlineBytesOf, pendingUploads, totalProgress, type Upload
 import { UploadProgressLine, useOpenRef } from "./ComposerAttachments";
 import { AttachmentList } from "./Attachments";
 import { drafts } from "./drafts";
+import { pairedRef } from "./pairedId";
 import { showError } from "./errors";
 import { type QueueEdit, queueEdits } from "./queueEdits";
 import { editHold, type OpenEdit, queueDraft, queueHint } from "./queueView";
@@ -34,7 +35,7 @@ export function QueuePanel({ threadId, load: { queue, missing }, codex, busy, wa
   const [editor] = useState(() => crypto.randomUUID());
   /** The message open in this panel's editor, with its draft and the message as it was when the editor opened (`item`). `opening` tells apart two edits of one message. The message it replies to (`quote`) is kept apart from its text. */
   const [editing, setEditing] = useState<(OpenEdit & QueueEdit & { opening: string; item: QueuedMessage; attachments: AttachmentInput[] }) | null>(null);
-  /** The last edit begun. A late error about an earlier one is no news, and mustn't close this one. */
+  /** The last edit begun, unless it was cancelled. A late error about another is no news, and mustn't close this one. */
   const begun = useRef<string>(undefined);
   const [dragging, setDragging] = useState<string | null>(null);
   const [drop, setDrop] = useState<{ id: string; place: DropPlace } | null>(null);
@@ -68,6 +69,8 @@ export function QueuePanel({ threadId, load: { queue, missing }, codex, busy, wa
   useEffect(() => {
     if (!closed) return;
     if (takenOver) toast.info("That message is being edited in another window now.");
+    // A linked computer's news can be older than this opening, which would then hold the message for no one.
+    if (editing && pairedRef(editing.id) && items.some((m) => m.id === editing.id)) void release(editing.id).catch(() => {});
     setEditing(null);
   }, [closed, takenOver]);
 
@@ -94,16 +97,20 @@ export function QueuePanel({ threadId, load: { queue, missing }, codex, busy, wa
     // One editor at a time: opening another lets the first go as it was.
     if (editing && editing.id !== m.id) run(release(editing.id));
     const opening = (begun.current = crypto.randomUUID());
-    setEditing({ id: m.id, opening, item: m, ...(queueEdits.find(m) ?? queueDraft(m)), attachments: m.attachments, claimed: false, openedWith: queue });
-    window.nimis.updateQueuedMessage(m.id, { editor, editing: true }).catch((err: unknown) => {
-      if (begun.current !== opening) return;
-      setEditing((e) => (e?.opening === opening ? null : e));
-      onError(err);
-    });
+    setEditing({ id: m.id, opening, item: m, ...(queueEdits.find(m) ?? queueDraft(m)), attachments: m.attachments, answered: false, claimed: false, openedWith: queue });
+    window.nimis.updateQueuedMessage(m.id, { editor, editing: true }).then(
+      () => setEditing((e) => (e?.opening === opening ? { ...e, answered: true } : e)),
+      (err: unknown) => {
+        if (begun.current !== opening) return;
+        setEditing((e) => (e?.opening === opening ? null : e));
+        onError(err);
+      },
+    );
   };
   const cancelEditing = () => {
     if (!editing) return;
     queueEdits.forget(editing.item);
+    begun.current = undefined;
     run(release(editing.id));
     setEditing(null);
   };
