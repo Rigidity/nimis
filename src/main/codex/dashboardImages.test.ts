@@ -4,7 +4,7 @@ import { expect, it, onTestFinished, vi } from "vitest";
 import { makeBackend, makeProject, waitFor } from "../../test/helpers";
 import { call, freePort, pair } from "../../test/pairedClient";
 import { RemoteAccess, type CallTable } from "../remote";
-import { imageName } from "../images";
+import { ImageFiles, imageName } from "../images";
 import { DashboardImages } from "./dashboardImages";
 import { FakeCodexServer } from "./fakeServer";
 import { CodexRunner } from "./runner";
@@ -23,7 +23,17 @@ const question = {
 
 it("attaches the first wrapped view immediately and pins only selected model outputs across restart", async () => {
   const turnId = "turn";
-  const server = new FakeCodexServer({ "turn/start": () => ({ turn: { id: turnId } }) });
+  const ctx = { threadId: "codex-thread", turnId };
+  const server = new FakeCodexServer();
+  server.handle("turn/start", p => {
+    // Same chunk as the start response, before the awaiting promise continues.
+    queueMicrotask(() => queueMicrotask(() => {
+      server.notify("turn/started", { ...ctx, turn: { id: turnId } });
+      server.notify("item/started", { ...ctx, item: { type: "userMessage", clientId: p.clientUserMessageId } });
+      server.notify("rawResponseItem/completed", { ...ctx, item: wrapped });
+    }));
+    return { turn: { id: turnId } };
+  });
   const t = await makeProject({
     backend: { findAgent: () => "/opt/codex" },
     runner: (th, hooks) => new CodexRunner(th, hooks, () => server, async () => []),
@@ -34,9 +44,6 @@ it("attaches the first wrapped view immediately and pins only selected model out
   await waitFor(() => !!server.last("turn/start"), "start");
   await new Promise<void>(resolve => setImmediate(resolve));
   expect(server.last("thread/start")?.experimentalRawEvents).toBe(true);
-  const ctx = { threadId: "codex-thread", turnId };
-  server.notify("turn/started", { ...ctx, turn: { id: turnId } });
-  server.notify("item/started", { ...ctx, item: { type: "userMessage", clientId: server.last("turn/start")!.clientUserMessageId } });
   const raw = (item: object, context = ctx) => server.notify("rawResponseItem/completed", { ...context, item });
   const completed = (item: object) => server.notify("item/completed", { ...ctx, item });
   let calls = 0;
@@ -52,9 +59,8 @@ it("attaches the first wrapped view immediately and pins only selected model out
     raw(output, context);
     expect((await ask(question, context)).error).toMatch(/current thread/);
   }
-  raw(output);
+  raw({ ...output, call_id: "unknown" });
   raw({ type: "message", role: "user", content: [image(png)] });
-  raw(wrapped);
   completed({ type: "imageView", id: "exec-nested", path: "missing.png" });
   expect((await ask(question)).error).toMatch(/No saved image.*path/);
   expect(backend.getDashboard().items).toHaveLength(0);
@@ -77,7 +83,25 @@ it("attaches the first wrapped view immediately and pins only selected model out
   raw(normal);
   completed({ type: "imageView", id: "read", path: "missing.png" });
   raw({ type: "function_call_output", call_id: "read", output: [image(other), image(unused)] });
-  const updated = await ask({ ...question, itemId: result.itemId, image: undefined, options });
+  const change = { ...question, itemId: result.itemId, image: undefined, options };
+  const { answer } = t.store.dashboard.answer(result.itemId, 1, {
+    kind: "ask-back", choice: null, note: "Why?", device: null, client: null,
+  }, Date.now()).item;
+  const original = ImageFiles.prototype.save;
+  const save = vi.spyOn(ImageFiles.prototype, "save");
+  expect((await ask(change)).error).toMatch(/on its way|haven't been told/);
+  expect(save).not.toHaveBeenCalled();
+  t.store.dashboard.setDelivery([answer!.id], "sent");
+  save.mockImplementationOnce(function (this: ImageFiles, ...args) {
+    return original.apply(this, args);
+  }).mockReturnValueOnce(null);
+  const both = { ...change, image: { ...preview, number: 3 } };
+  expect((await ask(both)).error).toMatch(/Could not save/);
+  save.mockRestore();
+  expect(backend.toolImage(id, imageName("image/png", unused)!)).toBeNull();
+  expect(backend.toolImage(id, file)).toEqual(image(png).image_url);
+  expect(t.store.dashboard.get(result.itemId)?.revision).toBe(1);
+  const updated = await ask(change);
   expect(updated.images).toEqual({ question: "none", options: ["saved", "none"] });
   expect(backend.toolImage(id, imageName("image/png", unused)!)).toBeNull();
   raw({ ...wrapped, call_id: "shot" });
@@ -92,6 +116,22 @@ it("attaches the first wrapped view immediately and pins only selected model out
   server.notify("turn/completed", { ...ctx, turn: { id: turnId, status: "completed" } });
   await waitFor(() => t.statusOf(id) === "idle", "turn end");
   expect(() => backend.questionImage(id, "tool", 1)).toThrow(/active turn/);
+  // A continued turn has a fresh list even when the wrapper reuses a call id.
+  server.handle("turn/start", () => ({ turn: { id: "next" } }));
+  backend.sendUserMessage(id, "Another preview");
+  await waitFor(() => server.count("turn/start") === 2, "next turn");
+  await new Promise<void>(resolve => setImmediate(resolve));
+  const next = { ...ctx, turnId: "next" };
+  server.notify("turn/started", { ...next, turn: { id: "next" } });
+  server.notify("item/started", { ...next, item: { type: "userMessage", clientId: server.last("turn/start")!.clientUserMessageId } });
+  raw(wrapped);
+  raw(output);
+  expect(() => backend.questionImage(id, "tool", 1)).toThrow(/No saved image/);
+  raw(wrapped, next);
+  raw(output, next);
+  expect(backend.questionImage(id, "tool", 1)).toBe(file);
+  server.notify("turn/completed", { ...next, turn: { id: "next", status: "completed" } });
+  await waitFor(() => t.statusOf(id) === "idle", "continued turn end");
   await backend.shutdown();
   const { backend: reopened, store } = await makeBackend(t.dir);
   expect(reopened.dashboardAgents.list(id, {}).items[0]).toMatchObject({ images: updated.images });
@@ -126,10 +166,30 @@ it("counts forwarded wrapper images once and refuses missing or invalid bytes wi
   expect(previews.nested("ordinary")).toBe(false);
   previews.accept(output, take);
   expect(take.mock.calls).toEqual([[{ mediaType: "image/png", data: png }]]);
+  const wait = { type: "function_call", namespace: "functions", name: "wait" };
+  previews.accept({ ...wait, call_id: "later" }, take);
+  previews.accept({ type: "function_call_output", call_id: "later", output: [image(png)] }, take);
+  expect(take).toHaveBeenCalledTimes(2);
+  expect(take).toHaveBeenLastCalledWith({ mediaType: "image/png", data: png });
   for (const url of ["https://example.invalid", "file:///tmp/test.png", "data:image/png;base64,AAAA", "data:image/png;base64,iVBORw0KGgo=!!!!"]) {
+    take.mockClear();
     const call_id = url;
-    previews.accept({ type: "function_call", namespace: "functions", name: "wait", call_id }, take);
+    previews.accept({ ...wait, call_id }, take);
     previews.accept({ type: "function_call_output", call_id, output: [{ type: "input_image", image_url: url }] }, take);
-    expect(take).toHaveBeenLastCalledWith(null);
+    expect(take.mock.calls).toEqual([[null]]);
   }
+});
+
+it("limits the size of individual images and total preview data per turn", () => {
+  const bytes = Buffer.alloc(8 * 1024 * 1024 + 1);
+  Buffer.from(png, "base64").copy(bytes);
+  const full = image(bytes.subarray(0, -1).toString("base64"));
+  const previews = new DashboardImages();
+  const sizes: (number | null)[] = [];
+  const capture = (item: object) => previews.accept(item, data => sizes.push(data && data.data.length));
+  capture(normal);
+  capture({ type: "function_call_output", call_id: "read", output: [image(bytes.toString("base64"))] });
+  capture(wrapped);
+  capture({ ...output, output: [full, full] });
+  expect(sizes).toEqual([null, 4 * Math.ceil((bytes.length - 1) / 3), null]);
 });

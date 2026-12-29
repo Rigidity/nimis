@@ -183,9 +183,9 @@ export class DashboardNotes {
     if (before?.body.saved) body.saved = true;
     if (before?.body.movedToTry) body.movedToTry = true;
     const images = image && [{ file: this.backend.questionImage(self, image.source, image.number), alt: oneLine(image.alt), option: null }];
-    this.backend.saveQuestionImages(self, images);
     const stored = images ? { ...body, images } : body;
-    const item = before ? dashboard.reword(before.id, stored, this.now()) : dashboard.add({ body: stored, ...this.about(caller), leadId: caller.parentId }, this.now());
+    const item = this.backend.withQuestionImages(self, () => before ? dashboard.reword(before.id, stored, this.now())
+      : dashboard.add({ body: stored, ...this.about(caller), leadId: caller.parentId }, this.now()));
     this.backend.dashboard.changed();
     return item;
   }

@@ -389,6 +389,11 @@ export class CodexRunner implements AgentRunner {
       approvalPolicy: policy.approvalPolicy,
       ...(policy.permissions ? { permissions: policy.permissions } : { sandboxPolicy: policy.sandboxPolicy }),
       cwd: this.thread.cwd,
+    }, result => {
+      // Bind in wire order. The first tool can arrive in the same chunk,
+      // before the promise continuation runs. A replacement turn has no claim.
+      if (this.startingInput === item.uuid && isObj(result) && isObj(result.turn) && typeof result.turn.id === "string")
+        this.previewTurn = result.turn.id;
     });
     const request = compact ? conn.request("thread/compact/start", { threadId }) : start();
     request.then(
@@ -404,9 +409,6 @@ export class CodexRunner implements AgentRunner {
           return conn.fail(err);
         }
         const turn = isObj(result) && isObj(result.turn) ? result.turn : null;
-        // A provider turn can replace this one before its completion. Only the matching
-        // start response identifies which turn may use this message's images.
-        if (this.startingInput === item.uuid && turn && typeof turn.id === "string") this.previewTurn = turn.id;
         if (this.turnId === "" && turn && typeof turn.id === "string") this.turnStarted(turn.id);
       },
       (err) => {

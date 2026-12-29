@@ -1,5 +1,5 @@
 // The agents' half of the dashboard: asking without stopping, recording a choice made for now, seeing
-// what's open and closing it. These tools only save text and references to existing images inside Nimis.
+// what's open and closing it. Selected previews stay with the thread inside Nimis.
 // None can approve anything or answer for the user, which is why ask_user and close_item skip the ordinary permission check
 // (see RunnerHooks.requestApproval in backend.ts).
 
@@ -34,7 +34,7 @@ const reliedOn = z.strictObject({
 });
 
 export const dashboardImage = z.strictObject({
-  source: z.enum(["attachment", "tool"]).describe("Main agent only. Images attached to the message that started this turn, or images returned by your completed tools since then. In Codex, return the image with image(...) and finish the call before asking. Paths alone do not count."),
+  source: z.enum(["attachment", "tool"]).describe("Main agent only. Images attached to the message that started this turn, or images returned by your completed tools since then. With functions.exec, forward images with image(...) and finish the call before asking. Resumed or forked Codex sessions may only supply paths. Use an attachment or screenshot instead."),
   number: z.number().int().positive().describe("Which image from that source, starting at 1 in conversation order."),
   alt: line(MAX.consequence).describe("Describe the relevant visual difference for someone who can't see it. Leave out secrets."),
 }).optional().describe("Show an existing image from this thread. Use only images safe for the dashboard. Keep the text understandable alone. On update, omit to remove.");
@@ -175,15 +175,15 @@ export class DashboardAgents {
     const stored = images ? { ...body, images } : body;
     if (before) {
       this.hear(before);
-      this.backend.saveQuestionImages(self, images);
-      return this.result(dashboard.reword(before.id, stored, this.now(), pr), warning);
+      return this.result(this.backend.withQuestionImages(self, () => dashboard.reword(before.id, stored, this.now(), pr)), warning);
     }
     const twin = this.twin(self, body, pr, images);
     if (twin) return { ...this.repeated(twin), images: this.imageStatus(twin) };
     const limit = this.limit(caller, body);
     if (limit) throw new Error(limit);
-    this.backend.saveQuestionImages(self, images);
-    return this.result(dashboard.add({ body: stored, ...this.backend.dashboard.about(caller), pr, toolUseId }, this.now()), warning);
+    const item = this.backend.withQuestionImages(self, () =>
+      dashboard.add({ body: stored, ...this.backend.dashboard.about(caller), pr, toolUseId }, this.now()));
+    return this.result(item, warning);
   }
 
   /** Resolve positions once, before saving. Never read a caller-supplied path, URL or thread id. */

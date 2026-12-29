@@ -13,7 +13,7 @@ import { NO_PROJECT, generalTasks, importedMessage } from "@shared/types";
 import { canResend, resendsIn, type UnreadMessage } from "@shared/unreadMessages";
 import { newThreadDefaults, type NewThreadDefaults } from "@shared/projectDefaults";
 import { questionSource } from "./linkedQuestions";
-import { DASHBOARD_LIMITS, DEFAULT_QUESTION_MODES, QUESTION_MODES, type QuestionMode, chosenQuestionMode, type DashboardReply } from "@shared/dashboard";
+import { DASHBOARD_LIMITS, DEFAULT_QUESTION_MODES, QUESTION_MODES, type QuestionMode, chosenQuestionMode, type DashboardReply, type DashboardItem } from "@shared/dashboard";
 import { questionsChanged } from "@shared/questionGuidance";
 import { recapLine } from "./recapLine";
 import { Dashboard, type DashboardHost } from "./dashboard";
@@ -25,7 +25,7 @@ import { STALE_DECISION, prIdentity, workDecision, type DecisionResponse, type P
 import { notificationOrigin } from "../shared/notificationOrigin";
 import { mergeEdits } from "../shared/mergeSettings";
 import { createHash, randomUUID } from "node:crypto";
-import { accessSync, constants, rmdirSync, copyFileSync, lstatSync, mkdirSync, mkdtempSync, existsSync, readdirSync, readlinkSync, statSync } from "node:fs";
+import { accessSync, unlinkSync, constants, rmdirSync, copyFileSync, lstatSync, mkdirSync, mkdtempSync, existsSync, readdirSync, readlinkSync, statSync } from "node:fs";
 import { homedir, totalmem } from "node:os";
 import { basename, dirname, isAbsolute, join, resolve, sep } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
@@ -3663,20 +3663,37 @@ export class Backend {
     if (!files) throw new Error("Some images from this source are missing, so their numbers are uncertain. Omit the image.");
     const file = files[number - 1];
     if (!file) throw new Error(`No saved image at that position in this turn. ${files.length} available from ${source}. ` +
-      (source === "tool" ? "Finish the tool call and return the image first. A path alone cannot be attached. Resumed Codex sessions may only report a path. " : "") +
+      (source === "tool" ? "Return the image and finish the tool call first. Resumed or forked Codex sessions may only report a path. Use a starting message attachment or a browser screenshot instead. " : "") +
       "Check the source and number or omit the image.");
     return file;
   }
 
-  /** Only persist selected outputs after validating the whole dashboard request. */
-  saveQuestionImages(threadId: string, selected?: { file: string }[]) {
-    if (!selected) return;
+  /** Check ownership and delivery before writing previews. If any write fails,
+   * undo the item and only the files this call created, keeping a retry possible. */
+  withQuestionImages(threadId: string, change: () => DashboardItem): DashboardItem {
     const previews = this.previewImages(threadId)?.previews;
-    for (const { file } of selected) {
-      const image = previews?.get(file);
-      if (image && this.images?.save(threadId, image.mediaType, image.data) !== file)
-        throw new Error("Could not save the dashboard image. Retry or omit it.");
-      previews?.delete(file);
+    if (!previews?.size) return change();
+    const created: string[] = [];
+    try {
+      const item = this.store.dashboard.atomic(() => {
+        const item = change();
+        for (const { file } of item.images ?? []) {
+          const image = previews.get(file);
+          if (!image) continue;
+          const existing = this.images?.path(threadId, file);
+          if (!this.images || this.images.save(threadId, image.mediaType, image.data) !== file)
+            throw new Error("Could not save the dashboard image. Retry or omit it.");
+          if (!existing) created.push(this.images.path(threadId, file)!);
+        }
+        return item;
+      });
+      for (const { file } of item.images ?? []) previews.delete(file);
+      return item;
+    } catch (error) {
+      for (const path of created) {
+        try { unlinkSync(path); } catch { /* Never return a local path in tool feedback. */ }
+      }
+      throw error;
     }
   }
 
