@@ -520,7 +520,7 @@ it("tells nothing of its accounts, and gives each thread the usage it goes by", 
   report("claude", 0.9, 9);
   report(spare, 0.3, 5);
   report(work, 0.6, 7);
-  const weekly = (usage: unknown) => Object.entries(usage as Record<string, { windows: { utilization: number }[] }>).map(([key, { windows }]) => [key, windows[0]!.utilization]);
+  const weekly = (usage: unknown) => Object.entries(usage as Record<string, { windows: { id: string; utilization: number }[] }>).map(([key, { windows }]) => [key, windows.find((w) => w.id === "seven_day")?.utilization]);
   const read = await x.ui({ op: "thread", ...target(), request: { kind: "read", id, after: 0 } });
   expect(weekly(read.conversation!.page!.usage)).toEqual([["claude", 0.6]]);
   // A new thread would go to one that isn't stopped, and with all of them stopped, to the first that starts again.
