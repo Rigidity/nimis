@@ -63,6 +63,7 @@ function withoutOutcomes(text: string): string {
 /** What Nimis calls an account, by the name the user gave it, whose provider's name is all another computer is told. */
 const ACCOUNT_NAME = /\b(Claude Code|Codex) \((?:[^()]|\([^()]*\)){1,60}\)/g;
 export const withoutAccountNames = (text: string): string => text.replace(ACCOUNT_NAME, "$1");
+const unnamedRow = (row: WatchDisplay): WatchDisplay => "github" in row ? row : { ...row, body: withoutAccountNames(row.body), ...(row.error && { error: withoutAccountNames(row.error) }) };
 
 export class DesktopView {
   constructor(private readonly store: DesktopStore) {}
@@ -211,7 +212,7 @@ export class DesktopView {
         const lead = this.hidden(event.delegatedBy);
         const written = this.quotes(event.text);
         const text = event.fromUser ? written : event.fromNimis && this.mentions(written) && !isNimisNote(written) ? HIDDEN_UPDATE : this.messageText(written);
-        const rows = event.watchUpdates?.filter((row: WatchDisplay) => !this.mentions(row)).map((row) => "request" in row && row.request
+        const rows = event.watchUpdates?.filter((row: WatchDisplay) => !this.mentions(row)).map(unnamedRow).map((row) => "request" in row && row.request
           ? { ...row, body: row.body.replace(WAITING_CALL, "$1."), request: row.request.replace(REQUEST, "$1.") } : "body" in row ? { ...row, body: this.withoutAsks(row.body) } : row);
         const scheduled = this.scheduled(event.scheduled);
         if (!lead && text === event.text && !rows && scheduled === event.scheduled) return event;

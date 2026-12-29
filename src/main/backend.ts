@@ -1707,6 +1707,7 @@ export class Backend {
           return true;
         },
         checkAccount: (account, model) => void this.newAccount(providerOfModel(model), { account, despiteStop: true }),
+        keptAccount: (threadId, provider) => this.keptAccount(threadId, provider),
         usageStopped: (thread, starts) => {
           const chosen = this.chooseAccount(thread.provider, starts ? { lead: thread.id } : { account: threadAccount(thread) });
           if (chosen.key === null && !chosen.stopped) throw new Error(chosen.why);
@@ -2685,7 +2686,7 @@ export class Backend {
     const was = this.accounts.blocked(key);
     this.accounts.update(key, patch);
     const blocked = this.accounts.blocked(key);
-    if (blocked && !was) this.stopAccountWork(key, blocked, this.accountPause(key));
+    if (blocked && !was) this.stopAccountWork(key, `${blocked} Then send your last message again.`, this.accountPause(key));
     if (was && !blocked) this.readUsageAgain(key);
     // A stop goes by the account's name.
     this.updateUsageStop();
@@ -8438,20 +8439,8 @@ export class Backend {
    */
   regenerateOpenTitles(): Promise<BulkTitleResult> {
     // Not async: a call while a run is going returns that run's own promise.
-    try {
-      const accounts = this.titleAccounts();
-      if (accounts.every((account) => this.halted(account))) this.checkUsageStop(accounts[0]);
-    } catch (err) {
-      return Promise.reject(err);
-    }
     this.bulkTitling ??= this.runBulkTitling().finally(() => (this.bulkTitling = null));
     return this.bulkTitling;
-  }
-
-  /** The accounts that would name the open threads. */
-  private titleAccounts(): AccountKey[] {
-    const accounts = new Set(this.store.listThreads().filter((t) => t.settledAt === null).map((t) => this.utilityModel(t.id).account));
-    return accounts.size ? [...accounts] : [this.utilityModel().account];
   }
 
   private async runBulkTitling(): Promise<BulkTitleResult> {
@@ -8459,11 +8448,14 @@ export class Backend {
     const result: BulkTitleResult = { renamed: 0, failed: 0, error: null };
     /** Those left alone because nothing may run on the account that would name them. */
     let held: string | null = null;
+    const accounts = new Set<AccountKey>();
     // Checked as each thread's turn comes, so one settled, deleted or renamed by hand meanwhile is skipped, as is the rest once work stops.
     const due = (id: string) => {
       const thread = this.store.getThread(id);
       if (!thread || thread.settledAt !== null || thread.titleSource === "user" || this.deleting.has(id) || this.titling.has(id)) return false;
-      const why = this.halted(this.utilityModel(id).account);
+      const { account } = this.utilityModel(id);
+      accounts.add(account);
+      const why = this.halted(account);
       if (why) {
         result.failed++;
         held ??= why;
@@ -8484,8 +8476,8 @@ export class Backend {
     };
     await Promise.all(Array.from({ length: BULK_TITLE_CONCURRENCY }, worker));
     // Cut short: the calls in flight were cancelled and the rest skipped.
-    const stops = this.titleAccounts().map((account) => this.halted(account));
-    if (stops.every(Boolean)) throw new Error(`Renamed ${result.renamed} ${result.renamed === 1 ? "thread" : "threads"} before ${stops[0]}`);
+    const stops = [...accounts].map((account) => this.halted(account));
+    if (stops.length && stops.every(Boolean)) throw new Error(`Renamed ${result.renamed} ${result.renamed === 1 ? "thread" : "threads"} before ${stops[0]}`);
     return { ...result, error: result.error ?? held };
   }
 
@@ -9861,8 +9853,8 @@ export class Backend {
     // A push to an open PR has nothing to write.
     if (!write || (pr && !state.uncommitted)) return { ...draft, ...fallback, note: null };
     if (!this.titler.complete) return { ...draft, ...fallback, note: "The model for names and summaries isn't available, so these start from the thread's title." };
-    if (this.accounts.blocked(utility.account)) return { ...draft, ...fallback, note: "The account for names and summaries can't be used now, so these start from the thread's title." };
-    if (this.stopped(utility.account)) return { ...draft, ...fallback, note: "The provider of the model for names and summaries is stopped at its usage limit, so these start from the thread's title." };
+    const halted = this.halted(utility.account);
+    if (halted) return { ...draft, ...fallback, note: `These start from the thread's title. ${halted}` };
     const project = this.store.getProject(thread.projectId);
     const context = buildTitleContext(thread, project?.name ?? "", liveEvents(this.store.listEvents(threadId)), false);
     const input = commitPrInput(threadSections(context).join("\n\n"), await changeSummary(cwd, state), await prTemplate(cwd), this.getSettings().commitInstructions);

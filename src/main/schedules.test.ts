@@ -1486,7 +1486,7 @@ describe("the schedule timer", () => {
       followUpInput: () => { throw new Error("Unexpected delegated follow-up"); },
       checkParticipants: () => { throw new Error("Unexpected delegated follow-up"); },
       assistantRevision: () => { throw new Error("Unexpected assistant schedule"); },
-      followUpReady: () => false, usageStopped: () => false, checkAccount: () => {},
+      followUpReady: () => false, usageStopped: () => false, checkAccount: () => {}, keptAccount: () => undefined,
       getThread: () => undefined,
       createThread: async (input) => {
         started.push(input.prompt);

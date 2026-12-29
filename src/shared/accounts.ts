@@ -132,11 +132,11 @@ export function automaticBlocked(provider: ProviderId, accounts: readonly Provid
   const name = providerLabel(provider);
   const choices = automaticChoices(own);
   if (!choices.length) {
-    return { stopped: false, why: own.some(usable) ? `Automatic has no ${name} account that's ready. Pick an account, or tick one in Settings → General on the computer Nimis runs on.`
+    return { stopped: false, why: own.some(usable) ? `Automatic has no ${name} account that's ready. Start a thread on one you pick, or tick one in Settings → General on the computer Nimis runs on.`
       : `No ${name} account can be used. Turn one on or check its sign-in in Settings → General on the computer Nimis runs on.` };
   }
   const stops = choices.map((a) => stopOf(a.key));
   if (!stops.every((s) => s !== null)) return null;
   const each = stops.map((stop, i) => `${accountName(choices[i].key, accounts)} is at ${formatPercent(stop.window.utilization)}${until(stop) ? `, and resets in ${until(stop)}` : ""}`);
-  return { stopped: true, why: `Every ${name} account that Automatic can use is stopped, as Settings say to at ${stops[0].percent}% of the weekly limit. ${each.join(". ")}. New work can start when one resets, or when you raise or turn off that setting.${own.some((a) => usable(a) && !choices.includes(a) && !stopOf(a.key)) ? " You can also pick another account." : ""}` };
+  return { stopped: true, why: `Every ${name} account that Automatic can use is stopped, as Settings say to at ${stops[0].percent}% of the weekly limit. ${each.join(". ")}. New work can start when one resets, or when you raise or turn off that setting.${own.some((a) => usable(a) && !choices.includes(a) && !stopOf(a.key)) ? " You can also start a thread on another account." : ""}` };
 }

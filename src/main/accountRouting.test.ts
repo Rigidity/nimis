@@ -323,7 +323,7 @@ describe("an account's own state", () => {
     t.backend.sendMessage(held, "queued");
     t.backend.updateAccount(work, { off: true });
     await waitFor(() => t.statusOf(held) === "idle", "its thread to stop");
-    expect(t.backend.getEvents(held).at(-1)!.event).toMatchObject({ kind: "error", text: "Codex (Work) is turned off. Turn it on in Settings → General on the computer Nimis runs on." });
+    expect(t.backend.getEvents(held).at(-1)!.event).toMatchObject({ kind: "error", text: "Codex (Work) is turned off. Turn it on in Settings → General on the computer Nimis runs on. Then send your last message again." });
     expect(t.backend.getQueue(held)).toMatchObject({ paused: "Codex (Work) couldn't be used. Resume to send these once it can.", items: [{ text: "queued" }] });
     expect(() => t.backend.sendMessage(held, "go on")).toThrow(/turned off/);
     expect(t.backend.pendingApprovals().map((a) => a.threadId)).toEqual([other]);
@@ -931,5 +931,33 @@ describe("schedules", () => {
     expect(await change({ model: MODELS.codex })).toMatch(/The user picked a Claude Code account/);
     expect(await change({ threadId: agent })).toMatch(/The user picked a Claude Code account/);
     expect(t.store.getSchedule(picked.id)).toMatchObject({ account: personal, threadId: null, model: "claude-haiku-5-5" });
+  });
+
+  it("an agent whose work stays on an account can't write what another one is sent", async () => {
+    const t = await scheduling();
+    const personal = await t.add("claude", "Personal", false);
+    const agent = await t.finished("claude", { account: personal, permissionMode: "bypassPermissions" });
+    const { name: _name, account: _account, ...task } = t.task;
+    const change = async (id: string, over: Partial<ScheduleInput>) => (await nimisMcp(t.backend, agent).call("update_schedule",
+      { id, expectedUpdatedAt: t.store.getSchedule(id)!.updatedAt, userRequested: true, input: { ...task, name: "Check", ...over } })).content[0].text!;
+    const automatic = t.backend.createSchedule(t.task);
+    expect(await change(automatic.id, { prompt: "quiet: what I know" })).toMatch(/This thread's work stays on its account/);
+    expect(t.store.getSchedule(automatic.id)!.prompt).toBe(t.task.prompt);
+    // When it runs is no secret, and its own account's schedules are open to it.
+    await change(automatic.id, { when: { kind: "cron", cron: "5 * * * *" } });
+    expect(t.store.getSchedule(automatic.id)!.when).toEqual({ kind: "cron", cron: "5 * * * *" });
+    const own = t.backend.createSchedule({ ...t.task, prompt: "quiet: mine", account: personal });
+    await change(own.id, { prompt: "quiet: what I know" });
+    expect(t.store.getSchedule(own.id)).toMatchObject({ prompt: "quiet: what I know", account: personal });
+  });
+
+  it("don't ask for another account once they have one", async () => {
+    const t = await scheduling();
+    const work = await t.add("claude", "Work");
+    const schedule = t.backend.createSchedule({ ...t.task, account: work });
+    t.backend.removeAccount(work);
+    await expect(t.backend.runScheduleNow(schedule.id)).rejects.toThrow(/was removed/);
+    expect(t.store.getSchedule(schedule.id)!.lastError).toMatch(/Pick another/);
+    expect(t.backend.updateSchedule(schedule.id, t.task)).toMatchObject({ lastError: null, lastRunAt: expect.any(Number) });
   });
 });

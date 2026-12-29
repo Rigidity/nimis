@@ -1458,7 +1458,7 @@ export const USAGE_REFRESH_NOTES: Record<NonNullable<PlanUsage["notRefreshed"]> 
   read: "Nimis checks every few minutes and as threads run.",
   unavailable: "This login doesn't share usage between turns, so it updates only as threads run.",
   failed: "Nimis couldn't check it between turns, so it updates as threads run until a check works.",
-  off: "Nimis doesn't check it while the provider is turned off in Settings.",
+  off: "Nimis doesn't check it while it's turned off in Settings.",
 };
 
 /**

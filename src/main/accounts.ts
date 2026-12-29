@@ -4,7 +4,7 @@
 // provider's CLI in a terminal, and Nimis asks the provider who that is, before anything runs there.
 
 import { createHash, randomBytes } from "node:crypto";
-import { mkdirSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import {
   ACCOUNT_LABEL_MAX, accountBlocked, type AccountCheck, type AccountKey, accountProvider, accountsOf, existingAccount,
@@ -13,7 +13,7 @@ import {
 import { agentName, isProviderId, PROVIDER_IDS, type ProviderId, providerLabel } from "@shared/providers";
 import { findCodex } from "./codex/rpc";
 import type { Store } from "./db";
-import { realPath } from "./git";
+import { diskPathKey, realPath } from "./git";
 
 /** Who an account is signed in as. Only hashes are kept, enough to tell when that changes. */
 export interface Identity {
@@ -70,12 +70,15 @@ function maybeSame(a: Identity, b: Identity): boolean {
   return a.user === b.user && (a.workspace === null || b.workspace === null || a.workspace === b.workspace);
 }
 
-/** What accountEnv replaced, as JSON and without headers, which can hold a key, for a Nimis that a session on the account starts (see ownEnv). */
+/** What accountEnv replaced, as JSON and without SECRETS, for a Nimis that a session on the account starts (see ownEnv). */
 const REPLACED_ENV = "NIMIS_ACCOUNT_REPLACED_ENV";
+/** These can hold a key. */
+const SECRETS = ["ANTHROPIC_CUSTOM_HEADERS", "ANTHROPIC_IDENTITY_TOKEN"];
 
 /** What in Nimis's own environment would send a session's requests to another server, or with another sign-in, without the CLI saying so. */
 const REDIRECTS: Record<ProviderId, string[]> = {
-  claude: ["ANTHROPIC_BASE_URL", "ANTHROPIC_CUSTOM_HEADERS", "ANTHROPIC_UNIX_SOCKET", "CLAUDE_SECURESTORAGE_CONFIG_DIR"],
+  claude: ["ANTHROPIC_BASE_URL", "ANTHROPIC_CUSTOM_HEADERS", "ANTHROPIC_UNIX_SOCKET", "ANTHROPIC_PROFILE", "ANTHROPIC_CONFIG_DIR", "ANTHROPIC_IDENTITY_TOKEN", "ANTHROPIC_IDENTITY_TOKEN_FILE",
+    "ANTHROPIC_FEDERATION_RULE_ID", "CLAUDE_CODE_API_BASE_URL", "CLAUDE_CODE_CUSTOM_OAUTH_URL", "CLAUDE_CODE_OAUTH_CLIENT_ID", "CLAUDE_SECURESTORAGE_CONFIG_DIR"],
   codex: ["OPENAI_BASE_URL", "CODEX_REFRESH_TOKEN_URL_OVERRIDE", "CODEX_SQLITE_HOME", "CODEX_APP_SERVER_CHATGPT_BASE_URL", "CODEX_APP_SERVER_LOGIN_ISSUER", "CODEX_AUTHAPI_BASE_URL"],
 };
 
@@ -83,7 +86,7 @@ const REDIRECTS: Record<ProviderId, string[]> = {
 export function accountEnv(login: Pick<AccountLogin, "provider" | "home"> | undefined): Record<string, string | undefined> {
   if (!login) return {};
   const env = { ...Object.fromEntries(REDIRECTS[login.provider].map((name) => [name, undefined])), [login.provider === "claude" ? "CLAUDE_CONFIG_DIR" : "CODEX_HOME"]: login.home };
-  return { ...env, [REPLACED_ENV]: JSON.stringify(Object.fromEntries(Object.keys(env).filter((name) => name !== "ANTHROPIC_CUSTOM_HEADERS").map((name) => [name, process.env[name] ?? null]))) };
+  return { ...env, [REPLACED_ENV]: JSON.stringify(Object.fromEntries(Object.keys(env).filter((name) => !SECRETS.includes(name)).map((name) => [name, process.env[name] ?? null]))) };
 }
 
 /** The environment without what a session on an added account set in it: its folder is no other thread's. */
@@ -188,7 +191,7 @@ export class Accounts {
   guarded(): string {
     // Linux's sandbox can only hide a folder that's there.
     if (process.platform === "linux") mkdirSync(this.root, { recursive: true, mode: 0o700 });
-    return realPath(this.root);
+    return existsSync(this.root) ? realPath(this.root) : diskPathKey(this.root);
   }
 
   private home(key: AccountKey): string {

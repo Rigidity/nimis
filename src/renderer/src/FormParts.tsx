@@ -7,8 +7,8 @@ import { Button } from "@/components/ui/button";
 import { Label } from "@/components/ui/label";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
-import { accountLabel, type AccountKey, accountsOf, automaticChoices, problemOf, type ProviderAccount, usable } from "@shared/accounts";
-import { type ProviderId, providerLabel } from "@shared/providers";
+import { accountLabel, type AccountKey, accountsOf, automaticChoices, isExisting, problemOf, type ProviderAccount, usable } from "@shared/accounts";
+import { agentName, type ProviderId, providerLabel } from "@shared/providers";
 import { OptionSelect, type PendingOption } from "./OptionSelect";
 
 // Form pieces and buttons shared by the new-thread page, Settings, the sidebar and Schedules.
@@ -49,11 +49,11 @@ export function AccountSelect({ provider, accounts, stopped = () => false, stays
       icon={<UserRound className="size-3.5" />}
       label={`${providerLabel(provider)} account`}
       options={[
-        { value: "automatic", label: "Automatic account", description: staysOn ? `Stays on ${accountLabel(staysOn, accounts)}, like other work of the thread that set this up.`
+        { value: "automatic", label: staysOn ? `Automatic (stays on ${accountLabel(staysOn, accounts)})` : "Automatic account", description: staysOn ? `Stays on ${accountLabel(staysOn, accounts)}, like other work of the thread that set this up.`
           : !ticked.length ? `None is ready now.${own.some((a) => !problemOf(a, stopped(a.key))) ? " Pick an account." : ""}`
           : ticked.length === 1 ? `Uses ${ticked[0]}, the only one it can use now. The thread then stays on it.`
           : `Picks the one with the fewest threads working, of: ${ticked.join(", ")}. The thread then stays on it.` },
-        ...own.map((a) => ({ value: a.key, label: a.label, description: problemOf(a, stopped(a.key)) ?? "The thread, and the ones it starts, stay on this account.", disabled: !usable(a) })),
+        ...own.map((a) => ({ value: a.key, label: a.label, description: problemOf(a, stopped(a.key)) ?? `${isExisting(a.key) ? `Whoever ${agentName(provider)} is signed in as in your terminal. ` : ""}The thread, and the ones it starts, stay on this account.`, disabled: !usable(a) })),
         ...(value && !own.some((a) => a.key === value) ? [{ value, label: accountLabel(value, accounts), disabled: true }] : []),
       ]}
       value={value ?? "automatic"}

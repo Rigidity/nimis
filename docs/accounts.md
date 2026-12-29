@@ -19,7 +19,7 @@ Each added account has a folder of its own in `~/.nimis/accounts`, with its own 
 New threads, schedules and workers are on **Automatic** unless you pick an account. Tick **Automatic** in Settings on accounts that may do the same work. A new thread goes to the ticked one with the fewest threads working. If that's even, it goes to the first in the list. With several accounts and none ticked, Automatic starts nothing, so pick one yourself.
 
 - **An added account starts unticked**, so nothing goes there until you say so. Leave it unticked to keep its work apart.
-- **A thread stays on its account for good**, through restarts, queued messages, forks and side chats. To use another account, start a new thread.
+- **A thread stays on its account for good**, through restarts, queued messages, forks and side chats. To use another account, start a new thread. The existing sign-in is whoever Claude Code or Codex is signed in as in your terminal, so signing in to another account there changes whose account its threads use, whatever you've called it in Nimis.
 - **Workers follow the thread that starts them.** If you picked its account, or that account is unticked, its workers on that provider run there too. Otherwise they're on Automatic.
 - **Work on the other provider** uses that provider's own accounts, on Automatic. Nimis doesn't know which Claude Code account belongs with which Codex account. Work that comes back to the first provider goes to the account it came from.
 - **Suggestions and answers** on your dashboard start threads the way workers of the thread they came from would, even once that one is deleted.
@@ -41,7 +41,7 @@ The meter at the top shows the average of each provider's accounts, for each lim
 
 In the menu beside an account:
 
-- **Turn off** stops its threads at once, until you turn it on again. For the existing sign-in, that's assistants too. Queued messages wait for you to choose **Resume**. Follow-ups that come due meanwhile are paused, and schedules set to it don't run.
+- **Turn off** stops its threads at once. After turning it on again, send your last message again to go on. For the existing sign-in, that's assistants too. Queued messages wait for you to choose **Resume**. Follow-ups that come due meanwhile are paused, and schedules set to it don't run.
 - **Check sign-in** shows the command again, for when it's signed out. An account stays the one you first signed in to, organization included. To use another one, add it as an account of its own. If you first signed in to the wrong one, remove the account and add it again.
 - **Remove** stops its threads for good, though you can still read them. A schedule set to use it won't run until you pick another. Anything they suggested has to be started again in a new thread. The folder stays on your computer, still signed in. Nimis shows the command that signs it out.
 
@@ -49,11 +49,12 @@ If an account turns out to be signed out, or signed in as someone else, Nimis se
 
 ## Phones and linked computers
 
-A paired phone shows the accounts and can start a thread on one, but adding and changing them works only on the computer itself. Accounts and sign-ins are never shared between [linked computers](linked-devices.md). A thread started on another computer from here uses Automatic there.
+A paired phone shows the accounts and can start a thread on one, but adding and changing them works only on the computer itself. Accounts and sign-ins are never shared between [linked computers](linked-devices.md). A thread started on another computer from here uses Automatic there, and so does one that work there starts back here.
 
 ## Known limits
 
 - A thread can't move to another account of the same provider.
+- Nimis doesn't check who the existing sign-in is, except when you check an added account. Sign in there to an account you've also added, and its usage counts twice in the average until you sign back.
 - Versions of Nimis from before accounts don't know them. If you go back to one, it runs every thread on the existing sign-in, and gives that the conversation of a Claude Code thread from an added account. Don't continue those threads there.
 - Codex keeps an added account's sign-in in a file in its folder, readable only by your user. If your organization requires the system keyring, Nimis refuses the account.
 - Codex threads in Plan mode and Codex side chats can't read Codex's existing sign-in or the folders of added accounts, except that a thread in Plan mode can read its own account's folder, apart from the sign-in. In the other modes, and in Claude Code, an agent can read what your user can, as it always could.

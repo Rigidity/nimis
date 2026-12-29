@@ -1,7 +1,8 @@
 import { randomUUID } from "node:crypto";
-import { mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
+import { claudeHome } from "../test/claudeSessions";
 import { tempDir } from "../test/helpers";
 
 const readers = vi.hoisted(() => ({ claude: vi.fn(async (..._args: unknown[]) => null), codex: vi.fn(async (..._args: unknown[]) => null), claudeWho: vi.fn(async (..._args: unknown[]) => "claude's"), codexWho: vi.fn(async (..._args: unknown[]) => "codex's") }));
@@ -47,6 +48,13 @@ it("copies and reads an added account's sessions in its folder", async () => {
   const at = { sessionId: "s", uuid: "u", codexTurnId: "t" };
   expect(await forkSessionAt("codex", "/repo", at, login)).toBe("copy");
   expect(sessions.fork).toHaveBeenLastCalledWith("/repo", at, undefined, undefined, login);
+  const added = claudeHome();
+  onTestFinished(() => void vi.unstubAllEnvs());
+  claudeHome();
+  const folder = tempDir();
+  const session = added.write(folder, (s) => { s.user("one"); s.reply("Did one."); });
+  const copy = await forkSessionAt("claude", folder, { sessionId: session.id, uuid: session.rows[1].uuid! }, { ...login, key: "claude:work", provider: "claude", home: added.home });
+  expect(existsSync(join(added.folder(folder), `${copy}.jsonl`))).toBe(true);
   await readTranscript({ provider: "codex", sessionId: "s", cwd: "/repo" }, "/work");
   expect(sessions.codex).toHaveBeenLastCalledWith("s", "/repo", undefined, undefined, "/work");
   await readTranscript({ provider: "claude", sessionId: "s", cwd: "/repo" }, "/work");

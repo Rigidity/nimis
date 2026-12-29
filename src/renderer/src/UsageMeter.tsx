@@ -112,6 +112,16 @@ function MeterTrigger({ provider, named, stopped, window, fullest = window, pace
   );
 }
 
+function ResetsIn({ window, named }: { window: UsageWindow; named?: boolean }) {
+  if (window.resetsAt === null) return null;
+  return (
+    <span className={cn("flex items-center gap-1", named && "max-md:hidden")} title="Until the limit resets">
+      <TimerReset className="size-3" />
+      {timeUntil(window.resetsAt)}
+    </span>
+  );
+}
+
 /** Every limit of one account, the closest to running out first. Beside other accounts (`several`), one that has reset since says so, as the average leaves it out. */
 function Windows({ usage, now, several }: { usage: PlanUsage; now: number; several?: boolean }) {
   return (
@@ -155,7 +165,8 @@ function StopLine({ stop, stopPercent, provider, each }: { stop: UsageStop | nul
 
 function HistoryButton({ onClick }: { onClick: () => void }) {
   return (
-    <button type="button" className="mt-2.5 flex w-full items-center gap-1.5 border-t pt-2.5 text-xs font-medium hover:underline" onClick={onClick}>
+    // Stays in sight below a card that has to scroll, over its padding.
+    <button type="button" className="sticky -bottom-3.5 mt-2.5 -mb-3.5 flex w-full items-center gap-1.5 border-t bg-popover pt-2.5 pb-3.5 text-xs font-medium hover:underline" onClick={onClick}>
       <ChartColumn className="size-3.5" />
       Usage history
     </button>
@@ -192,12 +203,7 @@ function ProviderMeter({ provider, usage, named, stopPercent, onOpenHistory }: M
       contentClassName="w-76 p-3.5"
       trigger={
         <MeterTrigger provider={provider} named={named} stopped={!!stop} window={tightest} pace={pace}>
-          {resets && (
-            <span className={cn("flex items-center gap-1", named && "max-md:hidden")} title="Until the limit resets">
-              <TimerReset className="size-3" />
-              {resets}
-            </span>
-          )}
+          {resets && <ResetsIn window={tightest} named={named} />}
         </MeterTrigger>
       }
     >
@@ -229,10 +235,13 @@ function AccountsMeter({ provider, accounts, usage, named, stopPercent, onOpenHi
   // Of any limit, not just the one shown.
   const fullest = shown && tightestWindow({ windows: averages.map((a) => a.fullest), at: now })!;
   const stopped = accounts.filter((a) => usable(a) && accountStopped(a.key, usage, stopPercent, now)).map((a) => a.label);
+  // Of just one account, it has a pace and a reset time.
+  const only = shown?.of === 1 ? shown.fullest : null;
   const partial = shown && shown.known < shown.of ? `${shown.known} of ${shown.of}` : null;
   const name = providerLabel(provider);
   const label = [
     shown ? `${name} plan usage: ${formatPercent(shown.window.utilization)} of the ${usageWindowLabel(shown.window.id).toLowerCase()} limit, ${shown.of > 1 ? `averaged over ${shown.known} of ${shown.of} accounts` : "the only account that's on"}.` : `${name} plan usage isn't known now.`,
+    only && only.resetsAt !== null && `Resets in ${timeUntil(only.resetsAt)}.`,
     fullest && level(fullest) !== "normal" && `The fullest account is at ${formatPercent(fullest.utilization)} of its ${usageWindowLabel(fullest.id).toLowerCase()} limit.`,
     stopped.length && `Nimis has stopped threads on ${stopped.join(" and ")}.`,
   ].filter(Boolean).join(" ");
@@ -243,10 +252,10 @@ function AccountsMeter({ provider, accounts, usage, named, stopPercent, onOpenHi
       onOpenChange={setOpen}
       contentClassName="w-76 p-3.5"
       trigger={shown ? (
-        <MeterTrigger provider={provider} named={named} stopped={stopped.length > 0} window={shown.window} fullest={fullest!} pace={null}>
-          {shown.of > 1 && <span className="text-[10px] text-muted-foreground">{partial ?? "avg"}</span>}
+        <MeterTrigger provider={provider} named={named} stopped={stopped.length > 0} window={shown.window} fullest={fullest!} pace={only && windowPace(only, now)}>
+          {only ? <ResetsIn window={only} named={named} /> : <span className="text-[10px] text-muted-foreground">{partial ?? "avg"}</span>}
         </MeterTrigger>
-      ) : <><ProviderLogo provider={provider} />{stopped.length > 0 && <OctagonPause className="size-3.5 text-destructive" />}<span className="text-muted-foreground">Unknown</span></>}
+      ) : <><ProviderLogo provider={provider} /><span className="text-muted-foreground">Unknown</span></>}
     >
       <AccountsCard provider={provider} accounts={accounts} usage={usage} stopPercent={stopPercent} />
       <HistoryButton onClick={() => {

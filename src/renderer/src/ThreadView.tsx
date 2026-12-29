@@ -44,7 +44,7 @@ import { Label } from "@/components/ui/label";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { cn } from "@/lib/utils";
-import { accountLabel, accountsOf, threadAccount } from "@shared/accounts";
+import { accountLabel, accountsOf, isExisting, threadAccount } from "@shared/accounts";
 import { agentName, capabilities, type ProviderId, providerLabel } from "@shared/providers";
 import { showError } from "./errors";
 import { LinkChips, LinksContext } from "./Links";
@@ -500,7 +500,7 @@ export const ThreadView = memo(function ThreadView({
               </span>
             )}
             {accountsOf(thread.provider, settings?.accounts).length > 1 && (
-              <span className="flex min-w-0 items-center gap-1.5" title={`${providerLabel(thread.provider)} account. A thread stays on its account.`}>
+              <span className="flex min-w-0 items-center gap-1.5" title={`${providerLabel(thread.provider)} account. ${isExisting(threadAccount(thread)) ? `Whoever ${agentName(thread.provider)} is signed in as in your terminal.` : "A thread stays on its account."}`}>
                 <UserRound className="shrink-0" />
                 <span className="sr-only">{providerLabel(thread.provider)} account:</span>
                 <span className="max-w-40 truncate">{accountLabel(threadAccount(thread), settings?.accounts)}</span>

@@ -51,6 +51,13 @@ describe("accounts", () => {
     expect(accounts.readable(claude)!.startsWith(accounts.guarded())).toBe(true);
   });
 
+  it("are kept from sandboxes where they'll be, before there are any", () => {
+    const real = tempDir();
+    const link = join(tempDir(), "link");
+    symlinkSync(real, link);
+    expect(setup(fakeSignIn, join(link, "accounts")).accounts.guarded()).toBe(join(realpathSync(real), "accounts"));
+  });
+
   it("are signed in to with the provider's own command, quoted for a shell", () => {
     const { accounts } = setup(fakeSignIn, join(tempDir(), "it's here"));
     const claude = accounts.add("claude", "Work");

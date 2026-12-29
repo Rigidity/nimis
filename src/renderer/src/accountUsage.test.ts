@@ -59,7 +59,7 @@ describe("why nothing can start", () => {
     const unticked = [{ ...existing, automatic: false }, work];
     expect(automaticHalted("claude", unticked, usage, 60, now)).toMatchObject({ stopped: true, why: expect.stringMatching(/^Every Claude Code account that Automatic can use is stopped, as Settings say to at 60% of the weekly limit\. Claude Code \(Work\) is at 95%/) });
     // The unticked one still has some left, for a thread the user picks it for.
-    expect(automaticHalted("claude", unticked, usage, 60, now)!.why).toMatch(/You can also pick another account\.$/);
+    expect(automaticHalted("claude", unticked, usage, 60, now)!.why).toMatch(/You can also start a thread on another account\.$/);
     expect(automaticHalted("claude", both, usage, 20, now)!.why).toMatch(/raise or turn off that setting\.$/);
     expect(automaticUsage(["claude"], unticked, usage, 60, now)).toEqual({});
     expect(automaticHalted("claude", [{ ...existing, off: true }, { ...work, off: true }], usage, null, now)).toMatchObject({ stopped: false, why: expect.stringMatching(/^No Claude Code account can be used\./) });

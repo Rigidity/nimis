@@ -1,7 +1,7 @@
 import { Copy, MoreHorizontal, Plus } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
-import { ACCOUNT_LABEL_MAX, type AccountCheck, type AccountKey, automaticChoices, isExisting, problemOf, type ProviderAccount } from "@shared/accounts";
+import { ACCOUNT_LABEL_MAX, type AccountCheck, type AccountKey, automaticChoices, isExisting, problemOf, type ProviderAccount, usable } from "@shared/accounts";
 import { agentName, type ProviderId, providerLabel } from "@shared/providers";
 import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle } from "@/components/ui/alert-dialog";
 import { Button } from "@/components/ui/button";
@@ -33,9 +33,10 @@ export function ProviderAccounts({ provider, accounts, stopped, on, remote }: { 
   const focus = (key = "add") => setTimeout(() => root.current?.querySelector<HTMLElement>(`[data-focus="${key}"]`)?.focus(), 0);
   const update = (account: ProviderAccount, patch: Parameters<typeof window.nimis.updateAccount>[1]) => void window.nimis.updateAccount(account.key, patch).catch(showError);
   const save = async (label: string) => {
-    if (naming?.account) await window.nimis.updateAccount(naming.account.key, { label });
-    else setSigningIn(await window.nimis.addAccount(provider, label));
-    if (naming?.account) focus(naming.account.key);
+    if (naming?.account) {
+      await window.nimis.updateAccount(naming.account.key, { label });
+      focus(naming.account.key);
+    } else setSigningIn(await window.nimis.addAccount(provider, label));
     setNaming(null);
   };
   const cancelNaming = () => {
@@ -50,7 +51,8 @@ export function ProviderAccounts({ provider, accounts, stopped, on, remote }: { 
           <p className="mb-2 text-muted-foreground">
             Tick <strong className="font-medium text-foreground">Automatic</strong> on accounts that may do the same work. New threads, schedules and workers go to the ticked one with the fewest threads working, and stay on it.
             {" "}If you picked a thread's account, or it isn't ticked, that thread's workers stay on it.
-            {!automaticChoices(accounts).length && ` None is ${accounts.some((a) => a.automatic) ? "ready" : "ticked"} now, so pick an account when you start a thread. Schedules on Automatic don't run.`}
+            {!automaticChoices(accounts).length && (accounts.some(usable) ? ` None is ${accounts.some((a) => a.automatic) ? "ready" : "ticked"} now, so pick an account when you start a thread. Schedules on Automatic don't run.`
+              : " None can be used now. Turn one on or check its sign-in.")}
           </p>
           <ul className="flex flex-col divide-y">
             {accounts.map((account) => {
@@ -129,7 +131,7 @@ function RemoveDialog({ account, fallsTo, onClose, fallback }: { account: Provid
         </AlertDialogHeader>
         <div className="min-w-0 text-center text-sm text-muted-foreground sm:text-left">
           <p>Its folder stays on this computer{account.checked ? ", still signed in" : ""}. {account.checked ? "To sign it out" : "If you've signed in there, to sign it out"}, copy this command now and run it in a terminal. You can delete the folder after that.</p>
-          {steps.value && <Copyable text={steps.value.replace(/login$/, "logout")} label="Copy command" />}
+          {steps.value && <Copyable text={steps.value.replace(/login$/, "logout")} />}
           {steps.error && <p role="alert" className="mt-1.5 text-destructive">{steps.error}</p>}
         </div>
         <AlertDialogFooter>
@@ -150,17 +152,17 @@ function useSignInSteps(account: ProviderAccount) {
   return { value, error };
 }
 
-function Copyable({ text, label }: { text: string; label: string }) {
+function Copyable({ text }: { text: string }) {
   return (
     <div className="mt-1.5 flex items-start gap-1.5">
       <code className="min-w-0 flex-1 rounded border bg-background px-2 py-1.5 text-left font-mono text-[11px] break-all">{text}</code>
-      <Button variant="outline" size="icon-sm" aria-label={label} onClick={() => void copyText(text).then(() => toast.success("Copied"), showError)}><Copy /></Button>
+      <Button variant="outline" size="icon-sm" aria-label="Copy command" onClick={() => void copyText(text).then(() => toast.success("Copied"), showError)}><Copy /></Button>
     </div>
   );
 }
 
 function readyText(account: ProviderAccount): string {
-  return isExisting(account.key) ? `The sign-in ${agentName(account.provider)} already has on this computer` : "Sign-in checked. It has its own settings and sessions.";
+  return isExisting(account.key) ? `Whoever ${agentName(account.provider)} is signed in as in your terminal. Signing in to another account there changes this one too.` : "Sign-in checked. It has its own settings and sessions.";
 }
 
 function NameForm({ label, onSave, onCancel }: { label: string; onSave: (label: string) => Promise<void>; onCancel: () => void }) {
@@ -235,7 +237,7 @@ function SignIn({ account, onClose }: { account: ProviderAccount; onClose: () =>
     <div ref={panel} role="group" tabIndex={-1} aria-label={`Sign in to ${account.label}`} data-focus="sign-in" className="mt-2 rounded-md border bg-muted/30 p-3">
       <p>1. Run this in a terminal and sign in to {again ? "the same account as before" : "the account you want here"}. If your browser is signed in to another one, sign out there first or use a private window. Your existing sign-in isn't changed.{account.provider === "claude" && <> This needs the <code>claude</code> command.</>}</p>
       {again && <p className="mt-1 text-muted-foreground">For another account, use Add {providerLabel(account.provider)} account instead.</p>}
-      {steps.value && <Copyable text={steps.value} label="Copy command" />}
+      {steps.value && <Copyable text={steps.value} />}
       <p className="mt-2.5">2. Have Nimis ask {agentName(account.provider)} who is signed in. No message is sent.</p>
       {(error ?? steps.error) && <p role="alert" className="mt-1.5 text-destructive">{error ?? steps.error}</p>}
       <div className="mt-2 flex gap-2">

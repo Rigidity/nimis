@@ -41,6 +41,10 @@ it("takes a hidden thread out of messages Nimis put together, and keeps the rest
   const row = (id: string, title: string) => ({ id, title, status: "finished", body: "done" });
   expect(seen({ kind: "user", text: "Updates", watchUpdates: [row(secret.id, TITLE), row(open.id, open.title)] }))
     .toMatchObject({ watchUpdates: [{ id: open.id }] });
+  // Nor what the user calls an account here.
+  const off = "Claude Code (Secret) is turned off.";
+  expect(seen({ kind: "user", text: "Updates", watchUpdates: [{ ...row(open.id, open.title), body: off, error: off }] }))
+    .toMatchObject({ watchUpdates: [{ body: "Claude Code is turned off.", error: "Claude Code is turned off." }] });
   expect(seen({ kind: "user", fromNimis: true, text: `From Nimis: ${secret.id.toUpperCase()} is done.` })).toMatchObject({ text: `From Nimis: ${HIDDEN_NOTE}` });
   expect(seen({ kind: "user", fromNimis: true, text: `Continue ${secret.id}.` })).toMatchObject({ text: `From Nimis: ${HIDDEN_NOTE}` });
   // News of a visible thread's call quotes no input of Nimis's own tools, which can be about a thread not hidden yet.

@@ -1,6 +1,6 @@
 import { type AccountKey, accountProvider } from "@shared/accounts";
 import { ownWords } from "@shared/messageRefs";
-import { providerLabel, providerOfModel } from "@shared/providers";
+import { type ProviderId, providerLabel, providerOfModel } from "@shared/providers";
 import { statSync } from "node:fs";
 import type { RequestedFollowUp } from "./scheduleTools";
 import { isOrdinary } from "@shared/privacy";
@@ -66,6 +66,8 @@ export interface ScheduleHost {
   followUpReady(thread: Thread, requireIdle: boolean, queuedId?: string, continuing?: string): boolean;
   /** Throws unless new threads can run with the model on the account. */
   checkAccount(account: AccountKey, model: string): void;
+  /** The account a thread's work on the provider has to stay on, if there is one. */
+  keptAccount(threadId: string | undefined, provider: ProviderId): AccountKey | undefined;
   /** Whether the thread, or with `starts` a worker it starts, can't work until a usage limit resets. Throws when its account can't be used, which the user has to change. */
   usageStopped(thread: Thread, starts: boolean): boolean;
   recovering(id: string): boolean;
@@ -301,7 +303,7 @@ export class Scheduler {
     if (userRequested && !(d && d.owner === owner && !d.edited)) {
       const s = this.requestedSchedule(id, owner, expected);
       if (s.projectId !== request.projectId) throw new Error("Cannot change project.");
-      const input = this.keepAccount(s, this.requested(request));
+      const input = this.keepAccount(owner, s, this.requested(request));
       const caller = this.owner(owner, s.projectId);
       if (!input.route) {
         this.authorize(owner, caller.permissionMode, input, true);
@@ -314,14 +316,22 @@ export class Scheduler {
     }
     const { s, ceiling } = this.managed(id, owner, expected, USER_HINT);
     if (s.projectId !== request.projectId) throw new Error("Cannot change project.");
-    const input = this.keepAccount(s, this.requested(request));
+    const input = this.keepAccount(owner, s, this.requested(request));
     if (!input.route) this.authorize(owner, ceiling, input);
     return this.update(id, input, true, userRequested);
   }
 
-  /** An agent can't pick a schedule's account, nor make a change that the user's pick wouldn't outlast. */
-  private keepAccount(s: Schedule, input: ScheduleInput): ScheduleInput {
-    if (s.account && (input.threadId !== null || providerOfModel(input.model) !== accountProvider(s.account))) {
+  /**
+   * An agent can't pick a schedule's account, nor make a change that the user's pick wouldn't outlast. One whose
+   * own work stays on an account can't write what another one is sent.
+   */
+  private keepAccount(caller: string, s: Schedule, input: ScheduleInput): ScheduleInput {
+    const provider = providerOfModel(input.model);
+    const own = input.threadId === null && !input.route && input.prompt.trim() !== s.prompt ? this.host.keptAccount(caller, provider) : undefined;
+    if (own && own !== (s.account ?? this.host.keptAccount(s.creatorId, provider))) {
+      throw new Error("This thread's work stays on its account, and this schedule doesn't. Ask the user to change its prompt in Schedules.");
+    }
+    if (s.account && (input.threadId !== null || provider !== accountProvider(s.account))) {
       throw new Error(`The user picked a ${providerLabel(accountProvider(s.account))} account for this schedule's new threads. Ask them to make this change in Schedules.`);
     }
     return { ...input, account: s.account };
@@ -600,6 +610,7 @@ export class Scheduler {
     const missed = !current.route && current.paused && current.when.kind === "cron" && nextRun(current.when, current.updatedAt);
     const schedule: Schedule = { ...current, ...checked, nextRunAt,
       ...(!current.skippedAt && missed && missed <= now ? { skippedAt: missed } : {}),
+      ...((current.account !== checked.account || current.model !== checked.model) && { lastError: null }),
       ...(changedTask && { skippedAt: undefined, lastError: null, lastRunAt: null, lastThreadId: null }),
       updatedAt: Math.max(now, current.updatedAt + 1) };
     if (delegated) this.unique(checked, id, current.creatorId);

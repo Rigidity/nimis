@@ -25,7 +25,10 @@ it("lists accounts once there's more than one, or one to turn on again", () => {
   // Its threads go on with the provider unticked, so they can still be stopped, but no account is added.
   expect(shown([existing, added("Work")], false, false)).toMatch(/Work Sign-in checked. It has its own settings and sessions. Automatic $/);
   expect(shown([existing], false, false)).toBe("");
-  expect(shown([existing, added("Work")], false, true, "claude:Work")).toMatch(/Existing sign-in The sign-in .*Work Stopped at your usage limit Automatic/);
+  // The existing one is whoever that is now, whatever it's called.
+  expect(shown([{ ...existing, label: "Mine" }, added("Work")])).toContain("Mine Whoever Claude is signed in as in your terminal. Signing in to another account there changes this one too.");
+  expect(shown([{ ...existing, off: true }])).toContain("None can be used now. Turn one on or check its sign-in.");
+  expect(shown([existing, added("Work")], false, true, "claude:Work")).toMatch(/Existing sign-in Whoever .*Work Stopped at your usage limit Automatic/);
 });
 
 it("offers a stopped account, saying so, but doesn't list it as one Automatic may pick", () => {
@@ -34,7 +37,7 @@ it("offers a stopped account, saying so, but doesn't list it as one Automatic ma
   const automatic = (over: Partial<Parameters<typeof AccountSelect>[0]>) => text(renderToStaticMarkup(createElement(AccountSelect, { provider: "claude", accounts: [existing, added("Work")], value: undefined, onChange: () => {}, ...over }))).split("Existing sign-in:")[0];
   expect(automatic({ stopped: () => true })).toMatch(/None is ready now\. $/);
   expect(automatic({ accounts: [{ ...existing, automatic: false }, added("Work", { automatic: false })] })).toContain("None is ready now. Pick an account.");
-  expect(automatic({ staysOn: "claude:Work" })).toContain("Stays on Work, like other work of the thread that set this up.");
+  expect(automatic({ staysOn: "claude:Work" })).toContain("Automatic (stays on Work): Stays on Work, like other work of the thread that set this up.");
 });
 
 it("is only to read on a phone", () => {
