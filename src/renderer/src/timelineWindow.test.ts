@@ -1,6 +1,13 @@
 import { describe, expect, it } from "vitest";
 import { timelineRows, type Item } from "./timelineItems";
-import { FIRST_ROWS, firstShownRow, rowOfMessage, historyPages } from "./timelineWindow";
+import { FIRST_ROWS, firstShownRow, rowOfMessage, historyPages, restoredWindow } from "./timelineWindow";
+
+it("bounds a restored page after background growth and follows live updates at the end", () => {
+  const saved = { from: 460, to: 500 };
+  expect(restoredWindow(5500, saved)).toEqual(saved);
+  expect(restoredWindow(500, saved)).toEqual({ from: 460, to: undefined });
+  expect(restoredWindow(5500, "bottom")).toEqual({ from: 5500 - FIRST_ROWS, to: undefined });
+});
 
 it.each(["after", "hide"] as const)("keeps progress folded across a page break in %s mode", mode => {
   const items: Item[] = [

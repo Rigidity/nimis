@@ -19,6 +19,12 @@ export function firstShownRow(rows: number, saved: "bottom" | { from: number } |
   return Math.max(0, rows - FIRST_ROWS);
 }
 
+/** A saved page ending at the current row count stays open to live updates. */
+export function restoredWindow(rows: number, saved: "bottom" | HistoryWindow | undefined): HistoryWindow {
+  const to = saved && saved !== "bottom" ? saved.to : undefined;
+  return { from: firstShownRow(rows, saved), to: to && to < rows ? to : undefined };
+}
+
 /** Match the first data-seq anchor. A reply's reasoning or tools can be on the previous page. */
 export function rowOfMessage(items: readonly Item[], seq: number): number {
   return items.findIndex(item => (item.kind === "user" || item.kind === "assistant-text") && Number.parseInt(item.key, 10) === seq);

@@ -46,7 +46,7 @@ import { NoticeCard, ThreadNews } from "./ThreadNews";
 import { threadNews } from "./parseThreadNews";
 import { SenderLine, ThreadChip, ToolThreadLine } from "./ThreadRefs";
 import { useLiveTasks, useThreadPartial } from "./state";
-import { type HistoryWindow, firstShownRow, historyPages, rowOfMessage } from "./timelineWindow";
+import { type HistoryWindow, firstShownRow, historyPages, restoredWindow, rowOfMessage } from "./timelineWindow";
 import { formatElapsed, SubagentControls, SubagentList, SubagentPanelHead, type SubagentPanelTargets, SubagentStats, SubagentStatusBadge, subagentKind, subagentName } from "./Subagents";
 import {
   type Activity,
@@ -318,16 +318,18 @@ const savedScroll = new Map<string, "bottom" | ({ top: number } & HistoryWindow)
  * Puts a thread back where it was when it was last open, or at the bottom, before the first
  * paint, and records where it's left when it closes.
  */
-function ScrollMemory({ threadId, range }: { threadId: string; range: HistoryWindow }) {
+function ScrollMemory({ threadId, range, rows }: { threadId: string; range: HistoryWindow; rows: number }) {
   const { position, moveTo } = useConversation();
-  const rangeRef = useRef(range);
-  rangeRef.current = range;
+  const rangeRef = useRef({ range, rows });
+  rangeRef.current = { range, rows };
   useLayoutEffect(() => {
     const saved = savedScroll.get(threadId) ?? "bottom";
     moveTo(saved === "bottom" ? saved : saved.top);
     return () => {
       const { top, following } = position.current;
-      savedScroll.set(threadId, following && !rangeRef.current.to ? "bottom" : { top, ...rangeRef.current });
+      const { range: { from, to }, rows } = rangeRef.current;
+      // Don't mount everything received in the background when restoring a page.
+      savedScroll.set(threadId, following && to === undefined ? "bottom" : { top, from, to: to ?? rows });
     };
   }, [threadId, moveTo, position]);
   return null;
@@ -674,11 +676,7 @@ export const Timeline = memo(function Timeline({
   // Keep the window pinned across live updates. A jump resets it once,
   // so scrolling away from a selected match can evict that row again.
   const [pinned, pin] = useState<HistoryWindow>();
-  const saved = savedScroll.get(threadId);
-  const range: HistoryWindow = !historyIn ? { from: 0 } : pinned ?? {
-    from: firstShownRow(timeline.items.length, saved),
-    to: saved && saved !== "bottom" ? saved.to : undefined,
-  };
+  const range: HistoryWindow = !historyIn ? { from: 0 } : pinned ?? restoredWindow(timeline.items.length, savedScroll.get(threadId));
   const { from } = range;
   const to = range.to !== undefined && range.to < timeline.items.length ? range.to : undefined;
   const liveAfter = running ? turnStart : null;
@@ -801,7 +799,7 @@ export const Timeline = memo(function Timeline({
               working={running && approvals.length === 0} compacting={compacting} />
           </ConversationContent>
           {/* These place the history once, as they mount, so they wait for it. */}
-          {historyIn && <ScrollMemory threadId={threadId} range={range} />}
+          {historyIn && <ScrollMemory threadId={threadId} range={range} rows={timeline.items.length} />}
           {(historyIn || focus?.source) && <ScrollToMessage focus={focus} absent={!!focus?.match && (focusRow < from || focusRow >= (to ?? Infinity))} />}
           <ShowRollback last={events.at(-1)} latest={latest} />
           <ConversationScrollButton onClick={to === undefined ? undefined : () => flushSync(latest)} />
