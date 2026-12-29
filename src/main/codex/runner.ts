@@ -6,6 +6,7 @@ import { scheduleRequestSchema } from "../scheduleTools";
 import { answers, parseForm } from "@shared/elicitation";
 import { plainNames } from "@shared/plainNames";
 import { isOrdinary } from "@shared/privacy";
+import { DashboardImages } from "./dashboardImages";
 import { BackgroundTerminals } from "./terminals";
 import { homedir } from "node:os";
 import { createHash, randomBytes } from "node:crypto";
@@ -143,6 +144,7 @@ export class CodexRunner implements AgentRunner {
   private turnId: string | null = null;
   private startingInput?: string;
   private previewTurn?: string;
+  private dashboardImages = new DashboardImages();
   private queue: Queued[] = [];
   private stopped = false;
   private exited = false;
@@ -264,7 +266,7 @@ export class CodexRunner implements AgentRunner {
         throw new Error(`Could not fork this turn. Check that Codex is up to date and still has the original session. ${error instanceof Error ? error.message : error}`);
       }
     } else {
-      result = await conn.request<Json>("thread/start", { ...common, dynamicTools: tools });
+      result = await conn.request<Json>("thread/start", { ...common, dynamicTools: tools, experimentalRawEvents: true });
     }
     const thread = isObj(result) && isObj(result.thread) ? result.thread : {};
     if (fork) checkFork(result, fork, common.cwd);
@@ -427,7 +429,10 @@ export class CodexRunner implements AgentRunner {
   private turnStarted(turnId: string): void {
     // A backend confirmation can outlive provider approval. Invalidate it
     // even if the next turn starts before completion of the previous one.
-    if (this.turnId !== turnId) for (const call of this.turnBoundCalls) call.abort();
+    if (this.turnId !== turnId) {
+      this.dashboardImages = new DashboardImages();
+      for (const call of this.turnBoundCalls) call.abort();
+    }
     this.turnId = turnId;
     if (!this.interruptPending.length || !this.threadId || !this.conn) return;
     this.interruptedFormTurn = turnId;
@@ -631,6 +636,11 @@ export class CodexRunner implements AgentRunner {
 
   private onNotification(method: string, params: unknown, replay = false): void {
     if (this.stopped || this.exited) return;
+    if (method === "rawResponseItem/completed") {
+      if (this.hooks.previewToolImage && this.previewInput && isObj(params) && params.threadId === this.threadId && params.turnId === this.turnId)
+        this.dashboardImages.accept(params.item, this.hooks.previewToolImage);
+      return;
+    }
     if (this.threadId && isObj(params) && typeof params.threadId === "string" && params.threadId !== this.threadId) this.hadSubagents = true;
     // A provider-initiated turn can start during the final read. Keep its
     // messages together so it cannot reset the previous turn's answers.
@@ -686,7 +696,13 @@ export class CodexRunner implements AgentRunner {
     if (isObj(params) && (method === "item/started" || method === "item/completed" || method === "turn/started" || method === "turn/completed")) {
       // A replay may predate opt-in. Keep its ordinary Read reference only.
       const capture = !replay && !this.held && params.threadId === this.threadId && params.turnId === this.turnId;
-      this.emitInOrder(params.threadId, () => this.events.notification(method, params, capture));
+      this.emitInOrder(params.threadId, () => {
+        const events = this.events.notification(method, params, capture);
+        if (capture && isObj(params.item) && typeof params.item.id === "string" && this.dashboardImages.nested(params.item.id)) {
+          for (const event of events) if (event.type === "record" && event.event.kind === "tool-results") event.lateImages = true;
+        }
+        return events;
+      });
     } else this.emitAll(this.events.notification(method, params));
   }
 

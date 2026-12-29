@@ -69,6 +69,32 @@ it("keeps image previews separate from answer controls and describes unavailable
   expect(gone).toContain("Image unavailable. Booking marked cancelled");
 });
 
+it("shows the stored previews on desktop and phone, then removes them on a text-only revision", () => {
+  const { state: _, reply: __, ...fields } = item;
+  const question = { ...fields, state: "open" as const, body: { ...body, context: "Compare ![example](/tmp/example.png)" } };
+  const images = [
+    { file: "overview.png", option: null, alt: "Both layouts" },
+    { file: "hide.png", option: "Hide it", alt: "Short list" },
+  ];
+  const url = vi.spyOn(toolImages, "useImageUrl").mockReturnValue("data:image/png;base64,AAAA");
+  try {
+    for (const paired of [false, true]) {
+      const me = { client: "me", paired };
+      const show = (card: CardItem) => html(SavedQuestion, { item: card, actions, open: true, onToggle: () => {} });
+      const markup = show(toCard({ ...question, images }, me));
+      expect(markup).toContain("Enlarge question image: Both layouts");
+      expect(markup).toContain("Enlarge Hide it image: Short list");
+      expect(markup).toContain("![example](/tmp/example.png)");
+      expect(markup.match(/<img /g)).toHaveLength(2);
+      expect(show(toCard({ ...question, revision: 2 }, me))).not.toContain("<img ");
+    }
+    expect(url.mock.calls.map(([image]) => image)).toEqual([false, true].flatMap(() =>
+      images.map(({ file }) => ({ kind: "file", threadId: "t", name: file }))));
+  } finally {
+    url.mockRestore();
+  }
+});
+
 it("marks a choice made for now without picking it, and says how its cost grows", () => {
   const markup = card({ is: "open" }, decided);
   expect(markup).not.toContain('aria-checked="true"');

@@ -200,7 +200,7 @@ import { browserAccess, readAssistantBrowser, saveAssistantBrowser } from "./ass
 import { browserTools } from "./browserTools";
 import { viewedImageSource } from "@shared/localLink";
 import { readLocalImage } from "./localLink";
-import { ImageFiles } from "./images";
+import { ImageFiles, imageName } from "./images";
 import { Themes } from "./themes";
 import type { OutcomeReport } from "./prOutcomes";
 import type { PrOutcome } from "@shared/prOutcomes";
@@ -807,8 +807,13 @@ const agentsIn = (tasks: ReadonlyMap<string, Task> | null | undefined): boolean 
 type WatchTarget = { worker: string; pr?: string };
 
 type PendingMessage = Pick<Unanswered, "uuid" | "userMessages"> & {
-  /** Saved file names since dispatch. A gap (null) makes numbering that source unsafe. */
-  images?: { attachment: string[] | null; tool: string[] | null };
+  /** Image references since dispatch. A gap (null) makes numbering that source unsafe. */
+  images?: {
+    attachment: string[] | null;
+    tool: string[] | null;
+    /** Codex output bytes live only until selected or the turn ends. */
+    previews?: Map<string, { mediaType: string; data: string }>;
+  };
   /** Original message IDs represented by a recovery turn. */
   recovered?: string[];
   memory?: MemoryReceipt;
@@ -3657,8 +3662,26 @@ export class Backend {
     const files = images[source];
     if (!files) throw new Error("Some images from this source are missing, so their numbers are uncertain. Omit the image.");
     const file = files[number - 1];
-    if (!file) throw new Error("No saved image at that position in this turn. Check the source and number or omit the image.");
+    if (!file) throw new Error(`No saved image at that position in this turn. ${files.length} available from ${source}. ` +
+      (source === "tool" ? "Finish the tool call and return the image first. A path alone cannot be attached. Resumed Codex sessions may only report a path. " : "") +
+      "Check the source and number or omit the image.");
     return file;
+  }
+
+  /** Only persist selected outputs after validating the whole dashboard request. */
+  saveQuestionImages(threadId: string, selected?: { file: string }[]) {
+    if (!selected) return;
+    const previews = this.previewImages(threadId)?.previews;
+    for (const { file } of selected) {
+      const image = previews?.get(file);
+      if (image && this.images?.save(threadId, image.mediaType, image.data) !== file)
+        throw new Error("Could not save the dashboard image. Retry or omit it.");
+      previews?.delete(file);
+    }
+  }
+
+  hasQuestionImage(threadId: string | null, file: string): boolean {
+    return !!threadId && !!this.images?.path(threadId, file);
   }
 
   /** An image saved from one of a thread's tool results, as a data: URL; null if there's none. */
@@ -6544,6 +6567,19 @@ export class Backend {
           if (event.type === "record" && event.viewedImage && event.event.kind === "tool-results" &&
               event.event.results[0]?.images && !savingViews()) delete event.event.results[0].images;
           if (this.switches.get(threadId) === switches && (!thread.assistant || this.runners.get(threadId) === created)) this.onAgentEvent(threadId, event);
+        },
+        previewToolImage: (image) => {
+          if (this.runners.get(threadId) !== created || this.quitting) return;
+          const images = this.previewImages(threadId);
+          if (!images?.tool) return;
+          const file = image && imageName(image.mediaType, image.data);
+          if (!image || !file) {
+            images.tool = null;
+            images.previews?.clear();
+            return;
+          }
+          (images.previews ??= new Map()).set(file, image);
+          images.tool.push(file);
         },
         readViewedImage: (path) => {
           const src = viewedImageSource(path);

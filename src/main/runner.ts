@@ -133,6 +133,8 @@ export interface RunnerHooks {
   /** Starts a new session even for a fork without one: the thread moved here from another provider, with a handoff. */
   freshSession?: boolean;
   onEvent(event: AgentEvent): void;
+  /** A model-visible tool image. Keep only for selection in this turn. Null means a gap. */
+  previewToolImage?(image: { mediaType: string; data: string } | null): void;
   /** Only for an actual live Codex imageView. Undefined when the project hasn't opted in. */
   readViewedImage?(path: string): Promise<import("@shared/types").StoredImage | null> | undefined;
   /** Asks the user to approve a tool call; resolves with their decision. */
