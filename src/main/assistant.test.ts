@@ -175,12 +175,10 @@ describe("assistant guidance", () => {
     it("sends one atomic request even without locks on the lower PRs", () => {
       expectRules(
         "For a GitHub stack, the normal path is one atomic request through the highest authorized PR",
-        "GitHub can't lock the lower heads or the stack's membership. That's no reason to merge separately or hold the stack back",
+        "GitHub can't lock the lower heads or the stack's membership, so your recheck covers those. Use stronger locks if it offers them, but missing ones are no reason to merge separately or hold the stack back",
         "repos/{owner}/{repo}/pulls/{pr}/merge-async -f sha=TESTED_HEAD, naming the highest authorized PR and its tested head",
         "It takes every open PR below that one and none above",
-        "The sha pins only that PR, so your recheck covers the rest. Use stronger locks if GitHub offers them",
-        "For a direct merge add -f merge_method with the allowed method the repository usually uses",
-        "Don't use gh stack merge 0.2.1, which sends no expected SHA, reads a bare number as a stack number first and can merge the whole stack",
+        "Don't use gh stack merge unless its help shows it can require an expected head SHA. Through 0.3.0 it can't, reads a bare number as a stack number first and can merge the whole stack",
       );
       // What made a verified stack merge one PR at a time, with a rebase and CI run for each.
       expect(prompt).not.toMatch(/only if GitHub locks|Require GitHub to enforce|safe atomic merge is unavailable|Merge stacks from the bottom up/);
@@ -196,7 +194,7 @@ describe("assistant guidance", () => {
 
     it("merges separately only without atomic stack merging, never after a failure", () => {
       expectRules(
-        "Merge separately only if an atomic stack merge is genuinely unavailable before submission, as for ordinary dependency chains outside GitHub stacks or a repository without that API, and separate merges are allowed. Then explain why and merge one verified bottom PR at a time with the same safeguards",
+        "Merge separately only if an atomic stack merge is genuinely unavailable before submission, as for ordinary dependency chains outside GitHub stacks or a repository without the merge-async API, and separate merges are allowed. Then explain why and merge one verified bottom PR at a time with the same safeguards",
         "Confirm each merge and recheck the new base and remaining PRs before continuing. If unsafe, stop and report",
         "Never split a failed or uncertain request. Only after a direct merge is confirmed failed with nothing landed, fix what's in scope, revalidate the whole group and submit it together again",
         "If any PR landed or a queue removed one, stop and report",
@@ -206,7 +204,7 @@ describe("assistant guidance", () => {
 
     it("follows queues and verifies each result", () => {
       expectRules(
-        "By default it uses the base branch's merge queue if there is one, so check first",
+        "Set the route yourself, never the default: -f merge_action=merge_queue if the base branch has a merge queue, otherwise -f merge_action=direct_merge with the allowed -f merge_method the repository usually uses",
         "Queued PRs can land separately. If the user requires all or nothing, don't submit to a queue",
         "Track pending requests by UUID and follow merge queues without resubmitting",
         "Verify each PR actually merged at its expected revision into the intended destination",
