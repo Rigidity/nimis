@@ -223,7 +223,7 @@ describe("dashboard replies while a turn runs", () => {
       t.store.saveLink({ id: String(n), ref: `octo/demo#${n}`, threadId: t.id, kind: "github-pr", url: null, pr, role: "implementing", source: "agent",
         title: `Change ${n}`, state: "open", createdAt: 1, updatedAt: 1, dismissed: false });
     }
-    await t.backend.notes.markReady(t.id, { pr: "octo/demo#1", changed: "It", tested: "Tests" });
+    await t.backend.notes.markReady(t.id, { pr: "octo/demo#1", changed: "It", tested: "Tests", reviewedHead: head });
     return { ...t, head, target: reviewTarget(t.id, t.thread(t.id)!.links.find((l) => l.id === "1")!) };
   }
 
@@ -276,7 +276,7 @@ describe("dashboard replies while a turn runs", () => {
     const links = t.thread(t.id)!.links;
     const second = links.find((l) => l.id === "2")!;
     t.store.saveLink({ ...second, dismissed: false, pr: { ...second.pr!, head: "c".repeat(40), below: 1, target: { ...second.pr!.target!, branch: "fix-2", base: "fix", baseHead: t.head } } });
-    await t.backend.notes.markReady(t.id, { pr: "octo/demo#2", changed: "It", tested: "Tests", stackTitle: "Work" });
+    await t.backend.notes.markReady(t.id, { pr: "octo/demo#2", changed: "It", tested: "Tests", reviewedHead: "c".repeat(40), stackTitle: "Work" });
     const stack = ["1", "2"].map((id) => reviewTarget(t.id, t.thread(t.id)!.links.find((l) => l.id === id)!));
     expect(t.api.dashboardReply(t.id, { target: { stack }, text: "Ship the stack" })).toBe("sent");
     expect(t.api.dashboardReply(t.id, { target: { stack }, text: "Don't merge it after all" })).toBe("sent");
