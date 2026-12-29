@@ -19,12 +19,9 @@ export function firstShownRow(rows: number, saved: "bottom" | { from: number } |
   return Math.max(0, rows - FIRST_ROWS);
 }
 
-/**
- * The row a stored message starts in: the first whose key is its event's seq (a message with
- * several blocks has keys like "12.0", "12.1"). -1 when it isn't in the timeline.
- */
-export function rowOfMessage(items: readonly { key: string }[], seq: number): number {
-  return items.findIndex((item) => Number.parseInt(item.key, 10) === seq);
+/** Match the first data-seq anchor. A reply's reasoning or tools can be on the previous page. */
+export function rowOfMessage(items: readonly Item[], seq: number): number {
+  return items.findIndex(item => (item.kind === "user" || item.kind === "assistant-text") && Number.parseInt(item.key, 10) === seq);
 }
 
 /** Compute the display boundaries lazily, once per timeline. Opening the
@@ -43,18 +40,18 @@ export function historyPages(items: Item[], liveAfter: number | null, mode: Sett
 /** Cut only between displayed rows so a folded match and its disclosure stay together. */
 function pageHistory(starts: number[], current: HistoryWindow, target: "earlier" | "later" | number): HistoryWindow {
   const row = (item: number) => starts.findLastIndex(start => start <= item);
+  if (typeof target === "number") {
+    const hit = row(target);
+    return { from: starts[Math.max(0, hit - PAGE)] ?? 0, to: starts[hit + PAGE + 1] };
+  }
   let first = row(current.from);
   let end = current.to === undefined ? starts.length : row(current.to - 1) + 1;
   if (target === "earlier") {
     first = Math.max(0, first - PAGE);
     end = Math.min(end, first + KEEP);
-  } else if (target === "later") {
+  } else {
     end = Math.min(starts.length, end + PAGE);
     first = Math.max(first, end - KEEP);
-  } else {
-    const hit = row(target);
-    first = hit - PAGE;
-    end = hit + PAGE + 1;
   }
   return { from: starts[Math.max(0, first)] ?? 0, to: starts[end] };
 }

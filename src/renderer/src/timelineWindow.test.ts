@@ -39,7 +39,12 @@ describe("firstShownRow", () => {
 });
 
 describe("rowOfMessage", () => {
-  const items = [{ key: "3" }, { key: "12.0" }, { key: "12.1" }, { key: "120" }];
+  const items: Item[] = [
+    { kind: "user", key: "3", text: "Question" },
+    { kind: "assistant-text", key: "12.0", text: "First" },
+    { kind: "assistant-text", key: "12.1", text: "Second" },
+    { kind: "user", key: "120", text: "Follow-up" },
+  ];
 
   it("finds the first row of a message", () => {
     expect(rowOfMessage(items, 3)).toBe(0);
@@ -49,6 +54,17 @@ describe("rowOfMessage", () => {
 
   it("is -1 for a message that isn't there", () => {
     expect(rowOfMessage(items, 7)).toBe(-1);
+  });
+
+  it("targets the text when an external jump reaches a reply split across pages", () => {
+    const rows = Array.from({ length: 16 }, (_, i): Item => ({ kind: "user", key: String(i), text: "Question" }));
+    rows.push({ kind: "reasoning", key: "42.0", text: "Thinking" }, { kind: "assistant-text", key: "42.1", text: "Answer" });
+    const page = historyPages(rows, null, "show");
+    const first = page({ from: 0 }, 0);
+    expect(rows.slice(first.from, first.to).at(-1)?.kind).toBe("reasoning");
+    const target = rowOfMessage(rows, 42);
+    expect(target).toBe(first.to);
+    expect(page(first, target).to).toBeUndefined();
   });
 });
 
