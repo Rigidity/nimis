@@ -302,7 +302,7 @@ export function cardActions(openThread?: (threadId: string) => void): CardAction
       return true;
     }),
     start: async item => {
-      const thread = await startItem(item.id, item);
+      const thread = await startItem(item);
       if (!thread) return false;
       // Its title is the question, which doesn't read well in a sentence. The question goes with it, so its card leaves the chat it was in.
       if (openThread) openThread(thread.id);

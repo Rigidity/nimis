@@ -897,7 +897,7 @@ const TOOLS = {
 } satisfies Record<string, ToolDef<z.ZodRawShape>>;
 
 // Check these before provider adapters can strip an unsupported constraint.
-const strictActions = ["manage_desktop_work", "complete_worker", "notify_user", "manage_thread", "manage_project", "add_project", "create_thread", "send_message", "interrupt_thread", "watch_thread", "unwatch_thread", "rename_thread", "edit_checklist", "ask_user", "close_item", "change_theme", "mark_ready", "share_outcome", "suggest_work"] as const satisfies readonly NimisToolName[];
+export const strictActions = ["manage_desktop_work", "complete_worker", "notify_user", "manage_thread", "manage_project", "add_project", "create_thread", "send_message", "interrupt_thread", "watch_thread", "unwatch_thread", "rename_thread", "edit_checklist", "ask_user", "close_item", "change_theme", "mark_ready", "share_outcome", "suggest_work"] as const satisfies readonly NimisToolName[];
 export const strictAction = (name: string) => strictActions.some(action => action === name);
 
 export function unsupportedActionField(name: string, input: unknown) {

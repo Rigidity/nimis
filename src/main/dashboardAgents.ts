@@ -429,7 +429,7 @@ export function dashboardAgentTools(define: DefineTool) {
     }),
     close_item: define({
       description:
-        "Close an item of yours, or of a thread you coordinate, on the user's dashboard. You can't answer for the user: when they've already answered in a message to you, quote it, and the thread that asked is told their words.",
+        "Close your own dashboard item. Outside Plan you can also close PR notes and items of threads you coordinate. You can't answer for the user: when they've already answered in a message to you, quote it, and the thread that asked is told their words.",
       shape: closeShape,
       run: ({ backend, self }, args) => backend.dashboardAgents.close(self, args),
     }),

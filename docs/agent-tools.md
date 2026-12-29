@@ -37,7 +37,7 @@ In **Plan**, Claude Code and Codex skip the ordinary permission prompt for the m
 - Read and edit its own checklist and set its own title. Clearing a title can use the naming model and still needs the usual permission.
 - Watch or stop watching CI with `checks` alone. The update can wake the same thread and spend usage. Watching a thread or delegating paid PR follow-up gets no exemption.
 
-These dashboard and checklist changes stay with the calling computer. They give no permission to edit project files, mark a PR ready or approve a tool. Explicit ask rules, hooks and safety checks still apply. An older Claude Code that cannot identify the built-in Nimis server still prompts.
+Results, suggestions and checklists stay on the computer running the thread. Existing visibility rules still share eligible questions and choices with the [linked computer](dashboard.md#linked-computers) that started it. They give no permission to edit project files, mark a PR ready or approve a tool. Explicit ask rules, hooks and safety checks still apply. An older Claude Code that cannot identify the built-in Nimis server still prompts.
 
 These rules hold in every mode:
 

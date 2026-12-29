@@ -24,7 +24,7 @@ import { outputRead } from "../processOutput";
 import type { Transcript } from "../resume";
 import { type AgentInput, type AgentRunner, type AgentToolCall, type ApprovalDecision, type InterruptOptions, type RunnerHooks, type SessionThread, sessionServers, sessionPrompt, TURN_BOUND_TOOLS, needsCurrentTurn, type SafetyCheck, type ToolServer, type UserOnly } from "../runner";
 import { settingsProposal } from "../assistantPreferences";
-import { NIMIS_SERVER, unsupportedActionField } from "../mcp";
+import { NIMIS_SERVER, strictActions, unsupportedActionField } from "../mcp";
 import { settingsChangeRequest } from "../settingsTool";
 import { liveClaudeEvents } from "./events";
 import { LOOKUP_AGENT, lookupAgent } from "../assistant";
@@ -320,7 +320,7 @@ export class ClaudeRunner implements AgentRunner {
           PostToolUse: [addNote],
           PostToolUseFailure: [addNote],
           PreToolUse: [{
-            matcher: `^mcp__nimis__(${TURN_BOUND_TOOLS.join("|")}|interrupt_thread|unwatch_thread|rename_thread|edit_checklist|close_item|create_schedule|update_schedule|change_settings|change_theme|mark_ready|share_outcome|suggest_work)$`,
+            matcher: `^mcp__nimis__(${TURN_BOUND_TOOLS.join("|")}|${strictActions.join("|")}|create_schedule|update_schedule|change_settings)$`,
             hooks: [async input => {
               if (input.hook_event_name !== "PreToolUse") return {};
               const name = input.tool_name.replace(/^mcp__nimis__/, "");

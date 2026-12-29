@@ -152,6 +152,7 @@ export class DashboardNotes {
     if (twin.some((i) => i.closed?.reason === "dismissed")) throw new Error("The user put this suggestion away. Don't suggest it again unless they ask.");
     const before = twin.find((i) => i.state === "open");
     if (before && before.threadId !== self) throw new Error("Another thread has already suggested this.");
+    if (before && this.starting.has(before.id)) throw new Error("The user is already starting this suggestion.");
     const body: SuggestionBody = { kind: "suggestion", title, why: oneLine(why), prompt };
     const shown = named(dashboard.open(), "suggestion");
     if (!before && shown.length >= MAX_SUGGESTIONS) {

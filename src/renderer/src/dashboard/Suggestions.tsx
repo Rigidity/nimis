@@ -32,7 +32,7 @@ export function SuggestionRow({ item, thread, project, open, onToggle, onOpen }:
   const { title, why, prompt } = item.body;
   const start = async () => {
     try {
-      const thread = await startItem(item.id);
+      const thread = await startItem(item);
       if (!thread) return;
       toast.success(`Started ${thread.title}`, { action: { label: "Open", onClick: () => onOpen(thread.id) } });
     } catch (err) {
