@@ -268,7 +268,7 @@ it("offers a linked thread's approvals and Stop, and holds them while its comput
 it("goes by the usage and settings of the thread's computer, not this one's", async () => {
   // This one doesn't stop work at any share of its usage. Studio does, at half, and has used more.
   expect(settings.usageStopPercent).toBeNull();
-  expect(await linked()).toMatch(/Nimis stopped Claude Code&#x27;s threads: [^<]* 80%, and Settings on Studio say to stop at 50%/);
+  expect(await linked()).toMatch(/Threads using this Claude Code plan are stopped: [^<]* 80%, and Settings on Studio say to stop at 50%/);
 });
 
 it("shows no accounts on a linked computer's pages, neither its own nor this one's", () => {
@@ -276,9 +276,18 @@ it("shows no accounts on a linked computer's pages, neither its own nor this one
   const here = { ...settings, accounts, usageStopPercent: 90 };
   const shown = (host?: PairedHost) => page(host, {}, { settings: host ? withOwnerSettings(here, { usageStopPercent: 80 }) : here, usage: { claude: { at: Date.now(), windows: [{ id: "seven_day", utilization: 0.85, resetsAt: null, status: "allowed" }] } } }).html;
   expect(shown()).toContain("Claude Code account:");
-  expect(shown()).not.toContain("Nimis stopped");
+  expect(shown()).not.toMatch(/Nimis stopped|are stopped/);
   expect(shown(studio)).not.toContain("Claude Code account:");
-  expect(shown(studio)).toMatch(/Nimis stopped Claude Code(&#x27;|')s threads: its [\w-]+ limit is at 85%, and Settings on Studio say to stop at 80%/);
+  expect(shown(studio)).toMatch(/Threads using this Claude Code plan are stopped: its [\w-]+ limit is at 85%, and Settings on Studio say to stop at 80%/);
+});
+
+it("says whose settings a sidebar row's ticket needs", async () => {
+  const { RowLinks } = await import("./Links");
+  const link = { id: "l", threadId: "t1", kind: "jira", ref: "ABC-1", url: null, title: null, state: null, role: null };
+  const row = (machine: string | null, count = 1) => renderToStaticMarkup(createElement(RowLinks, { links: Array.from({ length: count }, (_, i) => ({ ...link, id: `l${i}`, ref: `ABC-${i}` })), repo: null, machine } as never));
+  expect(row("Studio")).toMatch(/title="[^"]*Studio/);
+  expect(row("Studio", 9)).not.toMatch(/title="[^"]*this computer/);
+  expect(row(null)).not.toContain("Studio");
 });
 
 it("names the dashboard an unread answer is on", async () => {

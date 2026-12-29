@@ -203,7 +203,7 @@ export const PAIRED_CALLS = {
   respondDecision: false,
   listPrAssignments: false,
   updateSettings: false,
-  // Linked computers aren't told of accounts, by name or how many.
+  // Accounts stay with their own computer, which doesn't name them to others.
   addAccount: false,
   updateAccount: false,
   removeAccount: false,

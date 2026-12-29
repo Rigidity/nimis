@@ -25,6 +25,8 @@ Open the PR row and check the diff, review feedback and checks on GitHub. To req
 
 On the dashboard, open **Things to try** to compare demos, playtests and samples. Choose a combined session or an individual option. A time appears when the duration is known. Opening a preview shows instructions without starting work. Choosing a message or sending a reply puts that result away and can start a thread turn.
 
+Open a local HTML link in a dashboard result or chat to preview a static page. Select an image to enlarge it, or choose **Show source** to read the code. Nimis shows PNG, JPEG, GIF and WebP images up to 8 MB each from relative paths in the same folder or its subfolders. Scripts, external resources and links to other pages are disabled. Files over 64 KiB open as source only. In a linked computer's thread, the page and its images come from that computer.
+
 Use **Save for later** (**Save** on a phone) to remove one result from the count. Expand **Saved for later** and choose **Restore** to bring it back. Older results stay in **Ready to look at** until you save them or choose **Move to Things to try**.
 
 ## Finish the thread

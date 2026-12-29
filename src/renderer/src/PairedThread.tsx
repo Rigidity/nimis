@@ -174,16 +174,22 @@ export function PairedNewThread({ projectId, fork, request, workspace, settings,
   const project = directory.projects.find((p) => p.id === projectId);
   const shown = useMemo(() => project && { ...project, id: about }, [project, about]);
   const [owner, setOwner] = useState<{ settings: ComputerSettings; usage: ProviderUsage; templates: PromptTemplate[] }>();
-  const missing = useLoadOnce(async () => {
+  const load = async () => {
     const [settings, usage, templates] = await Promise.all([fetchThere(about, "getSettings"), fetchThere(about, "getUsage"), fetchThere(about, "listTemplates")]);
     setOwner({ settings, usage, templates });
-  });
+  };
+  const missing = useLoadOnce(load);
   // One that couldn't be asked for is, once the computer is back.
   const { offline } = host;
   const retry = !owner && !offline ? missing?.retry : undefined;
   useEffect(() => {
     if (!offline) retry?.();
   }, [offline]);
+  // They can change there while this is open, and nothing says so. What's shown stays if that fails.
+  const fresh = useWindowFocused() && !offline;
+  useEffect(() => {
+    if (fresh && owner) void load().catch(() => {});
+  }, [fresh]);
   const parent = fork && directory.threads.find((t) => t.id === fork.threadId);
   if (!shown) return <p role="status" className="m-auto p-5 text-sm">Project unavailable on {host.name}. Choose another project to start a thread.</p>;
   if (host.viewOnly) return <p role="status" className="m-auto p-5 text-sm">{host.name} only shares its threads to view. Start this one there.</p>;

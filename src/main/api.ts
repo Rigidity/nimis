@@ -291,7 +291,9 @@ export function createHandlers(backend: Backend, host: HostServices): Handlers {
       if (!canPreviewText(file)) throw new Error("No text preview for this file.");
       return readTextPreview(file);
     },
-    previewLocalImage: (src: string, threadId: string) => previewLocalImage(src, homedir(), backend.getThread(threadId)?.cwd),
+    previewLocalImage: (src, threadId) => typeof src === "string"
+      ? previewLocalImage(src, homedir(), backend.getThread(threadId)?.cwd)
+      : previewLocalImage(src?.linked, { home: homedir(), ...backend.localFileRoots() }),
     previewLocalFile: (url: string) => previewLocalFile(url, { home: homedir(), ...backend.localFileRoots() }),
 
     reviewCommits: (id) => backend.reviewCommits(id),

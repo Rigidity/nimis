@@ -63,8 +63,12 @@ function withoutOutcomes(text: string): string {
 }
 
 /** What Nimis calls an account, by the name the user gave it, whose provider's name is all another computer is told. */
-const ACCOUNT_NAME = /\b(Claude Code|Codex) \((?:[^()]|\([^()]*\)){1,60}\)/g;
-export const withoutAccountNames = (text: string): string => text.replace(ACCOUNT_NAME, "$1");
+const ACCOUNT_NAME = /\b(Claude Code|Codex) \((?:(?:[^()]|\([^()]*\)){1,60}\)|.{1,60}?\)(?=[\s.,:;']|$))/g;
+/** Why Automatic has none to pick (see automaticBlocked), which goes through them one by one. */
+const EACH_STOPPED = /Every (Claude Code|Codex) account that Automatic can use is stopped, as Settings say to at (\d+)% of the weekly limit\..*? New work can start when one resets, or when you raise or turn off that setting\.(?: You can also start a thread on another account\.)?/gs;
+export const withoutAccountNames = (text: string): string => text
+  .replace(EACH_STOPPED, "$1 is stopped, as Settings on the computer it runs on say to at $2% of the weekly limit. New work can start when the limit resets, or when you raise or turn off that setting.")
+  .replace(ACCOUNT_NAME, "$1");
 const unnamedRow = (row: WatchDisplay): WatchDisplay => "github" in row ? row : { ...row, body: withoutAccountNames(row.body), ...(row.error && { error: withoutAccountNames(row.error) }) };
 
 export class DesktopView {

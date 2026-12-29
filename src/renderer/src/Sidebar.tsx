@@ -299,7 +299,7 @@ function SidebarThreadRow(props: {
                 </span>
               )}
               {recentRow && counts ? <span className="hidden shrink-0 @[260px]:block">{counts}</span> : counts}
-              <RowLinks links={thread.links} repo={props.repo} />
+              <RowLinks links={thread.links} repo={props.repo} machine={props.computer ?? null} />
               {trailing}
             </span>
             {/* Until it's opened, what a thread that stopped said, in a line: often all the user needs to see. */}
@@ -545,6 +545,7 @@ const ActiveThreadRow = memo(function ActiveThreadRow({
       actions={actions}
       readOnly={readOnly}
       linkedTotals={linkedTotals}
+      computer={computer}
       pinned={pinned}
       icon={<ThreadStatusIcon indicator={indicator} />}
       trailing={trailing}
@@ -636,6 +637,7 @@ const SnoozedThreadRow = memo(function SnoozedThreadRow({
       actions={actions}
       readOnly={readOnly}
       linkedTotals={linkedTotals}
+      computer={computer}
       dimmed
       icon={<AlarmClock className="size-3 shrink-0 text-muted-foreground/60" />}
       trailing={wake}
@@ -680,6 +682,7 @@ const SettledThreadRow = memo(function SettledThreadRow({
   actions,
   readOnly,
   linkedTotals,
+  computer,
 }: LinkedRow & {
   thread: Thread;
   repo: string | null;
@@ -706,6 +709,7 @@ const SettledThreadRow = memo(function SettledThreadRow({
       actions={actions}
       readOnly={readOnly}
       linkedTotals={linkedTotals}
+      computer={computer}
       dimmed
       icon={blocked ? <TriangleAlert className="size-3 shrink-0 text-warning" /> : <CircleCheck className="size-3 shrink-0 text-muted-foreground/60" />}
       trailing={blocked ? null : cleanup}

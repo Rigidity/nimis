@@ -887,8 +887,11 @@ describe("a thread's account", () => {
     await t.backend.updateSettings({ usageStopPercent: 5 });
     const why = await t.start("claude").then(() => "", (err: Error) => err.message);
     expect(why).toMatch(/Secret \(Client\)\) is at/);
-    expect(withoutAccountNames(why)).toMatch(/Claude Code is at \d+%\. Claude Code is at/);
-    expect(withoutAccountNames(why)).not.toMatch(/Secret|Client|Existing/);
+    // Nor how many it has, and how much of each is used.
+    expect(withoutAccountNames(`${why} Report it.`)).toBe("Claude Code is stopped, as Settings on the computer it runs on say to at 5% of the weekly limit. New work can start when the limit resets, or when you raise or turn off that setting. Report it.");
+    // Whatever the user called it.
+    for (const name of ["Secret (Client)", "Secret :(", "(Secret", "Secret (a) (b)"])
+      expect(withoutAccountNames(`Claude Code (${name}) is turned off. Codex (${name})'s limit (5h) is near.`), name).toBe("Claude Code is turned off. Codex's limit (5h) is near.");
   });
 });
 

@@ -5,7 +5,7 @@
 import { realpathSync } from "node:fs";
 import { homedir } from "node:os";
 import { z } from "zod";
-import { type AttachmentUpload, EFFORT_LEVELS, base64Bytes, MAX_ATTACHMENTS, MAX_INLINE_MESSAGE_BYTES, MAX_INLINE_UPLOAD_BYTES, NO_PROJECT, PERMISSION_MODES, type Settings, type Thread, type ThreadQueue } from "@shared/types";
+import { type AttachmentUpload, type CommitPrDraft, EFFORT_LEVELS, base64Bytes, MAX_ATTACHMENTS, MAX_INLINE_MESSAGE_BYTES, MAX_INLINE_UPLOAD_BYTES, NO_PROJECT, PERMISSION_MODES, type Settings, type Thread, type ThreadQueue } from "@shared/types";
 import { localImageSource, localLinkPath } from "@shared/localLink";
 import { COMPUTER_SETTINGS, type ComputerSettings, PAIRED_ARGUMENTS_BYTES, PAIRED_CHUNK_BYTES, PAIRED_DOWNLOAD_BYTES, pairedRule, type PairedCall, type PairedFetch } from "@shared/pairedCalls";
 import type { PromptTemplate } from "@shared/templates";
@@ -47,7 +47,7 @@ export const ARGS = {
   toolImage: z.tuple([word]),
   readAttachment: z.tuple([word]),
   previewAttachment: z.tuple([word]),
-  previewLocalImage: z.tuple([word]),
+  previewLocalImage: z.tuple([z.union([word, z.strictObject({ linked: word })])]),
   previewLocalFile: z.tuple([word]),
   composerCommands: none,
   updateQueuedMessage: z.tuple([word, z.strictObject({
@@ -217,7 +217,11 @@ export class PairedCalls {
         if (args[0] !== this.b.getThread(id)?.worktreePath) throw new Error("That isn't this thread's worktree.");
         return run(...args);
       case "previewLocalImage": {
-        const [src] = args as [string];
+        const [src] = args as Parameters<Handlers["previewLocalImage"]>;
+        if (typeof src !== "string") {
+          this.checkPath(id, localLinkPath(src.linked) ?? undefined);
+          return run(src, id);
+        }
         const at = localImageSource(src);
         const root = at?.base === "thread" ? this.b.getThread(id)?.cwd : at?.base === "home" ? homedir() : "";
         this.checkPath(id, at && root !== undefined ? root + at.path : undefined);
@@ -300,6 +304,11 @@ export class PairedCalls {
         // Nor which account it would go to.
         const { account: _, ...shown } = value as { blocked: string | null; account?: string };
         return shown.blocked ? { ...shown, blocked: view.problem(shown.blocked) } : shown;
+      }
+      // It says why the text wasn't written for the user, which can be the account.
+      case "draftCommitPr": {
+        const draft = value as CommitPrDraft;
+        return draft.note ? { ...draft, note: view.problem(draft.note) } : draft;
       }
       case "pauseQueue": return view.queue(value as ThreadQueue);
       case "sideChat": return (value as SideExchange[]).map((e) => ({ ...e, question: view.quotes(e.question), answer: view.quotes(e.answer), ...(e.error && { error: view.problem(e.error) }) }));

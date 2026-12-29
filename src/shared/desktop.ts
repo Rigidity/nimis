@@ -234,7 +234,7 @@ export interface DesktopThreadPage {
   browser: import("./types").BrowserState | null;
   /** Only VIEW_SETTINGS when the thread is shared to view. */
   settings: Partial<ComputerSettings>;
-  /** The plan usage of the thread's provider, with control. */
+  /** The plan usage of the thread's account, under its provider's name, with control. */
   usage: import("./types").ProviderUsage;
 }
 export type DesktopRequest =

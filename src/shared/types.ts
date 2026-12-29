@@ -1614,7 +1614,9 @@ export function describeUsageStop(stop: UsageStop, resetsIn?: string, machine?: 
     stop.liftsAt === null
       ? `They can start again when you raise or turn off that setting (${name} didn't say when the limit resets).`
       : `They can start again when the ${limit} resets${resetsIn ? ` in ${resetsIn}` : ""}, or when you raise or turn off that setting.`;
-  return `Nimis stopped ${name}'s threads: its ${limit} is at ${formatPercent(stop.window.utilization)}, and Settings${machine ? ` on ${machine}` : ""} say to stop at ${stop.percent}%. ${again}`;
+  const why = `${limit} is at ${formatPercent(stop.window.utilization)}, and Settings${machine ? ` on ${machine}` : ""} say to stop at ${stop.percent}%. ${again}`;
+  // Its other accounts' threads may carry on there, which that computer doesn't say.
+  return machine ? `Threads using this ${name} plan are stopped: its ${why}` : `Nimis stopped ${name}'s threads: its ${why}`;
 }
 
 /**
@@ -2506,9 +2508,10 @@ export interface NimisApi {
   previewLocalFile(url: string, threadId: string | null | undefined): Promise<import("./textPreview").TextPreview>;
   /**
    * A PNG, JPEG, GIF or WebP file as a data URL, from any path the user can read, on the computer the thread is
-   * on. Relative paths use the thread's folder. Fails with why it can't be shown.
+   * on. Relative paths use the thread's folder. Images inside linked HTML use file URLs with the same
+   * location and link restrictions as previewLocalFile. Fails with why it can't be shown.
    */
-  previewLocalImage(src: string, threadId: string): Promise<string>;
+  previewLocalImage(src: string | { linked: string }, threadId: string): Promise<string>;
 
   reviewCommits(id: string): Promise<{ sha: string; title: string }[]>;
   reviewList(id: string, source: string): Promise<ReviewList>;

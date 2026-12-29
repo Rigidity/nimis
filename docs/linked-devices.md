@@ -73,7 +73,7 @@ Some things still differ:
 
 - **On the other computer's screen:** **Open in…** says which computer it opens the folder on. A web page the thread has open is drawn there. Here you can see its address, go to another and close it. A development server's port opens there too, and a link to `localhost` in a reply doesn't open here.
 - **Only on the thread's own computer:** answering a form from one of Codex's MCP servers, the cards in a chat for [dashboard questions](dashboard.md#linked-computers), an assistant's memory and tracking, reviewing settings and worker roles an agent proposes, choosing what a thread does **When it has a question**, [importing a session](conversations.md#importing-a-claude-code-session), managing templates, clearing build output, and [hiding a thread](#hide-threads-from-other-computers).
-- **[Accounts](accounts.md):** which ones the other computer has isn't shown here. A new thread there goes to the account its Automatic picks, and a thread's usage limit is that of the account it's on.
+- **[Accounts](accounts.md):** which ones the other computer has isn't shown here. A new thread there goes to the account its Automatic picks, and a thread's usage limit is that of the account it's on. When that account is turned off or its sign-in needs checking, you see why once you send a message.
 - **After you reload Nimis,** it opens on the dashboard instead of the linked thread you had open.
 
 If a computer shares its threads only to view, as some linked with old versions of Nimis do, you can read the conversation, its attachments, its changes and the files of PRs linked to it, and nothing else. That computer gets those files with its own GitHub sign-in.

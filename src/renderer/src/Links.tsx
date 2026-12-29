@@ -310,17 +310,17 @@ function RowPrStatus({ link }: { link: ThreadLink }) {
  * A sidebar row's links (not the ones it only reviews; see rowLinks): a pill for each (icon, short
  * ref, and an open PR's checks and review) when there are few and they fit, else a count of each
  * kind, so issues and tickets aren't counted as PRs, with the checks and review of a kind's only PR.
- * Takes the row's spare width.
+ * Takes the row's spare width. `machine` is the linked computer the thread is on, which its links don't say in a row.
  */
-export function RowLinks({ links: all, repo }: { links: ThreadLink[]; repo: string | null }) {
+export function RowLinks({ links: all, repo, machine }: { links: ThreadLink[]; repo: string | null; machine: string | null }) {
   const links = rowLinks(all);
   if (!links.length) return null;
   // A new set of links starts afresh, so its pills are measured once they're on screen.
-  return <FittedLinks key={links.map((l) => `${l.id}:${l.ref}`).join() + repo} links={links} repo={repo} />;
+  return <FittedLinks key={links.map((l) => `${l.id}:${l.ref}`).join() + repo} links={links} repo={repo} machine={machine} />;
 }
 
 /** RowLinks once it has links: tries the pills, and keeps their width to know when they fit again. */
-function FittedLinks({ links, repo }: { links: ThreadLink[]; repo: string | null }) {
+function FittedLinks({ links, repo, machine }: { links: ThreadLink[]; repo: string | null; machine: string | null }) {
   const box = useRef<HTMLSpanElement>(null);
   /** How wide the pills are, measured when they first overflow; null until then. */
   const [pillsWidth, setPillsWidth] = useState<number | null>(null);
@@ -345,8 +345,8 @@ function FittedLinks({ links, repo }: { links: ThreadLink[]; repo: string | null
   return (
     <span ref={box} data-slot="row-links" className="flex min-w-0 flex-1 items-center gap-1 overflow-hidden">
       {pills
-        ? links.map((link) => <RowPill key={link.id} link={link} repo={repo} />)
-        : linkGroups(links).map((group) => <RowGroup key={group.kind} group={group} repo={repo} />)}
+        ? links.map((link) => <RowPill key={link.id} link={link} repo={repo} machine={machine} />)
+        : linkGroups(links).map((group) => <RowGroup key={group.kind} group={group} repo={repo} machine={machine} />)}
     </span>
   );
 }
@@ -361,7 +361,7 @@ const stop = (e: { stopPropagation: () => void }) => e.stopPropagation();
  * A sidebar row's count of one kind of link: "1/2" when only some are done. A lone link opens on
  * click; several list their links on hover (or click, for touch), each opening in the browser.
  */
-function RowGroup({ group, repo }: { group: LinkGroup; repo: string | null }) {
+function RowGroup({ group, repo, machine }: { group: LinkGroup; repo: string | null; machine: string | null }) {
   const [open, setOpen] = useState(false);
   const label = groupLabel(group);
   const body = (
@@ -380,7 +380,7 @@ function RowGroup({ group, repo }: { group: LinkGroup; repo: string | null }) {
         className={cn(className, url && clickable)}
         role={url ? "link" : undefined}
         aria-label={`${label}: ${shortRef(group.lead.ref, repo)}`}
-        title={linkTooltip(group.lead, machineOf(group.lead.threadId)).join("\n")}
+        title={linkTooltip(group.lead, machine).join("\n")}
         onClick={
           url
             ? (e) => {
@@ -433,11 +433,11 @@ function RowGroup({ group, repo }: { group: LinkGroup; repo: string | null }) {
           );
           const row = "flex min-w-0 items-center gap-1.5 rounded-sm px-2 py-1 text-xs";
           return link.url ? (
-            <a key={link.id} href={link.url} target="_blank" rel="noreferrer" title={linkTooltip(link, machineOf(link.threadId)).join("\n")} className={cn(row, "hover:bg-accent hover:text-accent-foreground")} onClick={() => setOpen(false)}>
+            <a key={link.id} href={link.url} target="_blank" rel="noreferrer" title={linkTooltip(link, machine).join("\n")} className={cn(row, "hover:bg-accent hover:text-accent-foreground")} onClick={() => setOpen(false)}>
               {content}
             </a>
           ) : (
-            <span key={link.id} className={row} title={noJiraSite(machineOf(link.threadId))}>
+            <span key={link.id} className={row} title={noJiraSite(machine)}>
               {content}
             </span>
           );
@@ -452,7 +452,7 @@ function RowGroup({ group, repo }: { group: LinkGroup; repo: string | null }) {
  * The row is a button, which can't hold an anchor, so the pill opens it with window.open (which the
  * main process hands to the system browser). A link with no URL is a plain pill.
  */
-function RowPill({ link, repo }: { link: ThreadLink; repo: string | null }) {
+function RowPill({ link, repo, machine }: { link: ThreadLink; repo: string | null; machine: string | null }) {
   const url = link.url;
   return (
     <span
@@ -461,7 +461,7 @@ function RowPill({ link, repo }: { link: ThreadLink; repo: string | null }) {
         url && "cursor-pointer hover:border-foreground/25 hover:bg-background hover:text-sidebar-foreground",
       )}
       role={url ? "link" : undefined}
-      title={linkTooltip(link, machineOf(link.threadId)).join("\n")}
+      title={linkTooltip(link, machine).join("\n")}
       onClick={
         url
           ? (e) => {
@@ -613,7 +613,10 @@ function LocalFileLink({ url, path, children }: { url: string; path: string; chi
   const Icon = image ? ImageIcon : FileText;
   const preview: FilePreview = image
     ? { kind: "image", read: () => readLocalImage(url, threadId), reveal }
-    : { kind: previewKind(path) ?? "text", read: () => window.nimis.previewLocalFile(url, threadId), renderMarkdown: renderPreviewMarkdown, reveal };
+    : {
+        kind: previewKind(path) ?? "text", read: () => window.nimis.previewLocalFile(url, threadId), reveal,
+        renderMarkdown: renderPreviewMarkdown, html: /\.html?$/i.test(path) ? { url, threadId } : undefined,
+      };
   return (
     <FilePreviewDialog title={path.slice(path.lastIndexOf("/") + 1)} detail={path} preview={preview}>
       <button type="button" className="cursor-pointer text-left" title={path}>

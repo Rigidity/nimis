@@ -1,4 +1,5 @@
 // What a linked desktop's thread page may do here, checked from the other desktop. x (on a) looks at y (on b).
+import { execFileSync } from "node:child_process";
 import { realpathSync, writeFileSync } from "node:fs";
 import { basename, join } from "node:path";
 import { randomUUID } from "node:crypto";
@@ -363,6 +364,10 @@ it("keeps a hidden thread's files out of previews asked for through another", as
   const seen = vi.spyOn(b.backend, "getThread").mockImplementation((asked) => { const thread = real(asked); return asked === id && thread ? { ...thread, cwd: join(worktreePath, "..") } : thread; });
   await expect(fetch(id, "previewLocalImage", `${basename(worktreePath)}/plan.png`)).rejects.toThrow(/isn't shared/);
   seen.mockRestore();
+  // Nor as an image in an HTML file, which is named by its URL.
+  await expect(fetch(id, "previewLocalImage", { linked: `file://${worktreePath}/plan.png` } as never)).rejects.toThrow(/isn't shared/);
+  writeFileSync(join(repo, "open.png"), PNG);
+  expect(await fetch(id, "previewLocalImage", { linked: `file://${repo}/open.png` } as never)).toMatch(/^data:image\/png/);
   // What was attached to it is kept by its id.
   const attached = b.backend.getEvents(secret).flatMap(({ event }) => (event.kind === "user" ? event.attachments ?? [] : [])) as { kind: string; path?: string }[];
   const kept = attached.find((a) => a.kind === "file")!.path!;
@@ -505,7 +510,7 @@ it("shares only the settings the page needs, and the project's own templates", a
 });
 
 it("tells nothing of its accounts, and gives each thread the usage it goes by", async () => {
-  const { b, target, x, fetch, send, start } = await linked();
+  const { b, target, x, fetch, send, act, start } = await linked();
   await b.backend.updateSettings({ providers: ["claude", "codex"], usageStopPercent: 80 });
   const spare = b.backend.addAccount("claude", "Heron");
   const work = b.backend.addAccount("claude", "Heron two");
@@ -535,8 +540,20 @@ it("tells nothing of its accounts, and gives each thread the usage it goes by", 
   // Why something can't be done says which provider it is.
   b.backend.updateAccount(work, { off: true });
   await expect(send(id, "sendMessage", ["go on"])).rejects.toThrow(/^Claude Code is turned off\./);
+  // Commit & PR answers why nothing was written for it.
+  writeFileSync(join(b.repo, "fern.txt"), "green\n");
+  for (const args of [["switch", "-q", "-c", "fern"], ["remote", "add", "origin", "https://github.com/o/r.git"], ["update-ref", "refs/remotes/origin/main", "HEAD"], ["symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main"]])
+    execFileSync("git", ["-C", b.repo, ...args]);
+  Object.assign(b.backend["github"], { branchPr: async () => null, createPr: async () => { throw new Error("unused"); } });
+  Object.assign(b.backend["titler"], { complete: async () => { throw new Error("unused"); } });
+  expect((await b.backend.draftCommitPr(id)).note).toContain("Heron two");
+  const draft = await act(id, "draftCommitPr");
+  expect(draft).toMatchObject({ note: expect.stringMatching(/thread's title\. Claude Code is turned off\./) });
+  // Nor how many it has, when a new thread has none to go to.
+  const refused = await act(b.project.id, "createThread", { prompt: "x", provider: "claude", model: b.backend.getThread(id)!.model }).then(() => "", (e: Error) => e.message);
+  expect(refused).toMatch(/^Claude Code is stopped, as Settings on the computer it runs on say to at 80%/);
   const after = await x.ui({ op: "thread", ...target(), request: { kind: "read", id, after: 0 } });
-  expect(JSON.stringify([read, settings, preview, after, x.state().directory])).not.toMatch(/Heron|claude:/);
+  expect(JSON.stringify([read, settings, preview, draft, refused, after, x.state().directory])).not.toMatch(/Heron|claude:/);
 });
 
 it("does a call once, and finds out how it went when the answer was lost", async () => {
