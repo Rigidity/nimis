@@ -70,7 +70,9 @@ export function dashboardActions(store: Store, paused: (id: string) => boolean, 
     else if (!sent) status = "edited"; // Removed before delivery.
     else if (working(threadId, message)) status = "sent";
     else {
-      const latest = store.noMessageSince(threadId, sent.seq);
+      // If its turn ended before the agent read it, what joined that turn after it doesn't count.
+      const unread = store.unreadEnds(threadId, sent.seq).findLast(({ event: e }) => (e.kind === "turn-end" || e.kind === "error") && e.unread?.includes(message));
+      const latest = store.noMessageSince(threadId, (unread ?? sent).seq);
       if (latest && thread.status === "error") status = "failed";
       else if (latest && stopped(threadId)) status = "stopped";
       else if (latest && background(threadId)) status = "sent";

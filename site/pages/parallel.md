@@ -11,6 +11,8 @@ Select **+** beside the same project twice, choosing **Worktree** each time. Nim
 
 You can also run both with one provider. Give each development server a different port. Worktrees still share resources such as databases and credentials.
 
+What you send while an agent works joins its current turn, so use it for corrections. For separate work, choose **Queue for after this turn**, the list icon near **Send**.
+
 ## Pick the permission mode
 
 - **Plan** is for investigation. It can still use the network, message or stop other threads, settle work and schedule more planning. These actions can spend usage.

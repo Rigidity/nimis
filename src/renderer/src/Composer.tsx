@@ -1,4 +1,5 @@
 import { ComposerSend } from "./ComposerSend";
+import { queuesForLater } from "./queueLater";
 import { ComposerOptions, type ComposerSettings } from "./PendingSettings";
 import { checkCommand } from "./slashCommands";
 import { CommandTextarea } from "./CommandTextarea";
@@ -7,7 +8,7 @@ import { PromptInput, PromptInputBody, PromptInputFooter, type PromptInputMessag
 import { joinMessage, trimMessage } from "@shared/plainNames";
 import { type DiffQuote, quoteBlock, quoteLabel } from "./diffQuotes";
 import { splitReply } from "@shared/messageRefs";
-import type { ThreadQueue } from "@shared/types";
+import { isSlashCommand, type ThreadQueue } from "@shared/types";
 import { ReplyQuote, useQuoteCheck } from "./MessageRefs";
 import { readDraft, drafts, replyDraftKey, threadDraftKey, useDraft } from "./drafts";
 import { AttachedFile } from "./Attachments";
@@ -27,11 +28,12 @@ export const composerClass = "rounded-xl bg-card shadow-lg [&_[data-slot=input-g
 export const Composer = memo(function Composer({
   model, provider, sessionId, activeSettings, permissionChange,
   threadId,
-  turnBoundary,
+  turnBoundary, turn,
   queue,
   permissionMode,
   effort,
   busy,
+  joinsTurn,
   settingUp,
   waiting,
   canSend,
@@ -50,8 +52,12 @@ export const Composer = memo(function Composer({
   sessionId: string | null;
   threadId: string;
   turnBoundary?: number;
+  /** Changes with each turn, but not as messages join one. */
+  turn?: number;
   queue: ThreadQueue | null;
   busy: boolean;
+  /** A message sent now goes into the running turn. */
+  joinsTurn: boolean;
   settingUp: boolean;
   /** Whether the thread is waiting on the user: an approval or a question. */
   waiting: boolean;
@@ -78,7 +84,7 @@ export const Composer = memo(function Composer({
   const conversing = useInConversation(threadId);
 
   // Rejects when it fails, so the composer keeps the attachments to try again.
-  const send = async (files: PromptInputMessage["files"]) => {
+  const send = async (files: PromptInputMessage["files"], later: boolean) => {
     try {
       const key = threadDraftKey(threadId);
       const body = joinMessage([...quotes.map(quoteBlock), trimMessage(readDraft(snapshot))]);
@@ -89,7 +95,7 @@ export const Composer = memo(function Composer({
       const signal = guard.signal();
       try {
         checkCommand(text, provider, !!sessionId, files.length > 0);
-        await sendWithComposerFiles(files, { onProgress: guard.onProgress, signal, commit: guard.commit }, (uploads) => window.nimis.sendMessage(threadId, text, uploads, settingUp, plainNames));
+        await sendWithComposerFiles(files, { onProgress: guard.onProgress, signal, commit: guard.commit }, (uploads) => window.nimis.sendMessage(threadId, text, uploads, settingUp, plainNames, later));
       } catch (err) {
         // The text and quotes are still in the draft to send again.
         showSendFailure(err, signal, files, open);
@@ -107,7 +113,7 @@ export const Composer = memo(function Composer({
   return (
     <>
       {quoteCheck.dialog}
-      <PromptInput className={composerClass} onSubmitCapture={guard.onSubmitCapture} onSubmit={(message) => send(message.files)} {...COMPOSER_ATTACHMENT_PROPS}>
+      <PromptInput className={composerClass} onSubmitCapture={guard.onSubmitCapture} onSubmit={(message, event) => send(message.files, queuesForLater(event.nativeEvent))} {...COMPOSER_ATTACHMENT_PROPS}>
         <ComposerDropZone zone={dropZone} disabled={!canSend || guard.sending} />
         <ComposerAttachments progress={guard.progress} cancelState={guard.cancelState} onCancel={guard.cancel} />
         {reply && <ReplyQuote reply={reply} className="px-3 pt-3 pb-1" onRemove={guard.sending ? undefined : () => setReplyDraft("")} />}
@@ -136,7 +142,7 @@ export const Composer = memo(function Composer({
             {assistant && voice && <VoiceConversationControl threadId={threadId} busy={busy} waiting={waiting} readAloud={readAloud} disabled={!canSend} />}
             <VoiceInput assistant={assistant} enabled={voice && !conversing} disabled={!canSend || guard.sending} context={{ threadId }} draftKey={threadDraftKey(threadId)} onText={insertIntoDraft(textareaRef, draft, setDraft)} />
             <AttachButton disabled={!canSend || guard.sending} />
-            <ComposerSend key={turnBoundary} turnBoundary={turnBoundary} queue={queue} keepStop={!!activeSettings && activeSettings.permissionMode !== permissionMode} threadId={threadId} busy={busy} sending={guard.sending} canSend={canSend && !guard.sending} hasText={!!draft.trim() || quotes.length > 0} />
+            <ComposerSend key={turn} turnBoundary={turnBoundary} queue={queue} keepStop={!!activeSettings && activeSettings.permissionMode !== permissionMode} threadId={threadId} busy={busy} joinsTurn={joinsTurn && (quotes.length > 0 || !!reply || !isSlashCommand(draft.trim()))} sending={guard.sending} canSend={canSend && !guard.sending} hasText={!!draft.trim() || quotes.length > 0} />
           </div>
         </PromptInputFooter>
       </PromptInput>

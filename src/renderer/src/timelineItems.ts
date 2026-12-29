@@ -55,7 +55,7 @@ export type ToolItem = {
 /** A queue's resendsIn, as one string that changes only when they do. */
 export const queuedResends = (queue: ThreadQueue | null | undefined): string => resendsIn(queue?.items ?? []).join();
 
-/** A message a Stop discarded before the agent read it, by the uuid it was sent with, and whether it has been sent again. */
+/** A message whose turn ended before the agent read it, by the uuid it was sent with, and whether it has been sent again. */
 export type Unread = { uuid: string; resent: boolean };
 
 /**

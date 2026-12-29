@@ -14,6 +14,7 @@ import { approve, setup, unpaired } from "../test/pairedDesktops";
 import { handleAgentRequest } from "./pairedAgents";
 import { replyCursor } from "./replyPage";
 import { parseForm } from "@shared/elicitation";
+import { createHandlers } from "./api";
 import { Desktops } from "./desktops";
 import { type DesktopDirectory, type DesktopState, heldDirectories, withDirectories } from "@shared/desktop";
 import { DEFAULT_WORKER_MODELS } from "@shared/workerModels";
@@ -660,6 +661,25 @@ it("rejects legacy optional answers on paired desktops", async () => {
   await expect(answer(choice)).rejects.toThrow();
   expect(b.backend.getEvents(choice)).toEqual(history);
 }, 30000);
+it.each<[string, (worker: string, b: Awaited<ReturnType<typeof setup>>["b"]) => void]>([
+  ["news of checks", (worker, b) => b.backend["watchDelivery"].deliverWatchNews(worker, [{ checks: true, event: "finished", source: "checks:acme/app@main", key: "k", line: "Checks passed on acme/app@main.", urgent: false }])],
+  ["what the user writes there", (worker, b) => createHandlers(b.backend, {} as never).sendMessage(worker, "use tabs")],
+])("keeps a lead in charge of its worker's turn as %s comes in, which waits", async (_, send) => {
+  const { a, b, x, y } = await setup();
+  const owner = await a.backend.createThread({ projectId: a.project.id, workspace: "local", prompt: "lead" });
+  const id = randomUUID(), device = y.state().id;
+  x.submit(owner.id, { action: "start", request: id, project: b.project.id, text: "slow", reason: "only there", device });
+  await x.poll();
+  const [worker] = b.backend.listThreads();
+  await waitFor(() => b.statusOf(worker.id) === "running", "worker running");
+  send(worker.id, b);
+  expect(b.backend.getQueue(worker.id)).toMatchObject({ items: [{}], ownTurns: true });
+  // A note on its own PR asks the same.
+  expect(b.backend["canJoinTurn"](worker.id)).toBe(false);
+  x.submit(owner.id, { action: "stop", request: randomUUID(), id, device });
+  await x.poll();
+  expect(x.state().jobs[0].status).toBe("stopped");
+});
 it("lets a human stop the same worker after its mode changes without granting the agent that permission", async () => {
   const { a, b, x, y } = await setup();
   const owner = await a.backend.createThread({ projectId: a.project.id, workspace: "local", prompt: "lead" });
@@ -924,6 +944,10 @@ it("a paired user sees which messages a stop left unread, and sends one again", 
   // A phone paired with the other Mac gets only the latest messages, and what marks these.
   const latest = await y.ui({ op: "human", trustId: y.state().trustId!, device: x.state().id, method: "getEvents", args: [id, null] });
   expect([...unreadMessages(latest.events!).keys()]).toEqual([uuid]);
+  // An error is among the latest messages itself, so it isn't sent twice.
+  a.store.appendEvent(id, { kind: "error", text: "The session ended.", closes: [uuid], unread: [uuid] });
+  const failed = await y.ui({ op: "human", trustId: y.state().trustId!, device: x.state().id, method: "getEvents", args: [id, null] });
+  expect(failed.events!.filter(({ event }) => event.kind === "error")).toHaveLength(1);
   const operation = randomUUID();
   await resend(operation);
   expect(a.backend.getEvents(id).at(-1)!.event).toMatchObject({ kind: "user", text: "use the $docs", plainNames: [8], fromUser: true, resends: uuid });

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import type { QueuedMessage, ThreadQueue } from "@shared/types";
+import { UNREAD_PAUSE, type QueuedMessage, type ThreadQueue } from "@shared/types";
 import { replyBlock } from "@shared/messageRefs";
 import { editedNames, joinMessage } from "@shared/plainNames";
 import { editHold, queueDraft, queueHint } from "./queueView";
@@ -10,6 +10,10 @@ const queue = (items: QueuedMessage[], paused: string | null = null): ThreadQueu
 describe("queueHint", () => {
   it("says why a paused queue waits, as a warning", () => {
     expect(queueHint(queue([item()], "You stopped the turn."), true)).toEqual({ text: "Paused: You stopped the turn. Automatic delivery is paused. You can still send individual messages.", tone: "warning" });
+  });
+
+  it("says what to do first when something the user sent went unread", () => {
+    expect(queueHint(queue([item()], UNREAD_PAUSE), false)).toEqual({ text: "Paused: Something you sent wasn't read. Send it again if you still want it, then resume.", tone: "warning" });
   });
 
   it("doesn't suggest sending an outdated scheduled message", () => {

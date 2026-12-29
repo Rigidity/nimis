@@ -78,8 +78,10 @@ export interface LinkStatusHost {
   handingOff(id: string): boolean;
   /** Whether a message from nimis could be sent to the thread now. */
   canTakeNote(thread: Thread): boolean;
-  /** Sends the thread a note from nimis, or logs why it couldn't. */
-  sendNote(id: string, text: string): void;
+  /** Whether a note on the thread's own PR can go into its running turn now. */
+  newsCanJoin(id: string): boolean;
+  /** Sends the thread a note from nimis, into its running turn if it can, or logs why it couldn't. `unread` runs if that turn ends before its agent reads it. */
+  sendNote(id: string, text: string, unread: () => void): void;
   /** Starts a turn that reviews these PRs' new heads, and records them as reviewed. */
   startReview(id: string, text: string, changes: { link: ThreadLink; head: string }[]): void;
   appendEvent(id: string, event: ThreadEvent): void;
@@ -566,8 +568,8 @@ export class LinkStatus {
       const answered = !repo || !asks.has(repo) || answers.has(repo);
       if (saved.length) this.watchPrChanges(thread, saved, ownPrs);
       void this.followUps.routePrUpdate(threadId, saved, ownPrs, answered).catch(error => console.warn("PR follow-up failed", error));
-      const told = notify && notes.length > 0 && this.host.canTakeNote(thread) && !isBusy(thread.status)
-        && !this.host.inTurn(threadId) && !this.store.listQueue(threadId).length && !this.host.handingOff(threadId);
+      const told = notify && notes.length > 0 && this.host.canTakeNote(thread) && (this.host.newsCanJoin(threadId) || (!isBusy(thread.status)
+        && !this.host.inTurn(threadId) && !this.store.listQueue(threadId).length && !this.host.handingOff(threadId)));
       // A conflict that's new since the last look: a held-back note may still say it, but it was news then.
       let newConflict = false;
       for (const link of saved) {
@@ -583,16 +585,18 @@ export class LinkStatus {
         if (thread.snoozedUntil !== null) alerts.set(link.id, threadId);
         else if (!held || thread.attentionAt === null) newConflict = true;
       }
-      if (told) {
-        for (const note of notes) this.clearUntold(note.linkId);
-        this.host.sendNote(threadId, notes.map(note => note.text).join("\n"));
-      } else if (notify) {
-        // Told on a later look, measured from what the thread last heard about.
-        for (const note of notes) if (!this.untoldSince.has(note.linkId)) {
+      // Told on a later look, measured from what the thread last heard about.
+      const tellLater = (unread = false) => {
+        // What went unread is older than anything held back since.
+        for (const note of notes) if (unread || !this.untoldSince.has(note.linkId)) {
           this.untoldSince.set(note.linkId, note.before);
           this.store.setSetting("untoldPr", [...this.untoldSince]);
         }
-      }
+      };
+      if (told) {
+        for (const note of notes) this.clearUntold(note.linkId);
+        this.host.sendNote(threadId, notes.map(note => note.text).join("\n"), () => tellLater(true));
+      } else if (notify) tellLater();
       // The thread won't hear about a new conflict now: the user does.
       if (!told && newConflict) this.conflicts.callOverForConflict(threadId);
       this.conflicts.reportUnrepaired(threadId, saved, refreshed);

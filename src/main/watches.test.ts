@@ -7,6 +7,7 @@ import { groupThreadUpdates, parseThreadNews } from "../renderer/src/parseThread
 import { createHandlers } from "./api";
 import { FakeSpeech } from "../sandbox/fakeSpeech";
 import { holdNextTurn, makeBackend, waitFor } from "../test/helpers";
+import { feedSdk } from "../test/sdkEvents";
 import { watchNoteLines } from "@shared/watchNote";
 import { rollbackPoints } from "@shared/rollback";
 import { isBusy, type Thread, type ThreadEvent } from "@shared/types";
@@ -32,7 +33,117 @@ describe("direct turns on watched threads", () => {
     t.send("private steer", true);
     await t.backend.sendQueuedMessage(t.backend.getQueue(worker).items[0].id, "steer");
     await waitFor(() => t.notes(t.self).join("").includes("private steer"), "steered reply");
+    // It hears that its assignment is over, and nothing of what was said.
+    await waitFor(() => t.notes(assistant).length > 0, "the bare report");
+    expect(t.notes(assistant)).toEqual([expect.stringMatching(/\) finished\.\n/)]);
+    expect(t.notes(assistant).join("")).not.toMatch(/private|You said/);
+  });
+
+  it.each<[string, WatchNews]>([
+    ["finished", { kind: "finished", lastReply: "PRIVATE", asks: [{ id: "q", question: "PRIVATE?" }] as never }],
+    ["failed", { kind: "failed", error: "PRIVATE" }],
+    ["stopped", { kind: "stopped", asks: [{ id: "q", question: "PRIVATE?" }] as never }],
+  ])("tells an assistant only how a turn the user wrote into ended (%s)", async (how, news) => {
+    const t = await watchedWorker();
+    const { worker, assistant } = t;
+    const release = holdNextTurn(t.runners[t.runnerThreads.findLastIndex(({ id }) => id === worker)]);
+    t.send("the assignment", false);
+    t.store.saveLink({ id: "pr", ref: "acme/app#1", threadId: worker, kind: "github-pr", url: null, role: "implementing", source: "agent", title: "PRIVATE title", state: "open", createdAt: 1, updatedAt: 1, dismissed: false } as never);
+    t.backend.sendUserMessage(worker, "PRIVATE steer", undefined, false, undefined, true);
+    const tell = (n: WatchNews) => t.backend["watchDelivery"].tellWatchers(worker, n);
+    expect(tell({ kind: "question", approvalId: "a", question: "PRIVATE?" })).not.toContain(assistant);
+    expect(tell(news)).toContain(assistant);
+    await waitFor(() => t.notes(assistant).length > 0, "the report");
+    expect(t.notes(assistant)[0]).toContain(`) ${how}.\n`);
+    expect(t.notes(assistant)[0]).not.toContain("PRIVATE");
+    // Other watchers hear it all, as before.
+    await waitFor(() => t.notes(t.self).join("").includes("PRIVATE"), "the full report");
+    release();
+  });
+
+  it("tells an assistant once of a joined assignment, though the session starts another turn by itself", async () => {
+    const t = await watchedWorker();
+    t.send("the assignment", false);
+    t.backend.sendUserMessage(t.worker, "PRIVATE steer", undefined, false, undefined, true);
+    await waitFor(() => t.notes(t.assistant).length === 1 && t.idle(t.worker) && t.idle(t.assistant), "the bare report");
+    feedSdk(t.backend, t.worker, { type: "assistant", uuid: "own", session_id: "s", message: { content: [{ type: "text", text: "PRIVATE more" }] } });
+    await waitFor(() => t.statusOf(t.worker) === "running", "its own turn");
+    feedSdk(t.backend, t.worker, { type: "result", subtype: "success", is_error: false });
+    await waitFor(() => t.statusOf(t.worker) === "idle", "its end");
+    await sleep(50);
+    expect(t.notes(t.assistant)).toHaveLength(1);
+  });
+
+  it("counts another thread's message as the user's once they edited it", async () => {
+    const t = await watchedWorker();
+    const release = holdNextTurn(t.runners[t.runnerThreads.findLastIndex(({ id }) => id === t.worker)]);
+    t.send("the assignment", false);
+    t.send("a correction", false);
+    const [{ id }] = t.backend.getQueue(t.worker).items;
+    t.backend.updateQueuedMessage(id, { editor: "w", text: "PRIVATE correction" });
+    await t.backend.sendQueuedMessage(id, "steer");
+    t.backend["watchDelivery"].tellWatchers(t.worker, { kind: "finished", lastReply: "PRIVATE", settled: false } as never);
+    await waitFor(() => t.notes(t.assistant).length > 0, "the bare report");
+    expect(t.notes(t.assistant)).toEqual([expect.stringMatching(/\) finished\.\n/)]);
+    release();
+  });
+
+  it("tells an assistant once, when the work a joined assignment left running is over too", async () => {
+    let finish!: () => void;
+    const t = await watchedWorker(() => new Promise<void>((resolve) => { finish = resolve; }));
+    const { worker, assistant } = t;
+    t.send("background", false);
+    t.backend.sendUserMessage(worker, "PRIVATE steer", undefined, false, undefined, true);
+    expect(t.queued(worker)).toEqual([]);
+    await waitFor(() => t.statusOf(worker) === "idle" && t.backend["hasActiveTasks"](worker), "the turn's end");
+    await sleep(50);
     expect(t.notes(assistant)).toEqual([]);
+    finish();
+    await waitFor(() => t.notes(assistant).length > 0 && t.idle(worker), "the bare report");
+    // What the user starts next is theirs.
+    t.send("PRIVATE words", true);
+    await waitFor(() => t.notes(t.self).join("").includes("PRIVATE words"), "its reply");
+    await sleep(50);
+    expect(t.notes(assistant)).toEqual([expect.stringMatching(/\) finished\.\n/)]);
+  });
+
+  it.each(["steer", "note"])("tells an assistant its assignment's reply if only others joined it, with the user's own work still running (%s)", async (how) => {
+    let finish!: () => void;
+    const t = await watchedWorker(() => new Promise<void>((resolve) => { finish = resolve; }));
+    const { worker, assistant } = t;
+    t.send("background", true);
+    await waitFor(() => t.statusOf(worker) === "idle" && t.backend["hasActiveTasks"](worker), "the user's own work");
+    t.send("the assignment", false);
+    if (how === "steer") {
+      t.send("a correction", false);
+      await t.backend.sendQueuedMessage(t.backend.getQueue(worker).items[0].id, "steer");
+    }
+    else t.backend["sendNimisNote"](worker, "News of its PR", undefined, { steer: true });
+    await waitFor(() => t.notes(assistant).length > 0, "the reply");
+    expect(t.notes(assistant)[0]).toMatch(/\) finished: "/);
+    finish();
+    await waitFor(() => !t.backend["hasActiveTasks"](worker) && t.idle(worker), "the user's work");
+    await sleep(50);
+    // How that went is theirs.
+    expect(t.notes(assistant)).toHaveLength(1);
+  });
+
+  it("still knows after a restart that the user wrote into an assignment", async () => {
+    const t = await watchedWorker();
+    const { worker } = t;
+    const [asked, wrote] = [false, true].map((fromUser, i) => {
+      const uuid = "m" + i;
+      t.store.appendEvent(worker, { kind: "user", text: uuid, uuid, ...(fromUser && { fromUser }) });
+      return { uuid, text: uuid, seq: t.store.lastEventSequence(worker) };
+    });
+    const resume = (...inputs: typeof asked[]) => {
+      t.backend["startTurn"](worker, "go on", "nudge", 0, false, undefined, inputs);
+      const joined = t.backend["joinedTurns"].has(worker);
+      t.backend["pending"].delete(worker);
+      t.backend["ownTurns"].delete(worker);
+      return joined;
+    };
+    expect([resume(asked, wrote), resume(asked), resume(wrote), resume(wrote, asked)]).toEqual([true, false, false, false]);
   });
 
   describe("a report held while the assistant is snoozed", () => {
@@ -204,7 +315,9 @@ describe("direct turns on watched threads", () => {
     await waitFor(() => t.notes(t.self).length > 0, "input request");
     t.backend.resolveApproval(t.backend.pendingApprovals().find(a => a.threadId === worker)!.id, false);
     await waitFor(() => t.notes(t.self).join("").includes("private steer"), "merged reply");
-    expect(t.notes(assistant)).toEqual([]);
+    // Not the question, nor the reply: only that its assignment is over.
+    await waitFor(() => t.notes(assistant).length > 0, "the bare report");
+    expect(t.notes(assistant)).toEqual([expect.stringMatching(/\) finished\.\n/)]);
     expect(t.store.directInputAt(worker)).not.toBeNull();
     t.backend.sendMessage(worker, "fresh assignment", assistant);
     await waitFor(() => t.notes(assistant).join("").includes("fresh assignment"), "next assignment");
@@ -1178,6 +1291,30 @@ describe("thread watches", () => {
     t.backend.shutdown();
   });
 
+  it("adds a PR's next CI result to the turn that the last one started", async () => {
+    const t = await setUp(5);
+    const worker = await t.start();
+    const status = { head: "a", checks: "pending" as const, failed: [], running: 1, review: null, unresolved: 0, conflicts: false };
+    t.github.put("acme/app", { kind: "github-pr", number: 1, title: "One", state: "open", status });
+    await t.backend.addLink(worker, "acme/app#1", "implementing");
+    await t.backend.refreshLinks(worker);
+    t.backend.watchThread(t.self, worker, ["pr-ci"]);
+    const runner = t.runners[t.runnerThreads.findIndex(({ id }) => id === t.self)];
+    const release = holdNextTurn(runner);
+    const send = vi.mocked(runner.send);
+    t.github.setStatus("acme/app", 1, { checks: "failing", failed: [{ name: "test", url: null, summary: null }], running: 0 });
+    await t.backend.refreshLinks(worker);
+    await waitFor(() => t.notes(t.self).length === 1, "the failure");
+    t.github.setStatus("acme/app", 1, { head: "b", checks: "passing", failed: [], running: 0 });
+    await t.backend.refreshLinks(worker);
+    await waitFor(() => t.notes(t.self).length === 2, "the pass");
+    expect(send.mock.calls.map(([, , priority]) => priority)).toEqual([undefined, "next"]);
+    expect(t.queued(t.self)).toEqual([]);
+    release();
+    await waitFor(() => t.idle(t.self), "idle");
+    t.backend.shutdown();
+  });
+
   it("rechecks same-head reruns and partial resolutions before sending routine news", async () => {
     const t = await setUp(60_000);
     const worker = await t.start();
@@ -1334,6 +1471,22 @@ describe("thread watches", () => {
       return { ...t, worker, end };
     }
     const RUNNING = "A background command is still running.";
+
+    it("has an assistant told once of an assignment the user wrote into", async () => {
+      let end!: () => void;
+      const t = await setUp(20, undefined, () => new Promise<void>((resolve) => { end = resolve; }), () => true, { backgroundCommandWaitMs: 1000, ownTurnWaitMs: 50 });
+      const assistant = (await t.backend.createAssistant({ permissionMode: "auto" })).id;
+      const worker = await t.start("hello");
+      t.backend.watchThread(assistant, worker, ALL);
+      t.backend.sendMessage(worker, "background", assistant);
+      t.backend.sendUserMessage(worker, "use tabs", undefined, false, undefined, true);
+      await waitFor(() => t.notes(assistant).length === 1, "the note");
+      expect(t.notes(assistant)[0]).toContain(`finished. ${RUNNING}`);
+      end();
+      await waitFor(() => !t.backend["hasActiveTasks"](worker) && t.idle(worker), "the command's end");
+      await sleep(200);
+      expect(t.notes(assistant)).toHaveLength(1);
+    });
 
     it("has the thread reported finished after a few minutes, once", async () => {
       const t = await withServer(false);

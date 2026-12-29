@@ -175,7 +175,7 @@ export class WorkerReviews {
     const turn = remote?.turn ?? this.reviewTurn(owner);
     if (!turn || !review || review.device !== remote?.device || review.owner !== owner || review.token !== token || (!userRequested && turn !== review.turn)
       || this.finishedAssignment(owner, id, !review.child, remote)?.end !== review.end) {
-      throw new Error("No current review of this completed assignment. Get a fresh completionToken from get_thread in this turn, or leave the worker active. If the user wants it dropped, settle it with settle_thread instead.");
+      throw new Error("No current review of this completed assignment. Get a fresh completionToken from get_thread in this turn (if messages joined it, in your next one), or leave the worker active. If the user wants it dropped, settle it with settle_thread instead.");
     }
     if (!review.child && !userRequested) throw new Error("Another thread delegated this worker. If the user asked you to complete it, pass userRequested; otherwise leave it to its parent.");
     const overrode = [...(review.child ? [] : ["another thread delegated it"]), ...(turn === review.turn ? [] : ["your review is from an earlier turn"])];

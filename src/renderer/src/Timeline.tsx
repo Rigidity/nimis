@@ -1269,7 +1269,7 @@ function TimelineMessage({ quotable, children, ...props }: Omit<ComponentProps<t
   return quotable ? <QuotableMessage {...props} {...quotable}>{children}</QuotableMessage> : <Message {...props}>{children(null)}</Message>;
 }
 
-/** Under a message that a Stop discarded before the agent read it. `queued`: it waits in the queue to be sent again. `dashboard`: where to send an answer again instead, or change it, but for what the user `edited` into it in the queue. */
+/** Under a message whose turn ended before the agent read it. `queued`: it waits in the queue to be sent again. `dashboard`: where to send an answer again instead, or change it, but for what the user `edited` into it in the queue. */
 export function NotRead({ unread, text, queued, dashboard, edited, onResend }: { unread: Unread; text: string; queued: boolean; dashboard?: string; edited?: boolean; onResend?: (uuid: string) => Promise<boolean> }) {
   const waiting = !unread.resent && !queued;
   // Not what it quotes, which can be all that fits.
@@ -1287,7 +1287,7 @@ export function NotRead({ unread, text, queued, dashboard, edited, onResend }: {
   };
   return (
     <div ref={row} tabIndex={-1} data-unringed className="flex flex-wrap items-center justify-end gap-x-2 gap-y-1 self-end text-xs text-muted-foreground">
-      <span role="status"><span className={cn("font-medium", !unread.resent && "text-warning")}>Not read</span> · {unread.resent ? dashboard ? "Answered again" : "Sent again" : queued ? "Waiting in the queue to be sent again" : dashboard ? `See ${dashboard} for this answer${edited ? ", without your edit" : ""}` : "The turn stopped first"}</span>
+      <span role="status"><span className={cn("font-medium", !unread.resent && "text-warning")}>Not read</span> · {unread.resent ? dashboard ? "Answered again" : "Sent again" : queued ? "Waiting in the queue to be sent again" : dashboard ? `See ${dashboard} for this answer${edited ? ", without your edit" : ""}` : "The turn ended first"}</span>
       {waiting && onResend && <Button variant="outline" size="xs" className="touch-target relative text-foreground" aria-label={words ? `Send again: ${words}` : undefined} disabled={sending} onClick={() => void resend()}>Send again</Button>}
     </div>
   );

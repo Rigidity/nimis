@@ -411,13 +411,13 @@ const TOOLS = {
 
   create_thread: def({
     description:
-      "Start a visible paid session for separate work and return its ID. Unless explicitly asked to work in chat, assistants reuse or start a visible thread for requested code or PR reviews and substantial creative or asset work. Workers use native subagents for independent reviews within their thread. Defaults to the project's workspace (else a new worktree) and new-thread permissions capped by yours. Pass workspace \"worktree\" for isolation. Watch events arrive after your turn.",
+      "Start a visible paid session for separate work and return its ID. Unless explicitly asked to work in chat, assistants reuse or start a visible thread for requested code or PR reviews and substantial creative or asset work. Workers use native subagents for independent reviews within their thread. Defaults to the project's workspace (else a new worktree) and new-thread permissions capped by yours. Pass workspace \"worktree\" for isolation. Watch events arrive after your turn, except CI your turn is about.",
     shape: {
       overrideUsageStop: overrideArg,
       roleId: roleArg,
       prompt: promptArg,
       watch: watchEvents.describe(
-        `Events to receive after your turn. [] disables watching. Options: ${watchKinds}.`,
+        `Events to receive. [] disables watching. Options: ${watchKinds}.`,
       ),
       project: z.string().optional().describe("Project ID or name, inherited by default. Use @no-project for isolated general work. With device, one of that desktop's projects, by default the one named as yours, which must be for the same GitHub repository when both have one. A name or ID there is used as given."),
       device: z.string().optional().describe("Start it on a paired desktop instead: its name or ID, as list_threads shows it."),
@@ -467,7 +467,7 @@ const TOOLS = {
       overrideUsageStop: userAsked("Only for an explicit request to start one turn despite the usage stop. Omit delivery and pr."),
       pr: z.string().optional().describe("For idleOnly on a shared worker, specify the single assigned owner/repo#number to scope the message."),
       userRequested: userAsked("With delivery, steers or delivers even to a thread with higher permissions than yours. Queues it if the thread is snoozed, stopped, paused or resuming."),
-      delivery: z.enum(["steer", "idleOnly"]).optional().describe("Main agent outside plan mode to equal or lower permissions across local projects. steer corrects running work in scope and may queue or start a paid turn if idle. It never interrupts or resumes a paused queue. Avoid duplicate sends. For urgent halts use interrupt_thread with pauseQueue true. idleOnly requires idle and both queues empty. Omit for independent follow-ups."),
+      delivery: z.enum(["steer", "idleOnly"]).optional().describe("Main agent outside plan mode to equal or lower permissions across local projects. steer is for a running task's corrections, follow-ups, answers and results it needs. It may queue, or start a paid turn if idle. It never interrupts or resumes a paused queue. Avoid duplicate sends. For urgent halts use interrupt_thread with pauseQueue true. idleOnly requires idle and both queues empty. Omit for new or unrelated work, or if unsure."),
     },
     run: async ({ backend, self, call }, args) => {
       if (args.threadId === self) throw new Error("A thread can't send a message to itself.");
@@ -505,7 +505,7 @@ const TOOLS = {
 
   watch_thread: def({
     description:
-      "Replace a thread's watched events, or watch a branch's or commit's checks. Paired desktops' threads are checked every few seconds while online. Paid follow-up needs both desktops online. News batches after your turn. Snooze holds updates until rechecked. Settlement pauses watches until reopen for future events. No circular watches.",
+      "Replace a thread's watched events, or watch a branch's or commit's checks. Paired desktops' threads are checked every few seconds while online. Paid follow-up needs both desktops online. News batches after your turn, except checks and CI your turn is about. Snooze holds updates until rechecked. Settlement pauses watches until reopen for future events. No circular watches.",
     shape: {
       threadId: threadIdArg.optional(),
       events: watchEvents.min(1).optional().describe(`Replacement events: ${watchKinds}.`),

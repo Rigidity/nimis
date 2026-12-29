@@ -13,10 +13,11 @@ const repo = "octo/demo";
 const ref = (n: number) => repo + "#" + n;
 const sha = (n: number) => String(n).padStart(40, "a");
 
-/** Three threads, each with a PR marked ready. #2 is on top of #1. */
+/** Three threads, each with a PR marked ready. #2 is on top of #1. Their turns take no messages in, so replies queue (steering.test.ts has the rest). */
 async function setup() {
   const t = await makeProject();
   const { backend, github, project, store } = t;
+  vi.spyOn(backend as unknown as { canJoinTurn(): boolean }, "canJoinTurn").mockReturnValue(false);
   const ids: string[] = [];
   for (const n of [1, 2, 3]) {
     const { id } = await backend.createThread({ projectId: project.id, prompt: "work", workspace: "local" });

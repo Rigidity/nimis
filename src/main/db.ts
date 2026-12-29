@@ -1437,6 +1437,8 @@ const HITS_PER_THREAD = 3;
 export interface QueuedOrigin {
   plainNames?: number[];
   waitForWake?: boolean;
+  /** The user meant it for the running turn, which couldn't take it. What they say next waits behind it. */
+  current?: true;
   targetPr?: string;
   scheduled?: ScheduledInput;
   /** See the "user" event. */
@@ -3342,11 +3344,12 @@ export class Store {
   }
 
   // A provider can start a new turn without any new user input.
-  desktopTurnBoundary(threadId: string): number {
+  desktopTurnBoundary(threadId: string, joined: string[] = []): number {
     const row = this.db.prepare(`SELECT seq FROM events WHERE thread_id = ?
       AND json_extract(json,'$.agent') IS NULL AND json_extract(json,'$.kind') IN
         (${TURN_BOUNDARY_KINDS.map(() => "?").join(",")})
-      ORDER BY seq DESC LIMIT 1`).get(threadId, ...TURN_BOUNDARY_KINDS);
+      AND COALESCE(json_extract(json,'$.uuid'), '') NOT IN (SELECT value FROM json_each(?))
+      ORDER BY seq DESC LIMIT 1`).get(threadId, ...TURN_BOUNDARY_KINDS, JSON.stringify(joined));
     return Number(row?.seq ?? 0);
   }
 
@@ -3505,7 +3508,7 @@ export class Store {
   /** After the queue pause is durable, close the interrupted batch and put its
    * unresolved inputs first together. Preserve restrictions on direct input
    * without granting fresh consent or promoting automated reports to edits. */
-  holdInterrupted(threadId: string, text: string, closes: string[], messages: { seq: number; direct: boolean; unsentUser?: boolean; report: boolean; text: string; attachments?: MessageAttachment[]; origin?: QueuedOrigin }[]): StoredEvent {
+  holdInterrupted(threadId: string, text: string, closes: string[], messages: { seq: number; direct: boolean; unsentUser?: boolean; report: boolean; text: string; attachments?: MessageAttachment[]; origin?: QueuedOrigin }[], unread: string[] = []): StoredEvent {
     this.db.exec("BEGIN");
     try {
       // Only inputs typed by the user and still waiting in memory can carry
@@ -3513,7 +3516,7 @@ export class Store {
       const restored = this.requeue(threadId, messages.map(m => ({ ...m, fromUser: m.unsentUser, directEdit: m.direct && !m.unsentUser,
         origin: m.direct ? { plainNames: m.origin?.plainNames, resends: m.origin?.resends, dashboard: m.origin?.dashboard, editedAt: m.origin?.editedAt } : m.origin })));
       const restoredSeqs = restored.map(m => m.seq);
-      const event = this.appendEvent(threadId, { kind: "error", text, closes, restoredSeqs, cutOff: true });
+      const event = this.appendEvent(threadId, { kind: "error", text, closes, restoredSeqs, ...(unread.length && { unread }), cutOff: true });
       this.db.exec("COMMIT");
       return event;
     } catch (err) {
@@ -3778,7 +3781,7 @@ export class Store {
 
   /** The turns' ends from event `from` on that name messages left unread. */
   unreadEnds(threadId: string, from: number): StoredEvent[] {
-    return this.db.prepare("SELECT seq, at, json FROM events WHERE thread_id = ? AND seq >= ? AND json_extract(json, '$.kind') = 'turn-end' AND json_extract(json, '$.unread') IS NOT NULL ORDER BY seq")
+    return this.db.prepare("SELECT seq, at, json FROM events WHERE thread_id = ? AND seq >= ? AND json_extract(json, '$.kind') IN ('turn-end', 'error') AND json_extract(json, '$.unread') IS NOT NULL ORDER BY seq")
       .all(threadId, from).map((r) => storedEvent(threadId, r as Row));
   }
 
@@ -3786,18 +3789,18 @@ export class Store {
   unreadMessages(threadId: string, from = 0, until?: number): Map<string, UnreadMessage> {
     // Most threads have none.
     if (!this.unreadEnds(threadId, from).length) return new Map();
-    return unreadMessages(this.db.prepare("SELECT seq, at, json FROM events WHERE thread_id = ? AND seq >= ? AND json_extract(json, '$.kind') IN ('user', 'turn-end', 'rolled-back') ORDER BY seq")
+    return unreadMessages(this.db.prepare("SELECT seq, at, json FROM events WHERE thread_id = ? AND seq >= ? AND json_extract(json, '$.kind') IN ('user', 'turn-end', 'error', 'rolled-back') ORDER BY seq")
       .all(threadId, from).map((r) => storedEvent(threadId, r as Row)), until);
   }
 
-  /** How many messages from each thread its last turn was stopped before reading. */
+  /** How many messages from each thread its last turn ended before reading. */
   lastUnreadFrom(threadId: string): Record<string, number> {
     const from: Record<string, number> = {};
-    // A turn cut off by settling or a crash has an error, not an end. Then the last end is an earlier turn's.
+    // A turn cut off by settling, a crash or a usage stop has an error, not an end.
     const row = this.db.prepare(`SELECT json FROM events WHERE thread_id = ? AND json_extract(json, '$.kind') IN ('turn-end', 'error', 'user')
       AND json_extract(json, '$.agent') IS NULL ORDER BY seq DESC LIMIT 1`).get(threadId);
     const end = row && JSON.parse(row.json as string) as ThreadEvent;
-    if (end?.kind !== "turn-end") return from;
+    if (end?.kind !== "turn-end" && end?.kind !== "error") return from;
     for (const uuid of end.unread ?? []) {
       const sender = this.userEvent(threadId, uuid)?.delegatedBy;
       if (sender) from[sender] = (from[sender] ?? 0) + 1;
