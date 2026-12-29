@@ -2,6 +2,7 @@ import { createElement, type ReactNode } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { expect, it, vi } from "vitest";
 import { notesByPr, type DashboardItem } from "@shared/dashboard";
+import type { DesktopState } from "@shared/desktop";
 import type { DashboardAction } from "@shared/dashboardReview";
 import type { Project, TaskCounts, Thread } from "@shared/types";
 import { dashboardCards, type SavedCards } from "../dashboardItems";
@@ -13,13 +14,14 @@ import type { ReportContext } from "./Report";
 import { InProgress } from "./Rest";
 import { submissions, reconciled, sendAnswer } from "./submissions";
 import { SuggestionRow } from "./Suggestions";
+import { ThingsToTry } from "./ThingsToTry";
 
-// What agents wrote reaches its rows. Every fold is open, as static markup can't be clicked.
+// What agents wrote reaches its rows. Every fold except Show more is open, as static markup can't be clicked.
 let failed: string | null = null;
 const retry = vi.hoisted(() => ({ live: vi.fn(), saved: vi.fn() }));
 vi.mock("./useDashboardLive", () => ({ useDashboardLive: () => ({ live, failed: failed && "Timed out.", retry: retry.live }) }));
 vi.mock("./useReport", () => ({ useReport: () => ({ failed: null, reply: null, retry: vi.fn() }) }));
-vi.mock("./keep", async (original) => ({ ...await original<object>(), useKept: (key: string, initial: unknown) => [key.startsWith("fold:") || initial, vi.fn()] }));
+vi.mock("./keep", async (original) => ({ ...await original<object>(), useKept: (key: string, initial: unknown) => [(key.startsWith("fold:") && !key.endsWith("/rest")) || initial, vi.fn()] }));
 
 /** The page's buttons, by their label. */
 const buttons = new Map<string, () => void>();
@@ -40,10 +42,10 @@ const item = (body: object, extra: object = {}) => ({ id: "i", state: "open", th
 const note = (body: object) => item({ kind: "ready", changed: "Shows tax.", tested: "Unit tests.", lookClosely: "rounding", notReady: null, ...body }, { pr: "acme/web#1" });
 const context: ReportContext = { jiraSite: "", loadRemoteImages: false, repoOf: () => "acme/web", onOpen: vi.fn() };
 const onOpen = vi.fn();
-const page = (written: DashboardItem[] | null, shown = threads, actions: DashboardAction[] = [], tasks: Record<string, TaskCounts> = {}) => {
+const page = (written: DashboardItem[] | null, shown = threads, actions: DashboardAction[] = [], tasks: Record<string, TaskCounts> = {}, peers: DesktopState[] = []) => {
   const snapshot = written && { items: written, closed: [], actions };
   const saved: SavedCards = { snapshot, failed, retry: retry.saved, cards: snapshot && dashboardCards(snapshot, { client: "me", paired: false }, () => false) };
-  return renderToStaticMarkup(createElement(DashboardPage, { projects, threads: shown, waiting: [], saved, tasks, settings: null, loadRemoteImages: false, loaded: true, linked: null, onOpen }));
+  return renderToStaticMarkup(createElement(DashboardPage, { projects, threads: shown, waiting: [], saved, tasks, settings: null, loadRemoteImages: false, loaded: true, linked: null, peers, onOpen }));
 };
 
 it("puts notes, results and suggestions on the page", () => {
@@ -53,6 +55,17 @@ it("puts notes, results and suggestions on the page", () => {
   expect(all).not.toContain("rounding");
   expect(all).toContain("Formats compared");
   expect(all).toContain("Faster start");
+});
+
+it("counts a linked review once alongside local results, demos and saved previews", () => {
+  const peer = { online: true, device: "12345678", name: "Studio", readyElsewhere: ["acme/web#1"],
+    readyPrs: [{ ref: "acme/web#1", title: "Linked review", threadId: "remote", below: null }] } as unknown as DesktopState;
+  const result = (title: string, extra = {}) => item({ kind: "outcome", title, text: "Details", ...extra }, { id: title });
+  const html = page([note({}), result("Comparison"), result("Walkthrough", { experience: { kind: "demo" } }),
+    result("Recording", { saved: true })], threads, [], {}, [peer]);
+  expect(html).toContain("2 ready to look at · 1 to try");
+  expect(html).toMatch(/Linked review.*Studio.*Comparison.*Things to try.*Walkthrough.*Saved for later.*Recording/s);
+  expect(html).not.toContain("Tax line");
 });
 
 it("counts and lists saved questions beside them", () => {
@@ -133,7 +146,7 @@ it("claims nothing before the saved items load, and offers to try again when the
   expect(page(null)).toContain("Loading…");
   failed = "Disconnected.";
   const without = page(null, []);
-  expect(without).toContain("Couldn&#x27;t load agents&#x27; latest questions, notes, results and suggestions. Pull requests marked ready are in In progress. Disconnected.");
+  expect(without).toContain("Couldn&#x27;t load agents&#x27; latest questions, notes, results and suggestions. Pull requests marked ready are in In progress or Not ready yet. Disconnected.");
   expect(without).toContain("Couldn&#x27;t check for finished work.");
   expect(without).not.toMatch(/caught up|Nothing needs you/);
   for (const [i, which] of [retry.live, retry.saved].entries()) {
@@ -147,12 +160,114 @@ it("claims nothing before the saved items load, and offers to try again when the
   failed = null;
 });
 
+it("shows a stack that isn't ready apart from Ready, with why, its order and an open question, but no Ship", () => {
+  const [{ links: [bottom] }] = threads;
+  const stack = [{ ...threads[0], links: [{ ...bottom, pr: { ...bottom.pr!, checks: "pending" } }, { ...bottom, ref: "acme/web#2", title: "Totals", pr: { ...bottom.pr!, below: 1 } }] }] as Thread[];
+  const question = item({ kind: "question", question: "Which format?", context: "", options: [], recommended: null, why: null, held: null, carryingOn: null, decided: null },
+    { id: "q", revision: 1, projectId: "web", answer: null, closed: null, stage: null, outdated: null, unconfirmed: false });
+  const html = page([note({ stack: { title: "Receipts", at: 1 } }), { ...note({}), id: "two", pr: "acme/web#2" }, question], stack);
+  expect(html).toMatch(/Not ready yet <span[^>]*>1<.*Receipts <span[^>]*>stack of 2<.*#1 checks running.*its agent has a question.*web #1, #2/s);
+  expect(html).not.toMatch(/Ready to look at|>Ship<|>Stuck |stopped/);
+  expect(html).toContain("1 not ready yet");
+  // The question isn't the only thing that says so.
+  expect(page([note({})], stack)).not.toContain("Nothing needs you");
+  const { held } = dashboard({ projects, threads: stack, waiting: [], tasks: {}, live, notes: notesByPr([note({}), { ...note({}), id: "two", pr: "acme/web#2" }]) });
+  const open = renderToStaticMarkup(createElement(Ready, { setReading: vi.fn(), context, nameOf: () => "web", reviews: [], items: [], held, stuck: [], outcomes: [], threads: stack, reading: held[0].id }));
+  expect(open).toMatch(/Tax line.*Checks running.*Totals.*Waiting for #1 below it to be ready.*Ask anything…/s);
+  expect(open).not.toContain("fix it");
+  // Closed, it names what needs work before what only waits, and who is on it.
+  const failing = [{ ...stack[0], status: "running" }].map(t => ({ ...t, links: [t.links[0], { ...t.links[1], pr: { ...t.links[1].pr!, checks: "failing" } }] })) as Thread[];
+  expect(page([note({}), { ...note({}), id: "two", pr: "acme/web#2" }], failing)).toMatch(/Not ready yet.*#2 checks failed.*· its agent is working/s);
+  const left = [failing[0], { ...failing[0], id: "other", status: "idle", links: [failing[0].links[1]] }] as Thread[];
+  left[0] = { ...left[0], links: [failing[0].links[0]] };
+  expect(page([note({}), { ...note({}), id: "two", threadId: "other", pr: "acme/web#2" }], left)).toMatch(/Not ready yet.*#2 checks failed, nobody on it.*#1’s agent is working/s);
+  // Whose question it is, as an answer won't help the other.
+  const asks = item({ ...question.body, kind: "question" }, { ...question, id: "q2", threadId: left[0].id, pr: "acme/web#1" });
+  expect(page([note({}), { ...note({}), id: "two", threadId: "other", pr: "acme/web#2" }, asks], [{ ...left[0], status: "idle" }, left[1]] as Thread[])).toMatch(/#2 checks failed, nobody on it.*#1’s agent has a question/s);
+  // Each is said of the right agent when both show.
+  expect(page([note({}), { ...note({}), id: "two", threadId: "other", pr: "acme/web#2" }, asks], [{ ...left[0], status: "idle" }, { ...left[1], status: "running" }] as Thread[])).toMatch(/#2 checks failed<\/span> · its agent is working · <[^>]*>#1’s agent has a question/);
+  // One that another thread asked has no agent here to name.
+  expect(page([note({}), { ...note({}), id: "two", pr: "acme/web#2" }, item({ ...question.body, kind: "question" }, { ...question, id: "q3", threadId: "elsewhere", pr: "acme/web#2" })], stack)).toMatch(/#1 checks running.*question open.*web #1, #2/s);
+  // One a request left out waits by itself, with nothing to ship it.
+  const request = { threadId: stack[0].id, reviews: [{ ref: "acme/web#1", revision: "v" }], ship: true, status: "queued" as const };
+  const { held: [rest] } = dashboard({ projects, threads: stack, waiting: [], tasks: {}, live, actions: [request], notes: notesByPr([note({}), { ...note({}), id: "two", pr: "acme/web#2" }]) });
+  const alone = renderToStaticMarkup(createElement(Ready, { setReading: vi.fn(), context, nameOf: () => "web", reviews: [], items: [], held: [rest], stuck: [], outcomes: [], threads: stack, reading: rest.prs[0].id }));
+  expect(alone).toMatch(/Totals.*Waiting for #1 below it to be ready · not in your Ship request.*Ask anything…/s);
+  expect(alone).not.toMatch(/>Ship<|fix it|stopped/);
+  // Several keep the whole stack's name, though each has the one it was marked with.
+  const three = [{ ...stack[0], links: [...stack[0].links, { ...stack[0].links[1], ref: "acme/web#3", pr: { ...stack[0].links[1].pr!, below: 2 } }] }] as Thread[];
+  const old = { stack: { title: "Old name", at: 1 } };
+  const { held: more } = dashboard({ projects, threads: three, waiting: [], tasks: {}, live, actions: [request],
+    notes: notesByPr([note({ stack: { title: "Receipts", at: 2 } }), { ...note(old), id: "two", pr: "acme/web#2" }, { ...note(old), id: "three", pr: "acme/web#3" }]) });
+  const several = renderToStaticMarkup(createElement(Ready, { setReading: vi.fn(), context, nameOf: () => "web", reviews: [], items: [], held: more, stuck: [], outcomes: [], threads: three, reading: null }));
+  expect(several).toMatch(/Receipts <span[^>]*>rest of stack, 2 PRs</);
+  expect(several).not.toMatch(/>Ship<|Old name/);
+});
+
 it("offers a reply to an idle report listed in In progress", () => {
   // How it ended isn't known yet.
   const worker = { ...threads[0], links: [], attentionAt: 1 };
   const { progress } = dashboard({ projects, threads: [worker], waiting: [], tasks: {}, live: null, notes: new Map() });
   const row = renderToStaticMarkup(createElement(InProgress, { items: progress, tasks: {}, reading: progress[0].id, context, nameOf: () => "web", setReading: vi.fn() }));
   expect(row).toContain("Ask, or say what’s next…");
+});
+
+it("counts only unsaved options, keeps older results in Ready and never launches from a preview", async () => {
+  const organizeOutcome = vi.fn(async () => {});
+  const dashboardReply = vi.fn(async () => "sent");
+  vi.stubGlobal("window", { nimis: { organizeOutcome, dashboardReply } });
+  const result = { kind: "outcome", text: "Fly over the ridge", choices: ["Start flight", "Check controls"] };
+  const flight = item({ ...result, title: "Flight", experience: { kind: "playtest", seconds: 75 } }, { id: "flight", revision: 1 }) as Outcome;
+  const sound = item({ ...result, title: "Wind", experience: { kind: "listen" }, saved: true }, { id: "sound", revision: 3 });
+  const old = item({ kind: "outcome", title: "Older demo", text: "Read this" }, { id: "old", revision: 1 }) as Outcome;
+  const html = page([old, flight, sound], []);
+  expect(html).toContain("1 ready to look at · 1 to try");
+  expect(html).toMatch(/Older demo.*Things to try.*1 min 15 sec.*Flight.*How to play.*Saved for later.*Wind.*How to listen/s);
+  expect(html).not.toContain("Start flight");
+  expect(page([sound], [])).toContain("All caught up.");
+  expect(page([sound], [])).not.toMatch(/ready to look at|to try|Nothing needs you/);
+  buttons.get("Save for later: Flight")!();
+  buttons.get("Restore: Wind")!();
+  expect(organizeOutcome.mock.calls).toEqual([["flight", 1, "save"], ["sound", 3, "restore"]]);
+  const props = { threads, context, nameOf: () => "web", setReading: vi.fn() };
+  renderToStaticMarkup(createElement(Ready, { ...props, reviews: [], items: [], stuck: [], outcomes: [old], reading: "outcome:old" }));
+  buttons.get("Move to Things to try: Older demo")!();
+  expect(organizeOutcome).toHaveBeenLastCalledWith("old", 1, "try");
+  const expanded = (list: Thread[]) => renderToStaticMarkup(createElement(ThingsToTry, { ...props, items: [flight], later: [], threads: list, reading: "preview:flight:1" }));
+  expect(expanded([])).toContain("The original thread is gone");
+  expect(expanded(threads)).toMatch(/Fly over the ridge.*Sending a message.*Start flight.*Check controls.*Open thread/s);
+  expect(expanded([{ ...threads[0], assistantDisabled: true }])).not.toContain("Sending a message");
+  expect(dashboardReply).not.toHaveBeenCalled();
+  buttons.get("Check controls")!();
+  expect(dashboardReply).toHaveBeenCalledWith("t", { target: { outcome: "flight", revision: 1 }, text: "", choice: "Check controls" });
+  await vi.waitFor(() => expect(submissions()).toMatchObject([{ item: "flight", status: "sent" }]));
+  reconciled(submissions());
+  vi.unstubAllGlobals();
+});
+
+it("shows pending results only in progress or stuck, keeping other options in their own sections", () => {
+  const result = (title: string, extra = {}) => item({ kind: "outcome", title, text: "Details", ...extra }, { id: title });
+  const experience = { kind: "demo", group: "Flights" };
+  const shown = [{ ...threads[0], links: [] }];
+  const items = [result("Both", { experience: { ...experience, combined: true } }), result("Lift", { experience }),
+    result("Steering", { experience, saved: true }), result("Report")];
+  const action = (item: string, status: DashboardAction["status"]): DashboardAction => ({ item, status, threadId: "t", reviews: [], ship: false });
+  const sending = page(items, shown, [action("Both", "sending"), action("Steering", "queued"), action("Report", "paused")]);
+  expect(sending).toMatch(/1 stuck · 1 to try.*Stuck.*Report.*Queue paused.*Things to try.*Lift.*In progress.*Steering.*Queued.*Both.*Sending…/s);
+  expect(sending).not.toMatch(/Ready to look at|Saved for later|Combined session|Restore/);
+  for (const title of ["Both", "Steering", "Report"]) expect(sending.split(">" + title + "<")).toHaveLength(2);
+  // A refused send leaves the result in its original section.
+  expect(page(items, shown)).toMatch(/1 ready to look at · 2 to try.*Report.*Things to try.*Combined session.*Both.*Lift.*Saved for later.*Steering/s);
+});
+
+it("counts hidden options and keeps the current preview visible if another group pushes it past the cutoff", () => {
+  const options = Array.from({ length: 16 }, (_, i) => item({
+    kind: "outcome", title: String(i), text: "Try it", experience: { kind: "demo", group: i < 10 ? undefined : i < 13 ? "One" : "Two" },
+  }, { id: String(i), projectId: "web", revision: 1 }) as Outcome);
+  expect(page(options, [])).toMatch(/16 to try.*Show 6 more/s);
+  const expanded = renderToStaticMarkup(createElement(ThingsToTry, { items: options, later: [], threads, context,
+    nameOf: () => "web", reading: "preview:11:1", setReading: vi.fn() }));
+  expect(expanded).toMatch(/One.*Try it.*Reply to Work.*Show less/s);
 });
 
 it("shows one submitted review, its current status and its original thread, including after a failure", () => {

@@ -329,7 +329,7 @@ export async function makeBackend(dir: string, options: BackendTestOptions = {})
     const runner = new FakeRunner(thread, hooks, { timeScale: 0.02, github, ...options.fake });
     runners.push(runner);
     return runner;
-  }, titler, github, { readTranscript: readFakeTranscript, sessionGone: () => false, forkSession: forkFakeSession, askSide: fakeAskSide(0.02), resumeGapMs: 10, githubPollIntervalMs: 0, devServerPollMs: 0, memoryTimer: false, memorySystem: PLENTY, cpuTimes: () => ({ idle: 0, total: 0 }), countChangesOnStart: false, changesDelayMs: 20, watchBatchMs: 20, imagesDir: join(dir, "images"), clones: { env: githubRemotes(dir).env }, ...options.backend });
+  }, titler, github, { readTranscript: readFakeTranscript, sessionGone: () => false, forkSession: forkFakeSession, askSide: fakeAskSide(0.02), resumeGapMs: 10, githubPollIntervalMs: 0, devServerPollMs: 0, memoryTimer: false, memorySystem: PLENTY, countChangesOnStart: false, changesDelayMs: 20, watchBatchMs: 20, imagesDir: join(dir, "images"), clones: { env: githubRemotes(dir).env }, ...options.backend });
   backends.push(backend);
   await backend.updateSettings({ worktreesDir: join(dir, "worktrees"), branchPrefix: "test/" });
   return {
@@ -415,3 +415,7 @@ export function legacyPrivateAssistant(store: Store, name: string, model = "clau
   if (memory !== undefined) store.setSetting(`privateAssistantMemory:${thread.id}`, { assistantId: projectId, revision: crypto.randomUUID(), text: memory });
   return thread;
 }
+
+/** The commit a thread's PR is at, for a mark that says it was reviewed. Any one while GitHub hasn't said. */
+export const liveHead = (backend: Backend, id: string, ref: string) =>
+  backend.getThread(id)!.links.find((l) => l.ref === ref)?.pr?.head ?? "a".repeat(40);

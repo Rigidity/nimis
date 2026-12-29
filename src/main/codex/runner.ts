@@ -578,6 +578,10 @@ export class CodexRunner implements AgentRunner {
     void this.conn?.request("thread/inject_items", { threadId: this.threadId, items }).catch(() => {});
   }
 
+  checkNotes(): void {
+    if (this.liveTurn && this.events.compactRequested === null) this.addNote();
+  }
+
   private imageReads = new Set<Promise<void>>();
   private imageRecords: Extract<AgentEvent, { type: "record" }>[] = [];
 
@@ -718,17 +722,25 @@ export class CodexRunner implements AgentRunner {
       && (params.turn.status !== "completed" || params.turn.id === this.interruptedFormTurn) ? this.startingInput : undefined;
     if (unreadInput) this.events.closeWithTurn(unreadInput);
     this.startingInput = undefined;
-    const refused = this.refused.splice(0);
+    const refused = this.refused.splice(0).filter(r => {
+      // Stop discards even an automated notice. Keep its receipt so it stays stopped.
+      if (r.interrupts !== this.interrupts || !r.input.onSteerRefused) return true;
+      this.events.closeWithTurn(r.uuid);
+      r.input.onSteerRefused();
+      return false;
+    });
     const unread: Queued[] = [];
     // Codex reports a message as it adds it to the conversation, so one an interrupted turn didn't report was dropped.
     // Without an interrupt there's no telling.
     const interrupted = isObj(params.turn) && params.turn.status === "interrupted";
     const discarded: string[] = [];
     for (const a of this.accepted.splice(0)) {
-      if (this.keepUnread && a.interrupts === this.interrupts && !this.events.hasRead(a.uuid)) unread.push({ input: a.input, uuid: a.uuid });
+      const retry = this.keepUnread && a.interrupts === this.interrupts && !this.events.hasRead(a.uuid);
+      if (retry && !a.input.onSteerRefused) unread.push({ input: a.input, uuid: a.uuid });
       else {
         if (interrupted && !this.events.hasRead(a.uuid)) discarded.push(a.uuid);
         this.events.closeWithTurn(a.uuid);
+        if (retry) a.input.onSteerRefused?.();
       }
     }
     this.keepUnread = false;

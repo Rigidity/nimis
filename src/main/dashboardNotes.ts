@@ -3,9 +3,13 @@
 // holds it up.
 
 import { z } from "zod";
-import { DASHBOARD_LIMITS, type DashboardItem, type OutcomeBody, type ReadyBody, type SuggestionBody } from "@shared/dashboard";
+import { DASHBOARD_LIMITS, type DashboardItem, type OutcomeBody, type ReadyBody, readyGap, type SuggestionBody } from "@shared/dashboard";
 import type { Project, Thread, ThreadLink } from "@shared/types";
+import { openReviews } from "@shared/dashboardReview";
+import { latestLink } from "@shared/readyMerges";
 import { prIdentity } from "@shared/workDecision";
+import { hasCredential } from "@shared/credentialMarkers";
+import { dashboardImage } from "./dashboardAgents";
 import type { Backend } from "./backend";
 import type { Store } from "./db";
 import { type FoundLink, type LinkContext, mustLinkTarget } from "./links";
@@ -28,7 +32,10 @@ const readyShape = {
   tested: note.optional().describe("What was tested, and what wasn't. A PR that's ready needs this and changed."),
   lookClosely: note.optional().describe('What you\'re unsure about or want checked, and where, in a few words, like "rounding on refunds".'),
   stackTitle: text(DASHBOARD_LIMITS.label).optional().describe('For a PR in a stack: what the whole stack does, in a few words, like "CSV import". It titles the stack, so don\'t repeat one PR\'s title. Needed once, for a PR on top of another. Give it again only to change it.'),
-  notReady: text(DASHBOARD_LIMITS.why).optional().describe("Why it isn't ready, instead of the fields above, like \"the refund case is untested\" or \"it conflicts with main\"."),
+  reviewedHead: z.string().trim().toLowerCase().regex(/^[0-9a-f]{40}$/, "Give the commit's full SHA.").optional()
+    .describe("The full SHA of the commit that a clean independent review covers and that was tested. A PR that's ready needs it."),
+  noCi: z.literal(true).optional().describe("Only if you checked that the repository has no CI. Without it, a PR with no checks isn't listed, as they can take a minute to show after a push."),
+  notReady: text(DASHBOARD_LIMITS.why).optional().describe("Why it isn't ready, instead of the fields above, like \"the refund case is untested\" or \"it conflicts with main\". Running CI alone is no reason: give reviewedHead."),
 };
 const suggestShape = {
   project: z.string().min(1).describe("The project's id or name, from list_projects."),
@@ -38,8 +45,15 @@ const suggestShape = {
 };
 
 const outcomeShape = {
+  experience: z.strictObject({
+    kind: z.enum(["playtest", "demo", "listen", "preview"]).describe("What the user can try. Previewing the instructions starts nothing."),
+    seconds: z.number().int().positive().max(86400).optional().describe("Known clip length or timed exercise in seconds. Omit if uncertain. Never guess."),
+    group: text(DASHBOARD_LIMITS.label).optional().describe("Short shared name for related options in this project. Use the same name on each."),
+    combined: z.boolean().optional().describe("True only for a session covering multiple options in this group. Keep individual options available."),
+  }).optional().describe("Put a hands-on result in Things to try. Say how to try it in text. Omit for ordinary results."),
+  image: dashboardImage,
   choices: z.array(text(DASHBOARD_LIMITS.title).regex(/^(?!\/)[^\p{Cc}\p{Cf}\p{Default_Ignorable_Code_Point}\u2800]+$/u)).min(1).max(4)
-    .describe('One to four distinct next steps, like "Add CSV export" or "Compare Excel support". Each button sends exactly those words to this thread. No tool approvals.'),
+    .describe('One to four distinct next steps, like "Add CSV export" or "Compare Excel support". Each button sends exactly those words to this thread. Name the activity in each choice and use distinct messages across your experiences. No tool approvals.'),
   title: text(DASHBOARD_LIMITS.title).describe('What came of it, in one line, like "CSV is the best export format for us".'),
   text: text(DASHBOARD_LIMITS.outcome).describe("The result in Markdown, complete without this conversation: what was done or found, then what's left."),
 };
@@ -62,32 +76,60 @@ export class DashboardNotes {
   /** Writes the one note a PR has, for the thread doing the work, whether that's `self` or a thread it looks after. */
   async markReady(self: string, args: ReadyArgs): Promise<DashboardItem> {
     const links = await this.linkContext(this.backend.activeCaller(self, true).projectId);
-    const find = () => this.implementer(this.backend.activeCaller(self, true), mustLinkTarget(args.pr, links));
+    const { dashboard } = this.store;
+    // Bringing back a note the user put away can leave two. The page shows the newest.
+    const noteOn = (ref: string) => named(dashboard.open({ pr: ref }), "ready").at(-1);
+    const target = mustLinkTarget(args.pr, links);
+    const find = () => this.implementer(this.backend.activeCaller(self, true), target, noteOn(target.ref)?.threadId);
     let { thread, link } = find();
     const missing = (["changed", "tested"] as const).filter((field) => args[field] === undefined);
     if (args.notReady === undefined && missing.length) throw new Error(`Give ${missing.join(" and ")} for a PR that's ready, or notReady for one that isn't.`);
-    // A PR opened just now may not have been looked at yet, so it isn't known whether it's in a stack.
-    if (args.notReady === undefined && !args.stackTitle && link.pr?.below === undefined) {
+    if (args.notReady === undefined && !args.reviewedHead) throw new Error("Give reviewedHead, the full SHA of the commit that the clean review covers and you tested, or notReady for a PR that isn't ready.");
+    if (args.notReady !== undefined && (args.reviewedHead || args.noCi)) throw new Error("Give reviewedHead for a clean review, or notReady for a PR that isn't ready, not both.");
+    const before = noteOn(link.ref);
+    // A PR opened or pushed just now may not have been looked at yet, so it isn't known whether it's in a stack, or that it's at that commit.
+    if (args.notReady === undefined && ((!args.stackTitle && link.pr?.below === undefined) || args.reviewedHead !== link.pr?.head)) {
       await Promise.race([this.backend.refreshLinks(thread.id), new Promise((resolve) => setTimeout(resolve, GITHUB_WAIT).unref())]);
       ({ thread, link } = find());
+      const now = noteOn(link.ref);
+      if (now?.id !== before?.id || now?.revision !== before?.revision) throw new Error("This PR's note was changed or put away meanwhile. Check why before you mark it again.");
     }
-    const { dashboard } = this.store;
-    // Bringing back a note the user put away can leave two. The page shows the newest.
-    const noteOn = (ref: string) => named(dashboard.open(), "ready").findLast((i) => i.pr && prIdentity(i.pr) === prIdentity(ref));
-    const before = noteOn(link.ref);
     const below = link.pr?.below ? noteOn(link.ref.replace(/\d+$/, String(link.pr.below))) : undefined;
     const stack = args.stackTitle ? { title: oneLine(args.stackTitle), at: this.now() } : before?.body.stack ?? below?.body.stack;
     if (args.notReady === undefined && link.pr?.below && !stack) throw new Error(`Give stackTitle too, a few words on what the whole stack does, like "CSV import". ${link.ref} is on top of #${link.pr.below}, and the user sees the stack under that title.`);
     const body: ReadyBody = {
-      kind: "ready", changed: args.changed ?? null, tested: args.tested ?? null, lookClosely: args.lookClosely ?? null, notReady: args.notReady ? oneLine(args.notReady) : null, ...(stack && { stack }),
+      kind: "ready", changed: args.changed ?? null, tested: args.tested ?? null, lookClosely: args.lookClosely ?? null, notReady: args.notReady ? oneLine(args.notReady) : null, ...(args.reviewedHead && { reviewedHead: args.reviewedHead }), ...(args.noCi && { noCi: true }), ...(stack && { stack }),
     };
-    const item = before ? dashboard.reword(before.id, body, this.now()) : dashboard.add({ body, ...this.about(thread), leadId: thread.id === self ? thread.parentId : self, pr: link.ref }, this.now());
+    if (before && before.threadId !== thread.id && this.activeOwner(before)) {
+      throw new Error("Another worker owns the readiness note for this PR. Ask that worker to update it.");
+    }
+    const item = dashboard.markReady(before, { body, ...this.about(thread), leadId: thread.id === self ? thread.parentId : self, pr: link.ref }, this.now());
     this.backend.dashboard.changed();
     return item;
   }
 
+  activeOwner(item: DashboardItem) {
+    const owner = item.threadId && this.backend.getThread(item.threadId);
+    return !!owner && owner.settledAt === null && owner.links.some(l =>
+      l.kind === "github-pr" && l.role === "implementing" && prIdentity(l.ref) === prIdentity(item.pr));
+  }
+
+  /** Why a PR marked ready isn't listed as ready, as GitHub last told any thread. Leaves out what it may be stacked on. */
+  whyNotListed({ body, pr, threadId }: DashboardItem): string | null {
+    if (body.kind !== "ready" || body.notReady) return null;
+    const linked = openReviews(this.store.pollThreads()).get(prIdentity(pr)!);
+    const owner = linked?.find((l) => l.thread.id === threadId);
+    if (!linked || !owner) return "its thread no longer works on it";
+    if (owner.thread.snoozedUntil !== null) return "its thread is snoozed";
+    const link = latestLink(linked);
+    const head = link.pr?.head;
+    // The agent can tell a push from a mistyped commit.
+    if (body.reviewedHead && head && head !== body.reviewedHead) return `GitHub shows commit ${head.slice(0, 12)}, not the reviewed one`;
+    return readyGap(body, link) ?? (link.pr?.below === undefined ? "checking GitHub" : null);
+  }
+
   /** The open thread here that's doing the PR's work, and its link to it. */
-  private implementer(caller: Thread, { kind, ref }: FoundLink): { thread: Thread; link: ThreadLink } {
+  private implementer(caller: Thread, { kind, ref }: FoundLink, owner?: string | null): { thread: Thread; link: ThreadLink } {
     if (kind === "jira") throw new Error("That isn't a GitHub pull request. Give its URL or owner/repo#12.");
     const watched = new Set(this.store.watching(caller.id).map((w) => w.threadId));
     const near = [caller, ...this.backend.listThreads().filter((t) => t.id !== caller.id && t.settledAt === null && (t.parentId === caller.id || watched.has(t.id)))];
@@ -95,7 +137,7 @@ export class DashboardNotes {
       .filter((l) => l.kind === "github-pr" && l.role === "implementing" && prIdentity(l.ref) === prIdentity(ref))
       .map((link) => ({ thread, link })));
     // A worker's PR is linked to its lead too, but the worker is who did it.
-    const own = found.find(({ thread }) => thread.id !== caller.id) ?? found[0];
+    const own = found.find(({ thread }) => thread.id === owner) ?? found.find(({ thread }) => thread.id !== caller.id) ?? found[0];
     if (!own) throw new Error(`No thread of yours on this computer has ${ref} linked as a PR it's implementing. Use link first if it's your work.`);
     if (own.link.state === "merged" || own.link.state === "closed") throw new Error(`That PR is already ${own.link.state}.`);
     return own;
@@ -121,14 +163,26 @@ export class DashboardNotes {
     return item;
   }
 
-  shareOutcome(self: string, { title: rawTitle, text, choices }: OutcomeArgs): DashboardItem {
+  shareOutcome(self: string, { title: rawTitle, text, choices, experience, image }: OutcomeArgs): DashboardItem {
     const caller = this.backend.activeCaller(self, true);
     const steps = choices.map(oneLine);
     if (new Set(steps.map(step => step.toLowerCase())).size !== steps.length) throw new Error("Give different next steps.");
     const body: OutcomeBody = { kind: "outcome", title: oneLine(rawTitle), text, choices: steps };
     const { dashboard } = this.store;
-    const before = named(dashboard.open(), "outcome").find((i) => i.threadId === self && same(i.body.title, body.title));
-    const item = before ? dashboard.reword(before.id, body, this.now()) : dashboard.add({ body, ...this.about(caller), leadId: caller.parentId }, this.now());
+    const own = named(dashboard.open({ threadId: self }), "outcome");
+    const before = own.find(i => same(i.body.title, body.title));
+    // A one-tap message carries only the chosen words. Keep the options distinguishable even in a queue.
+    if (experience && own.some(i => i !== before && i.body.experience && i.body.choices?.some(c => steps.some(s => same(s, c))))) {
+      throw new Error("Another experience in this thread offers the same message. Name this activity in each choice.");
+    }
+    if (experience?.combined && !experience.group) throw new Error("Name the group for a combined session.");
+    if (image && !experience) throw new Error("Only an experience takes a preview image.");
+    if (hasCredential([experience?.group, image?.alt].join("\n"))) throw new Error("Leave passwords and keys out of the preview.");
+    if (experience) body.experience = { ...experience, ...(experience.group && { group: oneLine(experience.group) }) };
+    if (before?.body.saved) body.saved = true;
+    if (before?.body.movedToTry) body.movedToTry = true;
+    const stored = image ? { ...body, images: [{ file: this.backend.questionImage(self, image.source, image.number), alt: oneLine(image.alt), option: null }] } : body;
+    const item = before ? dashboard.reword(before.id, stored, this.now()) : dashboard.add({ body: stored, ...this.about(caller), leadId: caller.parentId }, this.now());
     this.backend.dashboard.changed();
     return item;
   }
@@ -174,16 +228,18 @@ export function dashboardNoteTools(define: DefineTool, mustProject: (backend: Ba
   return {
     mark_ready: define({
       description:
-        "List a PR as ready on the user's dashboard only after clean independent review covers the current changes and configured CI passes on the live head. " +
+        "Record that clean independent review covers a PR's current changes, even while CI runs. The user's dashboard lists it as ready once GitHub shows that the reviewed commit's checks passed. " +
         "Substantive fixes need fresh independent review. If review stops without a clean result, still publish as requested and call this with notReady explaining why. " +
-        "Mark each qualifying PR of a stack. One is listed only while those below it are ready too, each linked to an open thread here. " +
+        "Mark each qualifying PR of a stack. One is listed only while those below it are ready too, each linked to a visible open worker on this or a linked computer. " +
         "GitHub calls a stacked PR mergeable even if it conflicts with the default branch, so check that yourself. " +
-        "Only marked PRs appear in Ready. They stay listed whatever their threads do next, unless GitHub shows something left to do, like a failing check or an unresolved comment. " +
+        "Only marked PRs appear in Ready. They stay listed whatever their threads do next, until a new commit or until GitHub shows something left to do, like a failing check or an unresolved comment. " +
+        "After any push, including a rebase or conflict fix, call this again with the new commit once review covers it, as long as list_dashboard still lists its note and the user hasn't asked to hold it. notListed in the result says what a PR still waits for, besides those below it. " +
         "If you go back to work on it or it stops being ready, call this again with notReady. It approves nothing.",
       shape: readyShape,
       run: async ({ backend, self }, args) => {
-        const { id, pr } = await backend.notes.markReady(self, args);
-        return { itemId: id, pr };
+        const item = await backend.notes.markReady(self, args);
+        const notListed = backend.notes.whyNotListed(item);
+        return { itemId: item.id, pr: item.pr, ...(notListed && { notListed }) };
       },
     }),
     share_outcome: define({

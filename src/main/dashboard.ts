@@ -6,7 +6,7 @@ import { randomUUID } from "node:crypto";
 import {
   DASHBOARD_LIMITS, isQuestion, QUESTION_MODES,
   type DashboardAnswer, type DashboardAnswerInput, type DashboardItem, type DashboardReply,
-  type DashboardResult, type DashboardSnapshot, type QuestionItem, type QuestionMode,
+  type DashboardResult, type DashboardSnapshot, type OutcomeAction, type QuestionItem, type QuestionMode,
 } from "@shared/dashboard";
 import { isUndone } from "@shared/rollback";
 import { NO_PROJECT, type BackendEvent, type Thread, type ThreadLink } from "@shared/types";
@@ -86,7 +86,11 @@ export class Dashboard {
   /** Items a thread is being started for, so a second tap doesn't start another. */
   private starting = new Set<string>();
 
-  constructor(private readonly store: Store, private readonly host: DashboardHost) {}
+  constructor(private readonly store: Store, private readonly host: DashboardHost) {
+    store.dashboard.normalizeReady((key, owner) => {
+      if (!store.getValue(key)) store.setSetting(key, owner);
+    }, host.now());
+  }
 
   /** Tells every page to read the dashboard again. */
   changed(): void {
@@ -101,7 +105,8 @@ export class Dashboard {
   snapshot(): DashboardSnapshot {
     const { dashboard } = this.store;
     this.tidy();
-    return { items: dashboard.open().map(this.shown), closed: dashboard.closed().map(this.shown) };
+    const dismissed = dashboard.dismissedPrs();
+    return { ...(dismissed.length && { dismissed }), items: dashboard.open().map(this.shown), closed: dashboard.closed().map(this.shown) };
   }
 
   /** Folds away choices nobody reviewed in time, and forgets old closed items. */
@@ -131,16 +136,38 @@ export class Dashboard {
 
   // What the user does
 
+  organizeOutcome(id: string, revision: number, action: OutcomeAction): void {
+    const item = this.store.dashboard.get(id);
+    if (item?.state !== "open" || item.body.kind !== "outcome" || item.revision !== revision) {
+      throw new Error("That result changed or was put away. Check the dashboard again.");
+    }
+    const body = { ...item.body, images: item.images };
+    if (action === "save") body.saved = true;
+    else if (action === "restore") delete body.saved;
+    else if (!body.experience && action === "try") body.movedToTry = true;
+    else if (!body.experience && action === "ready") delete body.movedToTry;
+    else throw new Error("Choose how to organize this result.");
+    // Invalidate stale actions on other devices without making the result look newer.
+    this.store.dashboard.reword(id, body, item.updatedAt);
+    this.changed();
+  }
+
   /**
    * Puts away an outcome, suggestion or note. A question needs an answer, or its agent to withdraw it. One
    * being changed can go once its thread stopped without confirming that, and an answer can if it wasn't sent.
    */
-  dismiss(id: string): void {
+  dismiss(id: string, revision?: number): void {
     const item = this.store.dashboard.get(id);
+    if (revision !== undefined && (item?.revision !== revision || item.state === "closed"))
+      throw Error("This note changed. Check the dashboard again.");
     if (!item) return;
     const unsent = item.answer?.delivery === "unsent";
     if (item.state === "closed" && !unsent) return;
     if (item.body.kind === "question" && item.state !== "closed" && !(item.state === "changing" && (item.unconfirmed || unsent))) throw new Error("Answer this question first.");
+    // Closed items age out. Taking a PR off the list must outlast that history.
+    if (item.body.kind === "ready" && item.pr) {
+      this.store.setSetting("dismissedReady:" + prIdentity(item.pr), this.store.dashboard.author(id));
+    }
     this.store.dashboard.close(id, "dismissed", this.host.now());
     this.changed();
   }
@@ -158,6 +185,7 @@ export class Dashboard {
       this.takeBack(id);
     }
     const open = this.store.dashboard.reopen(id, this.host.now());
+    if (open.id === id && open.body.kind === "ready" && open.pr) this.store.setSetting("dismissedReady:" + prIdentity(open.pr), null);
     if (isQuestion(open)) this.checkReview(open);
     // Its thread went ahead on an answer the user says they didn't give.
     if (chat && item.answer?.delivery === "sent" && isQuestion(open) && open.threadId) this.host.note(open.threadId, notAnsweredNote(open), true);

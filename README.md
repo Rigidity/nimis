@@ -65,6 +65,8 @@ Claude Code is on by default. To use Codex, sign in to the Codex CLI and turn it
 
 ## Learn more
 
+Start with the [public guides](site/pages/start.md), [parallel work walkthrough](site/pages/parallel.md) or [agent reference](site/pages/agents.md). See [Privacy](site/pages/privacy.md) and [Terms](site/pages/terms.md).
+
 The [documentation index](docs/README.md) lists every page:
 
 - [The dashboard](docs/dashboard.md): what waits for you and what's ready to look at

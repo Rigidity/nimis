@@ -44,6 +44,8 @@ export interface DashboardAction {
   reviews: { ref: string; revision: string }[];
   item?: string;
   ship: boolean;
+  /** When the user sent it, from the message itself. Missing while it's being sent. */
+  at?: number;
   status: "sending" | "unknown" | ReplySent | "failed" | "stopped" | "unconfirmed";
 }
 

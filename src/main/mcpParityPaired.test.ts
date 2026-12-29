@@ -17,7 +17,7 @@ import { replyCursor } from "./replyPage";
 import type { Store } from "./db";
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { withhold, commit, makeClone, makeRepo, sh, waitFor, githubRemotes } from "../test/helpers";
+import { withhold, commit, makeClone, makeRepo, sh, waitFor, githubRemotes, liveHead } from "../test/helpers";
 import { approve, setup } from "../test/pairedDesktops";
 import { PAIRED_TURN_NEWS } from "@shared/desktop";
 import { DEFAULT_WORKER_MODELS, type WorkerModels } from "@shared/workerModels";
@@ -58,6 +58,29 @@ async function pairedFixture(role: "ordinary" | "assistant", path: "server" | "d
   ];
   return { hold, lead: lead.id, leadHooks: sessions.get(lead.id)!, a, b, call, sides };
 }
+
+for (const path of ["server", "direct"] as const)
+  it.each(["ordinary", "assistant"] as const)(`${path}: a %s can check a paired worker's mark without copying or changing it`, async role => {
+    const { call, b, sides } = await pairedFixture(role, path);
+    const { idle, sync } = sides[1];
+    const pr = "acme/app#12";
+    b.github.put("acme/app", { kind: "github-pr", number: 12, title: "Work", state: "open",
+      status: { head: "first", checks: "passing", failed: [], running: 0, review: null, unresolved: 0, conflicts: false, below: null } });
+    await b.backend.addLink(idle, pr, "implementing");
+    await b.backend.refreshLinks(idle);
+    const item = await b.backend.notes.markReady(idle, { pr, changed: "Work", tested: "Tests", reviewedHead: liveHead(b.backend, idle, pr) });
+    await sync();
+    const listed = async (args: object = { scope: "all" }) => JSON.parse((await call("list_dashboard", { ...args })).text);
+    expect(await listed()).toMatchObject({ items: [], linkedReady: [{ pr, threadId: idle, device: expect.any(String) }] });
+    expect(JSON.stringify(await listed())).not.toContain(item.id);
+    expect(await listed({})).not.toHaveProperty("linkedReady");
+    expect((await call("mark_ready", { pr, notReady: "Check" })).error).toBe(true);
+    expect((await call("close_item", { itemId: item.id, as: "withdrawn", note: "Check" })).error).toBe(true);
+    expect(b.store.dashboard.get(item.id)?.state).toBe("open");
+    b.backend.setHideFromComputers(idle, true);
+    await sync();
+    expect(await listed()).not.toHaveProperty("linkedReady");
+  });
 
 /** Replaces ids that differ between the two sides with stable names. */
 function normalize(value: unknown, ids: Map<string, string>) {

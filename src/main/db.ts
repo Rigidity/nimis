@@ -3773,7 +3773,7 @@ export class Store {
   userMessage(threadId: string, uuid: string): { seq: number; sentAt: number; text: string; plainNames?: number[]; fromUser: boolean; welcome: boolean; note: boolean; scheduled?: true; directEdit?: boolean; resends?: string; dashboardAnswers?: DashboardReply[]; watchUpdates?: WatchDisplay[] } | undefined {
     const event = this.userEvent(threadId, uuid);
     if (!event) return undefined;
-    return { seq: event.seq, sentAt: eventSentAt({ at: event.at, event }), text: event.text, ...(event.plainNames && { plainNames: event.plainNames }), fromUser: event.fromUser === true, directEdit: event.directEdit, resends: event.resends, welcome: event.welcome === true, note: !!event.fromNimis && !event.watchUpdates, ...(event.scheduled && { scheduled: true }), ...(event.watchUpdates && { watchUpdates: event.watchUpdates }), ...(event.dashboardAnswers && { dashboardAnswers: event.dashboardAnswers }) };
+    return { seq: event.seq, sentAt: eventSentAt({ at: event.at, event }), text: event.text, ...(event.plainNames && { plainNames: event.plainNames }), fromUser: event.fromUser === true, directEdit: event.directEdit, resends: event.resends, welcome: event.welcome === true, note: !!event.fromNimis && !event.watchUpdates, ...(event.scheduled && { scheduled: true }), ...(event.fromNimis && event.watchUpdates && { watchUpdates: event.watchUpdates }), ...(event.dashboardAnswers && { dashboardAnswers: event.dashboardAnswers }) };
   }
 
   /** The turns' ends from event `from` on that name messages left unread. */

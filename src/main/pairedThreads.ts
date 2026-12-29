@@ -1,3 +1,4 @@
+import { reviewTarget } from "@shared/dashboardReview";
 import { completedAssistant } from "@shared/attention";
 import { createHash, randomUUID } from "node:crypto";
 import { z } from "zod";
@@ -24,6 +25,7 @@ const request = z.discriminatedUnion("kind", [
     z.strictObject({ action: z.enum(["unsnooze", "settle", "unsettle", "regenerate"]) }),
   ]) }),
   z.strictObject({ kind: z.literal("create"), ...change, text, workspace: z.enum(["local", "worktree"]) }),
+  z.strictObject({ kind: z.literal("replyReady"), ...change, text, mark: z.string().length(64) }),
   z.strictObject({ kind: z.enum(["send", "queue", "steer"]), ...change, text, plainNames: z.array(z.int().nonnegative()).max(32000).optional() }),
   z.strictObject({ kind: z.literal("resend"), ...change, uuid: id }),
   z.strictObject({ kind: z.enum(["interrupt", "stopTurn", "pause", "resume"]), ...change }),
@@ -208,6 +210,11 @@ export class PairedThreads {
         if (!queue.paused) throw new Error(changed);
         b.resumeQueue(id);
         break;
+      case "replyReady": {
+        const { row, link, afterEdit } = b.desktops.resolveReady(this.grant, a.mark);
+        if (row.threadId !== id) throw new Error(changed);
+        return { sent: b.dashboardReply(id, { target: reviewTarget(id, link, afterEdit), text: a.text }) };
+      }
       case "resend":
         b.resendMessage(id, a.uuid);
         break;

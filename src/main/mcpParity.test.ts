@@ -1497,6 +1497,18 @@ for (const path of ["server", "direct"] as const) {
     await invoke("link", { threadId, target: link });
     await invoke("set_link_role", { threadId, link, role: "reviewing" });
     await invoke("unlink", { threadId, link });
+    // Only the implementing thread can confirm its own link for an
+    // automatic reminder. Neither dispatch path may substitute the target.
+    for (const id of [self, threadId]) {
+      const ref = "acme/app#87";
+      await invoke("link", { threadId: id, target: "https://github.com/acme/app/pull/87", role: "implementing" });
+      const key = "ownLink:" + t.store.findLink(id, ref)!.id;
+      expect(t.store.getValue(key)).toBe(id === self);
+      await invoke("set_link_role", { threadId: id, link: ref, role: "reviewing" });
+      await invoke("set_link_role", { threadId: id, link: ref, role: "implementing" });
+      expect(t.store.getValue(key)).toBe(id === self);
+      await invoke("unlink", { threadId: id, link: ref });
+    }
     // Either role reports on a PR another thread worked on, since a coordinator knows its workers' reviews.
     await invoke("record_pr_outcome", { pr: "acme/app#7", reviewRounds: 2 }, /No thread on this computer has worked on/);
     await backend.addLink(threadId, "https://github.com/acme/app/pull/7", "implementing");
@@ -1519,6 +1531,8 @@ for (const path of ["server", "direct"] as const) {
       { type: "tool_result", tool_use_id: "read", content: [{ type: "image", mimeType: "image/png", data: "iVBORw0KGgo=" }] },
     ] } });
     screenshot(other);
+    const demo = { title: "Compared exports", text: "CSV.", choices: ["Add CSV export"], experience: { kind: "demo", seconds: 45 }, image };
+    await invoke("share_outcome", demo, /No saved image/);
     await invoke("ask_user", illustrated, /No saved image/);
     screenshot(self);
     await invoke("ask_user", illustrated);
@@ -1526,16 +1540,23 @@ for (const path of ["server", "direct"] as const) {
     await invoke("close_item", { itemId: askedId, as: "answered-in-chat", note: "Never said" }, /copy the user's own words exactly/);
     await invoke("close_item", { itemId: askedId, as: "withdrawn", note: "Not needed" });
     // Either role describes its own PRs and suggests work. Neither approves or starts anything.
-    const note = { pr: "acme/app#7", changed: "The tax line.", tested: "Unit tests." };
+    const note = { pr: "acme/app#7", changed: "The tax line.", tested: "Unit tests.", reviewedHead: "a".repeat(40) };
     await invoke("mark_ready", note, /No thread of yours/);
     await backend.addLink(self, "https://github.com/acme/app/pull/7", "implementing");
     await invoke("mark_ready", { pr: note.pr }, /changed and tested/);
+    await invoke("mark_ready", { ...note, reviewedHead: undefined, noCi: true }, /Give reviewedHead/);
     const { itemId } = JSON.parse(await invoke("mark_ready", note));
+    // A review counts only once GitHub has that commit with passing checks, or with none and noCi.
+    expect(JSON.parse(await invoke("mark_ready", { ...note, noCi: true }))).toEqual({ itemId, pr: note.pr, notListed: "checking GitHub" });
     expect(JSON.parse(await invoke("mark_ready", { pr: note.pr, notReady: "a test is missing" }))).toMatchObject({ itemId });
     const idea = { project, title: "Cache the index", why: "it's read twice", prompt: "Cache it." };
     await invoke("suggest_work", { ...idea, project: "missing" }, /No project is/);
     const suggested = JSON.parse(await invoke("suggest_work", idea));
     const shared = JSON.parse(await invoke("share_outcome", { title: "Compared exports", text: "CSV.", choices: ["Add CSV export"] }));
+    expect(JSON.parse(await invoke("share_outcome", demo))).toEqual(shared);
+    expect(t.store.dashboard.get(shared.itemId)).toMatchObject({ images: t.store.dashboard.get(askedId)?.images, body: { experience: demo.experience } });
+    backend.dashboard.organizeOutcome(shared.itemId, 2, "save");
+    expect(t.store.dashboard.get(shared.itemId)?.images).toEqual(t.store.dashboard.get(askedId)?.images);
     expect(backend.dashboard.snapshot().items.map(({ id, threadId }) => [id, threadId])).toEqual([[itemId, self], [suggested.itemId, self], [shared.itemId, self]]);
     for (const { id } of backend.dashboard.snapshot().items) backend.dashboard.dismiss(id);
     t.store.updateThread(self, { permissionMode: "plan" });

@@ -21,7 +21,7 @@ export const STATUS: Record<ThreadStatus, { label: string; tone: keyof typeof TO
 
 /** What a thread says while it waits to be picked up again after a restart. `computer`: the one it runs on. */
 export function resumeWaitText(wait: ResumeWait, computer = "this computer"): string {
-  const why = { turn: "threads go one at a time", busy: `${computer} is busy`, crash: "Nimis stopped unexpectedly" };
+  const why = { turn: "threads go one at a time", busy: `${computer} is low on memory`, crash: "Nimis stopped unexpectedly" };
   return `Waiting to resume: ${why[wait]}`;
 }
 

@@ -30,6 +30,9 @@ export function holdsPrWork(text: string): boolean {
 const LEAD_IN = "\\W*(?:(?:ok(?:ay)?|alright|yes|yeah|yep|no|nah|oh|hmm|great|good|perfect|cool|fine|well|right|whoa|hey|sorry|claude|codex|please|pls|just|actually|so|now|thanks|let's|i said|i think|i want to|(?:can|could|would|will) you|can we|(?:we|you) (?:can|should|must|need to|have to)|i (?:need|want) you to)\\b\\W*)*";
 const OPENS_WITH_STOP = new RegExp(`^${LEAD_IN}(?:(?:stop|hold|pause|wait|halt|cancel|abort|quit|enough|that(?:'s| is) (?:enough|all|it)|forget it|everyone stop|hang on|one (?:sec|second|moment)|not (?:yet|now)|no more|do nothing|never ?mind|nvm|leave (?:it|this|that) (?:alone|for now))\\b`
   + "|(?:don't|dont|do not) (?:(?:do|touch|start|run|change|make) (?:any|it\\b|that\\b|this\\b)|resume|continue|proceed|go|work|commit|rebase|merge|push|ship|land)|(?:no|nope|don't|dont|do not|leave it|thanks|thank you|thx)[.!\\s]*$)", "i");
+/** A whole sentence that only asks to stop or wait, unlike "Wait for CI, then ship it" or "Cancel button should be red". */
+const CALLS_OFF_WORK = new RegExp(`^(?:${LEAD_IN}(?:stop|hold|pause|wait|halt|cancel|abort|quit|enough|that(?:'s| is) enough|forget it|hang on|do nothing|never ?mind|nvm|(?:don't|dont|do not) (?:do anything|resume|continue|proceed|go on|work))`
+  + "(?:,? (?:it|this|that|now|here|everything|anything|all|else|more|work|working|off|on|for now|doing (?:it|this|that)|please|thanks|thank you|claude|codex))*\\s*(?:[.!]|$)|/clear(?:\\s|$))", "i");
 const NOT = "(?:(?:don't|dont|do not|never|shouldn't|should not|mustn't|must not)(?: need to| want you to)?|no need to)";
 // Not "fix it when users don't push the button".
 const SUBJECT = "(?<!\\b(?:we|they|users|people) )";
@@ -61,6 +64,9 @@ export function givesWork(text: string): boolean {
   return !OPENS_WITH_STOP.test(words) && !REFUSES_FIXES.test(words) && !INFO_COMMAND.test(words);
 }
 
+/** Whether a message calls off what the thread was doing: it opens with nothing but a request to stop or wait, or clears the conversation. */
+export const callsOffWork = (text: string): boolean => CALLS_OFF_WORK.test(plain(text));
+
 /** States of a linked issue or PR. One that isn't known yet (null) is in neither. */
 export const OPEN_STATES = new Set<string | null>(["open", "draft"]);
 export const DONE_STATES = new Set<string | null>(["merged", "closed"]);
@@ -82,6 +88,8 @@ export interface FoundLink {
    * nimis itself removed (see mergeLink). A read never is (see existingOnly).
    */
   upgrades?: boolean;
+  /** A successful creation receipt in this thread, never a mention, read or edit. */
+  created?: boolean;
   /**
    * The thread only read the item (`gh pr view`, an MCP read), which says nothing about what it works
    * on: this fills in details (a title, a state, an issue turning out to be a PR) on a link the thread
@@ -426,14 +434,24 @@ function stackCreatedPrs(result: string, args: string[]): FoundLink[] {
 function ghCommandLinks(command: string, result: string, ctx: LinkContext): FoundLink[] {
   const links: FoundLink[] = [];
   const submissions: string[][] = [];
-  for (const words of shellCommands(command)) {
+  // Link detection also considers nested and conditional commands. Only
+  // the last outer command in a simple success chain can prove creation.
+  const commands: string[][] = [];
+  const chain: CreationChain = {};
+  scanCommands(command, 0, false, commands, chain);
+  const final = chain.ambiguous ? undefined : chain.last;
+  let submitted = false;
+  for (const words of commands) {
     // gh must be the command itself (after any VAR=value assignments), not an argument to echo, say.
     const at = words.findIndex((w) => !/^\w+=/.test(w));
     if (at < 0 || !(words[at] === "gh" || words[at].endsWith("/gh"))) continue;
     const [group, sub] = [words[at + 1], words[at + 2]];
     if (group === "stack" && sub === "submit") {
       const args = words.slice(at + 3);
-      if (!args.includes("--help") && !args.includes("-h")) submissions.push(args);
+      if (!args.includes("--help") && !args.includes("-h")) {
+        submissions.push(args);
+        if (words === final && !args.includes("--dry-run")) submitted = true;
+      }
       continue;
     }
     if (group !== "pr" && group !== "issue") continue;
@@ -442,7 +460,12 @@ function ghCommandLinks(command: string, result: string, ctx: LinkContext): Foun
     if (group === "pr" && sub === "create") {
       const pr = createdPr(result);
       // A PR just opened is open, or a draft: knowing that lets a merge seen later count as one.
-      if (pr) links.push({ ...pr, state: hasFlag(words.slice(at + 3), "-d", "--draft") ? "draft" : "open" });
+      const args = words.slice(at + 3);
+      // A URL elsewhere in the output can be another command's. Require
+      // the final create command's own receipt before scheduling a turn.
+      const created = words === final && !hasFlag(args, "-h", "--help", "--dry-run", "-w", "--web")
+        && stripVTControlCharacters(result).trim().split(/\r?\n/).at(-1) === pr?.url;
+      if (pr) links.push({ ...pr, created, state: hasFlag(args, "-d", "--draft") ? "draft" : "open" });
       continue;
     }
     // `gh issue develop --list` only lists an issue's branches; its -l is --list, not --label.
@@ -485,6 +508,7 @@ function ghCommandLinks(command: string, result: string, ctx: LinkContext): Foun
   if (submissions.length) {
     // With multiple submissions we cannot attribute individual creation lines to flags.
     const created = stackCreatedPrs(result, submissions.length === 1 ? submissions[0] : []);
+    if (submitted) for (const row of created) row.created = true;
     return [...created, ...links];
   }
   return links;
@@ -519,11 +543,13 @@ export function shellCommands(line: string): string[][] {
   return commands;
 }
 
+interface CreationChain { last?: string[]; ambiguous?: boolean }
+
 /**
  * Adds the commands in `line` from `from` to `commands`, up to the end or, when `nested`, the `)`
  * that closes the `$(` before `from`. Returns the index after where it stopped.
  */
-function scanCommands(line: string, from: number, nested: boolean, commands: string[][]): number {
+function scanCommands(line: string, from: number, nested: boolean, commands: string[][], chain?: CreationChain): number {
   let words: string[] = [];
   let word: string | null = null;
   /** Heredocs started on the current line, whose bodies begin after its newline, in order. */
@@ -539,12 +565,24 @@ function scanCommands(line: string, from: number, nested: boolean, commands: str
   };
   const endCommand = () => {
     endWord();
-    if (words.length) commands.push(words);
+    if (words.length) {
+      commands.push(words);
+      if (chain) {
+        // A prior read, early exit or control-flow construct can make
+        // successful command output ambiguous. Allow routine setup only.
+        const prior = chain.last;
+        if (prior && prior[0] !== "cd" && !(prior[0] === "git" && prior[1] === "push")) chain.ambiguous = true;
+        chain.last = words;
+      }
+    }
     commands.push(...inner.splice(0));
     words = [];
   };
   for (let i = from; i < line.length; i++) {
     const c = line[i];
+    // Ignore quoted text, comments and heredocs as below. A pipeline,
+    // fallback, subshell or background job can print a different URL.
+    if (chain && ((c === ";" && line.slice(i + 1).trim()) || "|()`".includes(c) || (c === "&" && line[i - 1] !== "&" && line[i + 1] !== "&"))) chain.ambiguous = true;
     if (c === "'") {
       const end = line.indexOf("'", i + 1);
       word = (word ?? "") + line.slice(i + 1, end < 0 ? line.length : end);
@@ -715,8 +753,9 @@ const ISSUE_READ_TOOL = /^(?:get_issue|issue_read)/;
 function githubMcpLinks(tool: string, input: Record<string, unknown>, result: string): FoundLink[] {
   // Exact names: create_pull_request_review and update_pull_request_branch are review work.
   if (tool === "create_pull_request") {
-    const pr = createdPr(result);
-    return pr ? [{ ...pr, ...githubDetails(result) }] : [];
+    const url = parseJson(result.trim())?.html_url;
+    const pr = createdPr(typeof url === "string" ? url : result);
+    return pr ? [{ ...pr, created: !!url && url === pr.url, ...githubDetails(result) }] : [];
   }
   const { owner, repo } = input;
   const pr = input.pullNumber ?? input.pull_number;

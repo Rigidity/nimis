@@ -25,6 +25,7 @@ export const TURN_BOUND_TOOLS: readonly string[] = ["ask_user", "manage_thread",
 export function needsCurrentTurn(name: string, input: unknown): boolean {
   const args = input as Record<string, unknown> | undefined;
   switch (name) {
+    case "share_outcome": return args?.image !== undefined;
     case "ask_user": return args?.image !== undefined || (Array.isArray(args?.options) && args.options.some(o => o?.image !== undefined));
     case "send_message": return args?.delivery !== undefined || args?.overrideUsageStop === true;
     case "create_thread": return args?.overrideUsageStop === true;
@@ -192,6 +193,9 @@ export interface RunnerHooks {
 
 /** A message as a session is sent it: its text (with any attached files' paths listed), and its images. */
 export interface AgentInput {
+  /** An automatic notice for the current turn only. On refusal the backend
+   * will recheck eligibility instead of the runner starting a fresh turn. */
+  onSteerRefused?: () => void;
   /** Positions of plain names in a message that also has the user's own words. */
   plainNames?: number[];
   /** Ephemeral dispatch provenance. Never reconstructed from message text. */
@@ -239,6 +243,8 @@ export interface AgentRunner {
   setModel(model: string): Promise<void>;
   /** Stops one task (a sub-agent, say) without ending the turn. */
   stopTask(taskId: string, recheck?: () => void): Promise<void>;
+  /** Offers the agent RunnerHooks.note now, for a session that can add to a turn while a tool runs. Others wait for its result. */
+  checkNotes?(): void;
   /** Moves the foreground task the tool call started to the background; false if there was none. */
   backgroundTask(toolUseId: string): Promise<boolean>;
   /**
@@ -273,11 +279,15 @@ export function deferredRunner(ready: Promise<unknown>, make: () => AgentRunner,
     get previewInput() { return active ? active.previewInput : null; },
     get canClose() { return active?.canClose; },
     get canSteer() { return !!active && !stopped && active.canSteer !== false; },
-    send: (input, uuid, priority) => void later((r) => r.send(input, uuid, priority)).catch(() => {}),
+    send: (input, uuid, priority) => {
+      if (active && input.onSteerRefused) return active.send(input, uuid, priority);
+      void later((r) => r.send(input, uuid, priority)).catch(() => {});
+    },
     interrupt: (options) => later((r) => r.interrupt(options)),
     setPermissionMode: (mode) => real.then(r => r ? r.setPermissionMode(mode) : null),
     setEffort: (effort) => later((r) => r.setEffort(effort)),
     setModel: (model) => later((r) => r.setModel(model)),
+    checkNotes: () => active?.checkNotes?.(),
     stopTask: (taskId, recheck) => later((r) => r.stopTask(taskId, recheck)),
     backgroundTask: (toolUseId) => real.then((r) => r?.backgroundTask(toolUseId) ?? false),
     stop() {
@@ -305,12 +315,13 @@ The user reads your replies in the Nimis app, on a computer or a paired phone, n
 - Tool calls and their output are usually collapsed, so put what the user needs to see in your reply.`;
 
 /** Every session's way to add to the user's dashboard. The tools say the rest. */
-export const DASHBOARD_NOTES = `The user's dashboard is the Nimis page listing their threads and the PRs agents marked ready. Only add items the user can act on from the dashboard. Use share_outcome with concrete next steps, and keep results without one in chat. If you come across other work worth their time, use suggest_work.
-For your own and delegated PRs, Ready and Ship both require clean independent review covering the current changes and passing CI on the live head. Verify that CI passed or the repository has no CI configured. Missing or pending results don't count as passing.
+export const DASHBOARD_NOTES = `The user's dashboard is the Nimis page listing their threads and the PRs agents marked ready. Only add items the user can act on from the dashboard. Use share_outcome with concrete next steps, and keep results without one in chat. For playtests, demos and samples include experience, a safe image when available and seconds only when known. Group related options under the same name, marking the combined session. Choices send messages, so say exactly what you should do. If you come across other work worth their time, use suggest_work.
+For your own and delegated PRs, Ready and Ship both require clean independent review covering the current changes and passing CI on the live head. Once review is clean, call mark_ready with reviewedHead without waiting for CI. Nimis lists the PR once that commit's checks pass. Until then, report it as reviewed with CI running. Before Ship, verify that CI passed or the repository has no CI configured. Missing or pending results don't count as passing.
 Confirm every required review focus is covered and no blockers or major findings remain. Reuse valid review evidence for unchanged work. Every substantive change, including a fix after the final pass, needs fresh independent review and retesting. Self-review can't clear this requirement.
-Publish requested PRs even if review stops without a clean result. In that case, including no progress or a round limit, call mark_ready with a clear notReady reason and report the gap without restarting the loop. Use notReady as soon as work resumes or readiness lapses. Call mark_ready to list the PR once it meets the requirements.
-Ship only with the user's authorization. At merge time verify the live head matches the authorized, independently reviewed and tested revision.
-Don't end your turn with assigned work left and nobody on it. Finish it, or ask for what you need. Stop early only to wait for something that will wake you, such as an answer, a background task or a thread you watch, and say what you're waiting for.`;
+Publish requested PRs even if review stops without a clean result. In that case, including no progress or a round limit, call mark_ready with a clear notReady reason and report the gap without restarting the loop. Use notReady as soon as work resumes or readiness lapses. Before reporting a PR ready, make sure it is listed. For linked work, verify the entry with list_dashboard (scope all) or have the worker mark it. Never add a duplicate link.
+Ship only with the user's authorization. It covers the named PRs or tasks through in-scope rebases, conflict resolution, fixes, retesting, review and merge. A new commit alone needs no fresh approval. Ask before taking on new scope, another PR or a version outside a limit they set. Stop if they cancel. Separately, at merge time verify that required approvals are in, GitHub reports the PR MERGEABLE and CLEAN, and the live head is the exact revision tested, with independent review covering its current changes.
+Don't end your turn with assigned work left and nobody on it. Finish it, or ask for what you need. Stop early only to wait for something that will wake you, such as an answer, a background task or a thread you watch, and say what you're waiting for.
+Queued messages, such as the user asking to ship, wait until your turn ends. So don't hold it open for CI, with gh pr checks --watch or by checking again and again. Use watch_thread with checks and end your turn.`;
 /** Not for an assistant, whose replies aren't on the dashboard. */
 export const REPORT_NOTES = "Finished work is read on the dashboard from your last message. Unless they asked for detail, keep it short: what came of it, and what they need to know or do.";
 /** Applies even with blank or custom instructions. Ordinary workers already own their assignments. */

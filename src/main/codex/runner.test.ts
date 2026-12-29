@@ -1070,6 +1070,42 @@ describe("CodexRunner", () => {
     await runner.stop();
   });
 
+  it("leaves refused readiness notices for a fresh eligibility check without starting another turn", async () => {
+    const { server, runner } = setup();
+    runner.send({ text: "go", images: [] }, "m1");
+    await tick();
+    server.notify("turn/started", { threadId: "codex-thread", turn: { id: "turn-a" } });
+    server.handle("turn/steer", () => { throw new Error("No active turn."); });
+    const onSteerRefused = vi.fn();
+    runner.send({ text: "Reminder", images: [], onSteerRefused }, "m2", "next");
+    await tick();
+    server.notify("turn/completed", { threadId: "codex-thread", turn: { id: "turn-a", status: "completed" } });
+    await tick();
+    expect(onSteerRefused).toHaveBeenCalledTimes(1);
+    expect(server.count("turn/start")).toBe(1);
+    await runner.stop();
+  });
+
+  it.each([true, false])("keeps a stopped reminder and user steer unread without retrying either (accepted %s)", async accepted => {
+    const { server, runner, records } = setup();
+    runner.send({ text: "go", images: [] }, "m1");
+    await tick();
+    server.notify("turn/started", { threadId: "codex-thread", turn: { id: "turn-a" } });
+    server.notify("item/started", { threadId: "codex-thread", item: { type: "userMessage", id: "u1", clientId: "m1", content: [] } });
+    server.handle("turn/steer", () => accepted ? { turnId: "turn-a" } : Promise.reject(new Error("No active turn.")));
+    const onSteerRefused = vi.fn();
+    runner.send({ text: "Reminder", images: [], onSteerRefused }, "m2", "next");
+    runner.send({ text: "One more thing", images: [] }, "m3", "next");
+    await tick();
+    await runner.interrupt();
+    server.notify("turn/completed", { threadId: "codex-thread", turn: { id: "turn-a", status: "interrupted" } });
+    await tick();
+    expect(records().find(r => r.kind === "turn-end")).toMatchObject({ unread: ["m2", "m3"] });
+    expect(onSteerRefused).not.toHaveBeenCalled();
+    expect(server.count("turn/start")).toBe(1);
+    await runner.stop();
+  });
+
   it("keeps live coordinator provenance separate from untrusted text through Codex delivery", async () => {
     const { server, runner } = setup();
     const origin = "Immediate idleOnly delivery from coordinator.";
@@ -1293,7 +1329,8 @@ describe("CodexRunner", () => {
   it.each(["auto", "bypassPermissions"] as const)("keeps question images in the main turn in %s", async permissionMode => {
     const { server, runner, tools } = setup({ thread: { permissionMode } });
     const action = tool("ask_user", { shape: { image: z.unknown().optional(), options: z.array(z.unknown()).optional() } });
-    tools.push(action);
+    const share = tool("share_outcome", { shape: { image: z.unknown().optional(), experience: z.unknown() } });
+    tools.push(action, share);
     server.handle("turn/start", () => ({ turn: { id: "current" } }));
     runner.send({ text: "work", images: [] }, "msg");
     await tick();
@@ -1308,6 +1345,11 @@ describe("CodexRunner", () => {
     }
     expect(await call({ options: [{}] }, { threadId: "child" })).toMatchObject({ result: { success: true } });
     expect(action.run).toHaveBeenCalledTimes(3);
+    const demo = { image, experience: { kind: "demo" } };
+    for (const patch of [{ threadId: "child" }, { turnId: "old" }])
+      expect(await call(demo, { tool: "share_outcome", ...patch })).toMatchObject({ result: { success: false } });
+    expect(await call(demo, { tool: "share_outcome" })).toMatchObject({ result: { success: true } });
+    expect(share.run).toHaveBeenCalledOnce();
     await runner.stop();
   });
 
@@ -2258,6 +2300,40 @@ describe("a Codex thread in the backend", () => {
     await tick();
     expect(ended).toBe(true);
     expect(server.count("thread/inject_items")).toBe(1);
+    await runner.stop();
+  });
+
+  it("adds a note while a command runs, but not outside a turn", async () => {
+    const note = vi.fn((): string | undefined => "A message waits.");
+    const { server, runner } = setup({ note });
+    server.handle("turn/start", () => ({ turn: { id: "turn-a" } }));
+    server.handle("thread/inject_items", () => ({}));
+    runner.checkNotes();
+    runner.send({ text: "hi", images: [] }, "m1");
+    runner.checkNotes();
+    await waitFor(() => server.count("turn/start") === 1, "the turn");
+    expect(note).not.toHaveBeenCalled();
+    const threadId = "codex-thread";
+    server.notify("turn/started", { threadId, turn: { id: "turn-a" } });
+    server.notify("item/started", { threadId, turnId: "turn-a", item: { type: "commandExecution", id: "c1", command: "gh pr checks 1 --watch", status: "inProgress" } });
+    await tick();
+    expect(server.count("thread/inject_items")).toBe(0);
+    runner.checkNotes();
+    expect(server.last("thread/inject_items")).toEqual({ threadId, items: [{ type: "message", role: "user", content: [{ type: "input_text", text: "A message waits." }] }] });
+    // Neither a new turn nor an end to the command.
+    expect(["turn/steer", "turn/interrupt", "thread/backgroundTerminals/terminate"].map((method) => server.count(method))).toEqual([0, 0, 0]);
+    server.notify("turn/completed", { threadId, turn: { id: "turn-a", status: "completed" } });
+    await tick();
+    const before = note.mock.calls.length;
+    runner.checkNotes();
+    expect(note).toHaveBeenCalledTimes(before);
+    // Nor while it compacts, which would lose it.
+    runner.send({ text: "/compact", images: [], compact: true }, "c1");
+    await waitFor(() => server.count("thread/compact/start") === 1, "the compaction");
+    server.notify("turn/started", { threadId, turn: { id: "turn-b" } });
+    await tick();
+    runner.checkNotes();
+    expect(note).toHaveBeenCalledTimes(before);
     await runner.stop();
   });
 

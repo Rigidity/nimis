@@ -24,9 +24,30 @@ export interface DesktopJob {
 export type LinkedQuestion = Pick<import("./dashboard").QuestionItem,
   "id" | "revision" | "body" | "threadTitle" | "projectName" | "createdAt" | "stage" | "outdated" | "pr"> & { receipt: string; unanswered?: boolean };
 
+export interface LinkedReady {
+  readyAt?: number;
+  missingBase?: boolean;
+  noChecks?: boolean;
+  reviewRequired?: boolean;
+  snoozed?: boolean;
+  ref: string;
+  title: string;
+  threadId: string;
+  below: number | null;
+  into?: string;
+  note?: import("./dashboard").ReadyBody;
+  /** Only on controlling links. Identifies this revision under this grant. */
+  dismiss?: string;
+}
+
 export interface DesktopState {
   /** Human dashboard only, including a paired phone without access to the full directory. */
   questions?: LinkedQuestion[];
+  /** Absent while offline, on an older version or without thread sharing. */
+  readyPrs?: LinkedReady[];
+  /** A worker here owns these decisions, including any blocked or dismissed PRs. */
+  readyElsewhere?: string[];
+  readyBases?: string[];
   /** Per-device views. The top-level peer fields support the original two-Mac API. */
   peers?: DesktopState[];
   name?: string;
@@ -84,6 +105,7 @@ export interface DesktopUpdate {
 }
 export interface DesktopResponse {
   answerDelivery?: import("./dashboard").AnswerDelivery;
+  sent?: import("./dashboardReview").ReplySent;
   missingThread?: true;
   directory?: DesktopDirectory;
   conversation?: DesktopConversation;
@@ -111,6 +133,7 @@ export type DesktopAction =
   | { op: "answerLinked"; device: string; trustId: string; answer: {
       receipt: string; response: { choice: string | null; note: string };
     } }
+  | { op: "dismissReady"; device: string; trustId: string; dismiss: string }
   | { op: "endRolling"; id: string }
   | { op: "lan"; enabled: boolean; discovery: boolean; manual?: string }
   | { op: "invite"; local: string; remote: string; address?: string }
@@ -198,6 +221,7 @@ export type DesktopRequest =
   | ({ operation: string; revision: string; id: string } & (
       | { kind: "sidebar"; command: SidebarAction }
       | { kind: "create"; text: string; workspace: "worktree" | "local" }
+      | { kind: "replyReady"; mark: string; text: string }
       | { kind: "send" | "queue" | "steer"; text: string; plainNames?: number[] }
       /** Only a computer that marks messages as unread is asked to. */
       | { kind: "resend"; uuid: string }

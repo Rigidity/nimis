@@ -13,7 +13,8 @@ import { providerLabel } from "@shared/providers";
 import { Owner, useDecisionOwner } from "./decisionOwner";
 import { showError, errorText } from "./errors";
 import { keepUnchanged } from "./keepUnchanged";
-import { awaitingDirectory, needsLimitedView, peerStatus, remoteClient } from "./sidebarLayout";
+import { ThreadPin } from "./ThreadPin";
+import { threadPinKey, type useLayout, awaitingDirectory, needsLimitedView, peerStatus, remoteClient } from "./sidebarLayout";
 
 /**
  * A basic-sharing Mac's thread list. No `view` means fetching it failed; `stale` disables answering;
@@ -682,8 +683,17 @@ function DeviceRow({ state, showLocal, busy, run }: { state: DesktopState; showL
 }
 
 /** The sidebar rows of a Mac that shares only the basic level: open threads and those awaiting an answer. */
-export function LimitedRows({ view, selected, open }: { view: NonNullable<LimitedView["view"]>; selected: string | null; open: (id: string) => void }) {
+export function LimitedRows({ view, selected, open, layout, mac }: {
+  layout: ReturnType<typeof useLayout>;
+  mac: string;
+  view: NonNullable<LimitedView["view"]>;
+  selected: string | null;
+  open: (id: string) => void;
+}) {
   const rows = view.threads.filter((t) => t.settledAt == null || view.approvals.some((a) => a.threadId === t.id));
+  const canPin = (t: Thread) => !t.assistant && t.settledAt == null && t.snoozedUntil == null;
+  const pinned = (t: Thread) => canPin(t) && !!layout.flags[threadPinKey(mac, t.id)];
+  rows.sort((a, b) => Number(pinned(b)) - Number(pinned(a)));
   if (!rows.length) return <p className="px-2 py-1 text-xs text-muted-foreground">No open threads</p>;
   return (
     <div className="grid gap-0.5 py-0.5">
@@ -691,13 +701,17 @@ export function LimitedRows({ view, selected, open }: { view: NonNullable<Limite
         const pending = view.approvals.filter((a) => a.threadId === t.id).length;
         const project = projectName(view, t);
         return (
-          <button key={t.id} aria-current={selected === t.id ? "page" : undefined} onClick={() => open(t.id)}
-            className="flex h-8 min-w-0 items-center gap-2 rounded-md px-2 text-left text-sm hover:bg-sidebar-accent aria-[current=page]:bg-sidebar-accent">
-            <span className="min-w-0 flex-1 truncate">{t.title}</span>
-            {project && <span className="max-w-24 shrink-0 truncate text-xs text-muted-foreground">{project}</span>}
-            {pending ? <span className="shrink-0 text-xs text-warning">{pending} pending</span>
-              : t.status !== "idle" && <span className="shrink-0 text-xs text-muted-foreground">{t.status.replace(/-/g, " ")}</span>}
-          </button>
+          <div key={t.id} className="group/row flex min-w-0 items-center">
+            <button aria-current={selected === t.id ? "page" : undefined} onClick={() => open(t.id)}
+              className="flex h-8 min-w-0 flex-1 items-center gap-2 rounded-md px-2 text-left text-sm hover:bg-sidebar-accent aria-[current=page]:bg-sidebar-accent">
+              <span className="min-w-0 flex-1 truncate">{t.title}</span>
+              {project && <span className="max-w-24 shrink-0 truncate text-xs text-muted-foreground">{project}</span>}
+              {pending ? <span className="shrink-0 text-xs text-warning">{pending} pending</span>
+                : t.status !== "idle" && <span className="shrink-0 text-xs text-muted-foreground">{t.status.replace(/-/g, " ")}</span>}
+            </button>
+            {canPin(t) && <ThreadPin pinned={pinned(t)}
+              toggle={() => layout.flag(threadPinKey(mac, t.id), !pinned(t))} />}
+          </div>
         );
       })}
     </div>
@@ -705,7 +719,8 @@ export function LimitedRows({ view, selected, open }: { view: NonNullable<Limite
 }
 
 /** What a linked Mac's sidebar section shows besides a full directory: its status, basic rows, or that they're loading. */
-export function MacStatus({ state, limited, remote, folded, selected, open }: {
+export function MacStatus({ state, limited, remote, folded, selected, open, layout }: {
+  layout: ReturnType<typeof useLayout>;
   state: DesktopState;
   limited?: LimitedView;
   remote: boolean;
@@ -717,7 +732,7 @@ export function MacStatus({ state, limited, remote, folded, selected, open }: {
   return (
     <>
       {status && <p className="px-2 pb-1 text-xs text-muted-foreground wrap-anywhere">{status}</p>}
-      {!folded && (limited?.view ? <LimitedRows view={limited.view} selected={selected} open={open} />
+      {!folded && (limited?.view ? <LimitedRows layout={layout} mac={state.trustId!} view={limited.view} selected={selected} open={open} />
         : !limited && needsLimitedView(state, remote) && <p className="px-2 py-1 text-xs text-muted-foreground">Loading threads…</p>)}
     </>
   );

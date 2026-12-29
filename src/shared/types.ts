@@ -266,8 +266,8 @@ export function workspaceLabel(workspace: Workspace): string {
 export type TitleSource = "prompt" | "auto" | "user";
 
 /**
- * What a thread waits for before it's resumed after a restart: its turn, as they go one at a time, a
- * computer that's busy, or a while after Nimis stopped unexpectedly.
+ * What a thread waits for before it's resumed after a restart: its turn, as they go one at a time, memory
+ * pressure to ease, or a while after Nimis stopped unexpectedly.
  */
 export type ResumeWait = "turn" | "busy" | "crash";
 
@@ -2268,7 +2268,9 @@ export interface NimisApi {
   /** Tries again to send an answer that couldn't be (AnswerDelivery "unsent"). */
   resendDashboardAnswer(answerId: string): Promise<import("./dashboard").DashboardItem>;
   /** Puts away an outcome, suggestion or ready note, an answer that wasn't sent, or a change its thread never confirmed. */
-  dismissDashboardItem(id: string): Promise<void>;
+  dismissDashboardItem(id: string, revision?: number): Promise<void>;
+  /** Move an open result without answering or dismissing it. */
+  organizeOutcome(id: string, revision: number, action: import("./dashboard").OutcomeAction): Promise<void>;
   /** Undoes a close from chat, with the thread's settling, or by dismissDashboardItem. */
   reopenDashboardItem(id: string): Promise<import("./dashboard").DashboardItem>;
   /** Starts a thread for a suggestion, or for an answer with no thread left to take it. */

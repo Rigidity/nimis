@@ -542,7 +542,7 @@ export function App() {
                 {folded && !!unread && <span className="ml-auto text-xs text-info">{unread} unread</span>}
                 {folded && !!decisions && <span className={cn("text-xs text-warning", !unread && "ml-auto")}>{decisions} pending</span>}
               </button>
-              {remote && <MacStatus state={remote} limited={basic} remote={remoteApp} folded={!!folded}
+              {remote && <MacStatus layout={layout} state={remote} limited={basic} remote={remoteApp} folded={!!folded}
                 selected={selected} open={tid => showPeer(tid, false, id)} />}
               {!folded && source && <MacRows key={host?.directory?.grant} mac={id} host={host} layout={layout} recentFirst={recentFirst}
                 source={source} rows={rows} tasks={host ? host.directory?.tasks ?? {} : tasks}
@@ -578,7 +578,8 @@ export function App() {
         )}
         {onDashboard && (
           <DashboardPage questions={questions} projects={allProjects} threads={threads} waiting={waiting} saved={saved} tasks={tasks} settings={settings} loadRemoteImages={loadRemoteImages}
-            loaded={loaded} failure={listsFailure} visit={view.kind === "dashboard" ? view.visit : undefined} linked={peers.length ? linkedCount : null} onOpen={openFromDashboard} />
+            loaded={loaded} failure={listsFailure} visit={view.kind === "dashboard" ? view.visit : undefined} linked={peers.length ? linkedCount : null}
+            peers={peers} peerError={!!pair.error} onPeer={(trustId, id) => setView({ kind: "peer", id, trustId, from: "dashboard" })} onOpen={openFromDashboard} />
         )}
         {atDashboard && reopen && listsFailure && <div className="m-auto p-5 text-sm">{listsFailure}</div>}
         {!settings && needsSettings && (
