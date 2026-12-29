@@ -1,5 +1,22 @@
 import { describe, expect, it } from "vitest";
-import { FIRST_ROWS, firstShownRow, rowOfMessage } from "./timelineWindow";
+import { timelineRows, type Item } from "./timelineItems";
+import { FIRST_ROWS, firstShownRow, rowOfMessage, searchWindowStart } from "./timelineWindow";
+
+it("keeps a folded match mounted when the preceding page loads", () => {
+  const items: Item[] = [
+    { kind: "user", key: "1", text: "Question" },
+    { kind: "reasoning", key: "2.0", text: "Thinking" },
+    { kind: "assistant-text", key: "2.1", text: "Progress", phase: "commentary" },
+    { kind: "assistant-text", key: "3.0", text: "Answer", phase: "final_answer" },
+  ];
+  const group = (from: number) => timelineRows(items, from, null, "hide", new Set()).find(row => row.kind === "activity");
+  const from = searchWindowStart(items, 2);
+  expect(from).toBe(1);
+  expect(group(from)?.key).toBe("2.0");
+  expect(group(0)).toEqual(group(from));
+  expect(searchWindowStart(items, 0)).toBe(0);
+  expect(searchWindowStart(items, -1)).toBe(-1);
+});
 
 describe("firstShownRow", () => {
   it("mounts every row of a short thread", () => {

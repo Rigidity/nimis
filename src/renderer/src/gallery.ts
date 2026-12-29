@@ -1,13 +1,10 @@
 import type { Nodes } from "hast";
-import remarkParse from "remark-parse";
-import remarkRehype from "remark-rehype";
 import { replyHeadline } from "@shared/headline";
 import type { CardItem } from "./cardAnswer";
-import { unified } from "unified";
 import { canPreviewLocalImage, localImageSource, viewedImageSource, VIEWED_IMAGE } from "@shared/localLink";
 import { isAgentTool, toolLabel } from "@shared/tools";
 import type { ToolImage } from "@shared/types";
-import { parseChatBlocks, REHYPE_PLUGINS, REMARK_PLUGINS } from "./lib/markdownPlugins";
+import { parseChatBlocks, parseChatBlock } from "./lib/markdownPlugins";
 import { disclosureId, endsTurn, onDashboard, type Item, type Timeline, type ToolItem } from "./timelineItems";
 import { inputSummary } from "./turnTrigger";
 
@@ -15,11 +12,6 @@ type ImageRef = ToolImage | { kind: "local"; path: string } | { kind: "remote"; 
 export type Source = { occurrence: string; key: string; row: string; agent?: string; reveal?: string; label: string; at?: number; savedView?: boolean };
 export type Capture = { id: string; image: ImageRef; title: string; ordinal?: number; sources: Source[] };
 export type Run = { key: string; prompt: string; at?: number; images: Capture[]; live: boolean };
-
-// Run the chat's Markdown plugins without mounting components or loading any URLs.
-// In particular, code samples, comments and plain paths aren't image references.
-const processor = unified().use(remarkParse).use(REMARK_PLUGINS)
-  .use(remarkRehype, { allowDangerousHtml: true }).use(REHYPE_PLUGINS);
 
 type Picture = { image: ImageRef; title: string };
 export function replyImages(text: string): Picture[] {
@@ -35,7 +27,7 @@ export function replyImages(text: string): Picture[] {
     }
     if ("children" in node) node.children.forEach(visit);
   }
-  for (const block of parseChatBlocks(text)) visit(processor.runSync(processor.parse(block)));
+  for (const block of parseChatBlocks(text)) visit(parseChatBlock(block));
   return found;
 }
 

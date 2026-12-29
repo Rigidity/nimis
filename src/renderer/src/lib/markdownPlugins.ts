@@ -1,3 +1,6 @@
+import remarkParse from "remark-parse";
+import remarkRehype from "remark-rehype";
+import { unified } from "unified";
 import type { Nodes as HtmlNodes } from "hast";
 import type { Nodes } from "mdast";
 import { takeCalloutMarker } from "@shared/callouts";
@@ -87,6 +90,14 @@ export const REHYPE_PLUGINS: PluggableList = Object.values(defaultRehypePlugins)
   plugin === defaultRehypePlugins.harden ? [localImages, callouts, bindOptions(plugin)] : [bindOptions(plugin)],
 );
 export const REMARK_PLUGINS: PluggableList = [...Object.values(defaultRemarkPlugins).map(bindOptions), localLinks];
+
+// Run the chat's Markdown plugins without mounting components or loading any URLs.
+const processor = unified().use(remarkParse).use(REMARK_PLUGINS)
+  .use(remarkRehype, { allowDangerousHtml: true }).use(REHYPE_PLUGINS);
+
+export function parseChatBlock(block: string) {
+  return processor.runSync(processor.parse(block));
+}
 
 // Only 1. can interrupt a CommonMark paragraph. Agents often continue numbering
 // below a bold section label. Insert the missing blank before Streamdown splits

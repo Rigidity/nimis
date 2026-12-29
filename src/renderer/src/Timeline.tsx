@@ -1,3 +1,5 @@
+import { ChatNavigation, useChatNavigation } from "./ChatNavigation";
+import { matchRange, type MatchTarget } from "./chatHistory";
 import { askedBy, externalApproval } from "./askedBy";
 import {Owner, useDecisionOwner} from "./decisionOwner";
 import { useCodexModels } from "./codexModels";
@@ -44,7 +46,7 @@ import { NoticeCard, ThreadNews } from "./ThreadNews";
 import { threadNews } from "./parseThreadNews";
 import { SenderLine, ThreadChip, ToolThreadLine } from "./ThreadRefs";
 import { useLiveTasks, useThreadPartial } from "./state";
-import { EARLIER_ROWS, firstShownRow, rowOfMessage } from "./timelineWindow";
+import { EARLIER_ROWS, firstShownRow, rowOfMessage, searchWindowStart } from "./timelineWindow";
 import { formatElapsed, SubagentControls, SubagentList, SubagentPanelHead, type SubagentPanelTargets, SubagentStats, SubagentStatusBadge, subagentKind, subagentName } from "./Subagents";
 import {
   type Activity,
@@ -319,7 +321,7 @@ function ScrollMemory({ threadId, from }: { threadId: string; from: number }) {
 }
 
 /** A message to show in a thread: the event it was stored in. A new object each time it's asked for. */
-export type MessageFocus = { seq: number; source?: Source };
+export type MessageFocus = { seq: number; source?: Source; turn?: true; match?: MatchTarget };
 
 const FOCUS_RING = ["rounded-lg", "ring-2", "ring-info/50", "ring-offset-4", "ring-offset-background"];
 
@@ -331,33 +333,56 @@ function ScrollToMessage({ focus }: { focus: MessageFocus | undefined }) {
   const { scrollRef, moveTo } = useConversation();
   useLayoutEffect(() => {
     const scroller = scrollRef.current;
-    const el = focus && scroller?.querySelector<HTMLElement>(focus.source?.reveal
-      ? `[data-source="${focus.source.key}"]` : `[data-seq="${focus.seq}"]`);
-    if (!scroller || !el) return;
+    if (!scroller || !focus) return;
+    const block = focus.source?.reveal ? focus.source.key : focus.match?.key.includes(".") ? focus.match.key : null;
+    const el = scroller.querySelector<HTMLElement>(block
+      ? `[data-source="${block}"]` : `[data-seq="${focus.seq}"]`);
+    if (!el) return;
     const place = () => {
-      const box = el.getBoundingClientRect();
+      const range = focus.match && matchRange(el, focus.match);
+      if (range && CSS.highlights) CSS.highlights.set("chat-match", new Highlight(range));
+      // Wide code and tables can scroll independently of the conversation.
+      for (let pane = range?.startContainer.parentElement; range && pane && pane !== el; pane = pane.parentElement) {
+        if (pane.scrollWidth <= pane.clientWidth || !["auto", "scroll"].includes(getComputedStyle(pane).overflowX)) continue;
+        const hit = range.getBoundingClientRect();
+        const bounds = pane.getBoundingClientRect();
+        if (hit.left < bounds.left || hit.right > bounds.right) {
+          pane.scrollLeft += hit.left - bounds.left - Math.max(0, (pane.clientWidth - hit.width) / 2);
+        }
+      }
+      const box = (range ?? el).getBoundingClientRect();
       const view = scroller.getBoundingClientRect();
       // Centred, or its top a little below the top when it's taller than the view.
       const offset = box.height > view.height - 48 ? 24 : (view.height - box.height) / 2;
       moveTo(scroller.scrollTop + box.top - view.top - offset);
+      return range?.startContainer.parentElement?.closest('[data-streamdown="code-block"]');
     };
-    place();
+    const code = place();
+    // Streamdown replaces the initial code text when its lazy highlighter loads.
+    // Ignore the toolbar and other blocks so a copy action can't pull us back.
+    const observer = code ? new MutationObserver(records => {
+      if (records.some(({ target }) => target === code ||
+          (target instanceof Element && target.closest('[data-streamdown="code-block-body"]')))) place();
+    }) : undefined;
+    if (code) observer?.observe(code, { childList: true, subtree: true });
     // Again once the markdown inside it and above it has had a frame to lay out.
     const frame = requestAnimationFrame(() => {
       place();
-      if (focus?.source) {
+      if (focus.source || focus.turn) {
         el.tabIndex = -1;
         el.focus({ preventScroll: true });
       }
     });
     // The bubble, not the row: a user's message is narrower than the row it's in, and its text comes
     // after any attachments. Not a reply's forks, which come after its text.
-    const ringed = focus?.source ? el : [...el.children].findLast((child) => !child.hasAttribute("data-unringed")) ?? el;
+    const ringed = focus.source ? el : el.querySelector(":scope > [data-quotable]") ?? [...el.children].findLast((child) => !child.hasAttribute("data-unringed")) ?? el;
     ringed.classList.add(...FOCUS_RING);
     const timer = setTimeout(() => ringed.classList.remove(...FOCUS_RING), 2000);
     return () => {
+      observer?.disconnect();
       cancelAnimationFrame(frame);
       clearTimeout(timer);
+      if (focus.match) CSS.highlights?.delete("chat-match");
       ringed.classList.remove(...FOCUS_RING);
     };
   }, [focus, scrollRef, moveTo]);
@@ -623,14 +648,11 @@ export const Timeline = memo(function Timeline({
   // arrive later add to the end instead of pushing the first ones out. A message to scroll to
   // (from search) reaches back to its row, so ScrollToMessage can find it.
   const [pinnedFrom, setPinnedFrom] = useState<number | null>(null);
-  const [imageFocus, setImageFocus] = useState<{ search?: MessageFocus; focus: MessageFocus }>();
-  // Closing a child panel consumes its jump. Reopening it should follow live activity.
-  const child = imageFocus?.focus.source?.agent;
-  if (child && child !== openAgent) setImageFocus(undefined);
-  const target = imageFocus && imageFocus.search === search ? imageFocus.focus : search;
+  const nav = useChatNavigation(timeline.items, search, openAgent);
+  const { target } = nav;
   const focus = target?.source?.agent ? undefined : target;
   const focusRow = useMemo(() => {
-    const row = focus?.source?.row;
+    const row = focus?.match?.key ?? focus?.source?.row;
     if (row) return timeline.items.findIndex(i => i.key === row);
     return focus ? rowOfMessage(timeline.items, focus.seq) : -1;
   }, [focus, timeline.items]);
@@ -639,14 +661,15 @@ export const Timeline = memo(function Timeline({
   if (loaded && focus !== shownFocus && (!focus || focusRow >= 0)) {
     setShownFocus(focus);
     if (focus && !focus.source && intermediateText !== "show") {
-      const ids = timeline.items.flatMap((item) =>
+      const ids = (focus.match ? [timeline.items[focusRow]] : timeline.items).flatMap((item) =>
         item.kind === "assistant-text" && Number.parseInt(item.key, 10) === focus.seq ? [disclosureId(item)] : []);
       if (ids.length) ctx.reveal(ids, true);
     }
   }
   // Until the history is in, the few rows that arrived live all show.
   const windowFrom = historyIn ? pinnedFrom ?? firstShownRow(timeline.items.length, savedScroll.get(threadId)) : 0;
-  const from = focusRow >= 0 ? Math.min(windowFrom, focusRow) : windowFrom;
+  const start = focus?.match && intermediateText !== "show" ? searchWindowStart(timeline.items, focusRow) : focusRow;
+  const from = start >= 0 ? Math.min(windowFrom, start) : windowFrom;
   if (historyIn && pinnedFrom !== from) setPinnedFrom(from);
   const showEarlier = useCallback(() => setPinnedFrom((f) => Math.max(0, (f ?? 0) - EARLIER_ROWS)), []);
 
@@ -681,9 +704,10 @@ export const Timeline = memo(function Timeline({
       {gallery && !remote && <ImageGallery threadId={threadId} timeline={timeline} running={running} shown={cards?.shown}
         problem={missing ?? gaps?.reason} retry={onRetry} close={() => gallery()} jump={source => {
           if (source.reveal) ctx.reveal([source.reveal], true);
-          setImageFocus({ search, focus: { seq: parseInt(source.key, 10), source } });
+          nav.jump({ seq: parseInt(source.key, 10), source });
           gallery(source);
         }} />}
+      {!remote && historyIn && <ChatNavigation nav={nav} items={timeline.items} events={events} incomplete={!!gaps} />}
       {(agents.length > 0 || commands.length > 0) && (
         <div className="mx-auto flex w-full max-w-3xl flex-wrap justify-end gap-2 px-6 pt-3 max-md:px-3">
           {!remote && commands.length > 0 && (
