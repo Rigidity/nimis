@@ -355,13 +355,16 @@ function ScrollToMessage({ focus }: { focus: MessageFocus | undefined }) {
       // Centred, or its top a little below the top when it's taller than the view.
       const offset = box.height > view.height - 48 ? 24 : (view.height - box.height) / 2;
       moveTo(scroller.scrollTop + box.top - view.top - offset);
+      return range?.startContainer.parentElement?.closest('[data-streamdown="code-block"]');
     };
-    place();
+    const code = place();
     // Streamdown replaces the initial code text when its lazy highlighter loads.
-    // Only watch this match's code, so unrelated activity can't pull us back.
-    const code = focus.match && el.querySelectorAll('[data-streamdown="code-block"]');
-    const observer = code?.length ? new MutationObserver(place) : undefined;
-    code?.forEach(block => observer?.observe(block, { childList: true, subtree: true }));
+    // Ignore the toolbar and other blocks so a copy action can't pull us back.
+    const observer = code ? new MutationObserver(records => {
+      if (records.some(({ target }) => target === code ||
+          (target instanceof Element && target.closest('[data-streamdown="code-block-body"]')))) place();
+    }) : undefined;
+    if (code) observer?.observe(code, { childList: true, subtree: true });
     // Again once the markdown inside it and above it has had a frame to lay out.
     const frame = requestAnimationFrame(() => {
       place();

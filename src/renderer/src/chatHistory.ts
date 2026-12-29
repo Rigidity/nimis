@@ -131,7 +131,7 @@ export function findInChat(items: readonly Item[], query: string, replies = new 
       // A running thread rebuilds its items on every event. Parse each saved reply
       // only once per search, even when more events arrive between keystrokes.
       const cache = item.kind === "assistant-text" && !item.optionalQuestions;
-      const text = (cache && replies.get(item.text)) || chatText(item);
+      const text = (cache ? replies.get(item.text) : undefined) ?? chatText(item);
       if (cache) replies.set(item.text, text);
       if (!text) continue;
       const offsets = Array.from(text.matchAll(pattern), m => m.index);
@@ -163,6 +163,8 @@ export function matchRange(element: HTMLElement, match: MatchTarget): Range | un
   const nodes: { node: Node; start: number }[] = [];
   let text = "";
   for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+    // Streamdown adds the language label and toolbar outside the indexed code.
+    if (node.parentElement?.closest('[data-streamdown="code-block-header"], [data-streamdown="code-block-actions"]')) continue;
     nodes.push({ node, start: text.length });
     const value = node.textContent ?? "";
     text += element.hasAttribute("data-source") && !node.parentElement?.closest("pre,code")
