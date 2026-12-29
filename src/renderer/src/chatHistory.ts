@@ -76,9 +76,7 @@ export function turnEntries(items: readonly Item[], starts: ReadonlySet<string>,
         item.fromNimis || item.scheduled || item.watchUpdates || (item.dashboardAnswers && !item.directEdit)) continue;
     const other = !item.fromUser && !item.directEdit;
     if (other && !(includeThreads && item.delegatedBy)) continue;
-    const card = describeInput(item);
-    const body = card?.kind === "message" ? card.body : item.text;
-    const preview = ownWords(body).trim() || item.attachments?.map(a => a.name).join(", ") || "Message";
+    const preview = ownWords(chatText(item)).trim() || item.attachments?.map(a => a.name).join(", ") || "Message";
     entries.push({ key: item.key, at: item.at, other, preview: preview.slice(0, 240) });
   }
   return entries.reverse();
@@ -90,7 +88,11 @@ function fragmentText(node: DefaultTreeAdapterTypes.Node): string {
   if (!("childNodes" in node)) return "";
   if ("tagName" in node && (["script", "style", "template", "head"].includes(node.tagName) ||
       node.attrs.some(attr => attr.name === "hidden"))) return "";
-  return node.childNodes.map(fragmentText).join("");
+  const text = node.childNodes.map(fragmentText).join("");
+  if ("tagName" in node && /^(br|hr|p|div|section|article|h[1-6]|li|tr|td|th|pre|blockquote|details|summary)$/.test(node.tagName)) {
+    return "\n" + text + "\n";
+  }
+  return text;
 }
 
 // Match the link labels and formatted prose a reader sees. Keep code verbatim and
@@ -158,7 +160,7 @@ export function findInChat(items: readonly Item[], query: string, replies = new 
   };
 }
 
-export const literalPattern = (query: string) => new RegExp(query.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "giu");
+const literalPattern = (query: string) => new RegExp(query.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "giu");
 
 export type MatchTarget = Pick<ChatMatch, "key" | "query" | "occurrence" | "occurrences">;
 

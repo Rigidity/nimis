@@ -105,3 +105,11 @@ it("searches visible HTML blocks and soft line breaks without joining paragraphs
   expect(findInChat(items, "carefully. next").count).toBe(0);
   expect(findInChat(items, "a b").count).toBe(0);
 });
+
+it("preserves paragraph and line boundaries inside HTML", () => {
+  const items = buildItems(stored({ kind: "reply", blocks: [{ type: "text",
+    text: "<div><p>Blue</p><p>Green<br>Red</p></div>" }] }));
+  expect(findInChat(items, "green").count).toBe(1);
+  expect(findInChat(items, "bluegreen").count).toBe(0);
+  expect(findInChat(items, "greenred").count).toBe(0);
+});
