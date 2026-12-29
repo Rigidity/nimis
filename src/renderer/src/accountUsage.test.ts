@@ -77,9 +77,10 @@ describe("the meter at the top", () => {
 
   it("shows the average of several accounts, and how many it's of when some aren't known", () => {
     const usage = { claude: plan({ seven_day: 0.2 }), "claude:work": plan({ seven_day: 0.6 }) };
-    expect(labels(meter(usage, both))).toEqual(["Claude Code plan usage: 40% of the weekly limit, averaged over 2 of 2 accounts."]);
+    expect(labels(meter(usage, both))).toEqual(["Claude Code plan usage: 40% of the weekly limit, averaged over 2 of 2 accounts. Existing sign-in: 20%, Work: 60%."]);
     expect(meter(usage, both)).toMatch(/40%.*avg/);
     expect(meter({ "claude:work": usage["claude:work"] }, both)).toMatch(/60%.*1 of 2/);
+    expect(labels(meter({ "claude:work": usage["claude:work"] }, both))[0]).toContain("Existing sign-in: unknown, Work: 60%.");
   });
 
   it("warns about the fullest account, whichever limit that's of", () => {

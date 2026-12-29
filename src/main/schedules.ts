@@ -56,6 +56,12 @@ function sender(owner: string) {
 
 type Delegation = { owner: string; ceiling: PermissionMode };
 
+/** What settles the account of a schedule's new threads. */
+export type StartsThreads = Pick<Schedule, "creatorId" | "model"> & Pick<ScheduleInput, "threadId" | "route">;
+
+/** Whether each run starts a new thread. */
+export const startsThreads = (s: Pick<ScheduleInput, "threadId" | "route">): boolean => (s.route ? s.route.delivery === "worker" : s.threadId === null);
+
 /** What the scheduler needs from the backend to run a schedule. */
 export interface ScheduleHost {
   now(): number;
@@ -68,8 +74,10 @@ export interface ScheduleHost {
   checkAccount(account: AccountKey, model: string): void;
   /** The account a thread's work on the provider has to stay on, if there is one. */
   keptAccount(threadId: string | undefined, provider: ProviderId): AccountKey | undefined;
-  /** Whether the thread, or with `starts` a worker it starts, can't work until a usage limit resets. Throws when its account can't be used, which the user has to change. */
-  usageStopped(thread: Thread, starts: boolean): boolean;
+  /** The account a schedule's new threads have to stay on, like other work of the thread that set it up, if there is one. */
+  staysOn(schedule: StartsThreads): AccountKey | undefined;
+  /** Whether the thread, or a worker it starts for `worker`, can't work until a usage limit resets. Throws when its account can't be used, which the user has to change. */
+  usageStopped(thread: Thread, worker?: Schedule): boolean;
   recovering(id: string): boolean;
   followUpInput(request: RequestedFollowUp): ScheduleInput;
   inbound?(id: string): boolean;
@@ -327,8 +335,9 @@ export class Scheduler {
    */
   private keepAccount(caller: string, s: Schedule, input: ScheduleInput): ScheduleInput {
     const provider = providerOfModel(input.model);
-    const own = input.threadId === null && !input.route && input.prompt.trim() !== s.prompt ? this.host.keptAccount(caller, provider) : undefined;
-    if (own && own !== (s.account ?? this.host.keptAccount(s.creatorId, provider))) {
+    const next = { ...s, route: undefined, ...input };
+    const own = startsThreads(next) && input.prompt.trim() !== s.prompt ? this.host.keptAccount(caller, provider) : undefined;
+    if (own && own !== (s.account ?? this.host.staysOn(next))) {
       throw new Error("This thread's work stays on its account, and this schedule doesn't. Ask the user to change its prompt in Schedules.");
     }
     if (s.account && (input.threadId !== null || provider !== accountProvider(s.account))) {
@@ -671,13 +680,12 @@ export class Scheduler {
 
   private ready(owner: Thread | undefined, target: Thread | null, s: Schedule, continuing?: string, queuedId?: string) {
     // Whose usage it runs on. A worker is a new thread, with its owner's provider.
-    const starts = s.route?.delivery === "worker";
     const runs = owner && s.route?.delivery !== "thread" ? owner : target;
     const idle = s.when.kind === "idle";
     return (!owner || this.host.followUpReady(owner, idle, queuedId, continuing)) && (!target || (this.host.followUpReady(target, idle, queuedId, continuing) &&
       (s.route?.condition !== "attention" || needsAttention(target)))) &&
       // It resets by itself, so the follow-up waits rather than pausing for the user.
-      !(runs && this.host.usageStopped(runs, starts));
+      !(runs && this.host.usageStopped(runs, startsThreads(s) ? s : undefined));
   }
 
   /** Claimed worker launches that can't have started one yet (see checkReady), and when they were claimed. */

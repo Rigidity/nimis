@@ -1,5 +1,5 @@
 import type { AccountInfo, Query, SDKMessage, SDKUserMessage } from "@anthropic-ai/claude-agent-sdk";
-import { type AccountLogin, confirmAccount, identityOf, NotSubscription, type SignedIn } from "../accounts";
+import { type AccountLogin, confirmAccount, identityOf, NotSubscription, REDIRECTS, type SignedIn } from "../accounts";
 
 /**
  * Who a Claude Code session is signed in as. Throws unless requests go to a claude.ai subscription's own
@@ -10,8 +10,8 @@ export function claudeSignedIn(info: AccountInfo): SignedIn {
   const { email, organization, subscriptionType, tokenSource, apiKeySource, apiProvider } = info;
   if (!apiProvider) throw new Error("Claude Code didn't say where its requests go. Update Claude Code and try again.");
   if (apiProvider !== "firstParty") throw new NotSubscription("Claude Code is set up to use a cloud provider or gateway here, not a claude.ai subscription.", true);
-  if (apiKeySource) throw new NotSubscription("An API key takes the place of this account's sign-in, so its use would be billed to the key. Remove the key to use the account.", true);
-  if (tokenSource && tokenSource !== "claude.ai" && tokenSource !== "none") throw new NotSubscription("A token from its environment or settings takes the place of this account's sign-in. Remove it to use the account.", true);
+  if (apiKeySource) throw new NotSubscription(`An API key (${apiKeySource}) takes the place of this account's sign-in, so its use would be billed to the key. Remove the key to use the account. If it's in your environment, relaunch Nimis after that.`, true);
+  if (tokenSource && tokenSource !== "claude.ai" && tokenSource !== "none") throw new NotSubscription(`A token from its environment or settings (${tokenSource}) takes the place of this account's sign-in. Remove it to use the account. If it's in your environment, relaunch Nimis after that.`, true);
   if (!email || !subscriptionType) throw new NotSubscription("Claude Code isn't signed in to a subscription here.");
   return { identity: identityOf(email, organization), email, plan: subscriptionType, workspace: organization ?? null };
 }
@@ -19,10 +19,11 @@ export function claudeSignedIn(info: AccountInfo): SignedIn {
 /**
  * What a session on an added account is started with beside its folder: no settings file, the account's or a
  * repository's, can send its requests to another server, add headers that take the place of its sign-in, or
- * point it at another folder's. Claude Code doesn't say when one does.
+ * point it at another folder's. Claude Code doesn't say when one does. An empty value counts as none.
  */
 export const accountSettings = (login: Pick<AccountLogin, "home"> | undefined) => (login ? { customHeadersHelper: "", env: {
-  ANTHROPIC_BASE_URL: "https://api.anthropic.com", ANTHROPIC_CUSTOM_HEADERS: "", CLAUDE_CONFIG_DIR: login.home, CLAUDE_SECURESTORAGE_CONFIG_DIR: login.home,
+  ...Object.fromEntries(REDIRECTS.claude.map((name) => [name, ""])),
+  ANTHROPIC_BASE_URL: "https://api.anthropic.com", CLAUDE_CODE_API_BASE_URL: "https://api.anthropic.com", CLAUDE_CONFIG_DIR: login.home, CLAUDE_SECURESTORAGE_CONFIG_DIR: login.home,
 } } : {});
 
 /** Throws unless the session is signed in as the account it was started for (see confirmAccount). */

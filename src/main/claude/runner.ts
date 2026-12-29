@@ -388,9 +388,10 @@ export class ClaudeRunner implements AgentRunner {
           for (const event of claudeEvents(message)) hooks.onEvent(event);
           this.noteTaken(message);
         }
-        hooks.onExit(this.stopped ? null : refused);
+        const error = refused && (await withStderr(refused, this.stderr));
+        hooks.onExit(this.stopped ? null : error);
       } catch (err) {
-        const error = this.stopped ? null : refused ?? await withStderr(err instanceof Error ? err : new Error(String(err)), this.stderr);
+        const error = this.stopped ? null : await withStderr(refused ?? (err instanceof Error ? err : new Error(String(err))), this.stderr);
         // It can also be stopped during that wait.
         hooks.onExit(this.stopped ? null : error);
       }

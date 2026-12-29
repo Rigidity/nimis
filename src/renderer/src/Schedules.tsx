@@ -216,9 +216,9 @@ export function ScheduleCard({
   // The one its new threads run on, if that's settled, and what's wrong with it, or with Automatic.
   const accountKey = s.account ?? s.staysOn;
   const account = accounts?.find((a) => a.key === accountKey);
-  const accountProblem = accountKey ? (account ? unusable(account)?.toLowerCase() : "")
-    : s.threadId === null && !s.route && automaticBlocked(providerOfModel(s.model), accounts, () => null) ? "no account is ready" : null;
   const done = (!!s.route || s.when.kind !== "cron") && s.nextRunAt === null && !s.paused;
+  const accountProblem = done ? null : accountKey ? (account ? unusable(account)?.toLowerCase() : "")
+    : s.threadId === null && !s.route && automaticBlocked(providerOfModel(s.model), accounts, () => null) ? "no account is ready" : null;
 
   const unconfirmed = checksReadiness && s.lastError?.startsWith("Delivery unconfirmed.");
   const runNow = async () => {
@@ -283,7 +283,7 @@ export function ScheduleCard({
       <div className="flex flex-wrap gap-x-4 text-xs">
         {s.nextRunAt !== null && (
           <span>
-            {checksReadiness ? "Next check" : "Next run"} {clockTime(s.nextRunAt)} <span className="text-muted-foreground">(in {timeUntil(s.nextRunAt)})</span>
+            {checksReadiness ? "Next check" : accountProblem != null ? "Next try" : "Next run"} {clockTime(s.nextRunAt)} <span className="text-muted-foreground">(in {timeUntil(s.nextRunAt)})</span>
           </span>
         )}
         {!s.launching && s.lastRunAt !== null && (

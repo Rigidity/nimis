@@ -1029,6 +1029,9 @@ describe("Store", () => {
       upgraded.insertCodexSnapshot({ account: "codex:work", at: 125000, windowId: "seven_day", utilization: 0.1, resetsAt: null });
       upgraded.insertCodexSnapshot({ account: "codex", at: 126000, windowId: "seven_day", utilization: 0.46, resetsAt: null });
       expect(upgraded.getCodexHistory(0).snapshots.map((s) => [s.account, s.utilization]).sort()).toEqual([["codex", 0.46], ["codex:work", 0.1]]);
+      // As an older build does, which someone can go back to.
+      upgraded["db"].exec("INSERT OR REPLACE INTO codex_snapshots VALUES (3, 'seven_day', 185000, 0.47, NULL, 'report')");
+      expect(upgraded.getCodexHistory(180000).snapshots).toEqual([{ account: "codex", source: "report", at: 185000, windowId: "seven_day", utilization: 0.47, resetsAt: null }]);
     });
 
     it("keeps old Codex totals without guessing missing breakdowns", () => {

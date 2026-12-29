@@ -235,7 +235,7 @@ function SignIn({ account, onClose }: { account: ProviderAccount; onClose: () =>
   };
   return (
     <div ref={panel} role="group" tabIndex={-1} aria-label={`Sign in to ${account.label}`} data-focus="sign-in" className="mt-2 rounded-md border bg-muted/30 p-3">
-      <p>1. Run this in a terminal and sign in to {again ? "the same account as before" : "the account you want here"}. If your browser is signed in to another one, sign out there first or use a private window. Your existing sign-in isn't changed.{account.provider === "claude" && <> This needs the <code>claude</code> command.</>}</p>
+      <p>1. {account.checked ? "Only if it's signed out: run" : "Run"} this in a terminal and sign in to {again ? "the same account as before" : "the account you want here"}. If your browser is signed in to another one, sign out there first or use a private window. Your existing sign-in isn't changed.{account.provider === "claude" && <> This needs the <code>claude</code> command.</>}</p>
       {again && <p className="mt-1 text-muted-foreground">For another account, use Add {providerLabel(account.provider)} account instead.</p>}
       {steps.value && <Copyable text={steps.value} />}
       <p className="mt-2.5">2. Have Nimis ask {agentName(account.provider)} who is signed in. No message is sent.</p>

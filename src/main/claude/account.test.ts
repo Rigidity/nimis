@@ -1,10 +1,18 @@
 import type { AccountInfo, SDKMessage, SDKUserMessage } from "@anthropic-ai/claude-agent-sdk";
 import { describe, expect, it, vi } from "vitest";
-import { type AccountLogin, identityOf, NotSubscription } from "../accounts";
-import { claudeSignedIn, confirmed } from "./account";
+import { type AccountLogin, identityOf, NotSubscription, REDIRECTS } from "../accounts";
+import { accountSettings, claudeSignedIn, confirmed } from "./account";
 
 const info: AccountInfo = { email: "me@example.com", organization: "Org", subscriptionType: "Claude Max", tokenSource: "claude.ai", apiProvider: "firstParty" };
 const login: AccountLogin = { key: "claude:work", provider: "claude", label: "Work", home: "/accounts/claude-work", identity: identityOf("me@example.com", "Org") };
+
+it("a session's settings leave no file a say in where its requests go or whose sign-in they use", () => {
+  const { env } = accountSettings(login) as { env: Record<string, string> };
+  const set = Object.fromEntries(Object.entries(env).filter(([, value]) => value));
+  expect(set).toEqual({ ANTHROPIC_BASE_URL: "https://api.anthropic.com", CLAUDE_CODE_API_BASE_URL: "https://api.anthropic.com", CLAUDE_CONFIG_DIR: login.home, CLAUDE_SECURESTORAGE_CONFIG_DIR: login.home });
+  expect(REDIRECTS.claude.filter((name) => !(name in env))).toEqual([]);
+  expect(accountSettings(undefined)).toEqual({});
+});
 
 describe("who Claude Code is signed in as", () => {
   it("is told from its email and organization", () => {
@@ -17,8 +25,8 @@ describe("who Claude Code is signed in as", () => {
   });
 
   it.each([
-    ["an API key", { apiKeySource: "ANTHROPIC_API_KEY" }, /API key takes the place/],
-    ["a token from the environment", { tokenSource: "ANTHROPIC_AUTH_TOKEN" }, /token from its environment or settings/],
+    ["an API key", { apiKeySource: "ANTHROPIC_API_KEY" }, /API key \(ANTHROPIC_API_KEY\) takes the place/],
+    ["a token from the environment", { tokenSource: "ANTHROPIC_AUTH_TOKEN" }, /token from its environment or settings \(ANTHROPIC_AUTH_TOKEN\)/],
     ["a cloud provider", { apiProvider: "bedrock" }, /cloud provider or gateway/],
     ["no sign-in", { email: undefined, subscriptionType: undefined, tokenSource: "none" }, /isn't signed in/],
     ["no subscription", { subscriptionType: undefined }, /isn't signed in to a subscription/],

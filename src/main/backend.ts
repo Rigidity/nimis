@@ -106,7 +106,7 @@ import {
 import { forkPoints } from "@shared/forks";
 import { FRESH_CODEX_KEY, GOAL_WORKER_NOTICE_KEY, RETIRED_WORKERS_KEY, type QueuedOrigin, type StoredQueuedMessage, type Store, type ThreadAccount } from "./db";
 import type { WakeRequest, WakeResult } from "./wake";
-import { CreatorOffline, sameRepository, scheduleDirectory, Scheduler } from "./schedules";
+import { CreatorOffline, sameRepository, scheduleDirectory, Scheduler, startsThreads, type StartsThreads } from "./schedules";
 import { reviewKey, type ReviewRequest, type ReviewList, turnOf } from "@shared/types";
 import { READING_TOOLS, TurnSnapshots } from "./turnSnapshots";
 import { withoutOldOutput } from "./toolOutput";
@@ -855,8 +855,8 @@ interface AccountRequest {
   despiteStop?: boolean;
 }
 
-/** `stopped`: only the user's own usage limit is in the way. */
-type ChosenAccount = { key: AccountKey; pinned: boolean } | { key: null; why: string; stopped: boolean };
+/** `stopped`: only the user's own usage limit is in the way. `name`: the account's, if only that one would do. */
+type ChosenAccount = { key: AccountKey; pinned: boolean } | { key: null; why: string; stopped: boolean; name?: string };
 
 export class Backend {
   /** What linked desktops may see of this one's threads. */
@@ -1708,8 +1708,9 @@ export class Backend {
         },
         checkAccount: (account, model) => void this.newAccount(providerOfModel(model), { account, despiteStop: true }),
         keptAccount: (threadId, provider) => this.keptAccount(threadId, provider),
-        usageStopped: (thread, starts) => {
-          const chosen = this.chooseAccount(thread.provider, starts ? { lead: thread.id } : { account: threadAccount(thread) });
+        staysOn: (schedule) => this.scheduleAccount(schedule),
+        usageStopped: (thread, worker) => {
+          const chosen = this.chooseAccount(thread.provider, worker ? { lead: this.accountLead(thread.provider, thread.id, worker.creatorId) } : { account: threadAccount(thread) });
           if (chosen.key === null && !chosen.stopped) throw new Error(chosen.why);
           return chosen.key === null;
         },
@@ -2632,6 +2633,20 @@ export class Backend {
   }
 
   /**
+   * The thread whose account a new one goes by: the one that starts it, unless the one that asked for that, by
+   * setting up a schedule an assistant carries out, has work that must stay on an account.
+   */
+  private accountLead(provider: ProviderId, starter: string | undefined, creator: string | undefined): string | undefined {
+    return this.keptAccount(creator, provider) ? creator : starter ?? creator;
+  }
+
+  private scheduleAccount(s: StartsThreads): AccountKey | undefined {
+    if (!startsThreads(s)) return undefined;
+    const provider = providerOfModel(s.model);
+    return this.keptAccount(this.accountLead(provider, s.route?.primaryId, s.creatorId), provider);
+  }
+
+  /**
    * The accounts a thread's agent is told the usage of: its own, and those its work could go to. The rest are
    * kept apart from it.
    */
@@ -2649,7 +2664,7 @@ export class Backend {
     const kept = account ?? this.keptAccount(lead, provider);
     if (kept) {
       const why = this.halted(kept, despiteStop);
-      return why ? { key: null, why, stopped: !this.accounts.blocked(kept) } : { key: kept, pinned: true };
+      return why ? { key: null, why, stopped: !this.accounts.blocked(kept), name: this.accountName(kept) } : { key: kept, pinned: true };
     }
     const accounts = this.accounts.of(provider);
     let working: Thread[] | undefined;
@@ -2840,7 +2855,7 @@ export class Backend {
 
   listSchedules(): Schedule[] {
     return this.scheduler.list().map((s) => {
-      const staysOn = s.threadId === null && !s.route && !s.account ? this.keptAccount(s.creatorId, providerOfModel(s.model)) : undefined;
+      const staysOn = s.account ? undefined : this.scheduleAccount(s);
       return staysOn ? { ...s, staysOn } : s;
     });
   }
@@ -4084,7 +4099,7 @@ export class Backend {
     if (!input.fork && !settings.providers.includes(provider)) throw new Error(`${providerLabel(provider)} is turned off. Turn it on in Settings to start ${agentName(provider)} threads.`);
     // For good, so it's settled just before the thread is added. Now only says why there's none. A fork's session is in its parent's account.
     const settleAccount = (): ThreadAccount => {
-      if (!forked) return this.newAccount(provider, { account: input.account, lead: fromThread ?? request?.creator, despiteStop: overrideUsageStop }, lead, override);
+      if (!forked) return this.newAccount(provider, { account: input.account, lead: this.accountLead(provider, fromThread, request?.creator), despiteStop: overrideUsageStop }, lead, override);
       this.checkUsageStop(threadAccount(forked), lead, override);
       return { account: forked.account, accountPinned: forked.accountPinned };
     };
@@ -8477,7 +8492,7 @@ export class Backend {
     await Promise.all(Array.from({ length: BULK_TITLE_CONCURRENCY }, worker));
     // Cut short: the calls in flight were cancelled and the rest skipped.
     const stops = [...accounts].map((account) => this.halted(account));
-    if (stops.length && stops.every(Boolean)) throw new Error(`Renamed ${result.renamed} ${result.renamed === 1 ? "thread" : "threads"} before ${stops[0]}`);
+    if (stops.length && stops.every(Boolean)) throw new Error(result.renamed ? `Renamed ${result.renamed} ${result.renamed === 1 ? "thread" : "threads"}. ${stops[0]}` : stops[0]!);
     return { ...result, error: result.error ?? held };
   }
 

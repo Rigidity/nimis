@@ -396,5 +396,6 @@ it("says why a provider can't start work: it's off, not here, or has no account 
   expect(why({ providers: [], halted: { why: "Stopped.", stopped: true } })).toBe("Claude Code is turned off");
   expect(why({ installed: () => false })).toBe("Claude Code isn't installed");
   expect(why({ halted: { why: "Every account is stopped.", stopped: true } })).toBe("Claude Code's work is stopped at its usage limit");
+  expect(why({ halted: { why: "Work is stopped.", stopped: true, name: "Claude Code (Work)" } })).toBe("Claude Code (Work)'s work is stopped at its usage limit");
   expect(why({ halted: { why: "Claude Code (Work) is turned off.", stopped: false } })).toBe("Claude Code (Work) is turned off");
 });

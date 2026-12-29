@@ -1223,15 +1223,12 @@ export const MIGRATIONS = [
    ALTER TABLE threads ADD COLUMN account_pinned INTEGER;
    ALTER TABLE schedules ADD COLUMN account TEXT;
    ALTER TABLE turn_usage ADD COLUMN account TEXT;
-   ALTER TABLE codex_snapshots RENAME TO old_codex_snapshots;
-   CREATE TABLE codex_snapshots (
+   -- Those of added accounts. codex_snapshots keeps its shape, as an older build inserts into it by position.
+   CREATE TABLE codex_account_snapshots (
      minute INTEGER NOT NULL, window_id TEXT NOT NULL, at INTEGER NOT NULL,
-     utilization REAL NOT NULL, resets_at INTEGER, source TEXT NOT NULL, account TEXT NOT NULL DEFAULT 'codex',
+     utilization REAL NOT NULL, resets_at INTEGER, account TEXT NOT NULL,
      PRIMARY KEY (minute, window_id, account)
    );
-   INSERT INTO codex_snapshots (minute, window_id, at, utilization, resets_at, source)
-     SELECT minute, window_id, at, utilization, resets_at, source FROM old_codex_snapshots;
-   DROP TABLE old_codex_snapshots;
    -- See Store.workAccount. Whatever a thread there already, or one it comes from, ran on was the existing sign-in.
    CREATE TABLE account_lineage (thread_id TEXT PRIMARY KEY, accounts TEXT NOT NULL);
    WITH RECURSIVE source AS MATERIALIZED (
@@ -3975,8 +3972,8 @@ export class Store {
   /** Keep the last observation per minute and window, even when several threads report it. */
   insertCodexSnapshot(snapshot: Omit<CodexHistory["snapshots"][number], "source">): void {
     const { account, at, windowId, utilization, resetsAt } = snapshot;
-    this.db.prepare("INSERT OR REPLACE INTO codex_snapshots VALUES (?, ?, ?, ?, ?, 'report', ?)")
-      .run(Math.floor(at / 60000), windowId, at, utilization, resetsAt, account);
+    this.db.prepare(isExisting(account) ? "INSERT OR REPLACE INTO codex_snapshots VALUES (?, ?, ?, ?, ?, 'report')" : "INSERT OR REPLACE INTO codex_account_snapshots VALUES (?, ?, ?, ?, ?, ?)")
+      .run(Math.floor(at / 60000), windowId, at, utilization, resetsAt, ...(isExisting(account) ? [] : [account]));
   }
 
   getCodexHistory(since: number): CodexHistory {
@@ -3987,7 +3984,8 @@ export class Store {
       FROM codex_requests r LEFT JOIN threads t ON t.id = r.thread_id LEFT JOIN projects p ON p.id = t.project_id
       WHERE r.at >= ? GROUP BY r.thread_id, r.turn_id, r.at / 60000 ORDER BY at`).all(since) as CodexHistory["tokens"];
     const snapshots = this.db.prepare(`SELECT source, account, at, window_id AS windowId, utilization, resets_at AS resetsAt
-      FROM codex_snapshots WHERE minute >= ? AND at >= ? ORDER BY at`).all(Math.floor(since / 60000), since) as CodexHistory["snapshots"];
+      FROM (SELECT *, 'codex' AS account FROM codex_snapshots UNION ALL SELECT minute, window_id, at, utilization, resets_at, 'report', account FROM codex_account_snapshots)
+      WHERE minute >= ? AND at >= ? ORDER BY at`).all(Math.floor(since / 60000), since) as CodexHistory["snapshots"];
     return { tokens, snapshots };
   }
 

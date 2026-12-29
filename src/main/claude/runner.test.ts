@@ -9,6 +9,7 @@ import { describe, expect, it, onTestFinished, vi } from "vitest";
 import type { Thread } from "@shared/types";
 import { type AccountLogin, identityOf } from "../accounts";
 import type { NimisMcp } from "../mcp";
+import { accountSettings } from "./account";
 import { ASSISTANT_DASHBOARD, ASSISTANT_ROUTING, DASHBOARD_NOTES, INTERFACE_NOTES, REPORT_NOTES, type RunnerHooks } from "../runner";
 import type { StderrTail } from "./runner";
 
@@ -174,7 +175,18 @@ describe("on an added account", () => {
     await new Promise((exited) => child.once("close", exited));
     expect(out.trim()).toBe("/accounts/claude-work 3");
     // Neither the account's settings nor a repository's can send its sign-in to another server, replace it with a header or read it from another folder.
-    expect(session.options!.settings).toEqual({ customHeadersHelper: "", env: { ANTHROPIC_BASE_URL: "https://api.anthropic.com", ANTHROPIC_CUSTOM_HEADERS: "", CLAUDE_CONFIG_DIR: "/accounts/claude-work", CLAUDE_SECURESTORAGE_CONFIG_DIR: "/accounts/claude-work" } });
+    expect(session.options!.settings).toEqual(accountSettings({ home: "/accounts/claude-work" }));
+  });
+
+  it("says what Claude Code did when it quits before it answers", async () => {
+    let quit!: (err: Error) => void;
+    session.accountInfo.mockReturnValueOnce(new Promise((_, reject) => (quit = reject)));
+    const { onExit } = start();
+    const spawn = session.options!.spawnClaudeCodeProcess as (options: Record<string, unknown>) => ChildProcess;
+    const child = spawn({ command: process.execPath, args: ["-e", "console.error('bad flag'); process.exit(2)"], cwd: tmpdir(), env: { PATH: process.env.PATH }, signal: new AbortController().signal });
+    await new Promise((exited) => child.once("exit", exited));
+    quit(new Error("Claude Code process exited with code 2"));
+    await vi.waitFor(() => expect(onExit).toHaveBeenCalledWith(expect.objectContaining({ message: "Claude Code process exited with code 2. stderr: bad flag" })));
   });
 
   it("isn't asked on the existing sign-in", async () => {

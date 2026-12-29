@@ -241,6 +241,10 @@ function AccountsMeter({ provider, accounts, usage, named, stopPercent, onOpenHi
   const name = providerLabel(provider);
   const label = [
     shown ? `${name} plan usage: ${formatPercent(shown.window.utilization)} of the ${usageWindowLabel(shown.window.id).toLowerCase()} limit, ${shown.of > 1 ? `averaged over ${shown.known} of ${shown.of} accounts` : "the only account that's on"}.` : `${name} plan usage isn't known now.`,
+    shown && shown.of > 1 && `${accounts.filter(usable).map((a) => {
+      const window = usage[a.key]?.windows.find((w) => w.id === shown.window.id && !windowHasReset(w, now));
+      return `${a.label}: ${window ? formatPercent(window.utilization) : "unknown"}`;
+    }).join(", ")}.`,
     only && only.resetsAt !== null && `Resets in ${timeUntil(only.resetsAt)}.`,
     fullest && level(fullest) !== "normal" && `The fullest account is at ${formatPercent(fullest.utilization)} of its ${usageWindowLabel(fullest.id).toLowerCase()} limit.`,
     stopped.length && `Nimis has stopped threads on ${stopped.join(" and ")}.`,

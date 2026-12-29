@@ -249,7 +249,7 @@ describe("stopping all work at a weekly usage threshold", () => {
     const renaming = t.backend.regenerateOpenTitles();
     await waitFor(() => titler.requests.length === 3, "the first few names");
     await t.backend.updateSettings({ usageStopPercent: 10 });
-    await expect(renaming).rejects.toThrow(/^Renamed 0 threads before Nimis stopped Claude Code's threads/);
+    await expect(renaming).rejects.toThrow(/^Nimis stopped Claude Code's threads/);
     // The two still waiting are skipped.
     expect(titler.requests).toHaveLength(3);
   });

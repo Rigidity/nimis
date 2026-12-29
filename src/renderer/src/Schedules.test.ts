@@ -103,10 +103,13 @@ it("links back to a settled creator until a queued one-off is sent", () => {
 
 it("names the account it was given, and why that can't be used", () => {
   const work: ProviderAccount = { ...existingAccount("claude"), key: "claude:work", label: "Work" };
-  const meta = (accounts: ProviderAccount[], account?: ProviderAccount["key"], over: Partial<Schedule> = {}) => card(null, { route: undefined, threadId: null, workspace: "local", account, ...over }, [], accounts).replace(/<[^>]*>/g, "").replaceAll("&#x27;", "'");
+  const meta = (accounts: ProviderAccount[], account?: ProviderAccount["key"], over: Partial<Schedule> = {}) => card(null, { route: undefined, threadId: null, nextRunAt: Date.now() + 60_000, workspace: "local", account, ...over }, [], accounts).replace(/<[^>]*>/g, "").replaceAll("&#x27;", "'");
   expect(meta([existingAccount("claude"), work])).not.toContain("Claude Code");
   expect(meta([existingAccount("claude"), work], work.key)).toMatch(/new local thread · Claude Code \(Work\)(?!:|,)/);
   expect(meta([existingAccount("claude"), { ...work, off: true }], work.key)).toContain("Claude Code (Work): turned off, so this won't run");
+  expect(meta([existingAccount("claude"), { ...work, off: true }], work.key)).toContain("Next try");
+  // It has run already, and won't again.
+  expect(meta([existingAccount("claude"), { ...work, off: true }], work.key, { nextRunAt: null })).not.toMatch(/won't run|Next/);
   expect(meta([existingAccount("claude")], work.key)).toContain("Claude Code (removed account), so this won't run");
   // Nobody picked it, but it stays on the account of the thread that set it up.
   expect(meta([existingAccount("claude"), work], undefined, { staysOn: work.key })).toMatch(/· Claude Code \(Work\)(?!:|,)/);

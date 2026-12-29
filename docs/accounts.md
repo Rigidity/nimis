@@ -21,6 +21,7 @@ New threads, schedules and workers are on **Automatic** unless you pick an accou
 - **An added account starts unticked**, so nothing goes there until you say so. Leave it unticked to keep its work apart.
 - **A thread stays on its account for good**, through restarts, queued messages, forks and side chats. To use another account, start a new thread. The existing sign-in is whoever Claude Code or Codex is signed in as in your terminal, so signing in to another account there changes whose account its threads use, whatever you've called it in Nimis.
 - **Workers follow the thread that starts them.** If you picked its account, or that account is unticked, its workers on that provider run there too. Otherwise they're on Automatic.
+- **Schedules a thread's agent sets up** follow that thread in the same way, also when an assistant starts the worker, unless you pick an account for the schedule.
 - **Work on the other provider** uses that provider's own accounts, on Automatic. Nimis doesn't know which Claude Code account belongs with which Codex account. Work that comes back to the first provider goes to the account it came from.
 - **Suggestions and answers** on your dashboard start threads the way workers of the thread they came from would, even once that one is deleted.
 - **Names and summaries** for a thread use the account its work is on with their model's provider, or that provider's existing sign-in if it has none there.

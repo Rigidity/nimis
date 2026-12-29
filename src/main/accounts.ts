@@ -73,13 +73,13 @@ function maybeSame(a: Identity, b: Identity): boolean {
 /** What accountEnv replaced, as JSON and without SECRETS, for a Nimis that a session on the account starts (see ownEnv). */
 const REPLACED_ENV = "NIMIS_ACCOUNT_REPLACED_ENV";
 /** These can hold a key. */
-const SECRETS = ["ANTHROPIC_CUSTOM_HEADERS", "ANTHROPIC_IDENTITY_TOKEN"];
+const SECRETS = ["ANTHROPIC_CUSTOM_HEADERS", "ANTHROPIC_IDENTITY_TOKEN", "CODEX_ACCESS_TOKEN"];
 
 /** What in Nimis's own environment would send a session's requests to another server, or with another sign-in, without the CLI saying so. */
-const REDIRECTS: Record<ProviderId, string[]> = {
+export const REDIRECTS: Record<ProviderId, string[]> = {
   claude: ["ANTHROPIC_BASE_URL", "ANTHROPIC_CUSTOM_HEADERS", "ANTHROPIC_UNIX_SOCKET", "ANTHROPIC_PROFILE", "ANTHROPIC_CONFIG_DIR", "ANTHROPIC_IDENTITY_TOKEN", "ANTHROPIC_IDENTITY_TOKEN_FILE",
     "ANTHROPIC_FEDERATION_RULE_ID", "CLAUDE_CODE_API_BASE_URL", "CLAUDE_CODE_CUSTOM_OAUTH_URL", "CLAUDE_CODE_OAUTH_CLIENT_ID", "CLAUDE_SECURESTORAGE_CONFIG_DIR"],
-  codex: ["OPENAI_BASE_URL", "CODEX_REFRESH_TOKEN_URL_OVERRIDE", "CODEX_SQLITE_HOME", "CODEX_APP_SERVER_CHATGPT_BASE_URL", "CODEX_APP_SERVER_LOGIN_ISSUER", "CODEX_AUTHAPI_BASE_URL"],
+  codex: ["OPENAI_BASE_URL", "CODEX_ACCESS_TOKEN", "OPENAI_FEDERATION_RULE_ID", "OPENAI_IDENTITY_TOKEN_FILE", "CODEX_REFRESH_TOKEN_URL_OVERRIDE", "CODEX_SQLITE_HOME", "CODEX_APP_SERVER_CHATGPT_BASE_URL", "CODEX_APP_SERVER_LOGIN_ISSUER", "CODEX_AUTHAPI_BASE_URL"],
 };
 
 /** Points the provider's CLI at the account's folder, and away from anything else. */

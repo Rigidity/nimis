@@ -217,12 +217,12 @@ export function checkWorkerModels(value: unknown, strict = true): WorkerModels {
  */
 export function providerUnavailable(
   provider: ProviderId,
-  s: { providers: readonly ProviderId[]; halted: { why: string; stopped: boolean } | null; installed?: (provider: ProviderId) => boolean },
+  s: { providers: readonly ProviderId[]; halted: { why: string; stopped: boolean; name?: string } | null; installed?: (provider: ProviderId) => boolean },
 ): string | null {
   if (!s.providers.includes(provider)) return `${providerLabel(provider)} is turned off`;
   if (s.installed && !s.installed(provider)) return `${providerLabel(provider)} isn't installed`;
   if (!s.halted) return null;
-  return s.halted.stopped ? `${providerLabel(provider)}'s work is stopped at its usage limit` : s.halted.why.replace(/\.$/, "");
+  return s.halted.stopped ? `${s.halted.name ?? providerLabel(provider)}'s work is stopped at its usage limit` : s.halted.why.replace(/\.$/, "");
 }
 
 /** What a worker's starter asked for. */

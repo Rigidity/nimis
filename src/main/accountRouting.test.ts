@@ -467,7 +467,7 @@ describe("work kept on an account", () => {
     const assistant = await old.backend.createAssistant({ permissionMode: "auto" });
     await old.backend.shutdown();
     // As the upgrade finds them.
-    old.store["db"].exec(`DROP TABLE account_lineage; DROP TABLE codex_snapshots; CREATE TABLE codex_snapshots (minute, window_id, at, utilization, resets_at, source);
+    old.store["db"].exec(`DROP TABLE account_lineage; DROP TABLE codex_account_snapshots;
       ALTER TABLE threads DROP COLUMN account; ALTER TABLE threads DROP COLUMN account_pinned; ALTER TABLE schedules DROP COLUMN account; ALTER TABLE turn_usage DROP COLUMN account;`);
     old.store["db"].exec(MIGRATIONS.find((m) => m.includes("ADD COLUMN account_pinned"))!);
     const opened = await makeBackend(old.dir, { backend: { findAgent: () => "/fake/agent" } });
@@ -912,6 +912,41 @@ describe("schedules", () => {
     // The user sees that, though nobody picked it.
     expect(schedule).toMatchObject({ staysOn: personal });
     expect(schedule).not.toHaveProperty("account");
+  });
+
+  it("an assistant carries out for a thread stay on the account that thread's work has to stay on", async () => {
+    const t = await scheduling();
+    const personal = await t.add("claude", "Personal", false);
+    await t.backend.updateSettings({ defaultModel: MODELS.claude });
+    const assistant = await t.backend.createAssistant({ permissionMode: "bypassPermissions" });
+    const role = t.backend.createTemplate({ kind: "role", projectId: t.project.id, name: "Check", text: "quiet: check", workspace: null, permissionMode: null, effort: null, model: null });
+    const [lead, other] = [await t.finished("claude", { account: personal, permissionMode: "bypassPermissions" }), await t.finished("claude", { account: "claude", permissionMode: "bypassPermissions" })];
+    const input = { projectId: t.project.id, name: "Check", prompt: "quiet: what I know", when: { kind: "cron", cron: "0 * * * *" }, primaryId: assistant.id, workspace: "local", threadId: null, condition: "ready", delivery: "worker", roleId: role.id };
+    const call = async (from: string, tool: "create_schedule" | "update_schedule", args: object) => {
+      const made = await nimisMcp(t.backend, from).call(tool, args as never);
+      return { error: made.isError ? made.content[0].text! : null, id: made.isError ? "" : (JSON.parse(made.content[0].text!) as { id: string }).id };
+    };
+    const { id, error } = await call(lead, "create_schedule", { requestId: "new", input });
+    expect(error).toBeNull();
+    expect(t.backend.listSchedules()).toMatchObject([{ id, staysOn: personal }]);
+    expect(await t.run(id)).toBe(personal);
+    expect(t.thread(t.store.getSchedule(id)!.lastThreadId!)).toMatchObject({ parentId: assistant.id, account: personal });
+
+    // It waits for that account's limit, whatever the assistant's has left.
+    await t.backend.updateSettings({ usageStopPercent: 40 });
+    setFakeUsage({ weekly: 0.5 }, personal);
+    await t.start("claude", { account: personal, prompt: "hello" });
+    await waitFor(() => !!t.backend["usageStops"][personal], "the stop");
+    await expect(t.backend.runScheduleNow(id)).rejects.toThrow(/not ready/);
+    await t.backend.updateSettings({ usageStopPercent: null });
+
+    // Nor can it write what a worker on another account is sent.
+    const elsewhere = await call(other, "create_schedule", { requestId: "new", input: { ...input, prompt: "quiet: mine" } });
+    expect(elsewhere.error).toBeNull();
+    expect(t.backend.listSchedules().find((s) => s.id === elsewhere.id)).toMatchObject({ staysOn: "claude" });
+    const edit = () => ({ id: elsewhere.id, expectedUpdatedAt: t.store.getSchedule(elsewhere.id)!.updatedAt, userRequested: true, input });
+    expect((await call(lead, "update_schedule", edit())).error).toMatch(/This thread's work stays on its account/);
+    expect(t.store.getSchedule(elsewhere.id)!.prompt).toBe("quiet: mine");
   });
 
   it("an agent changes for the user keep the account the user picked", async () => {
