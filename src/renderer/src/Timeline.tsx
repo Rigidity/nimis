@@ -1,3 +1,5 @@
+import { ChatNavigation, useChatNavigation } from "./ChatNavigation";
+import { matchRange, type MatchTarget } from "./chatHistory";
 import { askedBy, externalApproval } from "./askedBy";
 import {Owner, useDecisionOwner} from "./decisionOwner";
 import { useCodexModels } from "./codexModels";
@@ -319,7 +321,7 @@ function ScrollMemory({ threadId, from }: { threadId: string; from: number }) {
 }
 
 /** A message to show in a thread: the event it was stored in. A new object each time it's asked for. */
-export type MessageFocus = { seq: number; source?: Source };
+export type MessageFocus = { seq: number; source?: Source; match?: MatchTarget };
 
 const FOCUS_RING = ["rounded-lg", "ring-2", "ring-info/50", "ring-offset-4", "ring-offset-background"];
 
@@ -331,11 +333,14 @@ function ScrollToMessage({ focus }: { focus: MessageFocus | undefined }) {
   const { scrollRef, moveTo } = useConversation();
   useLayoutEffect(() => {
     const scroller = scrollRef.current;
-    const el = focus && scroller?.querySelector<HTMLElement>(focus.source?.reveal
-      ? `[data-source="${focus.source.key}"]` : `[data-seq="${focus.seq}"]`);
+    const block = focus?.source?.reveal ? focus.source.key : focus?.match?.key.includes(".") ? focus.match.key : null;
+    const el = focus && scroller?.querySelector<HTMLElement>(block
+      ? `[data-source="${block}"]` : `[data-seq="${focus.seq}"]`);
     if (!scroller || !el) return;
     const place = () => {
-      const box = el.getBoundingClientRect();
+      const range = focus.match && matchRange(el, focus.match);
+      if (range && CSS.highlights) CSS.highlights.set("chat-match", new Highlight(range));
+      const box = (range ?? el).getBoundingClientRect();
       const view = scroller.getBoundingClientRect();
       // Centred, or its top a little below the top when it's taller than the view.
       const offset = box.height > view.height - 48 ? 24 : (view.height - box.height) / 2;
@@ -358,6 +363,7 @@ function ScrollToMessage({ focus }: { focus: MessageFocus | undefined }) {
     return () => {
       cancelAnimationFrame(frame);
       clearTimeout(timer);
+      if (focus.match) CSS.highlights?.delete("chat-match");
       ringed.classList.remove(...FOCUS_RING);
     };
   }, [focus, scrollRef, moveTo]);
@@ -623,11 +629,8 @@ export const Timeline = memo(function Timeline({
   // arrive later add to the end instead of pushing the first ones out. A message to scroll to
   // (from search) reaches back to its row, so ScrollToMessage can find it.
   const [pinnedFrom, setPinnedFrom] = useState<number | null>(null);
-  const [imageFocus, setImageFocus] = useState<{ search?: MessageFocus; focus: MessageFocus }>();
-  // Closing a child panel consumes its jump. Reopening it should follow live activity.
-  const child = imageFocus?.focus.source?.agent;
-  if (child && child !== openAgent) setImageFocus(undefined);
-  const target = imageFocus && imageFocus.search === search ? imageFocus.focus : search;
+  const nav = useChatNavigation(timeline.items, search, openAgent);
+  const { target } = nav;
   const focus = target?.source?.agent ? undefined : target;
   const focusRow = useMemo(() => {
     const row = focus?.source?.row;
@@ -681,9 +684,10 @@ export const Timeline = memo(function Timeline({
       {gallery && !remote && <ImageGallery threadId={threadId} timeline={timeline} running={running} shown={cards?.shown}
         problem={missing ?? gaps?.reason} retry={onRetry} close={() => gallery()} jump={source => {
           if (source.reveal) ctx.reveal([source.reveal], true);
-          setImageFocus({ search, focus: { seq: parseInt(source.key, 10), source } });
+          nav.jump({ seq: parseInt(source.key, 10), source });
           gallery(source);
         }} />}
+      {!remote && historyIn && <ChatNavigation nav={nav} items={timeline.items} events={events} incomplete={!!gaps} />}
       {(agents.length > 0 || commands.length > 0) && (
         <div className="mx-auto flex w-full max-w-3xl flex-wrap justify-end gap-2 px-6 pt-3 max-md:px-3">
           {!remote && commands.length > 0 && (

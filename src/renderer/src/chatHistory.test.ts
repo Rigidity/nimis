@@ -1,0 +1,70 @@
+import { expect, it } from "vitest";
+import { withSenderNote } from "@shared/threadRefs";
+import type { StoredEvent, ThreadEvent } from "@shared/types";
+import { buildItems } from "./timelineItems";
+import { chatText, findInChat, turnEntries, turnStarts } from "./chatHistory";
+
+const stored = (...events: ThreadEvent[]): StoredEvent[] =>
+  events.map((event, i) => ({ seq: i + 1, threadId: "t", at: i, event }));
+const user = (uuid: string): Extract<ThreadEvent, {kind: "user"}> => ({ kind: "user", uuid, text: uuid, fromUser: true });
+const end = (answers?: string[]): Extract<ThreadEvent, {kind: "turn-end"}> => ({ kind: "turn-end", ok: true, answers, durationMs: 1, turns: 1, sessionCostUsd: null });
+const turns = (events: StoredEvent[], includeThreads = false) =>
+  turnEntries(buildItems(events), turnStarts(events), includeThreads).map(e => e.preview);
+
+it("uses recorded origin, even when a user quotes a thread or a worker has no sender note", () => {
+  const quoted = withSenderNote("Quoted", "sender");
+  const events = stored(user(quoted), end(),
+    { kind: "user", text: quoted }, end(),
+    { kind: "user", text: "No suffix", delegatedBy: "peer" }, end(),
+    { kind: "user", text: withSenderNote("Assignment", "sender"), delegatedBy: "sender" }, end(),
+    { kind: "user", text: "News", fromNimis: true }, user("steer"), end(),
+    { kind: "user", text: "Scheduled", scheduled: { id: "s", name: "Check" } }, end(),
+    { kind: "user", text: "Edited", directEdit: true });
+  expect(turns(events)).toEqual(["Edited", quoted]);
+  expect(turns(events, true)).toEqual(["Edited", "Assignment", "No suffix", quoted]);
+});
+
+it("distinguishes a steer from a later turn, even across sub-agent results and handoffs", () => {
+  const events = stored(user("first"), { ...end(), agent: "child" },
+    user("steer"), user("next"), end(["first", "steer"]), end(["next"]),
+    { kind: "handoff", percent: 80 }, { kind: "user", text: "Welcome", welcome: true }, end(),
+    user("current"), user("follow-up"));
+  expect(turns(events)).toEqual(["current", "next", "first"]);
+});
+
+it("searches earlier, steered, imported and delegated chat text, excluding private sub-agent and tool traffic", () => {
+  const items = buildItems(stored(
+    { kind: "imported", message: { kind: "user", text: "Imported" } },
+    user("first"), user("steer"), end(),
+    { kind: "user", text: withSenderNote("From a thread", "sender"), delegatedBy: "sender" },
+    { kind: "reply", agent: "child", blocks: [{ type: "text", text: "Private" }] },
+    { kind: "reply", blocks: [{ type: "reasoning", text: "Thinking" }, { type: "text", text: "Reply" }] },
+    ...Array.from({ length: 100 }, () => end())));
+  expect(items.map(chatText).filter(Boolean)).toEqual(["Imported", "first", "steer", "From a thread", "Reply"]);
+});
+
+it("leaves unread, unstarted and restored attempts out and uses the delivered attachment name", () => {
+  const events = stored(
+    user("never read"), { ...end(["never read"]), unread: ["never read"] },
+    user("never started"), { ...end(["never started"]), unstarted: true },
+    user("recovered"), { kind: "error", text: "Restart", restoredSeqs: [5], closes: ["recovered"] },
+    { ...user("attachment"), text: "", attachments: [{ kind: "file", name: "notes.md", path: "/demo/notes.md", size: 1 }] });
+  expect(turns(events, true)).toEqual(["notes.md"]);
+});
+
+it("finds each literal occurrence and the exact reply block outside the mounted page", () => {
+  const items = buildItems(stored(user("[A]+"), end(), { kind: "reply", blocks: [
+    { type: "text", text: "aa" },
+    { type: "text", text: "🦊 [a]+ [A]+" },
+  ] }, { kind: "handoff", percent: 80 },
+  ...Array.from({ length: 100 }, (_, i) => [user(String(i)), end()]).flat()));
+  const results = findInChat(items, "[a]+");
+  expect(results.count).toBe(3);
+  expect(results.at(0)).toMatchObject({ key: "1", occurrence: 0, offset: 0 });
+  expect(results.at(1)).toMatchObject({ key: "3.1", occurrence: 0, offset: 3 });
+  expect(results.at(2)).toMatchObject({ key: "3.1", occurrence: 1, offset: 8 });
+  expect(results.at(3)).toBeUndefined();
+  expect(findInChat(items, "").count).toBe(0);
+  expect(findInChat(items, "missing").count).toBe(0);
+  expect(turnEntries(items, new Set(["1"]), false)).toMatchObject([{ key: "1", preview: "[A]+" }]);
+});
