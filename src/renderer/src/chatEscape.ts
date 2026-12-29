@@ -1,7 +1,7 @@
 import { holdsKeys } from "./typeToFocus";
 
 /** Escape on its own, not yet handled, and not ending an IME composition. */
-export function isPlainEscape(e: Pick<KeyboardEvent, "key" | "defaultPrevented" | "isComposing" | "keyCode" | "shiftKey" | "metaKey" | "ctrlKey" | "altKey">): boolean {
+export function isPlainEscape(e: KeyboardEvent): boolean {
   return e.key === "Escape" && !e.defaultPrevented && !e.isComposing && e.keyCode !== 229 && !e.shiftKey && !e.metaKey && !e.ctrlKey && !e.altKey;
 }
 

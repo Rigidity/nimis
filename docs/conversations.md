@@ -164,7 +164,7 @@ The computer that runs the thread does this, so it works the same for threads on
 
 Messages sent while a thread works wait in its queue and go one at a time. A paused queue says why, and new messages to the idle thread still go straight away, unless a rollback stopped partway or Nimis couldn’t verify that an earlier session stopped. Under [your own pause](#pausing-a-queue-yourself), only your messages and ones you send again do.
 
-Choose **Stop** in the composer or **Stop current turn** in the command palette to end the current turn. Waiting messages can start the next turn immediately, using the thread’s current settings and usage. An existing pause stays in place. Escape can dismiss a reply quote without stopping the turn.
+Choose **Stop** to end the current turn. For threads on this computer, you can also choose **Stop current turn** in the command palette. Waiting messages can start the next turn immediately, using the thread’s current settings and usage. An existing pause stays in place. Escape can dismiss a reply quote without stopping the turn.
 
 For **Stop and pause**, open Stop options beside the Stop button or use the command palette. This ends the turn and holds waiting messages and watch updates for **Resume**. Messages that arrive while the turn is stopping wait too. If nothing is waiting when the turn ends, future messages go through as usual. Neither choice cancels every background task. Both pause [conflict resolution](github.md#automatic-base-conflict-resolution) in the thread, those it started and on PRs it follows. Your next message there, even a question, resumes it, which can start paid turns. There are [exceptions](github.md#automatic-base-conflict-resolution), like a message that’s a stop and PRs you paused yourself.
 
