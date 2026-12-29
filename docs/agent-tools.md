@@ -157,7 +157,7 @@ While it's on, an agent that starts a thread says whether the task is simple or 
 
 If no choice has room, Nimis runs the closest one that still can: one under the usage stop first, then the one with the most left. It never uses a model whose limit is used up, or a provider that's stopped, turned off or not installed. A complex task never gets a simple choice. Usage that's missing or over 3 hours old doesn't change the order, unless it already showed too much use.
 
-With [several accounts](accounts.md), room means room on the account the worker would run on. Agents can't pick or change accounts. One that edits a schedule you picked an account for keeps it, and is refused if the change wouldn't fit that account. One whose own work stays on an account can't rewrite the prompt of a schedule that runs on another.
+With [several accounts](accounts.md), room means room on the account the worker would run on. Agents can't pick or change accounts. One that edits a schedule you picked an account for keeps it, and is refused if the change wouldn't fit that account. One whose own work stays on an account can't rewrite the prompt of a schedule that starts threads on another, or make a schedule start them there.
 
 An agent can name a model, effort or provider itself, within your limits. That choice runs even when it's ahead of the week. At the usage stop, or if it can't run, Nimis uses the task's choices instead.
 

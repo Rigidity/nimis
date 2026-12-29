@@ -331,14 +331,16 @@ export class Scheduler {
 
   /**
    * An agent can't pick a schedule's account, nor make a change that the user's pick wouldn't outlast. One whose
-   * own work stays on an account can't write what another one is sent.
+   * own work stays on an account can't write what another one is sent, nor have what a schedule sends go to
+   * another one, as it may have written that in an earlier change.
    */
   private keepAccount(caller: string, s: Schedule, input: ScheduleInput): ScheduleInput {
     const provider = providerOfModel(input.model);
     const next = { ...s, route: undefined, ...input };
-    const own = startsThreads(next) && input.prompt.trim() !== s.prompt ? this.host.keptAccount(caller, provider) : undefined;
+    const redirected = !startsThreads(s) || provider !== providerOfModel(s.model);
+    const own = startsThreads(next) && (redirected || input.prompt.trim() !== s.prompt) ? this.host.keptAccount(caller, provider) : undefined;
     if (own && own !== (s.account ?? this.host.staysOn(next))) {
-      throw new Error("This thread's work stays on its account, and this schedule doesn't. Ask the user to change its prompt in Schedules.");
+      throw new Error("This thread's work stays on its account, and this schedule doesn't. Ask the user to make this change in Schedules.");
     }
     if (s.account && (input.threadId !== null || provider !== accountProvider(s.account))) {
       throw new Error(`The user picked a ${providerLabel(accountProvider(s.account))} account for this schedule's new threads. Ask them to make this change in Schedules.`);

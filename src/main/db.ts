@@ -1237,7 +1237,9 @@ export const MIGRATIONS = [
    ), line AS (
      SELECT id, id AS source FROM threads UNION SELECT thread_id, thread_id FROM dashboard_items
      UNION SELECT line.id, source.source FROM line JOIN source ON source.id = line.source
-   ), ran AS MATERIALIZED (SELECT id, provider FROM threads UNION SELECT thread_id, provider FROM turn_usage)
+   ), ran AS MATERIALIZED (SELECT id, provider FROM threads UNION SELECT thread_id, provider FROM turn_usage
+     -- Codex turns have no cost, so turn_usage hasn't got them.
+     UNION SELECT thread_id, 'codex' FROM codex_requests)
    INSERT INTO account_lineage SELECT id, json_group_object(provider, json_object('key', provider, 'pinned', json('false')))
      FROM (SELECT DISTINCT line.id, ran.provider FROM line JOIN ran ON ran.id = line.source) GROUP BY id;`,
 ];

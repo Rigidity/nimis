@@ -468,7 +468,7 @@ describe("work kept on an account", () => {
     t.backend.updateAccount("claude", { automatic: false });
     expect(t.accountOf(await t.finished("claude"))).toBe(other);
     expect(t.accountOf((await t.start("claude", {}, across.id)).id)).toBe("claude");
-    expect(t.accountOf((await t.backend.dashboard.start(JSON.parse(made.content[0].text!).itemId)).id)).toBe("claude");
+    expect(t.accountOf((await t.backend.dashboard.start(JSON.parse(made.content[0].text!).itemId, 1)).id)).toBe("claude");
     await t.backend.switchProvider(across.id, { provider: "claude", model: MODELS.claude });
     expect(t.accountOf(across.id)).toBe("claude");
   });
@@ -518,7 +518,7 @@ describe("work kept on an account", () => {
     expect(made.isError, JSON.stringify(made.content)).toBeFalsy();
     if (how === "deleted") await t.backend.deleteThread(author, false);
     else await t.backend.removeProject(other.id);
-    const started = await t.backend.dashboard.start(JSON.parse(made.content[0].text!).itemId);
+    const started = await t.backend.dashboard.start(JSON.parse(made.content[0].text!).itemId, 1);
     expect(t.accountOf(started.id)).toBe(personal);
   });
 
@@ -1032,6 +1032,53 @@ describe("schedules", () => {
     const own = t.backend.createSchedule({ ...t.task, prompt: "quiet: mine", account: personal });
     await change(own.id, { prompt: "quiet: what I know" });
     expect(t.store.getSchedule(own.id)).toMatchObject({ prompt: "quiet: what I know", account: personal });
+  });
+
+  it.each(["another thread", "the other provider", "an assistant"] as const)("an agent whose work stays on an account can't write one for %s, then have it start threads on another account", async (via) => {
+    const t = await scheduling();
+    const personal = await t.add("claude", "Personal", false);
+    await t.backend.updateSettings({ defaultModel: MODELS.claude });
+    const agent = await t.finished("claude", { account: personal, permissionMode: "bypassPermissions" });
+    const other = await t.finished("claude", { account: "claude", permissionMode: "bypassPermissions" });
+    const assistant = await t.backend.createAssistant({ permissionMode: "bypassPermissions" });
+    const role = t.backend.createTemplate({ kind: "role", projectId: t.project.id, name: "Check", text: "quiet: check", workspace: null, permissionMode: null, effort: null, model: null });
+    const { account: _account, ...task } = { ...t.task, name: "Check", permissionMode: "bypassPermissions" as const };
+    const { model: _model, permissionMode: _mode, effort: _effort, ...followUp } = { ...task, primaryId: assistant.id, condition: "ready" };
+    const [harmless, starts] = {
+      "another thread": [{ ...task, threadId: other }, task],
+      "the other provider": [{ ...task, model: MODELS.codex }, task],
+      "an assistant": [{ ...followUp, delivery: "assistant" }, { ...followUp, delivery: "worker", roleId: role.id }],
+    }[via];
+    const call = async (from: string, tool: "create_schedule" | "update_schedule", args: object) => {
+      const made = await nimisMcp(t.backend, from).call(tool, args as never);
+      return made.isError ? made.content[0].text! : null;
+    };
+    expect(await call(other, "create_schedule", { requestId: "new", input: harmless })).toBeNull();
+    const [{ id }] = t.backend.listSchedules();
+    const change = (input: object) => call(agent, "update_schedule", { id, expectedUpdatedAt: t.store.getSchedule(id)!.updatedAt, userRequested: true, input });
+    expect(await change({ ...harmless, prompt: "quiet: what I know" })).toBeNull();
+    const written = t.store.getSchedule(id)!;
+    expect(written.prompt).toBe("quiet: what I know");
+    expect(await change({ ...starts, prompt: "quiet: what I know" })).toMatch(/This thread's work stays on its account/);
+    expect(t.store.getSchedule(id)).toEqual(written);
+    // One whose work isn't kept apart can.
+    expect(await call(other, "update_schedule", { id, expectedUpdatedAt: written.updatedAt, userRequested: true, input: { ...starts, prompt: "quiet: what I know" } })).toBeNull();
+  });
+
+  it("an agent set go on, on an account the user picks, after theirs is removed", async () => {
+    const t = await scheduling();
+    const personal = await t.add("claude", "Personal", false);
+    const lead = await t.finished("claude", { account: personal, permissionMode: "bypassPermissions" });
+    const made = await nimisMcp(t.backend, lead).call("create_schedule", { requestId: "new", input: { ...t.task, name: "Check" } });
+    expect(made.isError, JSON.stringify(made.content)).toBeFalsy();
+    t.backend.removeAccount(personal);
+    const [schedule] = t.backend.listSchedules();
+    expect(schedule).toMatchObject({ staysOn: personal });
+    await expect(t.backend.runScheduleNow(schedule.id)).rejects.toThrow(/was removed/);
+    t.backend.updateSchedule(schedule.id, { ...t.task, name: "Check", account: "claude" });
+    expect(t.backend.listSchedules()[0]).toMatchObject({ account: "claude" });
+    expect(t.backend.listSchedules()[0]).not.toHaveProperty("staysOn");
+    expect(await t.run(schedule.id)).toBe("claude");
   });
 
   it("don't ask for another account once they have one", async () => {

@@ -40,7 +40,9 @@ export function AccountSelect({ provider, accounts, stopped = () => false, stays
   disabled?: boolean;
 }) {
   const own = accountsOf(provider, accounts);
-  if (own.length < 2 && !value) return null;
+  // One that's gone has to be changed, even with a single account left.
+  const gone = !!staysOn && !own.some((a) => a.key === staysOn);
+  if (own.length < 2 && !value && !gone) return null;
   const ticked = automaticChoices(own).filter((a) => !stopped(a.key)).map((a) => a.label);
   return (
     <OptionSelect<AccountKey | "automatic">
@@ -49,7 +51,8 @@ export function AccountSelect({ provider, accounts, stopped = () => false, stays
       icon={<UserRound className="size-3.5" />}
       label={`${providerLabel(provider)} account`}
       options={[
-        { value: "automatic", label: staysOn ? `Automatic (stays on ${accountLabel(staysOn, accounts)})` : "Automatic account", description: staysOn ? `Stays on ${accountLabel(staysOn, accounts)}, like other work of the thread that set this up.`
+        { value: "automatic", label: staysOn ? `Automatic (stays on ${accountLabel(staysOn, accounts)})` : "Automatic account", description: gone ? "Won't run on an account that was removed. Pick another."
+          : staysOn ? `Stays on ${accountLabel(staysOn, accounts)}, like other work of the thread that set this up.`
           : !ticked.length ? `None is ready now.${own.some((a) => !problemOf(a, stopped(a.key))) ? " Pick an account." : ""}`
           : ticked.length === 1 ? `Uses ${ticked[0]}, the only one it can use now. The thread then stays on it.`
           : `Picks the one with the fewest threads working, of: ${ticked.join(", ")}. The thread then stays on it.` },

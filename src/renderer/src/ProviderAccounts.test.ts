@@ -38,6 +38,10 @@ it("offers a stopped account, saying so, but doesn't list it as one Automatic ma
   expect(automatic({ stopped: () => true })).toMatch(/None is ready now\. $/);
   expect(automatic({ accounts: [{ ...existing, automatic: false }, added("Work", { automatic: false })] })).toContain("None is ready now. Pick an account.");
   expect(automatic({ staysOn: "claude:Work" })).toContain("Automatic (stays on Work): Stays on Work, like other work of the thread that set this up.");
+  // With that one removed, there's one to pick instead, even if it's the only one left.
+  const left = text(renderToStaticMarkup(createElement(AccountSelect, { provider: "claude", accounts: [existing], staysOn: "claude:Work", value: undefined, onChange: () => {} })));
+  expect(left).toMatch(/Automatic \(stays on Removed account\): Won't run on an account that was removed\. Pick another\. .*Existing sign-in: Whoever/);
+  expect(automatic({ accounts: [existing], staysOn: "claude" })).toBe("");
 });
 
 it("is only to read on a phone", () => {
