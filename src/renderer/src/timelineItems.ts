@@ -591,10 +591,10 @@ function stampTimes(items: Item[], times: ReadonlyMap<number, number>): void {
  * The rows, from `from` on, that start a local day in a chat, by key: the first shown row with a
  * time, and each after it on a later (or earlier) day than the row with a time before it.
  */
-export function dayStarts(items: Item[], from = 0): Set<string> {
+export function dayStarts(items: Item[], from = 0, to?: number): Set<string> {
   const starts = new Set<string>();
   let last: number | undefined;
-  for (const item of items.slice(from)) {
+  for (const item of items.slice(from, to)) {
     if (item.at === undefined) continue;
     if (last === undefined || !sameDay(last, item.at)) starts.add(item.key);
     last = item.at;
@@ -667,14 +667,14 @@ function approvalChain(timeline: Timeline, request: ApprovalRequest): Subagent[]
 }
 
 /** Keep decisions reachable when their own call or enclosing agent is outside the mounted history. */
-export function unmountedApprovals(timeline: Timeline, approvals: ApprovalRequest[], from: number): AgentApproval[] {
-  if (!from || !approvals.length) return [];
+export function unmountedApprovals(timeline: Timeline, approvals: ApprovalRequest[], from: number, to = timeline.items.length): AgentApproval[] {
+  if ((!from && to === timeline.items.length) || !approvals.length) return [];
   return approvals.flatMap(request => {
     const chain = approvalChain(timeline, request);
     // Requests with no known card already appear as orphans.
     if (!chain.length && !timeline.agents.has(request.toolUseId) && timeline.toolOwner.get(request.toolUseId) !== null) return [];
     const id = chain[0]?.toolUseId ?? request.toolUseId;
-    const mounted = timeline.items.some((item, i) => i >= from && item.kind === "tools" && item.tools.some(t => t.id === id));
+    const mounted = timeline.items.some((item, i) => i >= from && i < to && item.kind === "tools" && item.tools.some(t => t.id === id));
     return mounted ? [] : [{ request, who: chain.at(-1) }];
   });
 }
@@ -697,13 +697,13 @@ function askingCalls(timeline: Timeline): Map<string, string> {
 
 /**
  * Where the cards of what was asked go in a chat: under the row with the call that asked, by that call's
- * id (the outermost sub-agent's, for one that asked). `rest` are those whose call isn't among the rows from
- * `from` on and that `atEnd` says to show anyway.
+ * id (the outermost sub-agent's, for one that asked). `rest` are those whose call is outside
+ * the mounted range and that `atEnd` says to show anyway.
  */
-export function placeAsked<T extends { id: string; toolUseId: string | null }>(timeline: Timeline, asked: readonly T[], from: number, atEnd: (one: T) => boolean): { byCall: Map<string, T[]>; rest: T[] } {
+export function placeAsked<T extends { id: string; toolUseId: string | null }>(timeline: Timeline, asked: readonly T[], from: number, atEnd: (one: T) => boolean, to?: number): { byCall: Map<string, T[]>; rest: T[] } {
   const byCall = new Map<string, T[]>();
   const rest: T[] = [];
-  const mounted = new Set(timeline.items.slice(from).flatMap((item) => (item.kind === "tools" ? item.tools.map((t) => t.id) : [])));
+  const mounted = new Set(timeline.items.slice(from, to).flatMap((item) => (item.kind === "tools" ? item.tools.map((t) => t.id) : [])));
   const calls = askingCalls(timeline);
   for (const one of asked) {
     const by = calls.get(one.id) ?? one.toolUseId;
@@ -823,12 +823,12 @@ export function noteAllowed(allowed: Map<string, number>, pending: readonly { to
 }
 
 /** Combine adjacent calls, reasoning and hidden progress messages. Keep original indices for history and live turn boundaries. */
-export function timelineRows(items: Item[], from: number, liveAfter: number | null, mode: Settings["intermediateText"], days: ReadonlySet<string>): Row[] {
+export function timelineRows(items: Item[], from: number, liveAfter: number | null, mode: Settings["intermediateText"], days: ReadonlySet<string>, to = items.length): Row[] {
   const rows: Row[] = [];
   // A completed reply can span several text blocks. A later call marks the preceding prose as progress.
   const intermediate = new Set<string>();
   let beforeCall = false;
-  for (let i = items.length - 1; mode !== "show" && i >= from; i--) {
+  for (let i = to - 1; mode !== "show" && i >= from; i--) {
     const item = items[i];
     const live = liveAfter !== null && i > liveAfter;
     if (item.kind === "tools") beforeCall = true;
@@ -838,7 +838,7 @@ export function timelineRows(items: Item[], from: number, liveAfter: number | nu
       intermediate.add(item.key);
     }
   }
-  for (let i = from; i < items.length; i++) {
+  for (let i = from; i < to; i++) {
     const item = items[i];
     const live = liveAfter !== null && i > liveAfter;
     if (item.kind !== "tools" && item.kind !== "reasoning" && !(item.kind === "assistant-text" && intermediate.has(item.key))) {

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { timelineRows, type Item } from "./timelineItems";
-import { FIRST_ROWS, firstShownRow, rowOfMessage, searchWindowStart } from "./timelineWindow";
+import { FIRST_ROWS, firstShownRow, rowOfMessage, historyPages } from "./timelineWindow";
 
 it("keeps a folded match mounted when the preceding page loads", () => {
   const items: Item[] = [
@@ -10,12 +10,12 @@ it("keeps a folded match mounted when the preceding page loads", () => {
     { kind: "assistant-text", key: "3.0", text: "Answer", phase: "final_answer" },
   ];
   const group = (from: number) => timelineRows(items, from, null, "hide", new Set()).find(row => row.kind === "activity");
-  const from = searchWindowStart(items, 2);
-  expect(from).toBe(1);
+  items.unshift(...Array.from({ length: 30 }, (_, i): Item => ({ kind: "user", key: "p" + i, text: "earlier" })));
+  const { from } = historyPages(items, null, "hide")({ from: 33 }, 32);
+  expect(from).toBeGreaterThan(0);
   expect(group(from)?.key).toBe("2.0");
   expect(group(0)).toEqual(group(from));
-  expect(searchWindowStart(items, 0)).toBe(0);
-  expect(searchWindowStart(items, -1)).toBe(-1);
+  expect(historyPages(items, null, "hide")({ from }, "earlier").from).toBe(0);
 });
 
 describe("firstShownRow", () => {
@@ -50,4 +50,29 @@ describe("rowOfMessage", () => {
   it("is -1 for a message that isn't there", () => {
     expect(rowOfMessage(items, 7)).toBe(-1);
   });
+});
+
+it("jumps across thousands of messages and pages back to live history without gaps or accumulating rows", () => {
+  const items = Array.from({ length: 5000 }, (_, i): Item => ({ kind: "user", key: String(i), text: "Question" }));
+  const page = historyPages(items, null, "show");
+  let range = page({ from: 4960 }, 100);
+  expect(range.from).toBeLessThan(100);
+  expect(range.to).toBeGreaterThan(100);
+  expect(range.to).toBeLessThan(150);
+  while (range.from) {
+    const previous = range;
+    range = page(range, "earlier");
+    expect(range.from).toBeLessThan(previous.from);
+    expect(range.to).toBeGreaterThan(previous.from);
+  }
+  range = page(range, 4765);
+  while (range.to !== undefined) {
+    const previous = range;
+    range = page(range, "later");
+    expect(range.to ?? items.length).toBeGreaterThan(previous.to!);
+    expect(range.from).toBeLessThan(previous.to!);
+    expect((range.to ?? items.length) - range.from).toBeLessThanOrEqual(100);
+  }
+  expect(items.slice(range.from, range.to).at(-1)).toBe(items.at(-1));
+  expect(page(range, "earlier").to).toBeLessThan(items.length);
 });

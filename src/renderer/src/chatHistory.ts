@@ -98,12 +98,39 @@ function visibleReply(node: Nodes, code = false): string {
     ? "\n" + text + "\n" : text;
 }
 
+function replyText(markdown: string, replies?: Map<string, string>) {
+  const cached = replies?.get(markdown);
+  if (cached !== undefined) return cached;
+  const text = /^(?: {4}| {0,3}(?:#|[-+]|\d+[.)]))|[<>&*_~`\[\\\n]/.test(markdown)
+    ? parseChatBlocks(markdown).map(block => visibleReply(parseChatBlock(block)).trim()).join("\n")
+    : markdown;
+  replies?.set(markdown, text);
+  return text;
+}
+
+/** Yield between batches of Markdown so typing and scrolling still work on the first search.
+ * The cache belongs to this view. New events and a changed query can reuse completed work. */
+export async function prepareChat(items: readonly Item[], replies: Map<string, string>, signal: AbortSignal) {
+  let start = performance.now();
+  for (const item of items) {
+    if (signal.aborted) return;
+    if (item.kind !== "assistant-text" || replies.has(item.text)) continue;
+    replyText(item.text, replies);
+    if (performance.now() - start >= 6) {
+      await new Promise(resolve => setTimeout(resolve, 0));
+      start = performance.now();
+    }
+  }
+}
+
 /** Search the main chat's messages, independent of the turn filter and mounted rows. */
 export function chatText(item: Item): string {
+  return searchableText(item);
+}
+
+function searchableText(item: Item, replies?: Map<string, string>): string {
   if (item.kind === "assistant-text") {
-    const text = /^(?: {4}| {0,3}(?:#|[-+]|\d+[.)]))|[<>&*_~`\[\\\n]/.test(item.text)
-      ? parseChatBlocks(item.text).map(block => visibleReply(parseChatBlock(block)).trim()).join("\n")
-      : item.text;
+    const text = replyText(item.text, replies);
     if (!item.optionalQuestions) return text;
     return [text, ...item.optionalQuestions.flatMap(q => [q.title, ...(q.options ?? [])])].join("\n");
   }
@@ -130,11 +157,7 @@ export function findInChat(items: readonly Item[], query: string, replies = new 
   if (query) {
     const pattern = literalPattern(query);
     for (const item of items) {
-      // A running thread rebuilds its items on every event. Parse each saved reply
-      // only once per search, even when more events arrive between keystrokes.
-      const cache = item.kind === "assistant-text" && !item.optionalQuestions;
-      const text = (cache ? replies.get(item.text) : undefined) ?? chatText(item);
-      if (cache) replies.set(item.text, text);
+      const text = searchableText(item, replies);
       if (!text) continue;
       const offsets = Array.from(text.matchAll(pattern), m => m.index);
       if (!offsets.length) continue;

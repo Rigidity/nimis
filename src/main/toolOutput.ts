@@ -3,7 +3,7 @@ import { changeToolResults } from "@shared/toolResults";
 import { isAgentTool } from "@shared/tools";
 import { importedMessage, isAgentTask, type StoredEvent, type ToolResult } from "@shared/types";
 
-/** How many of a thread's newest events keep all their tool output when a phone opens it: about 150 tool calls. */
+/** How many of a thread's newest events keep all their tool output when it opens: about 150 tool calls. */
 export const RECENT_EVENTS = 300;
 /** Output up to this many characters isn't worth fetching later. */
 const SHORT_OUTPUT = 1000;
@@ -32,5 +32,6 @@ export function withoutOldOutput(events: StoredEvent[]): StoredEvent[] {
  */
 function keepsOutput({ text }: ToolResult, tool: string | undefined): boolean {
   return text.length <= SHORT_OUTPUT || tool === undefined || isAgentTool(tool) || tool === "mcp__nimis__create_thread"
+    || tool === "mcp__nimis__ask_user" || tool === "AskUserQuestion"
     || (tool === "Bash" && localUrls(text).length > 0);
 }
