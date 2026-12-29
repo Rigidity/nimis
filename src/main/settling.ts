@@ -78,7 +78,7 @@ export class Settling {
   private restored: Set<string>;
 
   constructor(
-    private store: Pick<Store, "getThread" | "getValue" | "lastTurnGone" | "lastTurnSucceeded" | "listQueue" | "saveLink" | "setSetting" | "watching">,
+    private store: Pick<Store, "getThread" | "getValue" | "getEvent" | "lastInputSequence" | "lastSuccessfulEnd" | "finalReply" | "lastTurnGone" | "lastTurnSucceeded" | "listQueue" | "saveLink" | "setSetting" | "watching">,
     private host: SettlingHost,
   ) {
     this.waiting = new Set(store.getValue<string[]>("settleWaiting") ?? []);
@@ -367,13 +367,21 @@ export class Settling {
       this.clear(threadId);
       return;
     }
-    // Keep the merge pending through a successful checks update. A cancellation,
-    // failed check or other input clears it. The reporting turn must finish too.
-    if (this.host.watchedChecks(threadId).length || this.host.activeWork(thread)) return;
-    const restored = this.restored.has(threadId);
+    if (this.host.activeWork(thread)) return;
+    // A later checks update starts a fresh turn. Don't let it erase a failure or Stop.
+    if (thread.status === "error" || this.host.turnStopped(threadId) || this.store.lastTurnGone(threadId)
+      || (this.restored.has(threadId) && !this.store.lastTurnSucceeded(threadId))) {
+      this.clear(threadId);
+      return;
+    }
+    // The same refresh that observes the merge also retires its follow-up route.
+    if (this.host.followUps().has(threadId) || this.host.watchedChecks(threadId).length) return;
     this.clear(threadId);
-    // A failed or stopped turn needs a look, whatever happened to the PRs meanwhile.
-    if (this.host.held(thread) || thread.status === "error" || this.host.turnStopped(threadId) || this.store.lastTurnGone(threadId) || (restored && !this.store.lastTurnSucceeded(threadId))) return;
+    if (this.host.held(thread)) return;
+    // A successful turn can contain only progress. Require an answer to the checks update.
+    const input = this.store.getEvent(threadId, this.store.lastInputSequence(threadId))?.event;
+    if (input?.kind === "user" && input.watchUpdates?.some(row => "github" in row)
+      && !this.store.finalReply(threadId, this.store.lastSuccessfulEnd(threadId))) return;
     this.host.appendEvent(threadId, { kind: "auto-settled", links: prs });
     this.settleQuietly(threadId);
   }

@@ -1924,7 +1924,11 @@ describe("thread watches", () => {
     const settled = () => t.thread(t.self)?.settledAt != null;
     if (timing === "after") {
       release();
-      await waitFor(settled, "watcher settled");
+      await waitFor(() => t.idle(t.self), "watcher idle");
+      await t.backend.refreshLinks(t.self);
+      expect(settled()).toBe(false); // The active watch still needs its reports.
+      await t.backend.settleThread(t.self);
+      expect(settled()).toBe(true);
     }
     t.backend.sendMessage(worker, "more");
     await waitFor(() => t.results(worker).length === 2 && t.idle(worker), "the worker's turn");

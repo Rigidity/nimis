@@ -8864,9 +8864,9 @@ export class Backend {
 
   private settlementHeld(thread: Thread): boolean {
     const { id } = thread;
-    if (this.queuePaused.has(id) || this.conflicts.mustWait(id)
+    if (this.occupied(thread) || this.queuePaused.has(id) || this.conflicts.mustWait(id)
       || this.store.dashboard.open({ threadId: id }).some(item => item.body.kind === "question")
-      || this.followUps.all.has(id) || this.scheduler.needsThread(id) || this.desktops.scheduleDependsOn(id, "needed")) return true;
+      || this.scheduler.needsThread(id) || this.desktops.scheduleDependsOn(id, "needed")) return true;
     try {
       return this.memoryHolds(thread.links.filter(l => l.kind === "github-pr").map(l => l.ref), [id]);
     } catch {
@@ -8932,7 +8932,7 @@ export class Backend {
       schedules: () => this.listSchedules(),
       changingPermissions: (id) => this.changingPermissions.has(id),
       quiet: (id) => this.quietForSettlement(id),
-      pendingWork: (thread) => this.settling.pendingWork(thread, "reviewed") || this.settlementHeld(thread),
+      pendingWork: (thread) => this.settling.pendingWork(thread, "reviewed") || this.followUps.all.has(thread.id) || this.settlementHeld(thread),
       hidden: (id) => this.desktopView.hidden(id),
       childOf: (worker, owner, device) => this.childOf(worker, owner, device),
       turnMessages: (id) => this.pending.get(id),

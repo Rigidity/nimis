@@ -536,13 +536,19 @@ describe("alongside linked PRs", () => {
     expect(s.github.queries).toEqual([expect.objectContaining({ numbers: [7], commits: [MAIN] })]);
   });
 
-  it.each(["pass", "fail", "cancel", "new input", "opt out", "same poll failure", "restart"])(
+  it.each(["pass", "fail", "cancel", "new input", "opt out", "default off", "same poll failure", "restart", "no reply", "prior failure", "prior stop"])(
     "rechecks a merge after the watch report (%s)", async outcome => {
       const s = await setUp();
       s.github.put("acme/app", { kind: "github-pr", number: 7, title: "Seven", state: "open" });
       await s.call("link", { target: "acme/app#7" });
       await s.look();
       await s.call("watch_thread", { checks: "main" });
+      if (outcome === "prior failure" || outcome === "prior stop") {
+        const stop = outcome === "prior stop";
+        s.t.backend.sendMessage(s.self, stop ? "slow" : "fail");
+        if (stop) await s.t.backend.interruptThread(s.self);
+        await waitFor(() => s.t.statusOf(s.self) === (stop ? "idle" : "error"), "earlier turn ended");
+      }
       const fails = outcome === "fail" || outcome === "same poll failure";
       if (outcome === "same poll failure") {
         s.checks(MAIN, FAILED);
@@ -557,6 +563,15 @@ describe("alongside linked PRs", () => {
         s.t.backend.setAutoSettle(s.self, false);
         s.t.backend.setAutoSettle(s.self, true);
       }
+      if (outcome === "default off") {
+        await s.t.backend.updateSettings({ autoSettleMerged: false });
+        await s.t.backend.updateSettings({ autoSettleMerged: true });
+      }
+      if (outcome === "no reply") {
+        const runner = s.t.runners[0];
+        const send = runner.send.bind(runner);
+        vi.spyOn(runner, "send").mockImplementationOnce((input, uuid) => send({ ...input, text: "silent" }, uuid));
+      }
       if (outcome === "new input") {
         s.t.backend.sendMessage(s.self, "Another assignment");
         await s.idle();
@@ -569,6 +584,10 @@ describe("alongside linked PRs", () => {
         await s.idle();
       }
       await s.look();
+      if (outcome === "no reply") {
+        expect(s.t.store.lastTurnSucceeded(s.self)).toBe(true);
+        expect(s.t.store.listMessageEvents(s.self, 1)[0].event.kind).toBe("user");
+      }
       const done = outcome === "pass" || outcome === "restart";
       expect(s.t.thread(s.self)!.settledAt !== null).toBe(done);
       expect(s.t.eventKinds(s.self).filter(k => k === "auto-settled")).toHaveLength(done ? 1 : 0);

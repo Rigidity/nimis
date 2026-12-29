@@ -39,6 +39,6 @@ If the agent ends a turn to wait for checks, look in **Stuck** for **Merge uncon
 
 Choose **Settle** to move a thread out of the active list. Nimis normally settles a thread after its PR merges. If the thread is watching checks, it can settle after the checks pass and it finishes reporting back.
 
-An assistant can also confirm that a delegated investigation, local task or one-time review is complete. The reviewed PR can stay open. This works on linked computers too. To keep a thread active, turn off automatic settling in its menu. You can reopen a settled thread before cleanup.
+An assistant can also confirm that a delegated investigation, local task or one-time review is complete. The reviewed PR can stay open. This works on linked computers too. To keep a thread active, turn off **Settle when PRs are done** in its menu, even for tasks without a PR. You can reopen a settled thread before cleanup.
 
 By default, cleanup can delete eligible settled threads, their branches and worktrees after 72 hours, including ignored files. Save anything important first or change **Clean up settled threads** in Settings.

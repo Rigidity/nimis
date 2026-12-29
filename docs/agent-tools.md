@@ -248,7 +248,7 @@ Each linked computer keeps its own settings and themes, so these tools change on
 
 At handoff or on a later update, compare the assignment and final report in the full `get_thread` result. Check the history for remaining commitments. If the work is complete, use its `completionToken` with `complete_worker` before reporting back. A one-off PR review can finish while the PR stays open. Automatic re-review, open implementation work and outstanding decisions keep the thread active.
 
-This works for direct, single-turn assignments in a worktree or local folder, including on a linked computer. Nimis checks again after the lead reports. A restart or another assignment ends eligibility. To keep a worker active, turn off automatic settling in its thread menu.
+This works for direct, single-turn assignments in a worktree or local folder, including on a linked computer. Nimis checks again after the lead reports. A restart or another assignment ends eligibility. To keep a worker active, turn off **Settle when PRs are done** in its thread menu, even for tasks without a PR.
 
 ## Asking on your dashboard
 
@@ -261,7 +261,7 @@ Whether an agent stops, asks here or decides cheap things itself is [your choice
 - **Your answer reaches the agent as a message**, with your words marked as yours. If the agent is working, it gets it during the turn when its provider allows, or next in its queue. If its thread is gone, the thread that coordinates it gets the answer. If there's none, you can start a new thread with it.
 - **An answer isn't permission.** It approves no tool or permission request, and lifts no pause, usage limit or snooze on other work.
 - **Agents can't answer for you.** With `close_item`, an agent can withdraw its question, close a choice it has redone as you asked, or record what you told it in chat. For that it has to quote whole sentences from your own messages, and you can bring the question back.
-- **A thread with an unanswered question isn't finished.** It doesn't settle by itself, and other agents can't settle it unless you ask. Choices made for now don't hold it. One leaves your dashboard a week after its PR merges or closes or, if it has no PR, after its thread is settled.
+- **A thread with an unanswered question isn't finished.** It doesn't settle by itself, and other agents can't settle it unless you ask. An open choice made for now also prevents automatic settlement. One leaves your dashboard a week after its PR merges or closes or, if it has no PR, after its thread is settled.
 - **Limits.** A thread can have three questions and three choices made for now open at once. An assistant can have twelve of each.
 
 An agent can illustrate the question and each choice with one image. Tap or click a preview to enlarge it without choosing an answer. For a large screenshot, choose Actual size to scroll through the details, then Fit to see the whole image. Close it with Close or Escape. Images appear on the computer running the thread and its paired phones. Linked desktops get no previews. Images stay with the thread that supplied them. After a handoff, or if an image is unavailable, the card can show its description instead.
