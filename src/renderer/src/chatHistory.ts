@@ -1,6 +1,6 @@
-import type { Nodes } from "mdast";
-import { parseFragment, type DefaultTreeAdapterTypes } from "parse5";
-import { parseReply } from "@shared/speakable";
+import type { Nodes } from "hast";
+import { CALLOUT_LABELS, type CalloutKind } from "@shared/callouts";
+import { parseChatBlock, parseChatBlocks } from "./lib/markdownPlugins";
 import { ownWords } from "@shared/messageRefs";
 import type { StoredEvent } from "@shared/types";
 import { threadNews } from "./parseThreadNews";
@@ -82,35 +82,26 @@ export function turnEntries(items: readonly Item[], starts: ReadonlySet<string>,
   return entries.reverse();
 }
 
-// Markdown stores HTML blocks as leaves. Read inert text without loading embedded resources.
-function fragmentText(node: DefaultTreeAdapterTypes.Node): string {
-  if ("value" in node) return node.value;
-  if (!("childNodes" in node)) return "";
-  if ("tagName" in node && (["script", "style", "template", "head"].includes(node.tagName) ||
-      node.attrs.some(attr => attr.name === "hidden"))) return "";
-  const text = node.childNodes.map(fragmentText).join("");
-  if ("tagName" in node && /^(br|hr|p|div|section|article|h[1-6]|li|tr|td|th|pre|blockquote|details|summary)$/.test(node.tagName)) {
-    return "\n" + text + "\n";
-  }
-  return text;
-}
-
-// Match the link labels and formatted prose a reader sees. Keep code verbatim and
-// separate blocks so a phrase can't accidentally run across unrelated paragraphs.
-function visibleReply(node: Nodes): string {
-  if (node.type === "break") return "\n";
-  if (node.type === "html") return fragmentText(parseFragment(node.value));
-  if (node.type === "text") return node.value.replace(/\r?\n/g, " ");
-  if ("value" in node) return node.value;
+// Use the same sanitized tree as the chat and image gallery. Inline markup can split
+// a word, while paragraphs and table cells need a boundary. Keep code verbatim.
+function visibleReply(node: Nodes, code = false): string {
+  if (node.type === "text") return code ? node.value : node.value.replace(/\r?\n/g, " ");
   if (!("children" in node)) return "";
-  const blocks = ["root", "list", "listItem", "blockquote", "table", "tableRow"].includes(node.type);
-  return node.children.map(visibleReply).join(blocks ? "\n" : "");
+  const tag = node.type === "element" ? node.tagName : "";
+  const text = node.children.map(child => visibleReply(child, code || tag === "pre" || tag === "code")).join("");
+  if (node.type === "element" && tag === "nimis-callout") {
+    return CALLOUT_LABELS[node.properties.kind as CalloutKind] + "\n" + text;
+  }
+  return /^(br|hr|p|div|section|article|h[1-6]|li|tr|td|th|pre|blockquote|details|summary)$/.test(tag)
+    ? "\n" + text + "\n" : text;
 }
 
 /** Search the main chat's messages, independent of the turn filter and mounted rows. */
 export function chatText(item: Item): string {
   if (item.kind === "assistant-text") {
-    const text = visibleReply(parseReply(item.text));
+    const text = /^(?: {4}| {0,3}(?:#|[-+]|\d+[.)]))|[<>&*_~`\[\\\n]/.test(item.text)
+      ? parseChatBlocks(item.text).map(block => visibleReply(parseChatBlock(block)).trim()).join("\n")
+      : item.text;
     if (!item.optionalQuestions) return text;
     return [text, ...item.optionalQuestions.flatMap(q => [q.title, ...(q.options ?? [])])].join("\n");
   }

@@ -98,9 +98,9 @@ it("counts visible link labels, formatted phrases and code without indexing a hi
 
 it("searches visible HTML blocks and soft line breaks without joining paragraphs or changing code", () => {
   const items = buildItems(stored({ kind: "reply", blocks: [{ type: "text",
-    text: "<div>Cedar <b>grove</b><span hidden>omit</span></div>\n\nRead this\ncarefully.\n\nNext\n\n~~~\na\nb\n~~~" }] }));
+    text: "<div>Cedar <b>grove</b><span hidden>shown</span></div>\n\nRead this\ncarefully.\n\nNext\n\n~~~\na\nb\n~~~" }] }));
   expect(findInChat(items, "cedar grove").count).toBe(1);
-  expect(findInChat(items, "omit").count).toBe(0);
+  expect(findInChat(items, "shown").count).toBe(1);
   expect(findInChat(items, "this carefully").count).toBe(1);
   expect(findInChat(items, "carefully. next").count).toBe(0);
   expect(findInChat(items, "a b").count).toBe(0);
@@ -112,4 +112,11 @@ it("preserves paragraph and line boundaries inside HTML", () => {
   expect(findInChat(items, "green").count).toBe(1);
   expect(findInChat(items, "bluegreen").count).toBe(0);
   expect(findInChat(items, "greenred").count).toBe(0);
+});
+
+it("ignores inline scripts removed by the chat sanitizer", () => {
+  const items = buildItems(stored({ kind: "reply", blocks: [{ type: "text",
+    text: "Before <script>hiddenWords</script> after" }] }));
+  expect(findInChat(items, "hiddenWords").count).toBe(0);
+  expect(findInChat(items, "after").count).toBe(1);
 });

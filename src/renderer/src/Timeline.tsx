@@ -357,6 +357,11 @@ function ScrollToMessage({ focus }: { focus: MessageFocus | undefined }) {
       moveTo(scroller.scrollTop + box.top - view.top - offset);
     };
     place();
+    // Streamdown replaces the initial code text when its lazy highlighter loads.
+    // Only watch this match's code, so unrelated activity can't pull us back.
+    const code = focus.match && el.querySelectorAll('[data-streamdown="code-block"]');
+    const observer = code?.length ? new MutationObserver(place) : undefined;
+    code?.forEach(block => observer?.observe(block, { childList: true, subtree: true }));
     // Again once the markdown inside it and above it has had a frame to lay out.
     const frame = requestAnimationFrame(() => {
       place();
@@ -371,6 +376,7 @@ function ScrollToMessage({ focus }: { focus: MessageFocus | undefined }) {
     ringed.classList.add(...FOCUS_RING);
     const timer = setTimeout(() => ringed.classList.remove(...FOCUS_RING), 2000);
     return () => {
+      observer?.disconnect();
       cancelAnimationFrame(frame);
       clearTimeout(timer);
       if (focus.match) CSS.highlights?.delete("chat-match");
