@@ -44,6 +44,7 @@ it("lists every preset, ending with the current one", () => {
     { length: 7001, sha256: "f5bb9972c2e65b3b64fbf7737148243f796999c9e0c10fd6a332e21fa74c5da8" },
     { length: 7075, sha256: "a470ea59276b6d205235eb751a9eb36db3e7040975d8a1574a4fbdabf4d582a4" },
     { length: 7333, sha256: "eb358485a375a06c43b31c68cb6571c2ff3e832c640bb7d678d62dc5fc0c0e40" },
+    { length: 7397, sha256: "6eace1a612132b814ad539e7a56760697e51a1198430e8f7fb920c8926faac71" },
   ]);
   expect(CODING_PRESETS[0]).toEqual({ length: FIRST.length, sha256: hash(FIRST) });
 });
