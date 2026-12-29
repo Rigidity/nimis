@@ -166,7 +166,7 @@ it("shows a stack that isn't ready apart from Ready, with why, its order and an 
   const question = item({ kind: "question", question: "Which format?", context: "", options: [], recommended: null, why: null, held: null, carryingOn: null, decided: null },
     { id: "q", revision: 1, projectId: "web", answer: null, closed: null, stage: null, outdated: null, unconfirmed: false });
   const html = page([note({ stack: { title: "Receipts", at: 1 } }), { ...note({}), id: "two", pr: "acme/web#2" }, question], stack);
-  expect(html).toMatch(/Not ready yet <span[^>]*>1<.*Receipts <span[^>]*>stack of 2<.*#1 checks running.*question open.*web #1, #2/s);
+  expect(html).toMatch(/Not ready yet <span[^>]*>1<.*Receipts <span[^>]*>stack of 2<.*#1 checks running.*its agent has a question.*web #1, #2/s);
   expect(html).not.toMatch(/Ready to look at|>Ship<|>Stuck |stopped/);
   expect(html).toContain("1 not ready yet");
   // The question isn't the only thing that says so.
@@ -177,13 +177,13 @@ it("shows a stack that isn't ready apart from Ready, with why, its order and an 
   expect(open).not.toContain("fix it");
   // Closed, it names what needs work before what only waits, and who is on it.
   const failing = [{ ...stack[0], status: "running" }].map(t => ({ ...t, links: [t.links[0], { ...t.links[1], pr: { ...t.links[1].pr!, checks: "failing" } }] })) as Thread[];
-  expect(page([note({}), { ...note({}), id: "two", pr: "acme/web#2" }], failing)).toMatch(/Not ready yet.*#1 checks running.*#1 being worked on/s);
+  expect(page([note({}), { ...note({}), id: "two", pr: "acme/web#2" }], failing)).toMatch(/Not ready yet.*#1 checks running.*its agent is working/s);
   const left = [failing[0], { ...failing[0], id: "other", status: "idle", links: [failing[0].links[1]] }] as Thread[];
   left[0] = { ...left[0], links: [failing[0].links[0]] };
-  expect(page([note({}), { ...note({}), id: "two", threadId: "other", pr: "acme/web#2" }], left)).toMatch(/Not ready yet.*#2 checks failed, nobody on it.*#1 being worked on/s);
+  expect(page([note({}), { ...note({}), id: "two", threadId: "other", pr: "acme/web#2" }], left)).toMatch(/Not ready yet.*#2 checks failed, nobody on it.*#1’s agent is working/s);
   // Whose question it is, as an answer won't help the other.
   const asks = item({ ...question.body, kind: "question" }, { ...question, id: "q2", threadId: left[0].id, pr: "acme/web#1" });
-  expect(page([note({}), { ...note({}), id: "two", threadId: "other", pr: "acme/web#2" }, asks], [{ ...left[0], status: "idle" }, left[1]] as Thread[])).toMatch(/#2 checks failed, nobody on it.*#1 question open/s);
+  expect(page([note({}), { ...note({}), id: "two", threadId: "other", pr: "acme/web#2" }, asks], [{ ...left[0], status: "idle" }, left[1]] as Thread[])).toMatch(/#2 checks failed, nobody on it.*#1’s agent has a question/s);
   // One a request left out waits by itself, with nothing to ship it.
   const request = { threadId: stack[0].id, reviews: [{ ref: "acme/web#1", revision: "v" }], ship: true, status: "queued" as const };
   const { held: [rest] } = dashboard({ projects, threads: stack, waiting: [], tasks: {}, live, actions: [request], notes: notesByPr([note({}), { ...note({}), id: "two", pr: "acme/web#2" }]) });

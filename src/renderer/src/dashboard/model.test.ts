@@ -83,6 +83,10 @@ describe("waiting for you", () => {
     const t = thread("a", { attentionAt: 5, links: [conflicting()] });
     const { waiting, progress } = show({ threads: [t] });
     expect([ids(waiting), progress]).toEqual([["conflict:a"], []]);
+    // That row says it all. Another PR of the thread has no other place.
+    const other = link("acme/web#2", { pr: pr({ checks: "pending" }) });
+    expect(lines(show({ threads: [{ ...t, links: [conflicting(), other] }] }).held)).toEqual(["#2 checks running"]);
+    expect(lines(show({ threads: [t] }).held)).toEqual([]);
     // Once for a PR two threads are linked to.
     expect(needsYou({ threads: [t, { ...t, id: "b" }], approvals: [] })).toHaveLength(1);
     const merged = thread("merged", { links: [link("acme/web#1", { state: "merged" })] });
@@ -881,7 +885,7 @@ describe("a stack that isn't ready yet", () => {
 
   it("says who is on it", () => {
     const own = thread("a", { links: links({ checks: "failing" }) });
-    expect(show({ threads: [{ ...own, status: "running" }] }).held[0].prs[0].doing).toBe("being worked on");
+    expect(show({ threads: [{ ...own, status: "running" }] }).held[0].prs[0].doing).toBe("its agent is working");
     const threads = [own, thread("lead", { status: "running" })];
     const live = known(threads, { a: ["lead"] });
     live.open.a.attendedBy = [{ id: "lead", activityAt: threads[1].activityAt }] as never;
@@ -947,13 +951,13 @@ describe("a stack that isn't ready yet", () => {
     const row = "#1 not ready: fixing review, #2 not ready: waiting for #1";
     const running = view({ status: "running" });
     expect([lines(running.held), running.stuck, running.progress.map((p) => p.text)]).toEqual([[row], [], ["Working · #1"]]);
-    expect(running.held[0].prs.map((p) => p.doing)).toEqual(["being worked on", undefined]);
+    expect(running.held[0].prs.map((p) => p.doing)).toEqual(["its agent is working", undefined]);
     const saved = view({}, { asking: new Set(["a"]) });
-    expect([lines(saved.held), saved.stuck, saved.held[0].prs[0].doing]).toEqual([[row], [], "question open"]);
+    expect([lines(saved.held), saved.stuck, saved.held[0].prs[0].doing]).toEqual([[row], [], "its agent has a question"]);
     const permission = view({ status: "awaiting-approval" }, { approvals: [permit("p", "a", 1)] });
-    expect([lines(permission.held), permission.stuck, permission.held[0].prs[0].doing]).toEqual([[row], [], "waiting for you"]);
+    expect([lines(permission.held), permission.stuck, permission.held[0].prs[0].doing]).toEqual([[row], [], "its agent is waiting for you"]);
     const stopped = view({ status: "awaiting-approval" }, { approvals: [ask("q", "a", 1)] });
-    expect([lines(stopped.held), stopped.stuck, stopped.held[0].prs[0].doing]).toEqual([[row], [], "question open"]);
+    expect([lines(stopped.held), stopped.stuck, stopped.held[0].prs[0].doing]).toEqual([[row], [], "its agent has a question"]);
     expect([view({}).held, lines(view({}).stuck)]).toEqual([[], [row]]);
   });
 
@@ -1071,7 +1075,10 @@ describe("submitted dashboard actions", () => {
     }
     // The thread that has the request isn't on this one, even if it owns it.
     const own = show({ threads: [thread("a", { status: "running", links: [...links, ...added({ checks: "failing" }).links] })], actions: [action] });
-    expect(own.held.map((g) => [g.rest, g.prs.map((p) => p.doing)])).toEqual([[true, ["its agent is on your request"]]]);
+    expect(own.held.map((g) => [g.rest, g.prs.map((p) => p.doing)])).toEqual([[true, ["its agent is busy with your request"]]]);
+    // Nor can several be shipped as a smaller stack.
+    const two = show({ threads: [...threads, thread("c", { links: [...added({}).links, link("acme/web#4", { pr: pr({ below: 3 }) })] })], actions: [action] });
+    expect([two.reviews, lines(two.held)]).toEqual([[], ["#3 marked ready, but not in your Ship request, #4 marked ready, but not in your Ship request"]]);
     // A reply about it is a request of its own.
     const reply = view({}, "queued", { threadId: "c", reviews: [{ ref: "acme/web#3", revision: "v" }], ship: false, status: "queued" });
     expect([reply.held, reply.progress.map(p => p.text)]).toEqual([[], ["Queued · #3", "Queued · Ship request · #1, #2"]]);

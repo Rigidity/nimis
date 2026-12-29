@@ -343,12 +343,12 @@ export class DashboardAgents {
     const { id, body, state, threadId, threadTitle, projectName, pr, closed, outdated, unconfirmed, stage } = item;
     // The latest answer can be to an earlier wording.
     const answer = item.answer && (state === "asked-back" || (item.answer.kind !== "ask-back" && item.answer.revision === item.revision)) ? item.answer : null;
-    const notListed = this.backend.notes.whyNotListed(item);
+    const notListed = closed ? null : this.backend.notes.whyNotListed(item);
     const about = body.kind === "question" ? {
       question: body.question, options: body.options.map((o) => o.label), recommended: body.recommended,
       ...(body.held && { waitsForIt: body.held }),
       ...(body.decided && { decidedForNow: { costNow: body.decided.costNow, costLater: body.decided.costLater, until: body.decided.step ?? body.decided.until, toChange: stage } }),
-    } : body.kind === "ready" ? { ...(body.changed && { changed: body.changed }), ...(body.reviewedHead && { reviewedHead: body.reviewedHead }), ...(body.notReady && { notReady: body.notReady }), ...(!closed && notListed && { notListed }) } : { title: body.title };
+    } : body.kind === "ready" ? { ...(body.changed && { changed: body.changed }), ...(body.reviewedHead && { reviewedHead: body.reviewedHead }), ...(body.notReady && { notReady: body.notReady }), ...(notListed && { notListed }) } : { title: body.title };
     return {
       itemId: id, kind: body.kind, state, ...about, ...(pr && { pr }), project: projectName,
       ...(threadId === self ? { yours: true } : { thread: threadTitle, threadId }),
@@ -416,7 +416,7 @@ export function dashboardAgentTools(define: DefineTool) {
       run: ({ backend, self, call }, args) => backend.dashboardAgents.ask(self, args, call.toolUseId),
     }),
     list_dashboard: define({
-      description: "Questions, choices made for now and notes on the user's dashboard for this computer: yours and those of threads you coordinate, or all. All also lists ready PRs on online linked computers sharing control. Look before asking something a worker may already have asked.",
+      description: "Questions, choices made for now and notes on the user's dashboard for this computer: yours and those of threads you coordinate, or all. All also lists ready PRs on online linked computers sharing control. notListed says why a marked PR isn't listed as ready, besides those below it. Look before asking something a worker may already have asked.",
       shape: {
         scope: z.enum(["mine", "all"]).optional().describe("Default mine."),
         closed: z.boolean().optional().describe("Closed ones instead, with what the user said."),

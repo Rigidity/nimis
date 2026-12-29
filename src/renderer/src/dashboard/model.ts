@@ -190,7 +190,8 @@ interface OpenPr {
   below?: string;
 }
 
-export const QUESTION_OPEN = "question open";
+/** Said of the agent, as one thread can own several PRs and ask about or work on another. */
+export const HAS_QUESTION = "its agent has a question";
 
 /** How long a reviewed commit with no checks may only be waiting for them, in ms. */
 const CHECKS_WAIT = 10 * 60_000;
@@ -336,8 +337,8 @@ export function dashboard({ projects, threads, waiting, tasks, live, asking, not
     && live?.open[thread.id]?.attendedBy?.some(a => a.id === lead.id && a.activityAt === lead.activityAt && (!a.pr || a.pr === key)));
   // One that waits for the user is listed there already.
   const pending = new Set(actions.flatMap(a => a.reviews.map(r => r.ref)));
-  const onIt = (t: Thread) => asks(t) || waiting.some(w => w.kind === "question" && w.thread.id === t.id) ? QUESTION_OPEN
-    : stopped.has(t.id) ? "waiting for you" : isBusy(t, tasks) ? "being worked on" : undefined;
+  const onIt = (t: Thread) => asks(t) || waiting.some(w => w.kind === "question" && w.thread.id === t.id) ? HAS_QUESTION
+    : stopped.has(t.id) ? "its agent is waiting for you" : isBusy(t, tasks) ? "its agent is working" : undefined;
   const all = openPrs({ threads, tasks, live, notes, elsewhere, stale }, pending, onIt, handling);
   const listed = all.filter(pr => isListed(pr.thread));
   const progress: ProgressItem[] = [];
@@ -400,7 +401,7 @@ export function dashboard({ projects, threads, waiting, tasks, live, asking, not
     const prs = prList(members, id => repos.get(id) ?? null);
     const asked = ship ? action : earlierShip;
     for (const pr of members) covered.set(pr.key, asked ? "Ship request" : report ? "" : "request");
-    const shipping = asked && (asked.at ? `Ship requested ${timeAgoPhrase(asked.at)}` : "Ship request");
+    const shipText = asked && (asked.at ? `Ship requested ${timeAgoPhrase(asked.at)}` : "Ship request");
     const problem = !isListed(thread) ? `Request on a ${thread.settledAt !== null ? "settled" : "snoozed"} thread. Open it to check the request.`
       : status === "paused" ? "Queue paused. Check the messages in the thread before you resume."
       : status === "unknown" ? "Delivery uncertain. Check the thread before sending again."
@@ -410,7 +411,7 @@ export function dashboard({ projects, threads, waiting, tasks, live, asking, not
     if (problem) {
       const blockers = members.flatMap(p => p.blocker ? [p.blocker] : []);
       stuck.push({ kind: "thread", id, thread, failed: status === "failed", unread: thread.attentionAt !== null,
-        prTitle, prs, notes: [], actionProblem: [shipping, problem, earlierShip && "Ship request and follow-up paused.", ...new Set(blockers)].filter(Boolean).join(" · ") });
+        prTitle, prs, notes: [], actionProblem: [shipText, problem, earlierShip && "Follow-up paused too.", ...new Set(blockers)].filter(Boolean).join(" · ") });
       continue;
     }
     const approval = thread.status === "awaiting-approval" || stopped.has(threadId);
@@ -419,7 +420,7 @@ export function dashboard({ projects, threads, waiting, tasks, live, asking, not
       // Only that the thread has it. Working on something isn't merging.
       : asked ? "Delivered to the agent" : "Working";
     const extra = earlierShip && (action.status === "paused" ? "Follow-up paused. Open the thread to resume." : "Follow-up queued");
-    const text = [label, shipping, extra, prs].filter(Boolean).join(" · ");
+    const text = [label, shipText, extra, prs].filter(Boolean).join(" · ");
     progress.push({ id, thread, text, prs, prTitle, action: true, tone: approval || action.status === "paused" ? "warning" : "info",
       working: isWorking(thread, tasks[threadId]), unread: false, notes: [] });
   }
@@ -439,7 +440,7 @@ export function dashboard({ projects, threads, waiting, tasks, live, asking, not
     if (!request) return [left];
     return [{ ...left, rest: true, prs: rest.map(p => ({ ...p,
       blocker: p.blocker ? `${p.blocker} · not in your ${request}` : `marked ready, but not in your ${request}`,
-      ...(p.doing && represented.has(p.thread.id) && { doing: "its agent is on your request" }) })) }];
+      ...(p.doing && represented.has(p.thread.id) && { doing: "its agent is busy with your request" }) })) }];
   });
   const prs = listed.filter(pr => !covered.has(pr.key));
   const reviews = groups.filter((g) => "kind" in g || g.prs.some((p) => !p.blocker));
@@ -448,12 +449,13 @@ export function dashboard({ projects, threads, waiting, tasks, live, asking, not
     && g.prs.some((p) => p.stuck) && !g.prs.some((p) => p.doing));
   stuck.push(...stuckReviews);
   const idsIn = (some: readonly OpenGroup[]) => new Set(some.flatMap((g) => g.prs.map((p) => p.id)));
-  // A thread that waits for the user has no other row to show a marked PR on.
+  // A thread that waits for the user has no other row to show a marked PR on, unless it waits for that PR's conflict.
+  const waits = (g: ReviewGroup) => waiting.some((w) => w.thread.id === g.thread.id && !(w.kind === "conflict" && `pr:${prIdentity(w.link.ref)}` === g.prs[0].id));
   const held = groups.filter((g): g is ReviewGroup => !("kind" in g) && !reviews.includes(g) && !stuckReviews.includes(g)
-    && (g.prs.length > 1 || g.rest || asks(g.thread) || stopped.has(g.thread.id))
+    && (g.prs.length > 1 || g.rest || asks(g.thread) || waits(g))
     && (spoken(g) || !g.prs.some((p) => p.stuck || isWorking(p.thread, tasks[p.thread.id]))));
   const [inReady, inStuck, inHeld] = [idsIn(reviews), idsIn(stuckReviews), idsIn(held)];
-  const waitingRows = [...stuckReviews, ...held].flatMap((g) => g.prs);
+  const notReadyRows = [...stuckReviews, ...held].flatMap((g) => g.prs);
   const ready: ReadyItem[] = reviews.flatMap(group => group.prs.flatMap(p =>
     p.kind === "pr" && !p.blocker && p.note ? [{ ...p, note: p.note }] : []));
   for (const thread of open) {
@@ -490,8 +492,8 @@ export function dashboard({ projects, threads, waiting, tasks, live, asking, not
       });
     };
     if (working) {
-      const held = blocked.filter((pr) => inHeld.has(`pr:${pr.key}`));
-      if (!represented.has(thread.id)) list(blocked.filter((pr) => !held.includes(pr)), false, prList(held, id => repos.get(id) ?? null));
+      const heldPrs = blocked.filter((pr) => inHeld.has(`pr:${pr.key}`));
+      if (!represented.has(thread.id)) list(blocked.filter((pr) => !heldPrs.includes(pr)), false, prList(heldPrs, id => repos.get(id) ?? null));
       else if (left.length) list(left);
       continue;
     }
@@ -523,7 +525,7 @@ export function dashboard({ projects, threads, waiting, tasks, live, asking, not
     // A review with a note can also turn red. Keep a partially ready stack together.
     const blockedReport = finished && !coordinator && cutOff !== true && (reports || !thread.assistant)
       && reported.some(pr => pr.stuck && !prReady(pr.link) && (reports || !inReady.has(`pr:${pr.key}`)));
-    const row = waitingRows.find((p) => p.thread.id === thread.id);
+    const row = notReadyRows.find((p) => p.thread.id === thread.id);
     // An open review mustn't read the reply during the refresh that tells us how the turn ended.
     if (blockedReport) {
       for (const group of groups) {

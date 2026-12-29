@@ -33,9 +33,9 @@ const readyShape = {
   lookClosely: note.optional().describe('What you\'re unsure about or want checked, and where, in a few words, like "rounding on refunds".'),
   stackTitle: text(DASHBOARD_LIMITS.label).optional().describe('For a PR in a stack: what the whole stack does, in a few words, like "CSV import". It titles the stack, so don\'t repeat one PR\'s title. Needed once, for a PR on top of another. Give it again only to change it.'),
   reviewedHead: z.string().trim().toLowerCase().regex(/^[0-9a-f]{40}$/, "Give the commit's full SHA.").optional()
-    .describe("The full SHA of the commit that a clean independent review covers and that was tested. A PR that's ready needs it. Another commit voids it."),
+    .describe("The full SHA of the commit that a clean independent review covers and that was tested. A PR that's ready needs it."),
   noCi: z.literal(true).optional().describe("Only if you checked that the repository has no CI. Without it, a PR with no checks isn't listed, as they can take a minute to show after a push."),
-  notReady: text(DASHBOARD_LIMITS.why).optional().describe("Why it isn't ready, instead of the fields above. Running CI alone is no reason (give reviewedHead). Like \"the refund case is untested\" or \"it conflicts with main\"."),
+  notReady: text(DASHBOARD_LIMITS.why).optional().describe("Why it isn't ready, instead of the fields above, like \"the refund case is untested\" or \"it conflicts with main\". Running CI alone is no reason: give reviewedHead."),
 };
 const suggestShape = {
   project: z.string().min(1).describe("The project's id or name, from list_projects."),
@@ -116,9 +116,12 @@ export class DashboardNotes {
 
   /** Why a PR marked ready isn't listed as ready, as GitHub last told any thread. Leaves out what it may be stacked on. */
   whyNotListed({ body, pr }: DashboardItem): string | null {
-    const linked = body.kind === "ready" && !body.notReady && openReviews(this.backend.listThreads()).get(prIdentity(pr)!);
+    const linked = body.kind === "ready" && !body.notReady && openReviews(this.store.pollThreads()).get(prIdentity(pr)!);
     if (!linked) return null;
     const link = latestLink(linked);
+    const head = link.pr?.head;
+    // The agent can tell a push from a mistyped commit.
+    if (body.reviewedHead && head && head !== body.reviewedHead) return `GitHub shows commit ${head.slice(0, 12)}, not the reviewed one`;
     return reviewGap(body, link.pr) ?? prBlocker(link);
   }
 
@@ -226,7 +229,8 @@ export function dashboardNoteTools(define: DefineTool, mustProject: (backend: Ba
         "Substantive fixes need fresh independent review. If review stops without a clean result, still publish as requested and call this with notReady explaining why. " +
         "Mark each qualifying PR of a stack. One is listed only while those below it are ready too, each linked to a visible open worker on this or a linked computer. " +
         "GitHub calls a stacked PR mergeable even if it conflicts with the default branch, so check that yourself. " +
-        "Only marked PRs appear in Ready. They stay listed whatever their threads do next, unless GitHub shows something left to do, like a failing check or an unresolved comment. " +
+        "Only marked PRs appear in Ready. They stay listed whatever their threads do next, until a new commit or until GitHub shows something left to do, like a failing check or an unresolved comment. " +
+        "After any push, including a rebase or conflict fix, call this again with the new commit once review covers it. notListed in the result says what a PR still waits for, besides those below it. " +
         "If you go back to work on it or it stops being ready, call this again with notReady. It approves nothing.",
       shape: readyShape,
       run: async ({ backend, self }, args) => {

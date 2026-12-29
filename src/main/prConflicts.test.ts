@@ -1482,6 +1482,7 @@ describe("PR conflicts", () => {
       await waitFor(() => state(t, first.id)?.attempts === 3 && t.statusOf(first.id) === "idle", "the other attempts");
       const attempts = t.backend.getEvents(first.id).flatMap(({ event }) => event.kind === "user" ? event.text.match(/Attempt \d/) ?? [] : []);
       expect(attempts).toEqual(["Attempt 1", "Attempt 2", "Attempt 3"]);
+      expect(t.backend.getEvents(first.id).some(({ event }) => event.kind === "user" && event.text.includes("call mark_ready again for the new commit once review covers it"))).toBe(true);
       await t.backend.shutdown();
     });
 

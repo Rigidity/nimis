@@ -163,7 +163,7 @@ it("quotes all of a long stack", async () => {
 });
 
 it("says what a merge has to wait for: a lower PR, a note that it isn't ready, or an open question", async () => {
-  const { backend, store, thread, reviews, ids, targets: [bottom, top, other] } = await setup();
+  const { backend, store, thread, reviews, ids, links, targets: [bottom, top, other] } = await setup();
   const quoted = (i: number, target: typeof bottom | { stack: typeof bottom[] }) => reviews.quote(ids[i], target, undefined, 1).text;
   expect(quoted(1, top)).toMatch(/ · on top of #1$/);
   expect(quoted(0, bottom)).not.toContain(" · ");
@@ -180,6 +180,11 @@ it("says what a merge has to wait for: a lower PR, a note that it isn't ready, o
   await recorded(sha(4));
   expect(quoted(2, other)).toMatch(/ · marked ready, but changed since its review$/);
   await recorded(sha(3));
+  // A review can be recorded before CI ends, so a reply can come while it runs or after it failed.
+  for (const [checks, why] of [["pending", "checks running"], ["failing", "checks failed"], ["passing", null]] as const) {
+    store.saveLink({ ...links[2], pr: { ...links[2].pr!, checks }, dismissed: false });
+    expect(quoted(2, other).split("marked ready, but ")[1] ?? null).toBe(why);
+  }
   const ask = (i: number, pr: string | null, decided: DecidedForNow | null = null) => store.dashboard.add({ body: { kind: "question", question: "Which list?", context: "", options: [], recommended: null, why: null, held: null, carryingOn: null, decided },
     ...backend.dashboard.about(thread(ids[i])!), pr }, Date.now());
   const waits = "a question about it is still open on their dashboard";

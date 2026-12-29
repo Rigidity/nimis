@@ -17,7 +17,7 @@ import { prIdentity } from "@shared/workDecision";
 import { shortRef } from "../linkView";
 import { timeAgoPhrase } from "../time";
 import { explained } from "./Failure";
-import { hasNewReport, prList, QUESTION_OPEN, type LinkedGroup, type LinkedPr, type NameOf, type ReadyItem, type ReviewGroup, type ReviewPr, shorten, stillOpen, stoppedAt, type StuckThread } from "./model";
+import { hasNewReport, prList, HAS_QUESTION, type LinkedGroup, type LinkedPr, type NameOf, type ReadyItem, type ReviewGroup, type ReviewPr, shorten, stillOpen, stoppedAt, type StuckThread } from "./model";
 import { stackTitle, type Outcome } from "./notes";
 import { OutcomeRow } from "./Outcomes";
 import { dotted, Fold, Items, Problem, Row, Section } from "./parts";
@@ -110,13 +110,16 @@ export function Ready({ actions, questions = [], reviews, paired = false, onPeer
     // What someone can act on comes before what only waits. Open, each PR gives its own.
     const why = !open && (issues.find(p => p.stuck) ?? issues[0]);
     const name = (p: ReviewPr) => shortRef(p.link.ref, context.repoOf(p.thread.projectId));
-    // Named, as it's often not the PR whose reason is given.
-    const onIt = prs.find(p => p.doing && p.doing !== QUESTION_OPEN);
-    const asks = prs.find(p => p.doing === QUESTION_OPEN);
+    const asks = prs.find(p => p.doing === HAS_QUESTION);
+    const onIt = prs.find(p => p.doing && p.doing !== HAS_QUESTION);
+    // Named unless it's the PR whose reason is given.
+    const doing = (p: ReviewPr) => why === p ? p.doing : p.doing!.startsWith("its ") ? `${name(p)}’s ${p.doing!.slice(4)}` : `${name(p)} ${p.doing}`;
+    const reason = why && <Problem>{name(why)} {why.blocker}{why.stuck && (onIt || asks) && ", nobody on it"}</Problem>;
+    const question = asks ? doing(asks) : issues.length > 0 && questionOpen(prs, questions) && "question open";
     const report = !open && prs.map(p => p.report?.prs).find(Boolean);
     const summary = dotted(issues.length > 0 && issues.length < prs.length && <Problem>{issues.length} blocked · Ship waits for all PRs</Problem>,
-      why && <Problem>{name(why)} {why.blocker}{why.stuck && (onIt || asks) && ", nobody on it"}</Problem>, report && <Problem>{report}</Problem>,
-      (asks || (issues.length > 0 && questionOpen(prs, questions))) && <Problem>{why && asks && asks !== why && `${name(asks)} `}{QUESTION_OPEN}</Problem>, onIt && `${name(onIt)} ${onIt.doing}`, `${nameOf(first.thread.projectId)} ${prList(prs, context.repoOf)}`, ...stackDetail(prs), !held.includes(group) && prAge(prs), prs.some(p => p.report?.unread) && "not read yet");
+      reason, report && <Problem>{report}</Problem>, question && <Problem>{question}</Problem>, onIt && doing(onIt),
+      `${nameOf(first.thread.projectId)} ${prList(prs, context.repoOf)}`, ...stackDetail(prs), !held.includes(group) && prAge(prs), prs.some(p => p.report?.unread) && "not read yet");
     return <Fold action={action} threadTitle={first.thread.title} key={id} id={id} icon={<Layers className={isReady(prs) ? "text-info" : "text-muted-foreground"} />} title={title ?? (group.rest ? "Rest of a stack" : "Stack")} count={group.rest ? `${title ? "rest of stack, " : ""}${prs.length} PRs` : `${title ? "stack " : ""}of ${prs.length}`}
       open={open} onToggle={() => setReading(open ? null : id)} summary={summary} onOpen={() => context.onOpen(first.thread.id)}>
       {prs.map(pr => show(pr, null, prs, id))}
@@ -147,10 +150,10 @@ export function Ready({ actions, questions = [], reviews, paired = false, onPeer
 const FIX = "Say “fix it”, or ask anything…";
 const isReady = (prs: readonly (ReviewPr | LinkedPr)[]) => prs.some(p => p.kind === "linked" || !p.blocker);
 
-/** Since when it's been ready, or nobody has worked on it. Nothing for one that's only waiting. */
+/** Since when it's been marked ready, or nobody has worked on it. Nothing for one that's only waiting. */
 function prAge(prs: readonly ReviewPr[]): string {
   if (!isReady(prs)) return prs.some(p => p.stuck) ? `stopped ${timeAgoPhrase(stoppedAt(prs.map(p => p.thread)))}` : "";
-  return `ready ${timeAgoPhrase(Math.max(...prs.flatMap(p => p.blocker || !p.note ? [] : p.note.updatedAt)))}`;
+  return `marked ready ${timeAgoPhrase(Math.max(...prs.flatMap(p => p.blocker || !p.note ? [] : p.note.updatedAt)))}`;
 }
 
 /** What's unusual about a PR, less what blocks it, which has its own line. Passed checks and an approval go without saying. */

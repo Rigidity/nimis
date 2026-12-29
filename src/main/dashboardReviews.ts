@@ -1,4 +1,4 @@
-import { type DashboardItem, isQuestion, notesByPr, reviewGap } from "@shared/dashboard";
+import { type DashboardItem, isQuestion, notesByPr, prBlocker, reviewGap } from "@shared/dashboard";
 import { openReviews, type Description, type ReplyInput, type ReviewTarget } from "@shared/dashboardReview";
 import { parseGitHubRef } from "@shared/links";
 import { DASHBOARD_AUTHOR, type MessageRef, oneLine, refTime } from "@shared/messageRefs";
@@ -96,7 +96,7 @@ export class DashboardReviews {
     // Another worker's positive mark cannot approve a replacement. Preserve
     // a co-implementer's veto without copying their private explanation.
     const note = mark?.threadId === threadId ? mark.body : undefined;
-    const gap = note && reviewGap(note, link.pr);
+    const gap = note && (reviewGap(note, link.pr) ?? prBlocker(link));
     // A hidden thread stays unnamed in one that linked computers can read.
     const known = this.store.isHiddenFromComputers(to) ? others : others.filter(id => !this.store.isHiddenFromComputers(id));
     // @prompt A PR in a reply's quote

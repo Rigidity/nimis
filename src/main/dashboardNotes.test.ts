@@ -8,6 +8,7 @@ import { DASHBOARD_LIMITS, type DashboardBody, marksReady, MAX_CLOSED_SHOWN, prR
 import { NO_PROJECT, type Thread } from "@shared/types";
 import { createHandlers } from "./api";
 import { MAX_SUGGESTIONS } from "./dashboardNotes";
+import { linkedReady } from "./linkedReady";
 import { type NimisToolName, nimisMcp } from "./mcp";
 
 async function setUp() {
@@ -140,6 +141,28 @@ it("keeps a marked PR ready across a restart, before GitHub answers again and wh
   warn.mockRestore();
 });
 
+it("keeps a mark from before notes named a commit through a restart and a push", async () => {
+  const t = await setUp();
+  const put = (c: string, checks: "passing" | "failing" = "passing") => t.github.put("acme/app", { kind: "github-pr", number: 12, title: "Tax line", state: "open",
+    status: { head: c.repeat(40), checks, failed: [], running: 0, review: null, unresolved: 0, conflicts: false, below: null } });
+  t.link(t.worker, "acme/app#12");
+  put("a");
+  await t.backend.refreshLinks();
+  t.store.dashboard.add({ body: { kind: "ready", changed: "It", tested: "Tests", lookClosely: null, notReady: null }, threadId: t.worker, leadId: null,
+    threadTitle: "Worker", projectId: t.project.id, projectName: "app", pr: "acme/app#12" }, Date.now());
+  await t.backend.shutdown();
+  let now = Date.now();
+  const again = await makeBackend(t.dir, { github: t.github, backend: { now: () => now } });
+  for (const [c, checks, why] of [["a", "passing", null], ["b", "passing", null], ["b", "failing", "checks failed"]] as const) {
+    put(c, checks);
+    now += 5 * 60_000;
+    await again.backend.refreshLinks();
+    expect(again.thread(t.worker)!.links[0].pr?.head).toBe(c.repeat(40));
+    expect(again.backend.notes.whyNotListed(again.backend.dashboard.snapshot().items[0])).toBe(why);
+    expect(linkedReady(again.store, again.backend.listThreads(), "grant", true, { tracked: [], edits: {} }).items).toHaveLength(why ? 0 : 1);
+  }
+});
+
 it("records a review while CI runs, which counts only for that commit's own passing checks", async () => {
   const t = await setUp();
   const [first, second] = ["a", "b"].map((c) => c.repeat(40));
@@ -173,7 +196,7 @@ it("records a review while CI runs, which counts only for that commit's own pass
   // Another commit needs its own review, though its checks pass.
   put(second, "passing");
   expect(await listed()).toBe(false);
-  expect((await review(first)).notListed).toBe("changed since its review");
+  expect((await review(first)).notListed).toBe("GitHub shows commit bbbbbbbbbbbb, not the reviewed one");
   expect(await review(second)).not.toHaveProperty("notListed");
   expect((await t.call(t.worker, "list_dashboard", {})).items[0]).not.toHaveProperty("notListed");
   // Taken back by a hold, which no check lifts.

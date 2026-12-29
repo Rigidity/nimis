@@ -828,8 +828,7 @@ export class FakeRunner implements AgentRunner {
         steps++;
         const [, word, rest] = /\b(recordpr|markready|notready|suggest|shareresult)\b\s*(.*)/i.exec(text)!;
         const pr = rest.split(/\s/)[0];
-        // The commit given after the PR, or the one it's at.
-        const head = /^\S+ ([0-9a-f]{40})\b/.exec(rest)?.[1] ?? this.github?.get("octo/demo", Number(pr.split("#")[1]))?.status?.head;
+        const head = this.github?.get("octo/demo", Number(pr.split("#")[1]))?.status?.head;
         // "recordpr octo/demo#30 3 fixes octo/demo#12": its review rounds and the PR whose bug it fixes, either left out.
         const [, rounds, fixes] = /^\S+(?: (\d+))?(?: fixes (\S+))?/i.exec(rest) ?? [];
         const calls: Record<string, [NimisToolName, Record<string, unknown>]> = {
