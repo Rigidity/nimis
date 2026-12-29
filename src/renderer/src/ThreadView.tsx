@@ -700,7 +700,7 @@ export const ThreadView = memo(function ThreadView({
             <>
               <div className="px-3 pt-2 empty:hidden"><HostNotices host={host} focus={focusPanel} /></div>
               {/* Takes focus when a notice goes. The panel itself can't: clicking its text would focus it, and typing and scrolling go by that. */}
-              <div ref={panelStart} tabIndex={-1} className="outline-none" />
+              <div ref={panelStart} tabIndex={-1} />
             </>
           )}
           <div className="flex min-h-0 flex-1">
