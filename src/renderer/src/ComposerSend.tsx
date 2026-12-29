@@ -10,7 +10,7 @@ import { interruptThread, toggleQueue } from "./threadActions";
 import { QUEUE_LATER, QUEUE_LATER_KEYS } from "./queueLater";
 
 /** Stop drops what the agent hasn’t read, unlike what waits in the queue. */
-const UNREAD = "Messages in this turn that it hasn’t read won’t run unless you choose Send again on them.";
+const UNREAD = "Unread messages in this turn need Send again.";
 
 function StopButton({ onClick, label, held }: { onClick: () => void; label: string; held: boolean }) {
   return (
