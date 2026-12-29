@@ -7,7 +7,7 @@ import { InputGroup, InputGroupAddon, InputGroupButton, InputGroupInput } from "
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { findInChat, turnEntries, turnStarts } from "./chatHistory";
 import { isMac } from "./shortcuts";
-import { isPlainEscape } from "./stopShortcut";
+import { isPlainEscape } from "./chatEscape";
 import { timeOnDay } from "./time";
 import type { MessageFocus } from "./Timeline";
 import type { Item } from "./timelineItems";
