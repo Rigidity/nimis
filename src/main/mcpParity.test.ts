@@ -2008,20 +2008,22 @@ for (const path of ["server", "direct"] as const) {
     expect(t.eventKinds(threadId)).not.toContain("user-answer");
     await invoke("unwatch_thread", target);
     // The same for both, whatever repository their project has. Neither reaches the other's.
-    t.store.updateThread(self, { permissionMode: "plan" });
-    const checks = { checks: "octo/demo@main" };
-    t.github.setChecks("octo/demo", "refs/heads/main", { oid: "c1", checks: "pending", failed: [], cancelled: [], running: 1 });
-    expect(await invoke("watch_thread", checks)).toMatch(/^Watching the checks on octo\/demo@main, now at c1\./);
-    expect(JSON.parse(await invoke("current_thread")).watchingChecks).toEqual([{ checks: "octo/demo@main", head: "c1" }]);
-    expect(backend.checkWatches.list(other)).toEqual([]);
-    await backend.checkWatches.watch(other, checks.checks);
-    await invoke("watch_thread", { checks: "octo/demo@gone" }, /no branch or commit/);
-    await invoke("watch_thread", { ...checks, threadId }, /checks alone/);
-    await invoke("unwatch_thread", { ...checks, threadId }, /threadId or checks/);
-    expect(await invoke("unwatch_thread", checks)).toBe("No longer watching those checks.");
-    expect(backend.checkWatches.list(self)).toEqual([]);
-    expect(backend.checkWatches.list(other)).toHaveLength(1);
-    backend.checkWatches.forgetThread(other);
+    for (const permissionMode of ["auto", "plan"] as const) {
+      t.store.updateThread(self, { permissionMode });
+      const checks = { checks: "octo/demo@main" };
+      t.github.setChecks("octo/demo", "refs/heads/main", { oid: "c1", checks: "pending", failed: [], cancelled: [], running: 1 });
+      expect(await invoke("watch_thread", checks)).toMatch(/^Watching the checks on octo\/demo@main, now at c1\./);
+      expect(JSON.parse(await invoke("current_thread")).watchingChecks).toEqual([{ checks: "octo/demo@main", head: "c1" }]);
+      expect(backend.checkWatches.list(other)).toEqual([]);
+      await backend.checkWatches.watch(other, checks.checks);
+      await invoke("watch_thread", { checks: "octo/demo@gone" }, /no branch or commit/);
+      await invoke("watch_thread", { ...checks, threadId }, /checks alone/);
+      await invoke("unwatch_thread", { ...checks, threadId }, /threadId or checks/);
+      expect(await invoke("unwatch_thread", checks)).toBe("No longer watching those checks.");
+      expect(backend.checkWatches.list(self)).toEqual([]);
+      expect(backend.checkWatches.list(other)).toHaveLength(1);
+      backend.checkWatches.forgetThread(other);
+    }
     t.store.updateThread(self, { permissionMode: "auto" });
 
     const correction = { delivery: "steer", text: "fix docs" };

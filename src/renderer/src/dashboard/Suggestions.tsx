@@ -12,15 +12,17 @@ import { putAway } from "./ReadyNote";
 import { Reply } from "./Reply";
 import { startItem } from "./submissions";
 
+type Expanded = Pick<Suggestion, "id" | "revision"> | null;
+
 /** Suggested next: work agents came across and think is worth doing. None of it starts until the user says so. */
 export function Suggestions({ items, threads, nameOf, onOpen }: { items: readonly Suggestion[]; threads: readonly Thread[]; nameOf: NameOf; onOpen: (threadId: string) => void }) {
-  const [open, setOpen] = useState<string | null>(null);
+  const [open, setOpen] = useState<Expanded>(null);
   if (!items.length) return null;
   return (
     <Section title="Suggested next" count={items.length}>
       <Card>
         {items.map((item) => (
-          <SuggestionRow key={item.id} item={item} thread={threads.find((t) => t.id === item.threadId)} project={item.projectId ? nameOf(item.projectId) : item.projectName} open={open === item.id} onToggle={() => setOpen(open === item.id ? null : item.id)} onOpen={onOpen} />
+          <SuggestionRow key={item.id} item={item} thread={threads.find((t) => t.id === item.threadId)} project={item.projectId ? nameOf(item.projectId) : item.projectName} expanded={open} onToggle={setOpen} onOpen={onOpen} />
         ))}
       </Card>
     </Section>
@@ -28,8 +30,10 @@ export function Suggestions({ items, threads, nameOf, onOpen }: { items: readonl
 }
 
 /** `thread` suggested it, which is where a reply goes and what `onOpen` opens. */
-export function SuggestionRow({ item, thread, project, open, onToggle, onOpen }: { item: Suggestion; thread: Thread | undefined; project: string; open: boolean; onToggle: () => void; onOpen: (threadId: string) => void }) {
+export function SuggestionRow({ item, thread, project, expanded, onToggle, onOpen }: { item: Suggestion; thread: Thread | undefined; project: string; expanded: Expanded; onToggle: (next: Expanded) => void; onOpen: (threadId: string) => void }) {
   const { title, why, prompt } = item.body;
+  // A live edit must not replace the prompt behind a focused Start button.
+  const open = expanded?.id === item.id && expanded.revision === item.revision;
   const start = async () => {
     try {
       const thread = await startItem(item);
@@ -46,7 +50,7 @@ export function SuggestionRow({ item, thread, project, open, onToggle, onOpen }:
       detail={`${project} · from ${item.threadTitle} ${timeAgoPhrase(item.updatedAt)}`}
       note={why}
       open={open}
-      onToggle={onToggle}
+      onToggle={() => onToggle(open ? null : { id: item.id, revision: item.revision })}
       onOpen={thread && (() => onOpen(thread.id))}
     >
       <div className="flex flex-col gap-3 px-3.5 py-3">

@@ -87,7 +87,11 @@ it("starts a suggestion, puts things away and brings them back", async () => {
   const nimis = { startDashboardItem: vi.fn(async () => ({ id: "new", title: "Faster start" })), dismissDashboardItem: vi.fn(async () => {}), reopenDashboardItem: vi.fn(async () => {}) };
   vi.stubGlobal("window", { nimis });
   const idea = item({ kind: "suggestion", title: "Faster start", why: "slow", prompt: "Go" }, { id: "idea", revision: 3 }) as Suggestion;
-  renderToStaticMarkup(createElement(SuggestionRow, { item: idea, thread: undefined, project: "web", open: true, onToggle: vi.fn(), onOpen: vi.fn() }));
+  const previous = { ...idea, revision: 2, body: { ...idea.body, prompt: "Earlier wording" } };
+  const row = (item: Suggestion, expanded: Suggestion) => renderToStaticMarkup(createElement(SuggestionRow, { item, thread: undefined, project: "web", expanded, onToggle: vi.fn(), onOpen: vi.fn() }));
+  expect(row(previous, previous)).toContain("Earlier wording");
+  expect(row(idea, previous)).not.toContain("Start thread");
+  expect(row(idea, idea)).toContain("Start thread");
   buttons.get("Start thread: Faster start")!();
   await vi.waitFor(() => expect(toast.success).toHaveBeenCalledWith("Started Faster start", expect.anything()));
   expect(nimis.startDashboardItem).toHaveBeenCalledWith("idea", 3);
