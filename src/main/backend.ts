@@ -3660,10 +3660,10 @@ export class Backend {
     const images = this.previewImages(threadId);
     if (!images) throw new Error("Question images need an active turn started by a message. Omit the image.");
     const files = images[source];
-    if (!files) throw new Error("Some images from this source are missing, so their numbers are uncertain. Omit the image.");
+    if (!files) throw new Error("Some images from this source are missing, so their numbers are uncertain. Codex may omit wrapped outputs on resume or fork. Use a starting message attachment or omit the image.");
     const file = files[number - 1];
     if (!file) throw new Error(`No saved image at that position in this turn. ${files.length} available from ${source}. ` +
-      (source === "tool" ? "Return the image and finish the tool call first. Resumed or forked Codex sessions may only report a path. Use a starting message attachment or a browser screenshot instead. " : "") +
+      (source === "tool" ? "Return the image and finish the tool call first. Resumed or forked Codex sessions may only report a path. Use a starting message attachment or a direct screenshot outside functions.exec instead. " : "") +
       "Check the source and number or omit the image.");
     return file;
   }

@@ -34,7 +34,7 @@ const reliedOn = z.strictObject({
 });
 
 export const dashboardImage = z.strictObject({
-  source: z.enum(["attachment", "tool"]).describe("Main agent only. Images attached to the message that started this turn, or images returned by your completed tools since then. With functions.exec, forward images with image(...) and finish the call before asking. Resumed or forked Codex sessions may only supply paths. Use an attachment or screenshot instead."),
+  source: z.enum(["attachment", "tool"]).describe("Main agent only. Images attached to the message that started this turn, or images returned by your completed tools since then. With functions.exec, forward images with image(...) and finish the call before asking. Resumed or forked Codex sessions may omit image data and wrapped outputs. Use a starting attachment or a direct screenshot outside functions.exec."),
   number: z.number().int().positive().describe("Which image from that source, starting at 1 in conversation order."),
   alt: line(MAX.consequence).describe("Describe the relevant visual difference for someone who can't see it. Leave out secrets."),
 }).optional().describe("Show an existing image from this thread. Use only images safe for the dashboard. Keep the text understandable alone. On update, omit to remove.");

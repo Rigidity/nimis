@@ -65,10 +65,11 @@ it("attaches the first wrapped view immediately and pins only selected model out
   expect((await ask(question)).error).toMatch(/No saved image.*path/);
   expect(backend.getDashboard().items).toHaveLength(0);
   raw(output);
+  const file = imageName("image/png", png)!;
+  expect(backend.questionImage(id, "tool", 1)).toBe(file);
   raw(wrapped);
   raw(output);
   expect(() => backend.questionImage(id, "tool", 2)).toThrow(/No saved image/);
-  const file = imageName("image/png", png)!;
   expect(backend.toolImage(id, file)).toBeNull();
   const options = [{ ...question.options[0], image: { ...preview, number: 2 } }, question.options[1]];
   expect((await ask({ ...question, options })).error).toMatch(/No saved image/);
@@ -156,14 +157,42 @@ it("attaches the first wrapped view immediately and pins only selected model out
   expect(await (await call(phone, "toolImage", [id, "../" + file], cookie)).json()).toBeNull();
 });
 
+it("never substitutes nested screenshots for a missing wrapper output on a resumed connection", async () => {
+  const server = new FakeCodexServer();
+  const ctx = { threadId: "resumed", turnId: "continued" };
+  server.handle("turn/start", () => ({ turn: { id: ctx.turnId } }));
+  const { backend, project, statusOf } = await makeProject({
+    backend: { findAgent: () => "/opt/codex" },
+    runner: (th, hooks) => new CodexRunner({ ...th, sessionId: ctx.threadId }, { ...hooks, sessionTools: undefined }, () => server, async () => []),
+  });
+  await backend.updateSettings({ providers: ["claude", "codex"] });
+  const { id } = await backend.createThread({ projectId: project.id, prompt: "Continue", workspace: "local", provider: "codex" });
+  await waitFor(() => !!server.last("turn/start"), "resumed turn");
+  await new Promise<void>(resolve => setImmediate(resolve));
+  expect(server.last("thread/resume")?.threadId).toBe(ctx.threadId);
+  server.notify("turn/started", { ...ctx, turn: { id: ctx.turnId } });
+  server.notify("item/started", { ...ctx, item: { type: "userMessage", clientId: server.last("turn/start")!.clientUserMessageId } });
+  const shot = (id: string, data: string) => server.notify("item/completed", { ...ctx, item: {
+    type: "dynamicToolCall", id, contentItems: [{ type: "inputImage", imageUrl: image(data).image_url }],
+  } });
+  shot("direct", png);
+  expect(backend.questionImage(id, "tool", 1)).toBe(imageName("image/png", png));
+  // The model sees only the second nested screenshot. No raw output tells us which.
+  shot("exec-hidden", Buffer.concat([Buffer.from(png, "base64"), Buffer.from("hidden")]).toString("base64"));
+  shot("exec-shown", png);
+  shot("later", png);
+  expect(() => backend.questionImage(id, "tool", 2)).toThrow(/numbers are uncertain/);
+  server.notify("turn/completed", { ...ctx, turn: { id: ctx.turnId, status: "completed" } });
+  await waitFor(() => statusOf(id) === "idle", "finish");
+});
+
 it("counts forwarded wrapper images once and refuses missing or invalid bytes without following URLs", () => {
   const previews = new DashboardImages();
   const take = vi.fn();
   previews.accept(wrapped, take);
-  expect(previews.nested("exec-tool")).toBe(true);
+  expect(previews.hasWrapper).toBe(true);
   previews.accept(output, take);
-  expect(previews.nested("exec-late")).toBe(true);
-  expect(previews.nested("ordinary")).toBe(false);
+  expect(previews.hasWrapper).toBe(true);
   previews.accept(output, take);
   expect(take.mock.calls).toEqual([[{ mediaType: "image/png", data: png }]]);
   const wait = { type: "function_call", namespace: "functions", name: "wait" };

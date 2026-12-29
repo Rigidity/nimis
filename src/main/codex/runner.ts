@@ -700,8 +700,15 @@ export class CodexRunner implements AgentRunner {
       const capture = !replay && !this.held && params.threadId === this.threadId && params.turnId === this.turnId;
       this.emitInOrder(params.threadId, () => {
         const events = this.events.notification(method, params, capture);
-        if (capture && isObj(params.item) && typeof params.item.id === "string" && this.dashboardImages.nested(params.item.id)) {
-          for (const event of events) if (event.type === "record" && event.event.kind === "tool-results") event.lateImages = true;
+        // A nested screenshot needn't have been forwarded. Without the raw
+        // wrapper stream (resume/fork), even its position is unknowable.
+        if (capture && isObj(params.item) && typeof params.item.id === "string" && params.item.id.startsWith("exec-")) {
+          for (const event of events) {
+            if (event.type !== "record" || event.event.kind !== "tool-results") continue;
+            event.lateImages = true;
+            if (!this.dashboardImages.hasWrapper && (event.viewedImage || event.event.results.some(r => r.images?.length)))
+              this.hooks.previewToolImage?.(null);
+          }
         }
         return events;
       });

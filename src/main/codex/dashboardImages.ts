@@ -14,8 +14,8 @@ export class DashboardImages {
   /** Wrapped tools also have timeline results. Count only the wrapper's output,
    * in the order it presents images to the model. A yielded cell can
    * produce nested results between exec and wait. */
-  nested(id: string) {
-    return id.startsWith("exec-") && this.wrapped;
+  get hasWrapper() {
+    return this.wrapped;
   }
 
   accept(item: unknown, preview: (image: { mediaType: string; data: string } | null) => void) {
