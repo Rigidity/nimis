@@ -13,7 +13,7 @@ import { NO_PROJECT, generalTasks, importedMessage } from "@shared/types";
 import { canResend, resendsIn, type UnreadMessage } from "@shared/unreadMessages";
 import { newThreadDefaults, type NewThreadDefaults } from "@shared/projectDefaults";
 import { questionSource } from "./linkedQuestions";
-import { DASHBOARD_LIMITS, DEFAULT_QUESTION_MODES, QUESTION_MODES, type QuestionMode, chosenQuestionMode, type DashboardReply } from "@shared/dashboard";
+import { DASHBOARD_LIMITS, DEFAULT_QUESTION_MODES, QUESTION_MODES, type QuestionMode, chosenQuestionMode, type DashboardReply, type DashboardItem } from "@shared/dashboard";
 import { questionsChanged } from "@shared/questionGuidance";
 import { recapLine } from "./recapLine";
 import { Dashboard, type DashboardHost } from "./dashboard";
@@ -25,7 +25,7 @@ import { STALE_DECISION, prIdentity, workDecision, type DecisionResponse, type P
 import { notificationOrigin } from "../shared/notificationOrigin";
 import { mergeEdits } from "../shared/mergeSettings";
 import { createHash, randomUUID } from "node:crypto";
-import { accessSync, constants, rmdirSync, copyFileSync, lstatSync, mkdirSync, mkdtempSync, existsSync, readdirSync, readlinkSync, statSync } from "node:fs";
+import { accessSync, unlinkSync, constants, rmdirSync, copyFileSync, lstatSync, mkdirSync, mkdtempSync, existsSync, readdirSync, readlinkSync, statSync } from "node:fs";
 import { homedir, totalmem } from "node:os";
 import { basename, dirname, isAbsolute, join, resolve, sep } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
@@ -200,7 +200,7 @@ import { browserAccess, readAssistantBrowser, saveAssistantBrowser } from "./ass
 import { browserTools } from "./browserTools";
 import { viewedImageSource } from "@shared/localLink";
 import { readLocalImage } from "./localLink";
-import { ImageFiles } from "./images";
+import { ImageFiles, imageName } from "./images";
 import { Themes } from "./themes";
 import type { OutcomeReport } from "./prOutcomes";
 import type { PrOutcome } from "@shared/prOutcomes";
@@ -807,8 +807,13 @@ const agentsIn = (tasks: ReadonlyMap<string, Task> | null | undefined): boolean 
 type WatchTarget = { worker: string; pr?: string };
 
 type PendingMessage = Pick<Unanswered, "uuid" | "userMessages"> & {
-  /** Saved file names since dispatch. A gap (null) makes numbering that source unsafe. */
-  images?: { attachment: string[] | null; tool: string[] | null };
+  /** Image references since dispatch. A gap (null) makes numbering that source unsafe. */
+  images?: {
+    attachment: string[] | null;
+    tool: string[] | null;
+    /** Codex output bytes live only until selected or the turn ends. */
+    previews?: Map<string, { mediaType: string; data: string }>;
+  };
   /** Original message IDs represented by a recovery turn. */
   recovered?: string[];
   memory?: MemoryReceipt;
@@ -3657,10 +3662,45 @@ export class Backend {
     const images = this.previewImages(threadId);
     if (!images) throw new Error("Question images need an active turn started by a message. Omit the image.");
     const files = images[source];
-    if (!files) throw new Error("Some images from this source are missing, so their numbers are uncertain. Omit the image.");
+    if (!files) throw new Error("Some images from this source are missing, so their numbers are uncertain. Codex may omit image data on resume or fork. Use a starting message attachment or omit the image.");
     const file = files[number - 1];
-    if (!file) throw new Error("No saved image at that position in this turn. Check the source and number or omit the image.");
+    if (!file) throw new Error(`No saved image at that position in this turn. ${files.length} available from ${source}. ` +
+      (source === "tool" ? "Return the image and finish the tool call first. Resumed or forked Codex sessions may only report a path. Use a starting message attachment or a direct screenshot outside functions.exec instead. " : "") +
+      "Check the source and number or omit the image.");
     return file;
+  }
+
+  /** Check ownership and delivery before writing previews. If any write fails,
+   * undo the item and only the files this call created, keeping a retry possible. */
+  withQuestionImages(threadId: string, change: () => DashboardItem): DashboardItem {
+    const previews = this.previewImages(threadId)?.previews;
+    if (!previews?.size) return change();
+    const created: string[] = [];
+    try {
+      const item = this.store.dashboard.atomic(() => {
+        const item = change();
+        for (const file of new Set(item.images?.map(i => i.file))) {
+          const image = previews.get(file);
+          if (!image) continue;
+          const existing = this.images?.path(threadId, file);
+          if (!this.images || this.images.save(threadId, image.mediaType, image.data) !== file)
+            throw new Error("Could not save the dashboard image. Retry or omit it.");
+          if (!existing) created.push(this.images.path(threadId, file)!);
+        }
+        return item;
+      });
+      for (const { file } of item.images ?? []) previews.delete(file);
+      return item;
+    } catch (error) {
+      for (const path of created) {
+        try { unlinkSync(path); } catch { /* Never return a local path in tool feedback. */ }
+      }
+      throw error;
+    }
+  }
+
+  hasQuestionImage(threadId: string | null, file: string): boolean {
+    return !!threadId && !!this.images?.path(threadId, file);
   }
 
   /** An image saved from one of a thread's tool results, as a data: URL; null if there's none. */
@@ -6551,6 +6591,19 @@ export class Backend {
           if (event.type === "record" && event.viewedImage && event.event.kind === "tool-results" &&
               event.event.results[0]?.images && !savingViews()) delete event.event.results[0].images;
           if (this.switches.get(threadId) === switches && (!thread.assistant || this.runners.get(threadId) === created)) this.onAgentEvent(threadId, event);
+        },
+        previewToolImage: (image) => {
+          if (this.runners.get(threadId) !== created || this.quitting) return;
+          const images = this.previewImages(threadId);
+          if (!images?.tool) return;
+          const file = image && imageName(image.mediaType, image.data);
+          if (!image || !file) {
+            images.tool = null;
+            images.previews?.clear();
+            return;
+          }
+          (images.previews ??= new Map()).set(file, image);
+          images.tool.push(file);
         },
         readViewedImage: (path) => {
           const src = viewedImageSource(path);

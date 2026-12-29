@@ -920,8 +920,8 @@ function ProjectSettings({
         </SettingRow>
       </Card>
       <Card className="gap-0 py-0">
-        <SettingRow compact id="save-codex-images" title="Save images viewed by Codex"
-          description={<span id="save-codex-images-description">Keep a copy when the main Codex agent views a local image in this project, including files outside the project. Applies to future views in all its threads. PNG, JPEG, GIF or WebP up to 8 MB. Copies stay with the thread until deletion, even if you turn this off.</span>}>
+        <SettingRow compact id="save-codex-images" title="Automatically save Codex views to the gallery"
+          description={<span id="save-codex-images-description">Keep future local images viewed by the main Codex agent in any thread in this project, including files outside the project. PNG, JPEG, GIF or WebP up to 8 MB. Agents can save selected dashboard previews even when this is off. Copies stay until thread deletion, even after removal from a card.</span>}>
           <Checkbox id="save-codex-images" aria-describedby="save-codex-images-description" disabled={savingImages} checked={project.saveCodexImages ?? false} onCheckedChange={v => void setImages(v === true)} />
           {savingImages && <span role="status" className="ml-2 text-xs">Saving…</span>}
         </SettingRow>

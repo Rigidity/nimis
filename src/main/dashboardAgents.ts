@@ -1,5 +1,5 @@
 // The agents' half of the dashboard: asking without stopping, recording a choice made for now, seeing
-// what's open and closing it. These tools only save text and references to existing images inside Nimis.
+// what's open and closing it. Selected previews stay with the thread inside Nimis.
 // None can approve anything or answer for the user, which is why ask_user and close_item skip the ordinary permission check
 // (see RunnerHooks.requestApproval in backend.ts).
 
@@ -34,7 +34,7 @@ const reliedOn = z.strictObject({
 });
 
 export const dashboardImage = z.strictObject({
-  source: z.enum(["attachment", "tool"]).describe("Main agent only. Images attached to the message that started this turn, or images saved from your own tool results since then (such as browser screenshots)."),
+  source: z.enum(["attachment", "tool"]).describe("Main agent only. Images attached to the message that started this turn, or images returned by your completed tools since then. With functions.exec, forward images with image(...) and finish the call before asking. Resumed or forked Codex sessions may omit image data and wrapped outputs. Use a starting attachment or a direct screenshot outside functions.exec."),
   number: z.number().int().positive().describe("Which image from that source, starting at 1 in conversation order."),
   alt: line(MAX.consequence).describe("Describe the relevant visual difference for someone who can't see it. Leave out secrets."),
 }).optional().describe("Show an existing image from this thread. Use only images safe for the dashboard. Keep the text understandable alone. On update, omit to remove.");
@@ -175,13 +175,15 @@ export class DashboardAgents {
     const stored = images ? { ...body, images } : body;
     if (before) {
       this.hear(before);
-      return this.result(dashboard.reword(before.id, stored, this.now(), pr), warning);
+      return this.result(this.backend.withQuestionImages(self, () => dashboard.reword(before.id, stored, this.now(), pr)), warning);
     }
     const twin = this.twin(self, body, pr, images);
-    if (twin) return this.repeated(twin);
+    if (twin) return { ...this.repeated(twin), images: this.imageStatus(twin) };
     const limit = this.limit(caller, body);
     if (limit) throw new Error(limit);
-    return this.result(dashboard.add({ body: stored, ...this.backend.dashboard.about(caller), pr, toolUseId }, this.now()), warning);
+    const item = this.backend.withQuestionImages(self, () =>
+      dashboard.add({ body: stored, ...this.backend.dashboard.about(caller), pr, toolUseId }, this.now()));
+    return this.result(item, warning);
   }
 
   /** Resolve positions once, before saving. Never read a caller-supplied path, URL or thread id. */
@@ -243,10 +245,19 @@ export class DashboardAgents {
     return blocks;
   }
 
+  /** Report positions in the stored wording, without exposing file names or descriptions. */
+  private imageStatus({ threadId, images, body }: DashboardItem) {
+    const status = (option: string | null) => {
+      const image = images?.find(i => i.option === option);
+      return !image ? "none" : this.backend.hasQuestionImage(threadId, image.file) ? "saved" : "unavailable";
+    };
+    return { question: status(null), options: body.kind === "question" ? body.options.map(o => status(o.label)) : [] };
+  }
+
   private result(item: DashboardItem, warning: string | null) {
     if (isQuestion(item)) this.backend.dashboard.checkReview(item);
     this.backend.dashboard.changed();
-    return { itemId: item.id, note: isQuestion(item) && item.body.decided ? DECIDED : RECORDED, ...(warning && { warning }) };
+    return { itemId: item.id, images: this.imageStatus(item), note: isQuestion(item) && item.body.decided ? DECIDED : RECORDED, ...(warning && { warning }) };
   }
 
   /** The thread's item with this question, open or answered: asking again tells it nothing new. An answer about another PR or other choices is no answer to it. */
@@ -345,7 +356,7 @@ export class DashboardAgents {
     const answer = item.answer && (state === "asked-back" || (item.answer.kind !== "ask-back" && item.answer.revision === item.revision)) ? item.answer : null;
     const notListed = closed ? null : this.backend.notes.whyNotListed(item);
     const about = body.kind === "question" ? {
-      question: body.question, options: body.options.map((o) => o.label), recommended: body.recommended,
+      question: body.question, images: this.imageStatus(item), options: body.options.map((o) => o.label), recommended: body.recommended,
       ...(body.held && { waitsForIt: body.held }),
       ...(body.decided && { decidedForNow: { costNow: body.decided.costNow, costLater: body.decided.costLater, until: body.decided.step ?? body.decided.until, toChange: stage } }),
     } : body.kind === "ready" ? { ...(body.changed && { changed: body.changed }), ...(body.reviewedHead && { reviewedHead: body.reviewedHead }), ...(body.notReady && { notReady: body.notReady }), ...(notListed && { notListed }) } : { title: body.title };

@@ -141,7 +141,7 @@ export async function readThemeImage(path: string, places: Places): Promise<Buff
   }
 }
 
-const MAX_PREVIEW_IMAGE = 8 * 1024 * 1024;
+export const MAX_PREVIEW_IMAGE = 8 * 1024 * 1024;
 const NOT_IMAGE = "It isn't a PNG, JPEG, GIF or WebP image.";
 
 /**

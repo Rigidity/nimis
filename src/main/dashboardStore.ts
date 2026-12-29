@@ -153,7 +153,7 @@ export class DashboardStore {
   }
 
   /** Runs `change` whole or not at all, inside a transaction already open too. */
-  private atomic<T>(change: () => T): T {
+  atomic<T>(change: () => T): T {
     this.db.exec("SAVEPOINT dashboard");
     try {
       const result = change();
