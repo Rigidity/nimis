@@ -11,6 +11,7 @@ import { buildItems, toolCallState } from "../../renderer/src/timelineItems";
 import { FakeRunner } from "../../sandbox/fakeRunner";
 import { nimisMcp, type NimisMcp } from "../mcp";
 import { type AgentEvent, type AgentTool, type ApprovalDecision, ASSISTANT_DASHBOARD, ASSISTANT_ROUTING, DASHBOARD_NOTES, INTERFACE_NOTES, REPORT_NOTES, type RunnerHooks, type SessionThread } from "../runner";
+import { type AccountLogin, identityOf } from "../accounts";
 import { FakeCodexServer } from "./fakeServer";
 import { codexInput } from "./events";
 import { CodexRunner, forkCodexSession, NAMESPACE_DESCRIPTION_LIMIT, codexPolicy, dynamicTools, gitDirs, readCodexTranscript } from "./runner";
@@ -55,14 +56,14 @@ const thread: Thread = {
 };
 
 /** Every supported session has exactly one Plan profile available for later turns. */
-function checkConfig(params: Record<string, unknown>) {
+function checkConfig(params: Record<string, unknown>, hidden: Record<string, string> = {}) {
   const config = params.config as Record<string, unknown>;
   const name = Object.keys(config).find(k => k.startsWith("permissions."))!;
   expect(name).toMatch(/^permissions\.nimis_plan_[a-f0-9]+$/);
   const auth = join(process.env.CODEX_HOME || join(homedir(), ".codex"), "auth.json");
   expect(config).toEqual({
     "features.default_mode_request_user_input": true,
-    [name]: { filesystem: { ":root": "read", [auth]: "deny" }, network: { enabled: true } },
+    [name]: { filesystem: { ":root": "read", [auth]: "deny", ...hidden }, network: { enabled: true } },
     sandbox_mode: "read-only",
   });
   return name.slice("permissions.".length);
@@ -87,6 +88,7 @@ function setup(
     freshSession?: boolean;
     note?: RunnerHooks["note"];
     env?: RunnerHooks["env"];
+    account?: RunnerHooks["account"];
   } = {},
 ) {
   const server = new FakeCodexServer(options.initialize ? { initialize: options.initialize } : {});
@@ -109,6 +111,8 @@ function setup(
     sessionInstructions: options.instructions,
     sessionTools: options.sessionTools,
     env: options.env,
+    account: options.account,
+    accountsRoot: options.account && "/accounts",
   };
   const launches: Parameters<TransportFactory>[] = [];
   // No git to ask by default, so a test's ticks don't race a git process.
@@ -120,6 +124,60 @@ function setup(
 it("starts the app server with what the session's environment should add", () => {
   const env = { CARGO_BUILD_JOBS: "3" };
   expect(setup({ env }).launches).toEqual([[thread.cwd, undefined, undefined, env]]);
+});
+
+describe("on an added account", () => {
+  const home = "/accounts/codex-work";
+  const account: AccountLogin = { key: "codex:work", provider: "codex", label: "Work", home, identity: identityOf("user-1", "space-1") };
+  const start = (userId: string, over: Partial<SessionThread> = {}) => {
+    const t = setup({ account, env: { CODEX_HOME: "/elsewhere", CARGO_BUILD_JOBS: "3" }, thread: over, initialize: () => ({ userAgent: "nimis/0.180.0 (fake)", codexHome: home }) });
+    t.server.handle("config/read", () => ({ config: { cli_auth_credentials_store: "file" } }));
+    t.server.handle("account/read", () => ({ account: { type: "chatgpt", email: "me@example.com" }, requiresOpenaiAuth: true, userId, workspaceRouting: { chatgptAccountId: "space-1" } }));
+    t.runner.send({ text: "go", images: [] }, "m");
+    return t;
+  };
+
+  it("runs in its folder once it's signed in as that account, with every sign-in hidden in Plan mode", async () => {
+    const { server, launches, exits } = start("user-1", { permissionMode: "plan" });
+    await vi.waitFor(() => expect(server.count("turn/start")).toBe(1));
+    expect(launches[0][3]).toMatchObject({ CODEX_HOME: home, CARGO_BUILD_JOBS: "3", OPENAI_BASE_URL: undefined });
+    const methods = server.requests.map((r) => r.method);
+    expect(methods.indexOf("account/read")).toBeLessThan(methods.indexOf("thread/start"));
+    // With what the project's own settings change.
+    expect(server.last("config/read")).toMatchObject({ cwd: thread.cwd });
+    checkConfig(server.last("thread/start")!, { "/accounts": "deny", [home]: "read", [`${home}/auth.json`]: "deny" });
+    expect(exits).toEqual([]);
+  });
+
+  it.each([null, "earlier"])("starts nothing as someone else (session %s)", async (sessionId) => {
+    const { server, exits } = start("user-2", { sessionId });
+    await vi.waitFor(() => expect(exits).toEqual([expect.objectContaining({ message: expect.stringMatching(/\(Work\): Someone else is signed in now/) })]));
+    for (const method of ["thread/start", "thread/resume", "turn/start"]) expect(server.count(method)).toBe(0);
+  });
+
+  it("copies and reads its sessions in its folder, copying only as that account", async () => {
+    const at = { sessionId: "parent", codexTurnId: "selected" };
+    const run = async (userId: string) => {
+      const server = new FakeCodexServer({
+        initialize: () => ({ userAgent: "nimis/0.180.0 (fake)", codexHome: home }),
+        "config/read": () => ({ config: { cli_auth_credentials_store: "file" } }),
+        "account/read": () => ({ account: { type: "chatgpt", email: "me@example.com" }, requiresOpenaiAuth: true, userId, workspaceRouting: { chatgptAccountId: "space-1" } }),
+        "thread/fork": (p) => ({ thread: { id: "child", forkedFromId: "parent", turns: [{ id: "selected", status: "completed" }] }, cwd: p.cwd }),
+        "thread/turns/list": () => ({ data: [] }),
+      });
+      const transport = vi.fn<TransportFactory>(() => server);
+      return { server, transport, copy: await forkCodexSession("/work/tree", at, transport, undefined, account).catch((err: Error) => err.message) };
+    };
+    const mine = await run("user-1");
+    expect(mine.copy).toBe("child");
+    expect(mine.transport.mock.calls[0][3]).toMatchObject({ CODEX_HOME: home });
+    const other = await run("user-2");
+    expect(other.copy).toMatch(/Someone else/);
+    expect(other.server.count("thread/fork")).toBe(0);
+    mine.transport.mockClear();
+    await readCodexTranscript("s", "/work/tree", mine.transport, undefined, home);
+    expect(mine.transport.mock.calls[0][3]).toMatchObject({ CODEX_HOME: home });
+  });
 });
 
 describe("provider MCP elicitation", () => {
@@ -804,7 +862,7 @@ describe("CodexRunner", () => {
     await t.backend.updateSettings({ providers: ["claude", "codex"] });
     await t.backend.createThread({ projectId: t.project.id, prompt: "hi", workspace: "local", provider: "codex" });
     await waitFor(() => !!t.backend.getUsage().codex, "initial reading");
-    const expected = { source: "report", at: expect.any(Number), windowId: "seven_day", utilization: 0.4, resetsAt: null };
+    const expected = { account: "codex", source: "report", at: expect.any(Number), windowId: "seven_day", utilization: 0.4, resetsAt: null };
     expect(t.backend.getCodexHistory(0).snapshots).toEqual(limitId === "codex" ? [expected] : []);
     t.backend.shutdown();
   });
@@ -841,7 +899,7 @@ describe("CodexRunner", () => {
     expect(model).toMatch(/^gpt/);
     expect(t.store["db"].prepare("SELECT DISTINCT model FROM codex_requests").all()).toEqual([{ model }]);
     expect(tokens.reduce((sum, r) => sum + r.input + r.output, 0)).toBe(240);
-    expect(snapshots).toEqual([{ source: "report", at: expect.any(Number), windowId: "five_hour", utilization: 0.3, resetsAt: null }]);
+    expect(snapshots).toEqual([{ account: "codex", source: "report", at: expect.any(Number), windowId: "five_hour", utilization: 0.3, resetsAt: null }]);
     expect(t.backend.getUsageHistory(0)).toEqual([]);
     t.backend.shutdown();
   });
@@ -2779,7 +2837,7 @@ describe("a Codex thread in the backend", () => {
     expect(await details("current_thread")).not.toHaveProperty("activeSettings");
     backend.sendMessage(id, "again");
     await waitFor(() => server.count("turn/start") === 2, "next turn");
-    expect(server.last("turn/start")).toMatchObject({ model: "gpt-6-sol", effort: "high", permissions: checkConfig(server.last("thread/start")!) });
+    expect(server.last("turn/start")).toMatchObject({ model: "gpt-6-sol", effort: "high", permissions: checkConfig(server.last("thread/start")!, { [backend["accounts"].guarded()]: "deny" }) });
     server.notify("turn/started", { threadId: "codex-thread", turn: { id: "second" } });
     expect(published()).toEqual(current());
     answer();

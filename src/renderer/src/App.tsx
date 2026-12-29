@@ -402,7 +402,7 @@ export function App() {
       {!narrow && remoteApp && <DashboardButton needs={needs} current={atDashboard} onOpen={openDashboard} />}
       {!narrow && <ComputerStats />}
       {activitySummary}
-      <UsageMeter usage={usage} stopPercent={settings?.usageStopPercent ?? null} onOpenHistory={(provider) => setView({ kind: "usage-history", provider })} />
+      <UsageMeter usage={usage} accounts={settings?.accounts} stopPercent={settings?.usageStopPercent ?? null} onOpenHistory={(provider) => setView({ kind: "usage-history", provider })} />
     </>
   );
 
@@ -696,7 +696,7 @@ export function App() {
         {view.kind === "settings" && settings && (
           <SettingsView
             settings={settings}
-            onPlan={Object.keys(usage).length > 0}
+            onPlan={Object.values(usage).some((u) => !!u?.windows.length)}
             syncSettings={syncSettings}
             usage={usage}
             projects={registered}
@@ -712,7 +712,7 @@ export function App() {
         )}
         {view.kind === "usage-history" && (
           <FormPage title="Usage history" subtitle={HISTORY_SUBTITLES[view.provider]}>
-            <UsageHistoryView provider={view.provider} onProviderChange={(provider) => setView({ kind: "usage-history", provider })} onOpenThread={(threadId) => setView({ kind: "thread", threadId })} />
+            <UsageHistoryView accounts={settings?.accounts} provider={view.provider} onProviderChange={(provider) => setView({ kind: "usage-history", provider })} onOpenThread={(threadId) => setView({ kind: "thread", threadId })} />
           </FormPage>
         )}
       </main>

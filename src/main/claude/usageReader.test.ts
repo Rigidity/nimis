@@ -1,18 +1,19 @@
 import { tmpdir } from "node:os";
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { type AccountLogin, identityOf } from "../accounts";
 
-const sdk = vi.hoisted(() => ({ usage: vi.fn(), close: vi.fn(), options: undefined as unknown, prompt: undefined as unknown }));
+const sdk = vi.hoisted(() => ({ usage: vi.fn(), close: vi.fn(), who: vi.fn(), options: undefined as unknown, prompt: undefined as unknown }));
 vi.mock("@anthropic-ai/claude-agent-sdk", () => ({
   query: ({ prompt, options }: { prompt: unknown; options: unknown }) => {
     sdk.prompt = prompt;
     sdk.options = options;
-    return { usage_EXPERIMENTAL_MAY_CHANGE_DO_NOT_RELY_ON_THIS_API_YET: sdk.usage, close: sdk.close };
+    return { usage_EXPERIMENTAL_MAY_CHANGE_DO_NOT_RELY_ON_THIS_API_YET: sdk.usage, accountInfo: sdk.who, close: sdk.close };
   },
 }));
 
 // The test setup file already loaded the real SDK through the test helpers.
 vi.resetModules();
-const { claudeUsageReport, readClaudeUsage } = await import("./usageReader");
+const { claudeUsageReport, readClaudeSignIn, readClaudeUsage } = await import("./usageReader");
 
 const answer = {
   rate_limits_available: true,
@@ -68,6 +69,33 @@ describe("readClaudeUsage", () => {
     // The input it was given ends without a message once the read is done.
     const next = await (sdk.prompt as AsyncIterator<unknown>).next();
     expect(next.done).toBe(true);
+  });
+
+  it("asks an added account in its own folder, once it's signed in as that account", async () => {
+    const login: AccountLogin = { key: "claude:work", provider: "claude", label: "Work", home: "/accounts/work", identity: identityOf("me@example.com", null) };
+    const info = { email: "me@example.com", subscriptionType: "max", apiProvider: "firstParty" };
+    sdk.usage.mockResolvedValue(answer);
+    sdk.who.mockResolvedValueOnce(info);
+    expect(await readClaudeUsage(new AbortController().signal, login)).not.toBeNull();
+    expect(sdk.options).toMatchObject({ env: { CLAUDE_CONFIG_DIR: "/accounts/work" }, settings: { disableAllHooks: true, customHeadersHelper: "", env: { ANTHROPIC_BASE_URL: "https://api.anthropic.com", ANTHROPIC_CUSTOM_HEADERS: "", CLAUDE_CONFIG_DIR: "/accounts/work", CLAUDE_SECURESTORAGE_CONFIG_DIR: "/accounts/work" } } });
+    sdk.usage.mockClear();
+    sdk.who.mockResolvedValueOnce({ ...info, email: "you@example.com" });
+    await expect(readClaudeUsage(new AbortController().signal, login)).rejects.toThrow(/Someone else/);
+    expect(sdk.usage).not.toHaveBeenCalled();
+  });
+
+  it("says who is signed in to a folder, or to the existing sign-in without changing its environment", async () => {
+    const { signal } = new AbortController();
+    sdk.who.mockResolvedValue({ email: "me@example.com", organization: "Ferns", subscriptionType: "max", apiProvider: "firstParty" });
+    const found = { identity: identityOf("me@example.com", "Ferns"), email: "me@example.com", plan: "max", workspace: "Ferns" };
+    expect(await readClaudeSignIn("/accounts/new", signal)).toEqual(found);
+    expect(sdk.options).toMatchObject({ env: { CLAUDE_CONFIG_DIR: "/accounts/new" }, settings: { env: { CLAUDE_CONFIG_DIR: "/accounts/new", CLAUDE_SECURESTORAGE_CONFIG_DIR: "/accounts/new" } } });
+    expect(await readClaudeSignIn(null, signal)).toEqual(found);
+    expect(sdk.options).not.toHaveProperty("env");
+    expect((sdk.options as { settings: object }).settings).toEqual({ disableAllHooks: true });
+    expect(sdk.close).toHaveBeenCalledTimes(2);
+    sdk.who.mockResolvedValue({ apiKeySource: "ANTHROPIC_API_KEY", apiProvider: "firstParty" });
+    await expect(readClaudeSignIn("/accounts/new", signal)).rejects.toThrow(/API key/);
   });
 
   it("gives up when cancelled, closing the session", async () => {

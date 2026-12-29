@@ -45,7 +45,7 @@ export function TopBarHoverCard(props: {
       <HoverCardTrigger asChild>{button}</HoverCardTrigger>
       <HoverCardContent
         align="end"
-        className={props.contentClassName}
+        className={cn("max-h-(--radix-hover-card-content-available-height) overflow-y-auto", props.contentClassName)}
         // A click on the trigger isn't a click outside the card, which would close it only to open it again.
         onPointerDownOutside={(e) => {
           if (trigger.current?.contains(e.target as Node)) e.preventDefault();

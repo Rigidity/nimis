@@ -32,7 +32,7 @@ function makeStore(migrations?: readonly string[], file = join(tempDir(), "nimis
   /** A Claude turn of `threadId`'s that ran from `from` to `to`. */
   const turn = (threadId: string, from: number, to: number, costUsd: number, model: string | null = OPUS) => {
     store.updateThread(threadId, { model });
-    store.insertTurnUsage({ threadId, projectId: "p", threadTitle: threadId, provider: "claude", at: to, startedAt: from, costUsd, shares: null });
+    store.insertTurnUsage({ threadId, projectId: "p", threadTitle: threadId, provider: "claude", account: "claude", at: to, startedAt: from, costUsd, shares: null });
   };
   const work = (since = 0) => Object.fromEntries(store.prs.list(since).map((p) => [p.ref, p.work.map((w) => [w.model, w.role, w.amount])]));
   const record = (report: Parameters<typeof store.prs.record>[0]) => store.prs.record(report, (ref) => githubLink("o/r", "github-issue", ref.replace(/^.*#/, "")));

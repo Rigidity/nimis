@@ -20,6 +20,8 @@ import { git } from "../git";
 import { NIMIS_NOTE } from "../prActivity";
 import type { Transcript } from "../resume";
 import { type AgentEvent, type AgentInput, type AgentRunner, type AgentToolResult, type ApprovalDecision, type InterruptOptions, type RunnerHooks, type SessionThread, sessionServers, type ToolServer, sessionPrompt, needsCurrentTurn } from "../runner";
+import { type AccountLogin, accountEnv } from "../accounts";
+import { confirmCodexAccount } from "./account";
 import { CodexEvents, codexItemKey, codexInput, codexText, isObj, type Json, mcpName, initialLimitReport, shellCommand, toolBlock } from "./events";
 import { CodexConnection, CodexRpcError, processTransport, supportsProfile, type TransportFactory } from "./rpc";
 
@@ -31,11 +33,22 @@ const PLAN_UNAVAILABLE = "Codex couldn't confirm read-only Plan mode. Update Cod
 // Codex rejects profiles without a default sandbox when it reloads a session's config, which fails
 // every turn once config.toml changes. The sandbox each session and turn asks for wins over this one.
 // A default_permissions here would drop the user's own sandbox_workspace_write folders from Auto.
-function planConfig(name: string) {
-  const auth = join(process.env.CODEX_HOME || join(homedir(), ".codex"), "auth.json");
+function planConfig(name: string, hooks: Pick<RunnerHooks, "account" | "accountsRoot">) {
   return {
-    [`permissions.${name}`]: { filesystem: { ":root": "read", [auth]: "deny" }, network: { enabled: true } },
+    [`permissions.${name}`]: { filesystem: { ":root": "read", ...hiddenSignIns(hooks.accountsRoot, hooks.account) }, network: { enabled: true } },
     sandbox_mode: "read-only",
+  };
+}
+
+/**
+ * What a sandbox that hides sign-ins is told: the existing sign-in's file, and every added account's
+ * folder. A thread in Plan mode still reads its own account's, `own`, which has its skills. The most specific path wins.
+ */
+export function hiddenSignIns(accountsRoot: string | undefined, own?: AccountLogin): Record<string, "read" | "deny"> {
+  return {
+    [join(process.env.CODEX_HOME || join(homedir(), ".codex"), "auth.json")]: "deny",
+    ...(accountsRoot && { [accountsRoot]: "deny" }),
+    ...(own && { [own.home]: "read", [join(own.home, "auth.json")]: "deny" }),
   };
 }
 
@@ -210,7 +223,7 @@ export class CodexRunner implements AgentRunner {
     this.exitedPromise = new Promise((resolve) => (this.resolveExited = resolve));
     let conn: CodexConnection;
     try {
-      conn = new CodexConnection(transport(thread.cwd, hooks.track, undefined, hooks.env));
+      conn = new CodexConnection(transport(thread.cwd, hooks.track, undefined, { ...hooks.env, ...accountEnv(hooks.account) }));
     } catch (err) {
       // No Codex to run: the session ends at once, saying why.
       this.ready = Promise.resolve(null);
@@ -230,6 +243,7 @@ export class CodexRunner implements AgentRunner {
 
   private async start(conn: CodexConnection): Promise<string> {
     const server = await conn.initialize();
+    await confirmCodexAccount(conn, server, this.hooks.account, this.thread.cwd);
     // Older servers can silently ignore turn/start's permissions field and keep the previous
     // turn's sandbox. Only offer Plan on versions supporting the tested profile behavior.
     this.planProfile = supportsProfile(server, "plan") ? `nimis_plan_${randomBytes(16).toString("hex")}` : null;
@@ -244,7 +258,7 @@ export class CodexRunner implements AgentRunner {
       approvalPolicy: policy.approvalPolicy,
       ...(policy.permissions ? { permissions: policy.permissions } : { sandbox: policy.sandbox }),
       // A later turn can switch to Plan without restarting the server.
-      config: { "features.default_mode_request_user_input": true, ...(this.planProfile && planConfig(this.planProfile)) },
+      config: { "features.default_mode_request_user_input": true, ...(this.planProfile && planConfig(this.planProfile, this.hooks)) },
       developerInstructions: instructions,
     };
     // A resumed or forked Codex session keeps its original tools and ignores any others it's given.
@@ -1091,12 +1105,12 @@ export function checkFork(result: Json, fork: { sessionId: string; codexTurnId?:
 }
 
 /** Asks a short-lived app server, bounding all of it, initialization included. */
-async function briefly<T>(cwd: string, transport: TransportFactory, timeoutMs: number, use: (conn: CodexConnection) => Promise<T>): Promise<T> {
-  const conn = new CodexConnection(transport(cwd));
+async function briefly<T>(cwd: string, transport: TransportFactory, timeoutMs: number, use: (conn: CodexConnection, server: Json) => Promise<T>, home?: string): Promise<T> {
+  const conn = new CodexConnection(home ? transport(cwd, undefined, undefined, accountEnv({ provider: "codex", home })) : transport(cwd));
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {
     const timedOut = new Promise<never>((_, reject) => (timer = setTimeout(() => reject(new Error("Codex took too long.")), timeoutMs)));
-    return await Promise.race([conn.initialize().then(() => use(conn)), timedOut]);
+    return await Promise.race([conn.initialize().then((server) => use(conn, server)), timedOut]);
   } finally {
     clearTimeout(timer);
     await conn.close().catch(() => {});
@@ -1104,9 +1118,12 @@ async function briefly<T>(cwd: string, transport: TransportFactory, timeoutMs: n
 }
 
 /** Copies a session, up to the end of one of its turns, into a new one to resume later. Returns its id. */
-export async function forkCodexSession(cwd: string, fork: { sessionId: string; codexTurnId?: string }, transport: TransportFactory = processTransport, timeoutMs = 60_000): Promise<string> {
+export async function forkCodexSession(cwd: string, fork: { sessionId: string; codexTurnId?: string }, transport: TransportFactory = processTransport, timeoutMs = 60_000, login?: AccountLogin): Promise<string> {
   if (!fork.codexTurnId) throw new Error("This reply has no recorded Codex turn.");
-  const result = await briefly(cwd, transport, timeoutMs, (conn) => conn.request<Json>("thread/fork", { threadId: fork.sessionId, lastTurnId: fork.codexTurnId, cwd }));
+  const result = await briefly(cwd, transport, timeoutMs, async (conn, server) => {
+    await confirmCodexAccount(conn, server, login, cwd);
+    return conn.request<Json>("thread/fork", { threadId: fork.sessionId, lastTurnId: fork.codexTurnId, cwd });
+  }, login?.home);
   checkFork(result, fork, cwd);
   const { id } = result.thread as Json;
   if (typeof id !== "string") throw new Error("Codex started a session without an id.");
@@ -1114,9 +1131,9 @@ export async function forkCodexSession(cwd: string, fork: { sessionId: string; c
 }
 
 /** What the session received, or nothing if it can't be read. */
-export async function readCodexTranscript(threadId: string, cwd: string, transport: TransportFactory = processTransport, timeoutMs = 15_000): Promise<Transcript> {
+export async function readCodexTranscript(threadId: string, cwd: string, transport: TransportFactory = processTransport, timeoutMs = 15_000, home?: string): Promise<Transcript> {
   try {
-    return await briefly(cwd, transport, timeoutMs, (conn) => codexHistory(conn, threadId));
+    return await briefly(cwd, transport, timeoutMs, (conn) => codexHistory(conn, threadId), home);
   } catch {
     return { received: new Set(), compactedAt: null };
   }

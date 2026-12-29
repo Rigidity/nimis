@@ -115,7 +115,7 @@ describe("messages the user writes while a turn runs", () => {
     const t = await busy(provider);
     t.say("use tabs");
     for (const event of step ? [step].flat() : []) t.store.appendEvent(t.id, event as never);
-    t.backend["stopProviderWork"]({ provider, percent: 90, window: { id: "seven_day", utilization: 95, resetsAt: null }, liftsAt: null } as never);
+    t.backend["stopAccountWork"](provider, "Stopped at the usage limit.", "Paused at the usage limit.");
     const left = t.backend.unreadMessages(t.id, 0);
     expect([...left.values()].map(({ event }) => event.text)).toEqual(unread ? ["use tabs"] : []);
     if (!unread) return;
@@ -134,7 +134,7 @@ describe("messages the user writes while a turn runs", () => {
     add(call("left"), ended);
     t.say("use tabs");
     add(call("done"), { kind: "tool-results", results: [{ toolId: "done" }] });
-    t.backend["stopProviderWork"]({ provider: "claude", percent: 90, window: { id: "seven_day", utilization: 95, resetsAt: null }, liftsAt: null } as never);
+    t.backend["stopAccountWork"]("claude", "Stopped at the usage limit.", "Paused at the usage limit.");
     expect(t.backend.unreadMessages(t.id, 0).size).toBe(0);
   });
 
@@ -145,7 +145,7 @@ describe("messages the user writes while a turn runs", () => {
     t.backend["ownTurns"].set(t.id, []);
     t.store.appendEvent(t.id, { kind: "reply", blocks: [{ type: "text", text: "The command finished" }] } as never);
     t.say("use tabs");
-    t.backend["stopProviderWork"]({ provider: "claude", percent: 90, window: { id: "seven_day", utilization: 95, resetsAt: null }, liftsAt: null } as never);
+    t.backend["stopAccountWork"]("claude", "Stopped at the usage limit.", "Paused at the usage limit.");
     expect([...t.backend.unreadMessages(t.id, 0).values()].map(({ event }) => event.text)).toEqual(["use tabs"]);
   });
 
@@ -153,7 +153,7 @@ describe("messages the user writes while a turn runs", () => {
     const t = await busy();
     t.say("use tabs");
     const requote = vi.spyOn(t.backend as unknown as { requoteCompaction(id: string): void }, "requoteCompaction");
-    t.backend["stopProviderWork"]({ provider: "claude", percent: 90, window: { id: "seven_day", utilization: 95, resetsAt: null }, liftsAt: null } as never);
+    t.backend["stopAccountWork"]("claude", "Stopped at the usage limit.", "Paused at the usage limit.");
     expect(requote).toHaveBeenCalledWith(t.id);
   });
 
@@ -276,7 +276,7 @@ describe("dashboard replies while a turn runs", () => {
     const ship = () => t.api.dashboardReply(t.id, { target: t.target, text });
     ship();
     t.say("use tabs");
-    t.backend["stopProviderWork"]({ provider: "claude", percent: 90, window: { id: "seven_day", utilization: 95, resetsAt: null }, liftsAt: null } as never);
+    t.backend["stopAccountWork"]("claude", "Stopped at the usage limit.", "Paused at the usage limit.");
     expect(t.backend.unreadMessages(t.id, 0).size).toBe(2);
     expect(t.backend.getDashboard().actions).toMatchObject([{ ...(isShip && { ship: true }), status: "stopped" }]);
     expect(ship).not.toThrow();
@@ -285,7 +285,7 @@ describe("dashboard replies while a turn runs", () => {
   it("aren't said to be stopped once the user said something else in a later turn, stopped or not", async () => {
     const t = await onPr();
     t.api.dashboardReply(t.id, { target: t.target, text: "Ship it" });
-    const usageStop = () => t.backend["stopProviderWork"]({ provider: "claude", percent: 90, window: { id: "seven_day", utilization: 95, resetsAt: null }, liftsAt: null } as never);
+    const usageStop = () => t.backend["stopAccountWork"]("claude", "Stopped at the usage limit.", "Paused at the usage limit.");
     usageStop();
     expect(t.backend.getDashboard().actions).toMatchObject([{ status: "stopped" }]);
     t.store.appendEvent(t.id, { kind: "user", text: "do not ship", uuid: "later", fromUser: true });
@@ -433,7 +433,7 @@ describe("CI news while a turn runs", () => {
     t.about();
     t.deliver(t.ci);
     expect(t.store.getValue(receipt)).toBe(t.worker);
-    t.backend["stopProviderWork"]({ provider: "claude", percent: 90, window: { id: "seven_day", utilization: 95, resetsAt: null }, liftsAt: null } as never);
+    t.backend["stopAccountWork"]("claude", "Stopped at the usage limit.", "Paused at the usage limit.");
     expect([t.queued().length, t.store.getValue(receipt) ?? null]).toEqual([1, null]);
     vi.restoreAllMocks();
   });
@@ -489,7 +489,7 @@ describe("CI news while a turn runs", () => {
 
   it("waits for the user at the usage stop", async () => {
     const t = await watching();
-    vi.spyOn(t.backend as unknown as { stopped(): object }, "stopped").mockReturnValue({ provider: "claude", percent: 90, window: { id: "seven_day", utilization: 95 }, liftsAt: null });
+    vi.spyOn(t.backend as unknown as { stopped(): object }, "stopped").mockReturnValue({ provider: "claude", name: "Claude Code", percent: 90, window: { id: "seven_day", utilization: 95 }, liftsAt: null });
     t.deliver(t.checks("Checks passed on acme/app@main."));
     expect([t.steered(), t.queued().length]).toEqual([[], 1]);
     expect(t.backend.getQueue(t.self).paused).toBeTruthy();
@@ -526,7 +526,7 @@ describe("CI news while a turn runs", () => {
     expect([t.notes(t.self).length, t.queued(t.self).length]).toEqual([1, 0]);
     if (how === "crashed" || how === "at the usage stop") {
       if (how === "crashed") t.runners[t.runnerThreads.findIndex(({ id }) => id === t.self)]["crash"]();
-      else t.backend["stopProviderWork"]({ provider: "claude", percent: 90, window: { id: "seven_day", utilization: 95, resetsAt: null }, liftsAt: null } as never);
+      else t.backend["stopAccountWork"]("claude", "Stopped at the usage limit.", "Paused at the usage limit.");
       await waitFor(() => t.queued(t.self).length === 1, "it to wait again");
       return;
     }
@@ -582,7 +582,7 @@ describe("CI news while a turn runs", () => {
     expect(t.notes(t.self)).toHaveLength(1);
     const log = vi.spyOn(console, "error").mockImplementation(() => {});
     vi.spyOn(t.backend["watchDelivery"], "deliverWatchNews").mockImplementation(() => { throw new Error("The folder is gone"); });
-    t.backend["stopProviderWork"]({ provider: "claude", percent: 90, window: { id: "seven_day", utilization: 95, resetsAt: null }, liftsAt: null } as never);
+    t.backend["stopAccountWork"]("claude", "Stopped at the usage limit.", "Paused at the usage limit.");
     expect([t.self, ...others].map((id) => t.statusOf(id))).toEqual(["idle", "idle", "idle"]);
     expect(log).toHaveBeenCalled();
     vi.restoreAllMocks();
@@ -649,7 +649,7 @@ describe("notes that joined a turn which ends before they're read", () => {
     const told = () => t.backend.getEvents(id).filter(({ event: e }) => e.kind === "user" && e.fromNimis).length;
     expect(told()).toBe(1);
     if (how === "stop") await t.backend.interruptThread(id);
-    else t.backend["stopProviderWork"]({ provider: "claude", percent: 90, window: { id: "seven_day", utilization: 95, resetsAt: null }, liftsAt: null } as never);
+    else t.backend["stopAccountWork"]("claude", "Stopped at the usage limit.", "Paused at the usage limit.");
     await waitFor(() => t.statusOf(id) !== "running", "its end");
     const again = async () => { await t.backend.refreshLinks(id); return told() + t.queued(id).length; };
     if (how === "usage stop") {

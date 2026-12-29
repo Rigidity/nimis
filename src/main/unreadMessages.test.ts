@@ -345,7 +345,7 @@ it("tells the thread that sent it after a usage stop too", async () => {
   const [sender] = t.idle;
   t.backend.watchThread(sender, t.id, ALL);
   await t.steerFrom(sender, "use the dev build");
-  t.backend["stopProviderWork"]({ provider: "claude", percent: 90, window: { id: "seven_day", utilization: 95, resetsAt: null }, liftsAt: null } as never);
+  t.backend["stopAccountWork"]("claude", "Stopped at the usage limit.", "Paused at the usage limit.");
   await waitFor(() => t.news(sender).length > 0, "the news");
   expect(t.news(sender)[0]).toContain("It never read a message you sent");
 });

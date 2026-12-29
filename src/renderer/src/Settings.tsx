@@ -2,7 +2,8 @@ import { ROUTINE_UPDATES } from "@shared/attention";
 import { notificationOrigin } from "@shared/notificationOrigin";
 import { signsBuild } from "@shared/packageSeal";
 import { ChevronRight, Plus, X } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
+import { Fragment, useEffect, useRef, useState } from "react";
+import { accountsOf } from "@shared/accounts";
 import {
   CLEANUP_DELAYS,
   DEFAULT_SNOOZE_MINUTES,
@@ -43,9 +44,12 @@ import { useLoadOnce } from "./firstLoad";
 import { LoadFailure } from "./LoadFailure";
 import { findSettings, SETTINGS_SECTIONS, type SettingsSection, type ShowSetting } from "./settingsIndex";
 import { SettingsSearch } from "./SettingsSearch";
+import { ProviderAccounts } from "./ProviderAccounts";
+import { remoteClient } from "./sidebarLayout";
 import { settingOn, showSetting } from "./showSetting";
 import { githubState, reReviewRules } from "./linkView";
 import { PR_PROBLEMS, type PrProblemsChoice, prProblemsChoice, prProblemsPatch } from "./prProblems";
+import { accountStopped } from "./accountUsage";
 import { defaultAssistantHome } from "./assistantHome";
 import { AssistantCard, GlassesCard, HubCard, PhoneNotificationsCard, VoiceShortcutCard } from "./Assistant";
 import { CUSTOM_APP, openAppOptions } from "@shared/openIn";
@@ -300,7 +304,7 @@ export function SettingsView({
         return (
           <>
             <Heading>Providers</Heading>
-            <ProvidersCard draft={draft} set={set} />
+            <ProvidersCard draft={draft} set={set} usage={usage} remote={remoteClient(desktops.state)} />
             <Heading>New threads</Heading>
             <Card className="gap-0 py-0">
               <SettingRow title="Model">
@@ -520,12 +524,12 @@ export function SettingsView({
                 title="Stop a provider's work near its weekly limit"
                 description={
                   onPlan
-                    ? "Stops that provider's threads and starts none of its work until the limit resets. Only the main weekly limit counts for Codex. Other providers' threads carry on. If usage is already past it, work stops immediately."
+                    ? "Stops the threads on that provider's account and starts none of its work until the limit resets. Only the main weekly limit counts for Codex. Other providers and other accounts carry on. If usage is already past it, work stops immediately."
                     : "Available after a thread reports subscription usage. API keys don’t report plan limits."
                 }
                 details={
                   onPlan &&
-                  "Each provider's threads stop, sub-agents and all, and none of its work starts (your messages, agents' messages and threads, and names and summaries if its model writes them) until its limit resets or you raise or turn off this setting. Usage is reported in whole points, so it can stop a point late."
+                  "The account's threads stop, sub-agents and all, and none of its work starts (your messages, agents' messages and threads, and names and summaries if its model writes them) until its limit resets or you raise or turn off this setting. Usage is reported in whole points, so it can stop a point late."
                 }
               >
                 <OptionSelect
@@ -543,7 +547,7 @@ export function SettingsView({
                 </Button>
               </SettingRow>
             </Card>
-            <WorkerModelsCard rules={draft.workerModels} providers={draft.providers} usage={usage} stopPercent={draft.usageStopPercent} onChange={(v) => set("workerModels", v)} />
+            <WorkerModelsCard rules={draft.workerModels} providers={draft.providers} accounts={settings.accounts} usage={usage} stopPercent={draft.usageStopPercent} onChange={(v) => set("workerModels", v)} />
             <Card className="gap-0 py-0">
               <SettingRow
                 id="build-slots"
@@ -937,7 +941,7 @@ function AlarmTest() {
  * The providers new threads can run with. Turning one off moves the default model and the one for names to a
  * provider that's on; its threads keep running.
  */
-function ProvidersCard({ draft, set }: { draft: Settings; set: <K extends keyof Settings>(key: K, value: Settings[K]) => void }) {
+function ProvidersCard({ draft, set, usage, remote }: { usage: ProviderUsage; remote: boolean; draft: Settings; set: <K extends keyof Settings>(key: K, value: Settings[K]) => void }) {
   const [status, setStatus] = useState<ProviderStatus[] | null>(null);
   const missing = useLoadOnce(() => window.nimis.providerStatus().then(setStatus));
   const toggle = (provider: ProviderId, on: boolean) => {
@@ -954,8 +958,8 @@ function ProvidersCard({ draft, set }: { draft: Settings; set: <K extends keyof 
         const on = draft.providers.includes(provider);
         const lastEnabled = on && draft.providers.length === 1;
         return (
+          <Fragment key={provider}>
           <SettingRow
-            key={provider}
             id={`provider-${provider}`}
             title={providerLabel(provider)}
             description={
@@ -976,6 +980,8 @@ function ProvidersCard({ draft, set }: { draft: Settings; set: <K extends keyof 
               onCheckedChange={(v) => toggle(provider, v === true)}
             />
           </SettingRow>
+          {draft.accounts && <ProviderAccounts provider={provider} on={on} accounts={accountsOf(provider, draft.accounts)} stopped={(key) => accountStopped(key, usage, draft.usageStopPercent, Date.now())} remote={remote} />}
+          </Fragment>
         );
       })}
       {missing && <div className="border-t px-4.5 py-3 text-xs"><LoadFailure text={`Couldn't check which of these are installed. ${missing.reason}`} retry={missing.retry} /></div>}

@@ -3489,6 +3489,39 @@ it("checks paired create requests on the owning desktop as for a local caller", 
   expect((await start({ args: { ...args, overrideUsageStop: true } })).result).toMatchObject({ usage: expect.stringMatching(/First turn only/) });
 });
 
+it("starts work from another computer on this one's Automatic account, never a picked one", async () => {
+  const { a, b, x, y } = await setup();
+  const work = b.backend.addAccount("claude", "Work");
+  await b.backend.checkAccount(work);
+  const threads = () => b.backend.listThreads();
+  const start = async () => {
+    const { result } = await handleAgentRequest(b.backend, { kind: "create", project: b.project.name, sender: { thread: randomUUID(), permissionMode: "auto" }, args: { prompt: "quiet: use a tool", workspace: "local" } });
+    return b.backend.getThread((result as { id: string }).id)!;
+  };
+  // Not ticked, it's no one's but the user's to use.
+  const first = await start();
+  expect(first).not.toHaveProperty("account");
+  await waitFor(() => b.backend.pendingApprovals().some((p) => p.threadId === first.id), "the first thread's approval");
+  b.backend.updateAccount(work, { automatic: true });
+  const second = await start();
+  expect(second).toMatchObject({ account: work });
+  expect(second.accountPinned).toBeFalsy();
+  await expect(handleAgentRequest(b.backend, { kind: "create", project: b.project.name, sender: { thread: randomUUID(), permissionMode: "auto" }, args: { prompt: "Work", workspace: "local", account: work } })).rejects.toThrow(/Unrecognized key/);
+  // The same goes for work it delegates.
+  b.backend.removeAccount(work);
+  const other = b.backend.addAccount("claude", "Other");
+  await b.backend.checkAccount(other);
+  b.backend.updateAccount(other, { automatic: true });
+  const had = threads().length;
+  const owner = await a.backend.createThread({ projectId: a.project.id, workspace: "local", prompt: "lead" });
+  x.submit(owner.id, { request: randomUUID(), action: "start", project: b.project.id, device: y.state().id, text: "one task", reason: "Only there" });
+  await x.poll();
+  await waitFor(() => threads().length === had + 1, "the delegated thread");
+  const delegated = threads().find((t) => t.account === other)!;
+  expect(delegated.accountPinned).toBeFalsy();
+  expect(JSON.stringify(x.state().jobs)).not.toMatch(/Other|account/);
+});
+
 it("checks paired add_project requests on the owning desktop, whatever the sender's Mac let through", async () => {
   const { b } = await setup();
   const github = githubRemotes(b.dir);
@@ -4147,4 +4180,11 @@ it.each(["pr-ci", "revoke", "role change", "relink", "followPr", "other decision
   expect(send.mock.calls.filter(([input]) => input.preferences?.includes("No readiness decision"))).toHaveLength(1);
   expect(b.store.getValue("readyReminder:" + ref + ":a")).toBe(id);
   expect(b.backend.getEvents(id).filter(e => e.event.kind === "user")).toHaveLength(1);
+});
+
+it("answers another computer's refused request without naming this one's accounts", async () => {
+  const { x, y } = await setup();
+  vi.spyOn(y as unknown as { dispatch(): Promise<unknown> }, "dispatch").mockRejectedValue(new Error("Claude Code (Secret (Client)) is turned off. Turn it on in Settings → General on the computer Nimis runs on."));
+  await expect(x.ui({ op: "human", trustId: x.state().trustId!, device: y.state().id, method: "getEvents", args: [randomUUID(), null] }))
+    .rejects.toThrow("Claude Code is turned off. Turn it on in Settings → General on the computer Nimis runs on.");
 });

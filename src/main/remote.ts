@@ -227,6 +227,12 @@ export const REMOTE_CALLS: { [K in ApiCall]: boolean | "id" | "home" | "queued" 
   getSettings: true,
   providerStatus: true,
   updateSettings: true,
+  // Accounts are signed in to in a terminal on this computer, so they're managed only here.
+  addAccount: false,
+  updateAccount: false,
+  removeAccount: false,
+  accountSignIn: false,
+  checkAccount: false,
   // The device asking is filled in below, so each can have a theme of its own.
   themeState: true,
   chooseTheme: true,

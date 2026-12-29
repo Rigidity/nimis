@@ -16,6 +16,7 @@ import { PERMISSION_VALUES, isBusy, type TaskCounts, type Thread } from "@shared
 import { needsAttention, type BackendEvent } from "@shared/types";
 import { z } from "zod";
 import type { Backend } from "./backend";
+import { withoutAccountNames } from "./desktopView";
 import type { Store } from "./db";
 import type { Relauncher } from "./relaunch";
 import type { DesktopAction, DesktopJob, DesktopResponse, DesktopState, DesktopUpdate } from "@shared/desktop";
@@ -264,6 +265,8 @@ function requireThat(ok: unknown, message = "Desktop unavailable. Refresh and tr
   if (!ok) throw new Error(message);
 }
 const message = (e: unknown) => (e instanceof Error ? e.message : "Desktop unavailable");
+/** As another computer is told it, which isn't to know this one's accounts. */
+const peerMessage = (e: unknown) => withoutAccountNames(message(e));
 /** The other desktop's own answer, as opposed to a failure that may have followed delivery. */
 class PeerRefusal extends Error {}
 class UnknownOutcome extends Error {}
@@ -1293,7 +1296,7 @@ export class Desktops {
     try {
       return reply(await this.dispatch(p, channel, body));
     } catch (error) {
-      return seal(secret, context + "/" + nonce, { error: message(error) });
+      return seal(secret, context + "/" + nonce, { error: peerMessage(error) });
     }
   }
   private async dispatch(p: Peer, channel: string, body: any): Promise<unknown> {
@@ -1319,7 +1322,7 @@ export class Desktops {
           const status = this.backend.scheduleTools.creatorStatus(known ? thread : "");
           if (body.action && !("error" in status)) {
             try { this.backend.activeCaller(thread, body.action === "write"); }
-            catch (error) { return { error: message(error) }; }
+            catch (error) { return { error: peerMessage(error) }; }
           }
           return status;
         }
@@ -1908,8 +1911,8 @@ export class Desktops {
       }
       r.seen[c.operation] = "ok";
     } catch (e) {
-      r.seen[c.operation] = message(e);
-      return { error: message(e) };
+      r.seen[c.operation] = peerMessage(e);
+      return { error: peerMessage(e) };
     } finally {
       this.active.delete(k);
       this.save();
@@ -1949,7 +1952,7 @@ export class Desktops {
           ? reply
             ? replyText(reply.event).slice(-16000)
             : "No verified final reply. Review the worker."
-          : (t.error ?? undefined),
+          : t.error ? withoutAccountNames(t.error) : undefined,
       seq:
         status === "awaiting-approval"
           ? decisions.map(a => a.id).sort().join(",")

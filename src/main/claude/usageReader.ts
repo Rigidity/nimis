@@ -1,7 +1,9 @@
 import { tmpdir } from "node:os";
-import { query } from "@anthropic-ai/claude-agent-sdk";
+import { type Query, query } from "@anthropic-ai/claude-agent-sdk";
 import type { UsageWindow } from "@shared/types";
+import { accountEnv, type AccountLogin, type SignedIn } from "../accounts";
 import type { PlanUsageReport } from "../runner";
+import { accountSettings, claudeSignedIn, confirmClaudeAccount } from "./account";
 
 /** The windows Claude Code's usage answer shares, by name, with its rate_limit_event reports. */
 const WINDOWS = ["five_hour", "seven_day", "seven_day_opus", "seven_day_sonnet"] as const;
@@ -36,11 +38,11 @@ export function claudeUsageReport(answer: unknown): PlanUsageReport | null {
 }
 
 /**
- * The plan's limits as Claude Code reads them now, without a turn: a session that is never sent a
- * message answers the usage request and is closed. It signs in as threads do (user settings only),
- * spends nothing and saves no session.
+ * Asks Claude Code something without a turn: a session that is never sent a message answers `request` and
+ * is closed. It signs in as threads do (user settings only), spends nothing and saves no session. `home` is
+ * the folder of an added account.
  */
-export async function readClaudeUsage(signal: AbortSignal): Promise<PlanUsageReport | null> {
+async function askIdle<T>(signal: AbortSignal, home: string | null, request: (q: Query) => Promise<T>): Promise<T> {
   signal.throwIfAborted();
   let release!: () => void;
   const done = new Promise<void>((resolve) => (release = resolve));
@@ -55,9 +57,10 @@ export async function readClaudeUsage(signal: AbortSignal): Promise<PlanUsageRep
       mcpServers: {},
       strictMcpConfig: true,
       settingSources: ["user"],
-      settings: { disableAllHooks: true },
+      settings: { disableAllHooks: true, ...accountSettings(home === null ? undefined : { home }) },
       persistSession: false,
       cwd: tmpdir(),
+      ...(home !== null && { env: { ...process.env, ...accountEnv({ provider: "claude", home }) } }),
     },
   });
   let cancel!: () => void;
@@ -65,11 +68,23 @@ export async function readClaudeUsage(signal: AbortSignal): Promise<PlanUsageRep
   cancelled.catch(() => {});
   signal.addEventListener("abort", cancel, { once: true });
   try {
-    const answer = await Promise.race([q.usage_EXPERIMENTAL_MAY_CHANGE_DO_NOT_RELY_ON_THIS_API_YET({ skipBehaviors: true }), cancelled]);
-    return claudeUsageReport(answer);
+    return await Promise.race([request(q), cancelled]);
   } finally {
     signal.removeEventListener("abort", cancel);
     release();
     q.close();
   }
+}
+
+/** The plan's limits as Claude Code reads them now, on the added account `login` or the existing sign-in. */
+export function readClaudeUsage(signal: AbortSignal, login?: AccountLogin): Promise<PlanUsageReport | null> {
+  return askIdle(signal, login?.home ?? null, async (q) => {
+    if (login) await confirmClaudeAccount(q, login);
+    return claudeUsageReport(await q.usage_EXPERIMENTAL_MAY_CHANGE_DO_NOT_RELY_ON_THIS_API_YET({ skipBehaviors: true }));
+  });
+}
+
+/** Who Claude Code is signed in as: in `home`, or as the existing sign-in. */
+export function readClaudeSignIn(home: string | null, signal: AbortSignal): Promise<SignedIn> {
+  return askIdle(signal, home, async (q) => claudeSignedIn(await q.accountInfo()));
 }

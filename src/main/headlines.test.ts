@@ -213,7 +213,7 @@ describe("reply headlines", () => {
       const { t, titler, id } = await assistant();
       t.backend.sendMessage(id, "slow");
       // Such as when another provider's assistant, or a message sent despite the stop, still runs.
-      const stopped = vi.spyOn(t.backend as unknown as { stopped: () => unknown }, "stopped").mockReturnValue({ provider: "claude", liftsAt: null });
+      const stopped = vi.spyOn(t.backend as unknown as { halted: () => unknown }, "halted").mockReturnValue("Stopped.");
       await waitFor(() => idle(t, id) && t.results(id).length === 1, "the turn");
       await new Promise((r) => setTimeout(r, 50));
       expect(stopped).toHaveBeenCalled();

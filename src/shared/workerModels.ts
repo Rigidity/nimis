@@ -213,15 +213,16 @@ export function checkWorkerModels(value: unknown, strict = true): WorkerModels {
 
 /**
  * Why a provider can't start work now, or null if it can: turned off, not installed (checked only
- * where that's known, by the backend), or stopped at its usage limit (Settings.usageStopPercent).
+ * where that's known, by the backend), or no account of it can take the work (`halted`, see automaticBlocked).
  */
 export function providerUnavailable(
   provider: ProviderId,
-  s: { providers: readonly ProviderId[]; stopped: (provider: ProviderId) => boolean; installed?: (provider: ProviderId) => boolean },
+  s: { providers: readonly ProviderId[]; halted: { why: string; stopped: boolean; name?: string } | null; installed?: (provider: ProviderId) => boolean },
 ): string | null {
   if (!s.providers.includes(provider)) return `${providerLabel(provider)} is turned off`;
   if (s.installed && !s.installed(provider)) return `${providerLabel(provider)} isn't installed`;
-  return s.stopped(provider) ? `${providerLabel(provider)}'s work is stopped at its usage limit` : null;
+  if (!s.halted) return null;
+  return s.halted.stopped ? `${s.halted.name ?? providerLabel(provider)}'s work is stopped at its usage limit` : s.halted.why.replace(/\.$/, "");
 }
 
 /** What a worker's starter asked for. */

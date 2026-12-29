@@ -6,7 +6,7 @@ import { withhold, holdNextTurn, makeBackend, makeProject, waitFor } from "../te
 import { Backend } from "./backend";
 import { nimisMcp } from "./mcp";
 
-const STOPPED = /Nimis stopped Claude Code's threads: Claude Code's weekly limit is at \d+%, and Settings say to stop at \d+%/;
+const STOPPED = /Nimis stopped Claude Code's threads: its weekly limit is at \d+%, and Settings say to stop at \d+%/;
 
 const usage = (windows: [string, number, number | null][], at = Date.now()): PlanUsage => ({
   windows: windows.map(([id, utilization, resetsAt]) => ({ id, utilization, resetsAt, status: "allowed" })),
@@ -35,9 +35,9 @@ describe("usageStopFor", () => {
   it("doesn't know when it lifts if a window past the threshold has no reset time, and says only the setting lifts it", () => {
     const stop = usageStopFor("claude", usage([["seven_day", 0.95, null]]), 90, 0)!;
     expect(stop).toMatchObject({ liftsAt: null });
-    expect(describeUsageStop(stop)).toMatch(/Its threads can start again when you raise or turn off that setting \(Claude Code didn't say when the limit resets\)\.$/);
+    expect(describeUsageStop(stop)).toMatch(/They can start again when you raise or turn off that setting \(Claude Code didn't say when the limit resets\)\.$/);
     const known = usageStopFor("claude", usage([["seven_day", 0.95, 5000]]), 90, 0)!;
-    expect(describeUsageStop(known, "3d 4h")).toMatch(/Its threads can start again when Claude Code's weekly limit resets in 3d 4h, or when you raise or turn off that setting\.$/);
+    expect(describeUsageStop(known, "3d 4h")).toMatch(/They can start again when the weekly limit resets in 3d 4h, or when you raise or turn off that setting\.$/);
   });
 });
 
@@ -249,7 +249,7 @@ describe("stopping all work at a weekly usage threshold", () => {
     const renaming = t.backend.regenerateOpenTitles();
     await waitFor(() => titler.requests.length === 3, "the first few names");
     await t.backend.updateSettings({ usageStopPercent: 10 });
-    await expect(renaming).rejects.toThrow(/^Renamed 0 threads before Nimis stopped Claude Code's threads/);
+    await expect(renaming).rejects.toThrow(/^Nimis stopped Claude Code's threads/);
     // The two still waiting are skipped.
     expect(titler.requests).toHaveLength(3);
   });
@@ -311,7 +311,7 @@ describe("reading usage between turns", () => {
     const usage = JSON.parse(String((await nimisMcp(t.backend, thread.id).call("get_usage", {})).content[0].text));
     expect(t.reads).toEqual(["claude"]);
     expect(usage.plans["Claude Code"]).toMatchObject({ limits: expect.arrayContaining([expect.objectContaining({ limit: "Weekly", used: "95%" })]), ageMinutes: 0 });
-    expect(t.events).toContainEqual(expect.objectContaining({ type: "usage-updated", provider: "claude" }));
+    expect(t.events).toContainEqual(expect.objectContaining({ type: "usage-updated", account: "claude" }));
     expect(() => t.backend.sendMessage(thread.id, "go on")).toThrow(STOPPED);
   });
 
@@ -407,8 +407,8 @@ describe("reading usage between turns", () => {
     t.later(10 * 60_000);
     const usage = JSON.parse(String((await nimisMcp(t.backend, thread.id).call("get_usage", {})).content[0].text));
     expect(usage.plans["Claude Code"]).toMatchObject({ betweenTurns: expect.stringMatching(/couldn.t check it between turns/), ageMinutes: 10 });
-    expect(t.events).toContainEqual({ type: "usage-updated", provider: "claude", usage: expect.objectContaining({ notRefreshed: "unavailable" }) });
-    expect(t.events).toContainEqual({ type: "usage-updated", provider: "claude", usage: expect.objectContaining({ notRefreshed: "failed" }) });
+    expect(t.events).toContainEqual({ type: "usage-updated", account: "claude", usage: expect.objectContaining({ notRefreshed: "unavailable" }) });
+    expect(t.events).toContainEqual({ type: "usage-updated", account: "claude", usage: expect.objectContaining({ notRefreshed: "failed" }) });
     // Never stored: a restart starts without it.
     expect(t.store.getValue<{ notRefreshed?: string }>("planUsage")?.notRefreshed).toBeUndefined();
     t.later(20 * 60_000);
@@ -418,7 +418,7 @@ describe("reading usage between turns", () => {
     // One update for the recovery, and it no longer says reads are failing.
     const updates = t.events.slice(recovering).filter((e) => e.type === "usage-updated");
     expect(updates).toHaveLength(1);
-    expect(updates[0]).toMatchObject({ type: "usage-updated", provider: "claude", usage: { windows: expect.any(Array) } });
+    expect(updates[0]).toMatchObject({ type: "usage-updated", account: "claude", usage: { windows: expect.any(Array) } });
     expect((updates[0] as { usage: { notRefreshed?: string } }).usage.notRefreshed).toBeUndefined();
   });
 
@@ -430,7 +430,7 @@ describe("reading usage between turns", () => {
     await t.backend.updateSettings({ providers: ["claude", "codex"] });
     await t.backend.updateSettings({ providers: ["codex"] });
     expect(t.backend.getUsage().claude?.notRefreshed).toBe("off");
-    expect(t.events.filter((e) => e.type === "usage-updated" && e.provider === "claude").at(-1)).toMatchObject({ usage: { notRefreshed: "off" } });
+    expect(t.events.filter((e) => e.type === "usage-updated" && e.account === "claude").at(-1)).toMatchObject({ usage: { notRefreshed: "off" } });
     const usage = JSON.parse(String((await nimisMcp(t.backend, (await t.backend.createThread({ projectId: t.project.id, prompt: "hi", workspace: "local", model: "gpt-6-luna" })).id).call("get_usage", {})).content[0].text));
     expect(usage.plans["Claude Code"].betweenTurns).toBe(USAGE_REFRESH_NOTES.off);
     // Back on: the failure is forgotten and it's read straight away, without the backoff.
@@ -439,9 +439,9 @@ describe("reading usage between turns", () => {
     await t.backend.updateSettings({ providers: ["claude"] });
     expect(t.reads.length).toBe(before + 1);
     // The update sent as it's turned on no longer says the last read failed.
-    const turnedOn = t.events.slice(sent).find((e) => e.type === "usage-updated" && e.provider === "claude");
+    const turnedOn = t.events.slice(sent).find((e) => e.type === "usage-updated" && e.account === "claude");
     expect(turnedOn && "usage" in turnedOn && turnedOn.usage.notRefreshed).toBeUndefined();
-    await waitFor(() => t.events.some((e) => e.type === "usage-updated" && e.provider === "claude" && e.usage.windows[0].utilization === 0.5), "the read");
+    await waitFor(() => t.events.some((e) => e.type === "usage-updated" && e.account === "claude" && e.usage.windows[0].utilization === 0.5), "the read");
     expect(t.backend.getUsage().claude?.notRefreshed).toBeUndefined();
   });
 

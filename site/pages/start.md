@@ -6,6 +6,8 @@ Run Nimis from source on macOS or Linux. You’ll need Git, Node.js 24, [pnpm 12
 
 Set up [Claude Code](https://code.claude.com/docs/en/quickstart) or the [Codex CLI](https://github.com/openai/codex) in your terminal. Sign in with your plan or configure API access. One provider is enough. Agent work, including automatic thread titles, can use your plan or incur API charges.
 
+Have two subscriptions with one provider? [Add the second account](https://github.com/Rigidity/nimis/blob/main/docs/accounts.md) later in **Settings → General → Providers**.
+
 ## Open the app
 
 Review the source before installing. The install runs code on your computer.

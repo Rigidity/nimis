@@ -2,6 +2,7 @@
 
 import { useEffect, useRef, useState } from "react";
 import { FileInput, GitBranch, HardDrive } from "lucide-react";
+import { accountsOf, type ProviderAccount } from "@shared/accounts";
 import type { ImportableSession, Project, Thread } from "@shared/types";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -21,6 +22,7 @@ const MAX_ROWS = 100;
 type Props = {
   project: Project;
   disabled: boolean;
+  accounts?: readonly ProviderAccount[];
   upsertThread: (response: Promise<Thread>) => Promise<Thread | null>;
   onImported: (thread: Thread) => void;
 };
@@ -37,7 +39,7 @@ export function ImportSessionButton(props: Props) {
   );
 }
 
-function ImportSessionDialog({ project, upsertThread, onImported, onClose }: Props & { onClose: () => void }) {
+function ImportSessionDialog({ project, accounts, upsertThread, onImported, onClose }: Props & { onClose: () => void }) {
   const [sessions, setSessions] = useState<ImportableSession[] | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [search, setSearch] = useState("");
@@ -71,14 +73,15 @@ function ImportSessionDialog({ project, upsertThread, onImported, onClose }: Pro
     }
   };
 
+  const own = accountsOf("claude", accounts);
   return (
-    <ImportSessionView projectName={project.name} sessions={sessions} error={error} search={search} onSearch={setSearch} focusSearch={!touchScreen()}
+    <ImportSessionView projectName={project.name} account={own.length > 1 ? own[0].label : undefined} sessions={sessions} error={error} search={search} onSearch={setSearch} focusSearch={!touchScreen()}
       importing={importing} onPick={(s) => void pick(s)} onClose={onClose} />
   );
 }
 
-export function ImportSessionView({ projectName, sessions, error, search, onSearch, focusSearch, importing, onPick, onClose }: {
-  projectName: string; sessions: ImportableSession[] | null; error: string | null;
+export function ImportSessionView({ projectName, account, sessions, error, search, onSearch, focusSearch, importing, onPick, onClose }: {
+  projectName: string; /** The one it runs on, once there are several. */ account?: string; sessions: ImportableSession[] | null; error: string | null;
   search: string; onSearch: (search: string) => void; focusSearch: boolean; importing: string | null;
   onPick: (session: ImportableSession) => void; onClose: () => void;
 }) {
@@ -89,7 +92,7 @@ export function ImportSessionView({ projectName, sessions, error, search, onSear
       <DialogContent className="grid-cols-[minmax(0,1fr)] sm:max-w-xl" {...returnFocus}>
         <DialogTitle>Import a Claude Code session</DialogTitle>
         <DialogDescription>
-          Sessions started outside Nimis in {projectName} or one of its worktrees. The thread works in the same folder on a copy of the session, and the original stays as it is. Nothing runs until you send a message.
+          Sessions started outside Nimis in {projectName} or one of its worktrees. The thread works in the same folder on a copy of the session, and the original stays as it is. Nothing runs until you send a message.{account && ` It runs on ${account}, whichever account is picked for new threads.`}
         </DialogDescription>
         {sessions?.some((s) => s.open) && (
           <p className="text-xs text-muted-foreground">You can import a session that's still open in a terminal. The two then carry on separately, but both change files in the same folder.</p>

@@ -1,20 +1,21 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
+import type { AccountKey } from "@shared/accounts";
 import type { ProviderId } from "@shared/providers";
 import type { PlanUsageReport } from "./runner";
-import { USAGE_POLL_MS, USAGE_STALE_MS, type UsageReader, UsageRefresher } from "./usageRefresh";
+import { USAGE_POLL_MS, USAGE_STALE_MS, type UsageRefreshHooks, UsageRefresher } from "./usageRefresh";
 
 const report = (utilization: number): PlanUsageReport => ({ windows: [{ id: "seven_day", utilization, resetsAt: null, status: "allowed" }], complete: false });
 
 /** A refresher on a fake clock, whose reads answer with `answer` (a report, null, or a throw). */
-function setUp(options: { providers?: ProviderId[]; answer?: UsageReader } = {}) {
+function setUp(options: { providers?: ProviderId[]; answer?: UsageRefreshHooks["read"] } = {}) {
   let now = 1_000_000;
-  const reported: Partial<Record<ProviderId, number>> = {};
-  const applied: { provider: ProviderId; report: PlanUsageReport }[] = [];
+  const reported: Partial<Record<AccountKey, number>> = {};
+  const applied: { provider: AccountKey; report: PlanUsageReport }[] = [];
   const outcomes: string[] = [];
-  const read = vi.fn<UsageReader>(options.answer ?? (async () => report(0.5)));
+  const read = vi.fn<UsageRefreshHooks["read"]>(options.answer ?? (async () => report(0.5)));
   const refresher = new UsageRefresher({
     read,
-    providers: () => options.providers ?? ["claude"],
+    accounts: () => options.providers ?? ["claude"],
     reportedAt: (p) => reported[p],
     apply: (provider, r) => {
       applied.push({ provider, report: r });
@@ -80,7 +81,7 @@ describe("UsageRefresher", () => {
     const t = setUp({ answer: async () => { throw new Error("offline"); } });
     const refresher = new UsageRefresher({
       read: t.read,
-      providers: () => ["claude"],
+      accounts: () => ["claude"],
       reportedAt: () => undefined,
       apply: () => { throw new Error("nothing should be applied"); },
       now: t.now,
@@ -198,7 +199,7 @@ describe("UsageRefresher", () => {
         reads++;
         return new Promise((_, reject) => signal.addEventListener("abort", () => reject(signal.reason)));
       },
-      providers: () => ["claude"],
+      accounts: () => ["claude"],
       reportedAt: () => undefined,
       apply: () => true,
       now: () => now,
@@ -247,7 +248,7 @@ describe("UsageRefresher", () => {
   it("counts a read that was all an old copy as failed", async () => {
     const outcomes: string[] = [];
     const t = setUp();
-    const refresher = new UsageRefresher({ read: t.read, providers: () => ["claude"], reportedAt: () => undefined, apply: () => false, now: t.now, outcome: (_, o) => outcomes.push(o) });
+    const refresher = new UsageRefresher({ read: t.read, accounts: () => ["claude"], reportedAt: () => undefined, apply: () => false, now: t.now, outcome: (_, o) => outcomes.push(o) });
     await refresher.refresh();
     expect(outcomes).toEqual(["failed"]);
     // And backs off: the next read waits two minutes.
@@ -275,5 +276,19 @@ describe("UsageRefresher", () => {
     t.advance(2 * 60_000);
     await t.refresher.refresh();
     expect(t.read).toHaveBeenCalledTimes(3);
+  });
+
+  it("drops what a read brings that was going when its provider was forgotten", async () => {
+    const answers: ((r: PlanUsageReport) => void)[] = [];
+    const t = setUp({ answer: () => new Promise((resolve) => answers.push(resolve)) });
+    void t.refresher.refresh();
+    t.refresher.forget("claude");
+    const again = t.refresher.refresh();
+    answers[1](report(0.2));
+    await again;
+    answers[0](report(0.9));
+    await t.settle();
+    expect(t.applied.map((a) => a.report.windows[0].utilization)).toEqual([0.2]);
+    expect(t.outcomes).toEqual(["read"]);
   });
 });

@@ -316,7 +316,7 @@ export function useBackendState() {
         case "codex-tokens-updated":
           break; // Only the history view needs request counts.
         case "usage-updated":
-          usageSync.change((u) => ({ ...u, [e.provider]: e.usage }));
+          usageSync.change((u) => ({ ...u, [e.account]: e.usage }));
           break;
         case "thread-titling":
           titlingSync.change((s) => toggled(s, e.threadId, e.titling));

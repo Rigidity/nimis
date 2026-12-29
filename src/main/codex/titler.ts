@@ -1,5 +1,7 @@
 import { tmpdir } from "node:os";
-import { renderTitlePrompt, type TitleContext, type TitleReply, type Titler, TITLE_PROMPT } from "../titler";
+import { accountEnv } from "../accounts";
+import { confirmCodexAccount } from "./account";
+import { renderTitlePrompt, type CompletionModel, type TitleContext, type TitleReply, type Titler, TITLE_PROMPT } from "../titler";
 import { codexInput, isObj, type Json } from "./events";
 import { CodexConnection, processTransport, type TransportFactory } from "./rpc";
 
@@ -10,12 +12,12 @@ import { CodexConnection, processTransport, type TransportFactory } from "./rpc"
 export class CodexTitler implements Titler {
   constructor(private transport: TransportFactory = processTransport) {}
 
-  async generate(context: TitleContext, signal: AbortSignal, utility: { model: string }): Promise<TitleReply> {
+  async generate(context: TitleContext, signal: AbortSignal, utility: Omit<CompletionModel, "provider">): Promise<TitleReply> {
     return this.complete(TITLE_PROMPT, renderTitlePrompt(context), signal, utility);
   }
 
-  async complete(system: string, prompt: string, signal: AbortSignal, utility: { model: string }): Promise<TitleReply> {
-    const conn = new CodexConnection(this.transport(tmpdir()));
+  async complete(system: string, prompt: string, signal: AbortSignal, utility: Omit<CompletionModel, "provider">): Promise<TitleReply> {
+    const conn = new CodexConnection(this.transport(tmpdir(), undefined, undefined, accountEnv(utility.login)));
     let finish!: (text: string) => void;
     let fail!: (error: Error) => void;
     const answered = new Promise<string>((resolve, reject) => {
@@ -40,7 +42,7 @@ export class CodexTitler implements Titler {
     // Nothing should ask, but anything that does is refused.
     conn.onRequest(async () => ({ decision: "decline" }));
     const ask = async () => {
-      await conn.initialize();
+      await confirmCodexAccount(conn, await conn.initialize(), utility.login);
       const started = await conn.request<Json>("thread/start", {
         cwd: tmpdir(),
         model: utility.model,

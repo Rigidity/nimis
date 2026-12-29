@@ -2,6 +2,7 @@ import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { beforeEach, expect, it, vi } from "vitest";
 import { TooltipProvider } from "@/components/ui/tooltip";
+import { existingAccount, type ProviderAccount } from "@shared/accounts";
 import type { Schedule, Settings, Thread } from "@shared/types";
 import { drafts, DraftStore, openDraftKey, scheduleDraftKey } from "./drafts";
 import { readForm, writeForm } from "./keptForm";
@@ -59,11 +60,11 @@ it("drops the Briefing box from every kept form, and starts a new thread from on
   expect(store.get(scheduleDraftKey("broken"))).toBe("{");
 });
 
-function card(lastError: string | null, patch: Partial<Schedule> = {}, threads: Thread[] = []) {
+function card(lastError: string | null, patch: Partial<Schedule> = {}, threads: Thread[] = [], accounts?: ProviderAccount[]) {
   const schedule = { id: "s", name: "Follow up", when: { kind: "once", at: 1 }, prompt: "check",
     route: { delivery: "assistant", primaryId: "a" }, nextRunAt: null, lastRunAt: null, lastError, ...patch } as Schedule;
   return renderToStaticMarkup(createElement(TooltipProvider, { children: createElement(ScheduleCard, {
-    schedule, threads, projects: [], openThread: () => {}, onEdit: () => {},
+    schedule, threads, accounts, projects: [], openThread: () => {}, onEdit: () => {},
   }) }));
 }
 
@@ -98,4 +99,21 @@ it("links back to a settled creator until a queued one-off is sent", () => {
   expect(html).toContain("Planning");
   expect(html).toContain("resume the recipient");
   expect(html).not.toContain("Choose Run now");
+});
+
+it("names the account it was given, and why that can't be used", () => {
+  const work: ProviderAccount = { ...existingAccount("claude"), key: "claude:work", label: "Work" };
+  const meta = (accounts: ProviderAccount[], account?: ProviderAccount["key"], over: Partial<Schedule> = {}) => card(null, { route: undefined, threadId: null, nextRunAt: Date.now() + 60_000, workspace: "local", account, ...over }, [], accounts).replace(/<[^>]*>/g, "").replaceAll("&#x27;", "'");
+  expect(meta([existingAccount("claude"), work])).not.toContain("Claude Code");
+  expect(meta([existingAccount("claude"), work], work.key)).toMatch(/new local thread · Claude Code \(Work\)(?!:|,)/);
+  expect(meta([existingAccount("claude"), { ...work, off: true }], work.key)).toContain("Claude Code (Work): turned off, so this won't run");
+  expect(meta([existingAccount("claude"), { ...work, off: true }], work.key)).toContain("Next try");
+  // It has run already, and won't again.
+  expect(meta([existingAccount("claude"), { ...work, off: true }], work.key, { nextRunAt: null })).not.toMatch(/won't run|Next/);
+  expect(meta([existingAccount("claude")], work.key)).toContain("Claude Code (removed account), so this won't run");
+  // Nobody picked it, but it stays on the account of the thread that set it up.
+  expect(meta([existingAccount("claude"), work], undefined, { staysOn: work.key })).toMatch(/· Claude Code \(Work\)(?!:|,)/);
+  const unticked = [{ ...existingAccount("claude"), automatic: false }, { ...work, automatic: false }];
+  expect(meta(unticked)).toContain("Automatic: no account is ready, so this won't run");
+  expect(meta(unticked, undefined, { threadId: "t" })).not.toContain("won't run");
 });

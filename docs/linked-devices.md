@@ -1,6 +1,6 @@
 # Linked computers
 
-Link the computers you own, Macs and Linux PCs alike, to see each one's threads in the others' sidebars and carry on with them from there. A thread stays on the computer it was started on: its files, sign-ins and usage are that computer's.
+Link the computers you own, Macs and Linux PCs alike, to see each one's threads in the others' sidebars and carry on with them from there. A thread stays on the computer it was started on: its files, sign-ins, [accounts](accounts.md) and usage are that computer's.
 
 - **Only link computers you own.** Each one gets full access to all the others: read threads and assistant conversations, answer approvals, run paid work and setup scripts, update Nimis, and add or remove computers.
 - **There's no main computer.** Any of them can add or remove others.
