@@ -1,6 +1,7 @@
 // The dashboard's backend half (see src/shared/dashboard.ts): what the user does there, and getting
 // their answers to the threads that asked. dashboardAgents.ts has the agents' half.
 
+import { LINKED_CLIENT, questionSource } from "./linkedQuestions";
 import { randomUUID } from "node:crypto";
 import {
   DASHBOARD_LIMITS, isQuestion, QUESTION_MODES,
@@ -32,8 +33,8 @@ export interface DashboardHost {
   now(): number;
   update(id: string, patch: Partial<Thread>): void;
   emit(event: BackendEvent): void;
-  /** Whether a thread on a linked computer leads this one. */
-  ledElsewhere(id: string): boolean;
+  /** Whether the initiating computer can only receive questions in chat. */
+  needsNative(id: string): boolean;
   /** Why the thread can't be sent anything, now or once it's free, or null. */
   unreachable(id: string): string | null;
   /** The message with answers that waits in the thread's queue, untouched, if there is one. */
@@ -117,6 +118,7 @@ export class Dashboard {
 
   /** An answer in a queue that's paused waits for the user to resume it. */
   private shown = (item: DashboardItem): DashboardItem => {
+    if (isQuestion(item) && item.threadId && this.store.getValue(questionSource(item.threadId))) item.linkedOrigin = true;
     const { answer } = item;
     if (answer?.delivery !== "queued" || !answer.messageId) return item;
     const queue = this.host.queued(answer.messageId);
@@ -174,7 +176,7 @@ export class Dashboard {
   reopen(id: string): DashboardItem {
     const item = this.store.dashboard.get(id);
     if (!item) throw new Error("That item is no longer on the dashboard.");
-    if (item.state !== "closed") return item;
+    if (item.state !== "closed") return this.shown(item);
     if (!["chat", "settled", "dismissed", "unreviewed"].includes(item.closed!.reason)) throw new Error("Change its answer instead.");
     const chat = item.closed!.reason === "chat";
     // What another thread took for an answer mustn't reach the one that asked.
@@ -188,12 +190,12 @@ export class Dashboard {
     // Its thread went ahead on an answer the user says they didn't give.
     if (chat && item.answer?.delivery === "sent" && isQuestion(open) && open.threadId) this.host.note(open.threadId, notAnsweredNote(open), true);
     this.changed();
-    return open;
+    return this.shown(open);
   }
 
   /** Throws if the thread can't ask that way. */
   checkMode(threadId: string, mode: QuestionMode | null): void {
-    if (mode !== "ask" && this.host.ledElsewhere(threadId)) throw new Error("A thread on a linked computer leads this one, so it always stops and asks. Its questions only get there that way.");
+    if (mode !== "ask" && this.host.needsNative(threadId)) throw new Error("A linked computer leads this thread and can only receive questions in chat. Check versions and control access.");
   }
 
   setMode(threadId: string, mode: QuestionMode | null): void {
@@ -261,7 +263,7 @@ export class Dashboard {
     try {
       // An assistant's project holds only the assistant.
       const project = this.store.getProject(item.projectId)?.assistant ? NO_PROJECT : item.projectId;
-      // Its title says what was asked, which linked desktops aren't shown while any thread is hidden.
+      // Its title could repeat a question from a hidden or deleted thread.
       const thread = await this.host.createThread(project, answersMessage([this.told(item, answer, "it's gone")]), item.body.question, [this.reply(item, answer)],
         this.store.hasHiddenThreads());
       dashboard.takeOut(id);
@@ -288,7 +290,8 @@ export class Dashboard {
     const { dashboard } = this.store;
     const item = this.question(answer.itemId);
     const asker = from === item.threadId ? null : this.unreachable(item);
-    const to = asker === null ? item.threadId : item.leadId && this.host.unreachable(item.leadId) === null ? item.leadId : null;
+    const lead = item.leadId && this.canNotify(answer, item.leadId) ? item.leadId : null;
+    const to = asker === null ? item.threadId : lead && this.host.unreachable(lead) === null ? lead : null;
     if (to && to === from) {
       this.takeBack(item.id, answer.id);
       dashboard.assign(item.id, to);
@@ -357,7 +360,17 @@ export class Dashboard {
     return new Set([...sent.map((a) => a.answerId), ...answers.filter((a) => a.delivery === "sent").map((a) => a.id)]);
   }
 
+  // Only the owning computer can address hidden work. Check again when a queued answer arrives.
+  private canNotify(answer: DashboardAnswer, threadId: string): boolean {
+    return answer.client !== LINKED_CLIENT || !this.store.isHiddenFromComputers(threadId);
+  }
+
   private told(item: QuestionItem, answer: DashboardAnswer, passedOn: string | null): Told {
+    const { decided } = item.body;
+    if (decided && answer.client === LINKED_CLIENT) {
+      const reliedOnBy = decided.reliedOnBy.filter(r => !r.threadId || this.canNotify(answer, r.threadId));
+      item = { ...item, body: { ...item.body, decided: { ...decided, reliedOnBy } } };
+    }
     const others = this.store.dashboard.answers(item.id).filter((a) => a.id !== answer.id && a.revision === answer.revision && a.kind !== "ask-back" && !a.takenBack);
     const sent = others.length ? this.toldOf(item.id) : new Set();
     const earlier = others.filter((a) => sent.has(a.id));
@@ -381,7 +394,7 @@ export class Dashboard {
     const answer = this.store.dashboard.getAnswer(answerId);
     const item = answer && this.store.dashboard.get(answer.itemId);
     if (!item || !isQuestion(item)) return;
-    const relied = (item.body.decided?.reliedOnBy ?? []).filter((r) => r.threadId && r.threadId !== item.threadId);
+    const relied = (item.body.decided?.reliedOnBy ?? []).filter((r) => r.threadId && r.threadId !== item.threadId && this.canNotify(answer, r.threadId));
     for (const { threadId, label } of relied.slice(0, MAX_RELIED_TOLD)) this.host.note(threadId!, reliedOnNote({ item, answer }, label));
   }
 

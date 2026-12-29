@@ -10,6 +10,9 @@ import { DashboardPage, holdingFirst, liveKey, summary } from "./DashboardPage";
 import { Items, JustOpened } from "./parts";
 import { SavedQuestion } from "./Questions";
 import { Report } from "./Report";
+import { DraftStore } from "../drafts";
+import { linkedQuestions } from "./LinkedQuestions";
+import type { DesktopState } from "@shared/desktop";
 import { DashboardButton } from "./DashboardButton";
 import { dashboard, needsYou, type ReadyItem, type ReviewPr, type WaitingItem } from "./model";
 import type { Outcome } from "./notes";
@@ -161,9 +164,21 @@ const link = (n: number, checks: string, extra: object = {}) => ({ kind: "github
   pr: { checks, review: null, unresolved: 0, conflicts: false, below: null }, ...extra }) as unknown as Thread["links"][number];
 const live = (threads: Thread[] = [], stopped: string[] = []): DashboardLive =>
   ({ since: 1, merged: {}, open: Object.fromEntries(threads.map((t) => [t.id, { stopped: t.status === "idle" ? stopped.includes(t.id) : null, coordinators: [], heardBy: [] }])) });
-const page = (threads: Thread[], loaded = true, from = store(), failure?: string, linked: number | null = null) => html(createElement(DashboardPage, {
-  projects: [{ id: "web", name: "web", githubRepo: "acme/web" } as never], threads, waiting: needsYou({ threads, approvals: [] }), saved: from, tasks: {}, settings: null, loadRemoteImages: false, loaded, failure, linked, onOpen: vi.fn(),
+const page = (threads: Thread[], loaded = true, from = store(), failure?: string, linked: number | null = null, questions?: ReturnType<typeof linkedQuestions>) => html(createElement(DashboardPage, {
+  projects: [{ id: "web", name: "web", githubRepo: "acme/web" } as never], threads, waiting: needsYou({ threads, approvals: [] }), saved: from, tasks: {}, settings: null, loadRemoteImages: false, loaded, failure, linked, questions, onOpen: vi.fn(),
 }));
+
+it("doesn’t announce an all-clear while the first linked question check is pending or failed", () => {
+  Object.assign(state, { live: live(), failed: null });
+  const checking = linkedQuestions(undefined, false, vi.fn(), () => new DraftStore(() => undefined));
+  const pending = page([], true, store(), undefined, null, checking);
+  expect(pending).toContain("Loading…");
+  expect(pending).not.toMatch(/caught up|Nothing needs you/);
+  const questions = linkedQuestions(undefined, true, vi.fn(), () => new DraftStore(() => undefined));
+  const failed = page([], true, store(), undefined, null, questions);
+  expect(failed).toContain("Can’t check questions on linked computers");
+  expect(failed).not.toMatch(/caught up|Nothing needs you/);
+});
 
 it("claims nothing before it knows, and records no look until then", () => {
   Object.assign(state, { live: live(), failed: null });
@@ -677,6 +692,45 @@ it("doesn't turn a dismissed PR into forgotten work and shows it again after a n
   expect(page(threads, true, saved)).toContain("Change 1");
 });
 
+it("labels linked questions, counts them once and hides stale actions while disconnected", () => {
+  const peer: DesktopState = {
+    id: "this", name: "Studio", device: "abcdef123", trustId: "trust", online: true,
+    features: [], jobs: [], projects: [], lan: { enabled: true, discovery: false, addresses: [], discovered: [] },
+    questions: [saved("booking"), choice("email", "soon")].map(item => ({ ...item, receipt: "r" })),
+  };
+  const render = (online: boolean, failed = false) => {
+    const questions = linkedQuestions([{ ...peer, online }], failed, vi.fn(), () => new DraftStore(() => undefined));
+    return { ...questions, text: html(createElement("main", null, questions.cards)) };
+  };
+  const linked = render(true);
+  expect(linked).toMatchObject({ waiting: 1, decided: 1, needs: 2 });
+  expect(linked.text).toContain("Questions from Studio");
+  expect(linked.text.match(/>Keep booking\?<\/span>/g)).toHaveLength(1);
+  expect(linked.text.match(/<textarea/g)).toHaveLength(1);
+  expect(linked.text).toContain('aria-label="Reply to: Keep booking?"');
+  expect(linked.text).not.toContain("Ask back");
+  peer.questions![0].unanswered = true;
+  expect(render(true).text).toContain("stopped without answering");
+  expect(linked.text).not.toContain("More for this question");
+  expect(render(false)).toMatchObject({ needs: 0, unavailable: expect.stringContaining("offline") });
+  expect(render(true, true).text).not.toContain("Keep booking");
+  expect(toCard(saved("booking", { linkedOrigin: true }), { paired: false, client: "me" }).projectName).toContain("This computer");
+
+  // Linked cards and the local Ship checks share the page.
+  const threads = [readyPr(1, null), readyPr(2, null)];
+  for (const t of threads) t.links[0].pr!.head = t.id.repeat(40);
+  Object.assign(state, { live: live(threads), failed: null });
+  const notes = threads.map(t => marked(t.links[0].ref, t.id));
+  const items = store([...notes, saved("local", { pr: "acme/web#1" })],
+    [notSent("delivery", { threadId: threads[0].id })]);
+  const together = page(threads, true, items, undefined, 0, linked);
+  expect(together).toContain("2 waiting for you · 1 decided for now");
+  expect(together).toMatch(/Stuck.*Keep delivery.*Not sent/s);
+  expect(together).toContain("Questions from Studio");
+  expect(together).toContain("Question open");
+  expect(together).not.toContain('aria-label="Ship · acme/web#1"');
+  expect(together).toContain('aria-label="Ship · acme/web#2"');
+});
 
 it("offers one shortcut per complete review, including collapsed stacks, and holds it for open questions", () => {
   const threads = [readyPr(1, null), readyPr(2, 1), readyPr(3, null)];

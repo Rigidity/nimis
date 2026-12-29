@@ -3,6 +3,7 @@ import type { PrAssignment } from "./workDecision";
 
 /** The longest message, denial reason or answer an agent sends to a paired desktop. */
 export const PAIRED_TEXT_MAX = 32000;
+export const LINKED_ANSWER_UNCONFIRMED = "Couldn’t confirm the answer. Check the owning computer before sending again.";
 
 export interface DesktopJob {
   activity?: { updatedAt: number; tasks: number; decisions: number };
@@ -19,6 +20,10 @@ export interface DesktopJob {
   pending?: string;
   error?: string;
 }
+/** A live question from the owning computer. The draft ID lasts for the pairing, the receipt for the current grant and wording. */
+export type LinkedQuestion = Pick<import("./dashboard").QuestionItem,
+  "id" | "revision" | "body" | "threadTitle" | "projectName" | "createdAt" | "stage" | "outdated" | "pr"> & { receipt: string; unanswered?: boolean };
+
 export interface LinkedReady {
   readyAt?: number;
   missingBase?: boolean;
@@ -36,6 +41,8 @@ export interface LinkedReady {
 }
 
 export interface DesktopState {
+  /** Human dashboard only, including a paired phone without access to the full directory. */
+  questions?: LinkedQuestion[];
   /** Absent while offline, on an older version or without thread sharing. */
   readyPrs?: LinkedReady[];
   /** A worker here owns these decisions, including any blocked or dismissed PRs. */
@@ -97,6 +104,7 @@ export interface DesktopUpdate {
   failed?: string;
 }
 export interface DesktopResponse {
+  answerDelivery?: import("./dashboard").AnswerDelivery;
   sent?: import("./dashboardReview").ReplySent;
   missingThread?: true;
   directory?: DesktopDirectory;
@@ -122,6 +130,9 @@ export type DesktopAction =
   /** `have` lists the directoryKeys of the directories the asker holds, which come back without the directory. */
   | { op: "state"; have?: string[] }
   | { op: "view"; device: string; trustId: string }
+  | { op: "answerLinked"; device: string; trustId: string; answer: {
+      receipt: string; response: { choice: string | null; note: string };
+    } }
   | { op: "dismissReady"; device: string; trustId: string; dismiss: string }
   | { op: "endRolling"; id: string }
   | { op: "lan"; enabled: boolean; discovery: boolean; manual?: string }
@@ -157,6 +168,7 @@ export type SidebarAction =
   | { action: "unsnooze" | "settle" | "unsettle" | "regenerate" };
 
 export interface DesktopDirectory extends Omit<DesktopView, "work"> {
+  questions?: LinkedQuestion[];
   /** Older hosts omit sidebar. View-only hosts omit mutation revisions. */
   sidebar?: {
     revisions?: Record<string, string>;
@@ -233,7 +245,11 @@ export const heldDirectories = (state: DesktopState | undefined) =>
 export function withDirectories(had: DesktopState | undefined, next: DesktopState | undefined): DesktopState | undefined {
   if (!next?.peers?.length) return next;
   const held = new Map(had?.peers?.map((p) => [p.directoryKey, p.directory]));
-  const peers = next.peers.map((p) => (p.directoryKey && !p.directory ? { ...p, directory: held.get(p.directoryKey) } : p));
+  const peers = next.peers.map((p) => {
+    if (!p.directoryKey || p.directory) return p;
+    const directory = held.get(p.directoryKey);
+    return { ...p, directory, questions: directory?.questions };
+  });
   // The top level repeats the first Mac's fields.
-  return { ...next, peers, directory: peers[0].directory };
+  return { ...next, peers, directory: peers[0].directory, questions: peers[0].questions };
 }

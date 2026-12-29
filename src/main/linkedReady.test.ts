@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { reviewTarget } from "@shared/dashboardReview";
 import { expect, it, onTestFinished } from "vitest";
 import type { DesktopAction } from "@shared/desktop";
@@ -24,6 +25,32 @@ async function worker(b: Awaited<ReturnType<typeof setup>>["b"], number = 12, be
   const mark = (notReady?: string) => backend.notes.markReady(id, { pr, ...note, ...(notReady ? { notReady } : { reviewedHead: liveHead(backend, id, pr) }), ...(below && { stackTitle: "Receipts" }) });
   return { id, mark, item: await mark() };
 }
+
+it("refreshes linked PRs and questions together without one action resolving the other", async () => {
+  const { b, x } = await setup();
+  const t = await worker(b);
+  await b.backend.updateSettings({ questionModes: { own: "dashboard", agents: "ask" } });
+  const { device, trustId, directory } = x.state();
+  const target = { device: device!, trustId: trustId! };
+  const { created } = await x.ui({ op: "thread", ...target, grant: directory!.grant, request: {
+    kind: "create", operation: randomUUID(), id: b.project.id, text: "askuser", workspace: "local", revision: directory!.defaults.revision,
+  } });
+  await waitFor(() => b.statusOf(created!) === "idle", "question");
+  await x.poll();
+  const { questions, readyPrs } = x.state();
+  expect(questions).toHaveLength(1);
+  expect(readyPrs).toMatchObject([{ ref, note }]);
+  await x.ui({ op: "dismissReady", ...target, dismiss: readyPrs![0].dismiss! });
+  expect(x.state().readyPrs).toEqual([]);
+  expect(x.state().questions).toEqual(questions);
+  b.backend.dashboard.reopen(t.item.id);
+  await x.poll();
+  await x.ui({ op: "answerLinked", ...target, answer: {
+    receipt: questions![0].receipt, response: { choice: questions![0].body.options[0].label, note: "" },
+  } });
+  expect(x.state().questions).toEqual([]);
+  expect(x.state().readyPrs).toMatchObject([{ ref, note }]);
+});
 
 it("shares one live note over loopback, revalidates concurrent actions and refreshes after a merge offline", async () => {
   const { a, b, x, y } = await setup(true);

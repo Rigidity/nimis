@@ -51,6 +51,8 @@ It doesn't stop work already running there, delete anything it copied, or change
 
 ## Using threads on another computer
 
+For work started on one computer from another, [dashboard questions](dashboard.md#linked-computers) can be answered on either computer or its paired phone when both are up to date and share control.
+
 Click a linked computer's thread to open it. You can read its whole history, send messages, answer its requests and see its changes.
 
 - **Start one** with the **+** beside a project in that computer's section, or choose the computer under **Run on**. Check **Run on** first: the new-thread page can open on the computer you last used for that repository. The thread uses the project's defaults on that computer, or else that computer's own.
@@ -148,9 +150,9 @@ Before each run of a schedule that an agent on another computer made, Nimis chec
 
 ## Ready PRs
 
-With both computers updated, the [dashboard](dashboard.md#linked-computers) shows ready PRs alongside local ones. It reads them from their own computer over the existing thread connection. View access lets you read them. Control also lets you reply to that PR’s worker from a computer and dismiss the current note there, including from your paired phone. A phone gets only this list in addition to its usual access. A missing list is labeled until the connection can refresh it.
+With both computers updated, the [dashboard](dashboard.md#linked-computers) shows ready PRs alongside local ones. It reads them from their own computer over the existing thread connection. View access lets you read them. Control also lets you reply to that PR’s worker from a computer and dismiss the current note there, including from your paired phone. A phone gets the shared PRs and questions without access to the full thread list. A missing list is labeled until the connection can refresh it.
 
-Hidden threads contribute no rows or counts. While any threads are hidden, including deleted hidden threads, free text in PR notes stays on that computer because a coordinator can have written about other work. Questions, choices, results and suggestions stay there too.
+Hidden threads contribute no rows or counts. While any threads are hidden, including deleted hidden threads, free text in PR notes stays on that computer because a coordinator can have written about other work. Results and suggestions stay there too. Questions and choices from visible threads stay shared with the computer that started them, even if the text mentions private work.
 
 ## Hide threads from other computers
 
@@ -169,6 +171,7 @@ Right-click a thread and check **Hide from other computers**, or use the command
 
 Hiding takes effect within seconds. A computer that's offline can show the thread's last title until it reconnects. The thread keeps working, but this happens to what other computers set up for it:
 
+- Its open dashboard questions disappear from the other computer. You can still answer them on the computer running the thread. Questions from other visible threads stay shared.
 - Watches end with a note that the thread can't be reached.
 - Assignments end as unavailable. Once the agent has been told, showing the thread again doesn't bring them back.
 - Runs scheduled from there are skipped while it's hidden, including one-time ones. A follow-up you asked for that waits until the thread is idle still runs.
@@ -179,7 +182,7 @@ Nimis leaves a hidden thread out of what it writes itself in visible threads, su
 
 It can't do that for everything:
 
-- What you or an agent wrote isn't changed. A reply, title, branch, commit or PR can still mention the thread.
+- What you or an agent wrote isn't changed. A shared dashboard question, reply, title, branch, commit or PR can still mention the thread.
 - An approval about something else shows its call in full.
 - **Versions and updates** shows the branch and commit of a Nimis build, even one a hidden thread made.
 - When a hidden thread's agent messages, watches, starts or schedules a thread on another computer, its ID shows there.

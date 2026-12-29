@@ -207,6 +207,8 @@ export interface QuestionImage {
 }
 
 export interface DashboardItem<B extends DashboardBody = DashboardBody> {
+  /** On the owner's dashboard, for work started from a linked computer. */
+  linkedOrigin?: true;
   id: string;
   body: B;
   /** Local to the owning dashboard and its paired phones. Keep out of the shareable question text. */

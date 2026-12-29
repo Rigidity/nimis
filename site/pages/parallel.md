@@ -25,6 +25,6 @@ Pins for local and linked threads stay on the computer or browser where you set 
 
 ## Check the result
 
-Press ⌘D on Mac or Ctrl+D on Linux for **Dashboard**. Open **Waiting for you** to answer questions. Expand permission requests and check the actual command, files and project. Deny anything unexpected. A reply can start another agent turn.
+Press ⌘D on Mac or Ctrl+D on Linux for **Dashboard**. Open **Waiting for you** to answer local questions. For work started on a [linked computer](devices.md), check **Questions from** that computer. Expand permission requests and check the actual command, files and project. Deny anything unexpected. A reply can start another agent turn.
 
 Open each thread’s **Changes** to inspect the diff. If the agent started a local server, use **Browser** to try it. Ask for the tests it ran and what it skipped. Then [review the pull requests](review.md). To hand both tasks to one coordinator next time, [set up an assistant](assistant.md).

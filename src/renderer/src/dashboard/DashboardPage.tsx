@@ -28,6 +28,7 @@ import { submissions, subscribe } from "./submissions";
 import { Waiting } from "./Waiting";
 
 export interface DashboardProps {
+  questions?: ReturnType<typeof import("./LinkedQuestions").linkedQuestions>;
   /** In the sidebar's order, the assistants' homes and "no project" included. */
   projects: readonly Project[];
   threads: readonly Thread[];
@@ -56,7 +57,7 @@ export interface DashboardProps {
  * The page to come back to: what waits for the user, what's ready to look at and, folded, the rest.
  * Each part is its own component, and shows nothing while it's empty.
  */
-export function DashboardPage({ projects, threads, waiting, saved, tasks, settings, loadRemoteImages, loaded, failure, linked, peers = [], peerError = false, onPeer, visit, onOpen }: DashboardProps) {
+export function DashboardPage({ questions: linkedQuestions, projects, threads, waiting, saved, tasks, settings, loadRemoteImages, loaded, failure, linked, peers = [], peerError = false, onPeer, visit, onOpen }: DashboardProps) {
   const { live, failed, retry } = useDashboardLive(useMemo(() => liveKey(threads, tasks), [threads, tasks]), loaded);
   const [reading, setReading] = useState<string | null>(null);
   const { cards, snapshot } = saved;
@@ -108,17 +109,20 @@ export function DashboardPage({ projects, threads, waiting, saved, tasks, settin
     if (visit) page.current?.querySelector("h1")?.focus({ preventScroll: true });
   }, [visit]);
 
-  const counts = { waiting: model.waiting.length + asked.length, decided: cards?.decided.length ?? 0, ready: model.reviews.length + model.ready.filter(i => i.kind === "report").length + shared.ready.length, trying: shared.trying.length, stuck: model.stuck.length, held: model.held.length };
+  const counts = { waiting: model.waiting.length + asked.length + (linkedQuestions?.waiting ?? 0), decided: (cards?.decided.length ?? 0) + (linkedQuestions?.decided ?? 0), ready: model.reviews.length + model.ready.filter(i => i.kind === "report").length + shared.ready.length, trying: shared.trying.length, stuck: model.stuck.length, held: model.held.length };
   const clear = !counts.waiting && !counts.decided && !counts.ready && !counts.stuck && !counts.trying && !counts.held;
   const nothing = clear && !model.progress.some((p) => p.unread);
   const answered = cards ? answeredCards(cards, live?.since ?? null).filter(c => !moved.has(c.id)) : [];
-  const unknown = failed !== null || saved.failed !== null;
+  const unknown = linkedQuestions?.pending || failed !== null || saved.failed !== null || (linked === null && !!linkedQuestions?.unavailable);
   return (
     <div ref={page} {...{ [SCROLLER]: "" }} className="overflow-y-auto pointer-coarse:overscroll-none">
       <div className="mx-auto flex w-full max-w-190 flex-col gap-7 px-6 pt-13 pb-10 max-md:px-4 max-md:pt-4">
         <header>
           <h1 tabIndex={-1} className="text-xl font-semibold tracking-tight">Dashboard</h1>
-          <p role="status" className="mt-1 text-muted-foreground">{!loaded && failure ? "" : !ready ? "Loading…" : !(clear && (unknown || !nothing)) && summary(counts, linked)}</p>
+          <p role="status" className="mt-1 text-muted-foreground">{!loaded && failure ? "" : !ready || (clear && linkedQuestions?.pending) ? "Loading…" : !(clear && (unknown || !nothing)) && summary(counts, linked)}</p>
+          {linkedQuestions?.unavailable && <p role="status" className="mt-1 text-sm text-muted-foreground wrap-anywhere">
+            Can’t check questions on {linkedQuestions.unavailable}. Check the dashboard there for earlier questions. New work may ask in chat.
+          </p>}
           {(missing.length > 0 || peerError) && <p role="status" className="mt-1 text-sm text-muted-foreground wrap-anywhere">
             Can’t check ready PRs on {missing.join(", ") || "linked computers — couldn’t refresh"}.
           </p>}
@@ -132,6 +136,7 @@ export function DashboardPage({ projects, threads, waiting, saved, tasks, settin
             <RoleReviewProviders.Provider value={settings?.providers}>
               <Waiting items={model.waiting} tasks={tasks} asked={asked} actions={actions} nameOf={nameOf} onOpen={onOpen} />
             </RoleReviewProviders.Provider>
+            {linkedQuestions?.cards}
             {cards && <DecidedForNow items={cards.decided} actions={actions} />}
             <Ready actions={actions} questions={questions} reviews={model.reviews} paired={peers.length > 0} onPeer={onPeer} items={model.ready} held={model.held} stuck={model.stuck} outcomes={shared.ready} threads={threads} nameOf={nameOf} reading={reading} setReading={setReading} context={context} />
             <ThingsToTry items={shared.trying} later={shared.later} threads={threads} nameOf={nameOf} reading={reading} setReading={setReading} context={context} />

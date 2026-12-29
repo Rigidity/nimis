@@ -20,7 +20,7 @@ To get back to it from anywhere, use the **Dashboard** row at the top of the sid
 | **Done** | What merged or was settled since you last looked |
 | **Answered questions** | What you answered since you last looked, and what an agent closed because you answered in the chat or it no longer matters. You can change an answer or undo that here |
 
-The number on the button and the sidebar row counts **Waiting for you**, and choices under **Decided for now** that are about to get harder to change. Finished work isn't in it, but keeps its dot in the sidebar until you read it.
+The number on the button and the sidebar row counts **Waiting for you** and choices under **Decided for now** that are about to get harder to change. Under **Questions from** another computer, it counts all open questions and only the choices about to get harder to change. Finished work isn't in it, but keeps its dot in the sidebar until you read it.
 
 Changes you requested stay in In progress while the thread runs, including background commands and resumed work. Once it finishes, any change it hasn’t confirmed moves to Stuck.
 
@@ -84,9 +84,9 @@ These controls work on this computer and its paired phones. They don’t organiz
 
 ## What you can do there
 
-Each row shows the item and a few details. Select the row for the rest. **Open** takes you to the thread. On narrow screens, pull requests and stacks have **Open thread** inside the expanded row. A question is its line's title. When an agent asks several at once, the title is its own labels for them, such as "Format and Columns". A permission's title is what the agent says the command is for, or the file or tool it would use. That's the agent's own wording, so check the full request before you allow it.
+Each row shows the item and a few details. Select the row for the rest. For threads on this computer, **Open** takes you to the thread. On narrow screens, pull requests and stacks have **Open thread** inside the expanded row. A question is its line's title. When an agent asks several at once, the title is its own labels for them, such as "Format and Columns". A permission's title is what the agent says the command is for, or the file or tool it would use. That's the agent's own wording, so check the full request before you allow it.
 
-- **Answer a question.** The first one is open. Answering it opens the next. Your draft is the same one you'd see in the thread.
+- **Answer a question.** The first one is open. Answering it opens the next. For threads on this computer, the dashboard and chat share a draft.
 - **Keep or change a choice made for now.** One is open at a time.
 - **Review a permission or safety check.** Opening it shows the same full request and controls as the thread: a command or an edit as itself, and anything else by name and value, with nothing left out. Allow it or deny it, with a reason where supported. If several wait, open each separately. Only the first answer to that exact request counts. If a command or patch is missing, you can only deny it. Proposals still use their own review forms. A paired phone can cancel a browser profile change, but only the computer running Nimis can approve it.
 - **Reply to a report.** Opening it marks it read. Send a follow-up, or say to settle the thread if you're done. The report stays listed until you close it or the thread starts work again.
@@ -133,7 +133,7 @@ To choose for one thread, use **When it has a question** in its menu. Scheduled 
 
 With the last two, agents are still told to wait for your answer on anything destructive, public or hard to reverse, on spending, accounts, credentials, security and privacy, and on anything you told them to ask about. In Plan mode a thread always stops and asks. Permissions and safety checks don't change.
 
-A running thread hears about a change with the next message it gets, unless that's a slash command. A thread led from a linked computer always stops and asks, because dashboard questions don't reach the thread leading it.
+A running thread hears about a change with the next message it gets, unless that's a slash command.
 
 ## The morning recap
 
@@ -141,10 +141,20 @@ If you use [phone notifications](github.md#alerts) with quiet hours, one line ar
 
 ## Linked computers
 
+When you or an agent start work on another [linked computer](linked-devices.md), its question setting applies. Work you start uses **Threads you start**. Work an agent or schedule starts uses **Assistant, agents and schedules**. Threads already set to stop and ask keep that setting.
+
+On current versions with control access, open dashboard questions and choices made for now appear on both computers and their paired phones. **Questions from** names the computer running the thread. Answer there or on the computer that started it. On the initiating computer, these rows have their own drafts and no **Open** button. The row disappears when the computer running the thread accepts an answer from either dashboard. The computer running the thread accepts the first answer to the current wording. You can also ask something back in the same reply field. To change a previous answer, use the computer running the thread. Only an explicit answer counts.
+
+While disconnected, use the dashboard on the computer running the work. The other list refreshes when the connection returns. If sending fails, check there before trying again.
+
+Hiding a thread removes its questions from the other computer on the next refresh. The computer running the thread rejects replies from there as soon as you hide it. Answer outstanding questions where the thread runs. New questions in that hidden thread use chat until you show it again. Hiding or deleting a thread leaves other threads’ questions available. Text in a visible question can still mention private work. Changing a choice from a linked computer won’t notify hidden threads that depend on it. A question passed from a worker to its lead stays on the computer running the work.
+
+Older links use questions in chat for delegated work.
+
 **Ready to look at** includes ready PRs from online [linked computers](linked-devices.md), each with its computer and full PR number. A review recorded there while checks run counts once they pass. What isn't ready there, and why, stays on that computer's dashboard. Update Nimis on both computers. A paired phone sees the same list as its computer. When a computer is offline, stops sharing threads or runs an older version, the heading says which list is missing. It comes back after a fresh check.
 
 A linked row shows the agent’s note when available. Its external link opens the full description on GitHub. On a computer, **Open** goes to the worker. With control, you can also reply in the row. The **Ship** shortcut is unavailable for linked PRs and stacks containing them because the dashboard cannot verify all their commits and open questions. Stacks with linked PRs still count as one review. Open a member to reply about that PR alone, on its own computer. A paired phone can read the row and open GitHub. Send replies from a computer.
 
 On a linked row with control, **Take off this list** asks you to confirm the PR and computer before dismissing its note. On view-only links, dismiss it on the owning computer. On a local row, you can undo dismissal. If only your computer can see a stack’s base, the row explains why the owner can’t confirm dismissal. If the note changed in the meantime, check the latest version. A merge, close, new blocker, dismissal or agent marking it no longer ready removes the row on the next refresh. There is no copy to maintain. When the computer has hidden threads, the note text stays there. If two computers already have separate marks for the same PR, Nimis prefers the worker over an assistant and breaks ties by thread ID. With one-way sharing, the computer that can see both follows the other computer’s decision. Remove old duplicate links once you see the worker’s mark. A duplicate stays out of view during a disconnect while its local note is unchanged.
 
-The other sections, including questions, choices, results and suggestions, belong to the computer you're using. Each computer has its own settings for questions. Under the heading is how many threads on other computers need you, unread ones included. The sidebar lists them.
+Results and suggestions stay on the computer you're using. Under the heading is how many threads on other computers need you, unread ones included. The sidebar lists them.

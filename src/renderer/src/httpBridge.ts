@@ -1,3 +1,4 @@
+import { LINKED_ANSWER_UNCONFIRMED, type DesktopAction } from "@shared/desktop";
 import { bindApiCalls } from "@shared/apiCalls";
 import { type SentEvent, unpackPartial } from "@shared/partialDelta";
 import type { BackendEvent, NimisApi } from "@shared/types";
@@ -157,6 +158,7 @@ export function installHttpBridge(): void {
       body = await res.json();
     } catch {
       // Every answer from Nimis is JSON. Without one, the connection failed or a proxy in between answered.
+      if (name === "desktop" && (args[0] as DesktopAction)?.op === "answerLinked") throw new Error(LINKED_ANSWER_UNCONFIRMED);
       throw new Error(UNCONFIRMED[name] ?? UNREACHABLE);
     }
     // Remote access, from a device that was revoked (or never paired): pair it again.

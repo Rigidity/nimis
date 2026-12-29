@@ -256,7 +256,7 @@ Pass `image` on the question or an option, for example `{"source":"attachment","
 
 Before telling you a PR is ready, an agent must make sure it's on the dashboard. For a linked worker, `list_dashboard` with scope `all` includes `linkedReady` with the computer, PR and worker ID on online control links. Only the worker or a coordinator on its computer can mark it. Ask that worker to use `mark_ready` if needed. Don't link its PR to a different thread to put it on the dashboard. A passing CI reminder requests a decision and grants no additional authority.
 
-Dashboard questions cover threads on this computer. Agents can't ask through it for threads on [linked computers](linked-devices.md), which have dashboards of their own. While any thread is hidden from them, or once you've deleted a hidden one, a thread you start with an answer or from a suggestion is hidden too, because its title says what was asked or suggested. It stays hidden until you show it.
+Agents manage dashboard questions on the computer running their thread. For work started from a [linked computer](dashboard.md#linked-computers), you can also answer there when sharing is available. While any thread is hidden from them, or once you've deleted a hidden one, a thread you start with an answer or from a suggestion is hidden too, because its title says what was asked or suggested. It stays hidden until you show it.
 
 ## The browser
 
