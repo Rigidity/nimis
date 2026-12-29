@@ -2642,7 +2642,8 @@ export class Backend {
 
   private scheduleAccount(s: StartsThreads): AccountKey | undefined {
     if (!startsThreads(s)) return undefined;
-    const provider = providerOfModel(s.model);
+    // An assistant's worker goes by what the assistant is on when it starts.
+    const provider = (s.route && this.store.getThread(s.route.primaryId)?.provider) ?? providerOfModel(s.model);
     return this.keptAccount(this.accountLead(provider, s.route?.primaryId, s.creatorId), provider);
   }
 
@@ -2854,10 +2855,7 @@ export class Backend {
   }
 
   listSchedules(): Schedule[] {
-    return this.scheduler.list().map((s) => {
-      const staysOn = s.account ? undefined : this.scheduleAccount(s);
-      return staysOn ? { ...s, staysOn } : s;
-    });
+    return this.scheduler.shown();
   }
 
   createSchedule(input: ScheduleInput): Schedule {
@@ -4179,7 +4177,7 @@ export class Backend {
       sessionId: null,
       provider,
       ...account,
-      workOf: fork?.origin.threadId ?? fromThread ?? request?.creator,
+      workOf: (on) => fork?.origin.threadId ?? this.accountLead(on, fromThread, request?.creator),
       model,
       permissionMode: input.permissionMode ?? defaults.defaultPermissionMode,
       effort: input.effort ?? defaults.defaultEffort,

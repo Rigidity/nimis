@@ -55,7 +55,7 @@ A paired phone shows the accounts and can start a thread on one, but adding and 
 ## Known limits
 
 - A thread can't move to another account of the same provider.
-- Nimis doesn't check who the existing sign-in is, except when you check an added account. Sign in there to an account you've also added, and its usage counts twice in the average until you sign back.
-- Versions of Nimis from before accounts don't know them. If you go back to one, it runs every thread on the existing sign-in, and gives that the conversation of a Claude Code thread from an added account. Don't continue those threads there.
+- Nimis doesn't check who the existing sign-in is, except when you check an added account. Sign in there to an account you've also added, and both work, but its usage counts twice in the average until you sign back.
+- Versions of Nimis from before accounts don't know them. If you go back to one, it runs every thread on the existing sign-in, and gives that the conversation of a Claude Code thread from an added account. Don't continue those threads there. It also puts a schedule you set to an account back on Automatic when it runs or changes it, so pick the account again afterwards.
 - Codex keeps an added account's sign-in in a file in its folder, readable only by your user. If your organization requires the system keyring, Nimis refuses the account.
 - Codex threads in Plan mode and Codex side chats can't read Codex's existing sign-in or the folders of added accounts, except that a thread in Plan mode can read its own account's folder, apart from the sign-in. In the other modes, and in Claude Code, an agent can read what your user can, as it always could.

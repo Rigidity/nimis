@@ -1,6 +1,6 @@
 import { requeueAction } from "./dashboardActions";
 import { isOrdinary } from "@shared/privacy";
-import { type AccountKey, isExisting, threadAccount } from "@shared/accounts";
+import { type AccountKey, accountProvider, isExisting, threadAccount } from "@shared/accounts";
 import { NO_PROJECT, TURN_BOUNDARY_KINDS, turnSource, type ReplyBlock } from "@shared/types";
 import { type UnreadMessage, unreadMessages } from "@shared/unreadMessages";
 import { cleanProjectDefaults } from "@shared/projectDefaults";
@@ -1614,8 +1614,11 @@ function toThread(r: Row, links: ThreadLink[]): Thread {
     branch: (r.branch as string | null) ?? null,
     sessionId: (r.session_id as string | null) ?? null,
     provider: isProviderId(r.provider) ? r.provider : DEFAULT_PROVIDER,
-    ...(typeof r.account === "string" && { account: r.account as AccountKey }),
-    ...(r.account_pinned === 1 && { accountPinned: true as const }),
+    // A build from before accounts can have moved it to the other provider since.
+    ...((typeof r.account !== "string" || accountProvider(r.account as AccountKey) === r.provider) && {
+      ...(typeof r.account === "string" && { account: r.account as AccountKey }),
+      ...(r.account_pinned === 1 && { accountPinned: true as const }),
+    }),
     model: (r.model as string | null) ?? null,
     permissionMode: r.permission_mode as PermissionMode,
     effort: r.effort as EffortLevel,
@@ -2039,7 +2042,7 @@ export class Store {
     this.assertRemovable(id);
     if (id === NO_PROJECT) throw new Error("Unknown project.");
     this.deletingThreads(() => {
-      for (const row of this.db.prepare("SELECT id FROM threads WHERE project_id = ?").all(id)) this.saveLineage(String(row.id), String(row.id));
+      for (const row of this.db.prepare("SELECT id FROM threads WHERE project_id = ?").all(id)) this.saveLineage(String(row.id));
       // Removing a project cascades to its threads without calling deleteThread.
       this.db.prepare("DELETE FROM settings WHERE key IN (SELECT 'questionSource:' || id FROM threads WHERE project_id = ?)").run(id);
       this.db.prepare("DELETE FROM projects WHERE id = ?").run(id);
@@ -2346,8 +2349,8 @@ export class Store {
     forkedFrom?: ForkOrigin | null;
     parentId?: string | null;
     assistant?: boolean;
-    /** The thread whose work this one carries on, if any (see workAccount). */
-    workOf?: string;
+    /** The thread whose work on a provider this one carries on, if any (see workAccount). */
+    workOf?: (provider: ProviderId) => string | undefined;
   }): Thread {
     if (!isOrdinary(t)) throw new Error("Private threads can't be created.");
     if ([t.id, t.parentId, t.forkedFrom?.threadId].some(id => id && this.isLocalOnly(id))) throw new Error("Thread unavailable.");
@@ -2559,8 +2562,12 @@ export class Store {
   }
 
   /** Has `id`'s work go by the accounts `from`'s does now, where its own events don't say. */
-  private saveLineage(id: string, from: string): void {
-    const accounts = Object.fromEntries(PROVIDER_IDS.map((provider) => [provider, this.workAccount(from, provider)]));
+  private saveLineage(id: string, from: (provider: ProviderId) => string | undefined = () => id): void {
+    const accounts = Object.fromEntries(PROVIDER_IDS.flatMap((provider) => {
+      const source = from(provider);
+      const account = source === undefined ? undefined : this.workAccount(source, provider);
+      return account ? [[provider, account]] : [];
+    }));
     this.db.prepare("INSERT OR REPLACE INTO account_lineage VALUES (?, ?)").run(id, JSON.stringify(accounts));
   }
 
@@ -2865,7 +2872,7 @@ export class Store {
     // The memory note, one a former private assistant left, goes with it. Also called inside replaceAssistant's transaction.
     this.deletingThreads(() => {
       this.db.prepare("DELETE FROM settings WHERE key IN (?, ?, ?)").run("pairedLead:" + id, "questionSource:" + id, privateMemoryKey(id));
-      this.saveLineage(id, id);
+      this.saveLineage(id);
       this.db.prepare("DELETE FROM threads WHERE id = ?").run(id);
     });
   }

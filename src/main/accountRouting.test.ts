@@ -335,6 +335,19 @@ describe("an account's own state", () => {
     expect(t.accountOf(held)).toBe(work);
   });
 
+  it.each(["off", "removed"] as const)("lets a thread and its queue move to the other provider once it's %s", async (how) => {
+    const t = await setup();
+    const work = await t.add("claude", "Work");
+    const id = await t.busy("claude", { account: work });
+    t.backend.sendMessage(id, "queued");
+    if (how === "off") t.backend.updateAccount(work, { off: true });
+    else t.backend.removeAccount(work);
+    await waitFor(() => t.statusOf(id) === "idle", "its thread to stop");
+    expect(t.backend.getQueue(id).paused).toMatch(how === "off" ? /couldn't be used/ : /was removed/);
+    await t.backend.switchProvider(id, { provider: "codex", model: MODELS.codex });
+    expect(t.backend.getQueue(id)).toMatchObject({ paused: "The thread moved to Codex. Resume to send these.", items: [{ text: "queued" }] });
+  });
+
   it("stops its threads for good when it's removed", async () => {
     const t = await setup();
     const work = await t.add("claude", "Work");
@@ -940,6 +953,10 @@ describe("schedules", () => {
     await expect(t.backend.runScheduleNow(id)).rejects.toThrow(/not ready/);
     await t.backend.updateSettings({ usageStopPercent: null });
 
+    // The list the page is sent on a change says so too.
+    t.backend.setSchedulePaused(id, true);
+    expect(t.events.findLast((e) => e.type === "schedules-changed")).toMatchObject({ schedules: [{ id, paused: true, staysOn: personal }] });
+
     // Nor can it write what a worker on another account is sent.
     const elsewhere = await call(other, "create_schedule", { requestId: "new", input: { ...input, prompt: "quiet: mine" } });
     expect(elsewhere.error).toBeNull();
@@ -947,6 +964,37 @@ describe("schedules", () => {
     const edit = () => ({ id: elsewhere.id, expectedUpdatedAt: t.store.getSchedule(elsewhere.id)!.updatedAt, userRequested: true, input });
     expect((await call(lead, "update_schedule", edit())).error).toMatch(/This thread's work stays on its account/);
     expect(t.store.getSchedule(elsewhere.id)!.prompt).toBe("quiet: mine");
+  });
+
+  it("an assistant on the other provider carries out for a thread come back to the account it came from", async () => {
+    const t = await scheduling();
+    const personal = await t.add("claude", "Personal", false);
+    await t.backend.updateSettings({ defaultModel: MODELS.codex });
+    const assistant = await t.backend.createAssistant({ permissionMode: "bypassPermissions" });
+    expect(t.thread(assistant.id)!.provider).toBe("codex");
+    const role = t.backend.createTemplate({ kind: "role", projectId: t.project.id, name: "Check", text: "quiet: check", workspace: null, permissionMode: null, effort: null, model: null });
+    const lead = await t.finished("claude", { account: personal, permissionMode: "bypassPermissions" });
+    const made = await nimisMcp(t.backend, lead).call("create_schedule", { requestId: "new", input: { projectId: t.project.id, name: "Check", prompt: "quiet: what I know", when: { kind: "cron", cron: "0 * * * *" }, primaryId: assistant.id, workspace: "local", threadId: null, condition: "ready", delivery: "worker", roleId: role.id } });
+    expect(made.isError, JSON.stringify(made.content)).toBeFalsy();
+    const { id } = JSON.parse(made.content[0].text!) as { id: string };
+    expect(await t.run(id)).toBe("codex");
+    const worker = t.store.getSchedule(id)!.lastThreadId!;
+    expect(t.store.workAccount(worker, "claude")).toEqual({ key: personal, pinned: true });
+    expect(t.accountOf((await t.start("claude", {}, worker)).id)).toBe(personal);
+  });
+
+  it("an agent can't pick an account for its own work", async () => {
+    const t = await scheduling();
+    const work = await t.add("claude", "Work");
+    const agent = await t.finished("claude", { permissionMode: "bypassPermissions" });
+    const count = t.backend.listThreads().length;
+    const { account: _account, ...task } = t.task;
+    for (const [tool, args] of [["create_thread", { watch: [], prompt: "more", workspace: "local", provider: "claude", account: work }], ["create_schedule", { requestId: "new", input: { ...task, name: "Check", account: work } }]] as const) {
+      const refused = await nimisMcp(t.backend, agent).call(tool, args as never).catch((err: Error) => ({ isError: true, content: [{ text: err.message }] }));
+      expect(refused).toMatchObject({ isError: true, content: [{ text: expect.stringMatching(/account/) }] });
+    }
+    expect(t.backend.listThreads()).toHaveLength(count);
+    expect(t.backend.listSchedules()).toEqual([]);
   });
 
   it("an agent changes for the user keep the account the user picked", async () => {

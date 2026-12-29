@@ -253,8 +253,9 @@ export class Accounts {
 
   /**
    * Asks the provider who the added account is signed in as, and has it stay that for good: its threads, and
-   * all that comes from them, are that person's. Refuses one that's already here under another name, as its
-   * usage and limits would be counted twice. One that was in use and is refused can't be used until it passes.
+   * all that comes from them, are that person's. The first time, refuses one that's already here under another
+   * name, as its usage and limits would be counted twice. Later it only has to be who it was, whoever the existing
+   * sign-in has become. One that was in use and is refused can't be used until it passes.
    */
   async verify(key: AccountKey): Promise<AccountCheck> {
     const account = this.mustGet(key);
@@ -267,15 +268,17 @@ export class Accounts {
       if (err instanceof NotSubscription) this.refuse(key, err.message);
       throw err;
     });
+    const known = this.saved().find((a) => a.key === key)?.identity;
+    const unchanged = !!known && sameIdentity(known, identity);
     // Not signed in, or on an API key, it can't be the same subscription. Anything else has to be known.
-    const existing = await ask(null).catch((err: unknown) => {
+    const existing = unchanged ? null : await ask(null).catch((err: unknown) => {
       if (err instanceof NotSubscription) return null;
       throw new Error(`Nimis couldn't tell this account from the existing sign-in. ${err instanceof Error ? err.message : err}`);
     });
     const saved = this.saved();
     const before = saved.find((a) => a.key === key);
     if (!before) throw new Error("That account was removed.");
-    const same = existing && maybeSame(existing.identity, identity) ? this.mustGet(account.provider).label
+    const same = unchanged ? undefined : existing && maybeSame(existing.identity, identity) ? this.mustGet(account.provider).label
       : saved.find((a) => a.key !== key && a.identity && accountProvider(a.key) === account.provider && maybeSame(a.identity, identity))?.label;
     const refuse = (why: string): never => {
       this.refuse(key, why);

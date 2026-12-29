@@ -96,6 +96,24 @@ describe("accounts", () => {
     expect(accounts.of("claude").map((x) => x.checked)).toEqual([true, true, true]);
   });
 
+  it("stay who they are when the existing sign-in becomes the same person", async () => {
+    const users: Record<string, Identity | Error> = { claude: identityOf("me", "home") };
+    const { accounts } = setup(signedIn(users));
+    const key = accounts.add("claude", "Work");
+    users[key] = identityOf("me", "work");
+    await accounts.verify(key);
+    for (const existing of [identityOf("me", "work"), new Error("Timed out.")]) {
+      users.claude = existing;
+      await accounts.verify(key);
+      expect(accounts.get(key)).toMatchObject({ checked: true });
+      expect(accounts.login(key)).toMatchObject({ key });
+    }
+    // Someone new is still refused.
+    users.claude = identityOf("me", "home");
+    users[key] = identityOf("me", "home");
+    await expect(accounts.verify(key)).rejects.toThrow(/another account than the one you added/);
+  });
+
   it("are only refused for the existing sign-in when it's a subscription, or can't be told", async () => {
     const users: Record<string, Identity | Error> = { claude: new NotSubscription("An API key.") };
     const { accounts } = setup(signedIn(users));
@@ -103,7 +121,9 @@ describe("accounts", () => {
     users[key] = identityOf("me", "work");
     await accounts.verify(key);
     users.claude = new Error("Timed out.");
-    await expect(accounts.verify(key)).rejects.toThrow("Nimis couldn't tell this account from the existing sign-in. Timed out.");
+    const another = accounts.add("claude", "Client");
+    users[another] = identityOf("me", "client");
+    await expect(accounts.verify(another)).rejects.toThrow("Nimis couldn't tell this account from the existing sign-in. Timed out.");
   });
 
   it.each([

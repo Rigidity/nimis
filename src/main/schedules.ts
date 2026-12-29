@@ -384,6 +384,14 @@ export class Scheduler {
     return this.nextFrom({ when }, this.host.now());
   }
 
+  /** What the user sees: each with the account it stays on, if nobody picked that. */
+  shown(): Schedule[] {
+    return this.list().map((s) => {
+      const staysOn = s.account ? undefined : this.host.staysOn(s);
+      return staysOn ? { ...s, staysOn } : s;
+    });
+  }
+
   list(): Schedule[] {
     const schedules = this.store.listSchedules();
     const byId = new Map<string, Schedule>();
@@ -961,7 +969,7 @@ export class Scheduler {
 
   /** Tells the UI, and sets the timer for the next run. Also after something else removed schedules (a project). */
   changed(): void {
-    this.emit({ type: "schedules-changed", schedules: this.list() });
+    this.emit({ type: "schedules-changed", schedules: this.shown() });
     this.arm();
   }
 

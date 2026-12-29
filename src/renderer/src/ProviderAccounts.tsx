@@ -107,7 +107,7 @@ export function ProviderAccounts({ provider, accounts, stopped, on, remote }: { 
       {remote ? <p className="text-muted-foreground">Change accounts on the computer Nimis runs on.</p>
         : naming && !naming.account ? <NameForm label="" onSave={save} onCancel={cancelNaming} />
         : on && <Button variant="outline" size="sm" className="mt-1" data-focus="add" onClick={() => setNaming({})}><Plus /> Add {providerLabel(provider)} account</Button>}
-      {removing && <RemoveDialog account={removing} fallsTo={accounts.length === 2 && removing.automatic && !accounts[0].automatic ? accounts[0].label : undefined} onClose={() => setRemoving(null)} fallback={() => root.current?.querySelector<HTMLElement>(`[data-focus="${removing.key}"], [data-focus="add"]`) ?? null} />}
+      {removing && <RemoveDialog account={removing} fallsTo={accounts.length === 2 && !accounts[0].automatic ? accounts[0].label : undefined} onClose={() => setRemoving(null)} fallback={() => root.current?.querySelector<HTMLElement>(`[data-focus="${removing.key}"], [data-focus="add"]`) ?? null} />}
     </div>
   );
 }
