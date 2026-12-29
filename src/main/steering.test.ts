@@ -477,6 +477,17 @@ describe("CI news while a turn runs", () => {
     t.release();
   });
 
+  it.each([[false, "hold"], [true, "Leave #1 unmerged for now."]])("waits behind another agent's hold or correction (correction: %s)", async (correction, text) => {
+    const t = await watching();
+    t.about();
+    t.backend.sendMessage(t.self, text, t.worker);
+    if (correction) t.backend["queueAuthors"].set(t.backend.getQueue(t.self).items[0].id, { sender: t.worker, correction, agentMessage: true });
+    t.deliver(t.ci);
+    expect(t.steered()).toEqual([]);
+    expect(t.queued()).toHaveLength(2);
+    t.release();
+  });
+
   it("waits for the user at the usage stop", async () => {
     const t = await watching();
     vi.spyOn(t.backend as unknown as { stopped(): object }, "stopped").mockReturnValue({ provider: "claude", percent: 90, window: { id: "seven_day", utilization: 95 }, liftsAt: null });

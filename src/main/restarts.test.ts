@@ -638,7 +638,7 @@ describe("resuming after a restart", () => {
     await t.backend.interruptThread("t", { fromThread, pauseQueue: true });
     expect(t.store.unreadMessages("t").has("second")).toBe(true);
     expect(t.queued("t")).toEqual([...(fromThread ? ["do not merge"] : []), "and lint"]);
-    expect(t.backend.getQueue("t").paused).not.toBeNull();
+    expect(t.backend.getQueue("t").paused).toBe("The turn was stopped.");
   });
 
   it.each(["while it waits to resume", "as Nimis quit"])("holds the queue if the user stopped the turn %s with something of theirs unread", async (when) => {

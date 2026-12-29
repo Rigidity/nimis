@@ -134,7 +134,7 @@ A message the agent never read because the turn was stopped, crashed or reached 
 - **A next step you chose on the dashboard:** the same as yours, and it still counts as your choice.
 - **Your answers from [the dashboard](dashboard.md):** send them again or change them there, on the computer the thread is on. The dashboard has them as you gave them there, without edits you made in the queue. The queue pauses for them too.
 - **Another thread's:** **Send again** sends it at the end of the queue if the thread is busy. It still counts as that thread's message, not yours.
-- **An update on checks or a pull request that had [joined the turn](#writing-while-an-agent-works):** it comes again. After **Stop**, one on checks can start a new turn at once, unless a message of yours went unread too. **Stop and pause** always holds it.
+- **An update on checks or a pull request that had [joined the turn](#writing-while-an-agent-works):** it comes again, unless Nimis closed before the agent read it. After **Stop**, one on checks can start a new turn at once, unless a message of yours went unread too. **Stop and pause** always holds it.
 - **Other updates from Nimis and scheduled messages:** they're labeled, but can't be sent again.
 
 **Send again** sends a message as it was, with its files.
@@ -146,11 +146,11 @@ The label shows on phones and [linked desktops](linked-devices.md) too, if the c
 A message is only labeled when Nimis knows it wasn't read:
 
 - **Claude Code** reports which messages a turn took in. After a crash or usage stop, Nimis labels those sent since the agent's last tool call finished. Stopping at the very moment it takes one in can label a message it had read.
-- **Codex** takes a steered message in almost at once, even while a command runs, and still knows it after a stop. Few are labeled as a result. If the turn finishes just as you press Stop, Nimis can't tell whether a message Codex had accepted was read, and doesn't label it.
+- **Codex** takes a steered message in almost at once, even while a command runs, and still knows it after a stop. Few are labeled as a result. If the turn finishes just as you press Stop, Nimis can't tell whether a message Codex had accepted was read, and doesn't label it. After a crash, a failed turn or a usage stop it can't tell either, so nothing is labeled or sent again.
 
 ## Writing while an agent works
 
-What you send to a working thread joins the current turn by default. The agent reads it after its current step and carries on, so corrections and follow-ups don't wait for the turn to end. Dictated messages, hands-free conversations and comments on changes work the same way. Messages from the [voice shortcut](voice.md) wait for a turn of their own. If Claude is only watching CI, with `gh pr checks --watch` say, that moves to the background so it can read your message, unless it's [resolving a conflict](github.md#automatic-base-conflict-resolution) by itself. Once sent, a message can't be edited or withdrawn. If you stop the turn before the agent reads it, it's marked [Not read](#messages-a-stop-left-unread) and you can send it again.
+What you send to a working thread joins the current turn by default. The agent reads it after its current step and carries on, so corrections and follow-ups don't wait for the turn to end. Dictated messages, hands-free conversations and comments on changes work the same way. Messages from the [voice shortcut](voice.md) or glasses wait for a turn of their own. If Claude is only watching CI, with `gh pr checks --watch` say, that moves to the background so it can read your message, unless it's [resolving a conflict](github.md#automatic-base-conflict-resolution) by itself. Once sent, a message can't be edited or withdrawn. If you stop the turn before the agent reads it, it's marked [Not read](#messages-a-stop-left-unread) and you can send it again.
 
 **To start something separate**, choose **Queue for after this turn**, the list icon near **Send** (**Queue** on a phone), or press Option-Return (Alt+Enter on Windows and Linux). It waits in the queue for a turn of its own. Later corrections still go to the current turn ahead of it, so if you change your mind, edit or remove it in the queue. To add it to the current turn after all, choose **Send** on it, then **Steer**.
 

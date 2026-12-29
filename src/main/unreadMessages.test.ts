@@ -294,6 +294,20 @@ it("sends what the user wrote while their Stop was landing, unless something wai
   expect([t.queued(t.id), !!t.backend.getQueue(t.id).paused]).toEqual([["a new assignment", "stop there"], true]);
 });
 
+it("holds what the user wrote between an agent's stop and their own", async () => {
+  const t = await start(["hello"]);
+  await t.steerMine("do not merge");
+  const stops = [t.backend.interruptThread(t.id, { fromThread: t.idle[0], pauseQueue: false })];
+  t.backend.sendUserMessage(t.id, "then merge it", undefined, false, undefined, true);
+  // A moment later, before the first lands.
+  const now = vi.spyOn(Date, "now").mockReturnValue(Date.now() + 5);
+  stops.push(t.backend.interruptThread(t.id));
+  now.mockRestore();
+  await Promise.all(stops);
+  await waitFor(() => t.statusOf(t.id) === "idle", "the stop");
+  expect([t.queued(t.id), t.backend.getQueue(t.id).paused]).toEqual([["then merge it"], UNREAD_PAUSE]);
+});
+
 it.each<[string, (stops: { user(): Promise<void>; agent(): Promise<void> }) => Promise<void>[]]>([
   ["the agent first", ({ user, agent }) => [agent(), user()]],
   ["the user first", ({ user, agent }) => [user(), agent()]],

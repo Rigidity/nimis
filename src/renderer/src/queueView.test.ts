@@ -13,7 +13,7 @@ describe("queueHint", () => {
   });
 
   it("says what to do first when something the user sent went unread", () => {
-    expect(queueHint(queue([item()], UNREAD_PAUSE), false)).toEqual({ text: "Paused: Something you sent wasn't read. Send it again, then resume.", tone: "warning" });
+    expect(queueHint(queue([item()], UNREAD_PAUSE), false)).toEqual({ text: "Paused: Something you sent wasn't read. Send it again if you still want it, then resume.", tone: "warning" });
   });
 
   it("doesn't suggest sending an outdated scheduled message", () => {

@@ -1020,7 +1020,7 @@ export const SESSION_CHECK_PAUSE = "Check that the earlier session stopped befor
 export const USER_PAUSE = "You paused the queue.";
 
 /** Something the user sent went unread, so what waited holds until they resume it. Saved too. */
-export const UNREAD_PAUSE = "Something you sent wasn't read. Send it again, then resume.";
+export const UNREAD_PAUSE = "Something you sent wasn't read. Send it again if you still want it, then resume.";
 
 /** Whether a pause for this reason also holds an empty queue. Only Resume ends it. */
 export const holdsEmptyQueue = (reason: string | null | undefined) => reason === SESSION_CHECK_PAUSE || reason === USER_PAUSE;

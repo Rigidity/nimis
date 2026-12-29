@@ -1,11 +1,11 @@
 import { randomUUID } from "node:crypto";
 import { reviewTarget } from "@shared/dashboardReview";
-import { expect, it, onTestFinished } from "vitest";
+import { expect, it, onTestFinished, type vi } from "vitest";
 import type { DesktopAction } from "@shared/desktop";
 import { call, freePort, pair } from "../test/pairedClient";
 import { setup, unpaired } from "../test/pairedDesktops";
 import { legacyPair } from "../test/legacyPair";
-import { waitFor, liveHead } from "../test/helpers";
+import { holdNextTurn, liveHead, waitFor } from "../test/helpers";
 import { FakeSpeech } from "../sandbox/fakeSpeech";
 import { createHandlers } from "./api";
 import { RemoteAccess, type CallTable } from "./remote";
@@ -513,6 +513,24 @@ it("binds a linked dashboard reply to the visible worker, turn and reviewed mark
   expect(JSON.stringify(b.backend.getEvents(t.id).findLast(e => e.event.kind === "user"))).not.toContain(other.id);
   b.backend.setHideFromComputers(t.id, true);
   await expect(reply(t.id, revision, current)).rejects.toThrow();
+});
+
+it("puts a linked dashboard reply about a PR into the worker's running turn, on its own computer", async () => {
+  const { b, x } = await setup();
+  const t = await worker(b);
+  const runner = b.runners.at(-1)!;
+  const release = holdNextTurn(runner);
+  b.backend.sendUserMessage(t.id, "the task");
+  await x.poll();
+  const peer = x.state().peers![0];
+  const base = { op: "thread" as const, trustId: peer.trustId!, device: peer.device!, grant: peer.directory!.grant };
+  const { conversation } = await x.ui({ ...base, request: { kind: "read", id: t.id, after: 0 } });
+  const mark = x.state().readyPrs!.find((r) => r.ref === ref)!.dismiss!;
+  expect((await x.ui({ ...base, request: { kind: "replyReady", id: t.id, revision: conversation!.revision, mark, text: "Ship it", operation: crypto.randomUUID() } })).sent).toBe("sent");
+  expect((runner.send as ReturnType<typeof vi.fn>).mock.calls.slice(1).map(([input, , priority]) => [(input as { text: string }).text.includes("Ship it"), priority])).toEqual([[true, "next"]]);
+  expect(b.queued(t.id)).toEqual([]);
+  release();
+  await waitFor(() => b.statusOf(t.id) === "idle", "the turn");
 });
 
 it.each(["auto", "plan"] as const)("elects a worker over its own coordinator across desktops (%s worker)", async mode => {
