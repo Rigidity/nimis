@@ -184,6 +184,8 @@ it("shows a stack that isn't ready apart from Ready, with why, its order and an 
   // Whose question it is, as an answer won't help the other.
   const asks = item({ ...question.body, kind: "question" }, { ...question, id: "q2", threadId: left[0].id, pr: "acme/web#1" });
   expect(page([note({}), { ...note({}), id: "two", threadId: "other", pr: "acme/web#2" }, asks], [{ ...left[0], status: "idle" }, left[1]] as Thread[])).toMatch(/#2 checks failed, nobody on it.*#1’s agent has a question/s);
+  // Each is said of the right agent when both show.
+  expect(page([note({}), { ...note({}), id: "two", threadId: "other", pr: "acme/web#2" }, asks], [{ ...left[0], status: "idle" }, { ...left[1], status: "running" }] as Thread[])).toMatch(/#2 checks failed<\/span> · its agent is working · <[^>]*>#1’s agent has a question/);
   // One that another thread asked has no agent here to name.
   expect(page([note({}), { ...note({}), id: "two", pr: "acme/web#2" }, item({ ...question.body, kind: "question" }, { ...question, id: "q3", threadId: "elsewhere", pr: "acme/web#2" })], stack)).toMatch(/#1 checks running.*question open.*web #1, #2/s);
   // One a request left out waits by itself, with nothing to ship it.

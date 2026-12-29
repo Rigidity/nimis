@@ -1092,7 +1092,9 @@ describe("submitted dashboard actions", () => {
     const two = show({ threads: [...threads, thread("c", { links: [...added({}).links, link("acme/web#4", { pr: pr({ below: 3 }) })] })], actions: [action] });
     expect([two.reviews, lines(two.held)]).toEqual([[], ["#3 marked ready, but not in your Ship request, #4 marked ready, but not in your Ship request"]]);
     const titled = show({ threads: [...threads, added({ checks: "pending" })], actions: [action],
-      notes: new Map([["acme/web#1", { body: { kind: "ready", notReady: null, stack: { title: "CSV import", at: 1 } } } as ReadyNote], ["acme/web#2", note()]]) });
+      notes: new Map([["acme/web#1", { body: { kind: "ready", notReady: null, stack: { title: "CSV import", at: 1 } } } as ReadyNote], ["acme/web#2", note()],
+        // Each PR keeps the title it was marked with.
+        ["acme/web#3", { body: { kind: "ready", notReady: null, stack: { title: "Old", at: 0 } } } as ReadyNote]]) });
     expect(titled.held[0].title).toBe("CSV import");
     // A reply about it is a request of its own.
     const reply = view({}, "queued", { threadId: "c", reviews: [{ ref: "acme/web#3", revision: "v" }], ship: false, status: "queued" });

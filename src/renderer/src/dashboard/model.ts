@@ -254,11 +254,12 @@ function openPrs(
     const doing = [thread, ...workers.map((w) => w.thread)].map(onIt).find(Boolean) ?? (lead && `is coordinated by ${lead.title}`);
     const left = prBlocker(link) ?? unmarked(notes, note);
     const reviewed = note?.body.reviewedHead && !note.body.notReady && (reviewGap(note.body, link.pr) ?? (left && "agent review done"));
+    const work = needsWork({ link, note }, notes);
     return {
       key, thread, link, note, lead, doing,
       blocker: reasons(left, reviewed),
-      stuck: needsWork({ link, note }, notes) && !doing,
-      needsWork: needsWork({ link, note }, notes),
+      stuck: work && !doing,
+      needsWork: work,
       // An assistant only follows PRs that aren't its own.
       forgottenBy: !notes || note || workers.some((w) => isBusy(w.thread, tasks)) ? [] : linked.map((l) => l.thread).filter((t) => t === thread || !t.assistant),
       below: link.pr?.below ? key.replace(/\d+$/, String(link.pr.below)) : undefined,

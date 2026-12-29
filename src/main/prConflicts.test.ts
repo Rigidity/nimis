@@ -1470,6 +1470,8 @@ describe("PR conflicts", () => {
       const first = await attempting();
       await first.backend.shutdown();
       const t = await restart(first);
+      t.store.dashboard.add({ body: { kind: "ready", changed: "It", tested: "Tests", lookClosely: null, notReady: null },
+        threadId: first.id, leadId: null, threadTitle: "Work", projectId: null, projectName: "app", pr: first.ref }, Date.now());
       vi.spyOn(FakeRunner.prototype, "send").mockImplementationOnce(function (this: FakeRunner, ...args) {
         vi.mocked(FakeRunner.prototype.send).mockRestore();
         this.conflictReply = "CONFLICT_RETRY";
@@ -1482,7 +1484,8 @@ describe("PR conflicts", () => {
       await waitFor(() => state(t, first.id)?.attempts === 3 && t.statusOf(first.id) === "idle", "the other attempts");
       const attempts = t.backend.getEvents(first.id).flatMap(({ event }) => event.kind === "user" ? event.text.match(/Attempt \d/) ?? [] : []);
       expect(attempts).toEqual(["Attempt 1", "Attempt 2", "Attempt 3"]);
-      expect(t.backend.getEvents(first.id).some(({ event }) => event.kind === "user" && event.text.includes("call mark_ready again for the new commit once review covers it"))).toBe(true);
+      // It wasn't marked ready at the first, so there was nothing to mark again.
+      expect(t.backend.getEvents(first.id).flatMap(({ event }) => event.kind === "user" && event.text.includes("Attempt ") ? [event.text.includes("call mark_ready again")] : [])).toEqual([false, true, true]);
       await t.backend.shutdown();
     });
 

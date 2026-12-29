@@ -104,7 +104,7 @@ export function Ready({ actions, questions = [], reviews, paired = false, onPeer
     const action = shipAction(prs, questions, viewing, conflicts);
     if (prs.length === 1) return show(first, action);
     const issues = prs.filter(p => p.blocker);
-    const title = stackTitle(prs.map(p => p.note)) ?? group.title;
+    const title = group.title ?? stackTitle(prs.map(p => p.note));
     // Opening anything else closes it, as it does a row.
     const open = reading === id || prs.some(p => p.id === reading);
     // What someone can act on comes before what only waits. Open, each PR gives its own.
@@ -118,9 +118,12 @@ export function Ready({ actions, questions = [], reviews, paired = false, onPeer
     const doing = (p: ReviewPr) => `${why === p ? "its" : `${name(p)}’s`} agent ${p.doing}`;
     const reason = why && <Problem>{name(why)} {why.blocker}{why.stuck && (onIt || asks) && ", nobody on it"}</Problem>;
     const question = asks ? doing(asks) : issues.length > 0 && questionOpen(prs, questions) && "question open";
+    const agents = [question && <Problem>{question}</Problem>, onIt && doing(onIt)];
+    // “Its” has to follow the PR it's about.
+    if (onIt && onIt === why) agents.reverse();
     const report = !open && prs.map(p => p.report?.prs).find(Boolean);
     const summary = dotted(issues.length > 0 && issues.length < prs.length && <Problem>{issues.length} blocked · Ship waits for all PRs</Problem>,
-      reason, report && <Problem>{report}</Problem>, question && <Problem>{question}</Problem>, onIt && doing(onIt),
+      reason, report && <Problem>{report}</Problem>, ...agents,
       `${nameOf(first.thread.projectId)} ${prList(prs, context.repoOf)}`, ...stackDetail(prs), !held.includes(group) && prAge(prs), prs.some(p => p.report?.unread) && "not read yet");
     return <Fold action={action} threadTitle={first.thread.title} key={id} id={id} icon={<Layers className={isReady(prs) ? "text-info" : "text-muted-foreground"} />} title={title ?? (group.rest ? "Rest of a stack" : "Stack")} count={group.rest ? `${title ? "rest of stack, " : ""}${prs.length} PRs` : `${title ? "stack " : ""}of ${prs.length}`}
       open={open} onToggle={() => setReading(open ? null : id)} summary={summary} onOpen={() => context.onOpen(first.thread.id)}>
