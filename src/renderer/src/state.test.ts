@@ -39,8 +39,7 @@ vi.mock("react", async importOriginal => ({
   },
   useCallback: (callback: unknown) => callback,
 }));
-const page = vi.hoisted(() => ({ viaHttp: false, collapseToolCalls: "routine" as "none" | "routine" }));
-vi.mock("./httpBridge", async importOriginal => ({ ...await importOriginal<typeof import("./httpBridge")>(), viaHttp: () => page.viaHttp }));
+const page = vi.hoisted(() => ({ collapseToolCalls: "routine" as "none" | "routine" }));
 vi.mock("./errors", async importOriginal => ({ ...await importOriginal<typeof import("./errors")>(), showError: vi.fn() }));
 vi.mock("./hostPlatform", () => ({ loadHostPlatform: vi.fn(async () => {}) }));
 vi.mock("./localWindow", () => ({ localWindow: vi.fn(() => true) }));
@@ -108,7 +107,7 @@ it("asks for only the events a thread's page lacks after a resync", async () => 
   await drain();
   emit({ type: "resync" });
   await drain();
-  expect(api.getEvents.mock.calls).toEqual([["t", { version: null, seq: 0, count: 0 }], ["t", { version: "a", seq: 2, count: 2 }]]);
+  expect(api.getEvents.mock.calls).toEqual([["t", { version: null, seq: 0, count: 0, leaveOutOldOutput: true }], ["t", { version: "a", seq: 2, count: 2, leaveOutOldOutput: true }]]);
   expect(render().timeline).toMatchObject({ events: [event(1), event(2), event(3)], loaded: true });
 });
 
@@ -248,12 +247,11 @@ it("says why a thread's queue, side chat and page couldn't be loaded, until they
   expect(render()).toMatchObject(there);
 });
 
-it("leaves out old tool output over HTTP, and puts it in the timeline when it's fetched", async () => {
-  onTestFinished(() => void Object.assign(page, { viaHttp: false, collapseToolCalls: "routine" }));
+it("leaves out old tool output on opening, and puts it in the timeline when it's fetched", async () => {
+  onTestFinished(() => void Object.assign(page, { collapseToolCalls: "routine" }));
   const first = { version: null, seq: 0, count: 0 };
   const event = (result: object, seq = 1) => ({ threadId: "t", seq, at: 1, event: { kind: "tool-results", results: [{ toolId: "a", isError: false, ...result }] } });
   const other = event({ text: "", leftOut: true }, 2);
-  page.viaHttp = true;
   const { api, render, emit } = mount();
   api.getEvents.mockResolvedValueOnce({ version: "a", events: [event({ text: "", leftOut: true }), other] });
   const { loadOutput } = render().timeline;
@@ -299,8 +297,8 @@ it("says where a thread may lack messages after a failed catch-up, and offers to
 });
 
 it("loads a thread once, with all tool output, when every card shows it", async () => {
-  onTestFinished(() => void Object.assign(page, { viaHttp: false, collapseToolCalls: "routine" }));
-  Object.assign(page, { viaHttp: true, collapseToolCalls: "none" });
+  onTestFinished(() => void Object.assign(page, { collapseToolCalls: "routine" }));
+  Object.assign(page, { collapseToolCalls: "none" });
   const { api, render } = mount();
   render();
   await drain();

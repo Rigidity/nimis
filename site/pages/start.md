@@ -35,6 +35,8 @@ Ready to make changes? [Run two tasks side by side](parallel.md).
 
 ## Find an earlier message
 
+Scroll up to load earlier messages. After jumping to an old message, scroll in either direction or choose **Jump to bottom** to return to the latest reply. In a long thread on this computer, opening an older tool call may take a moment while Nimis loads its output.
+
 In a thread or the Assistant, open **Turns** above the chat. Choose a message to jump to the turn it started. The list starts with your own messages, newest first. Check **Include messages from other threads** to see their requests too. Scheduled messages, automatic updates and messages without a recorded sender stay out of the list.
 
 Press **⌘F** on Mac or **Ctrl+F** elsewhere to focus **Search chat**. It searches saved messages and replies across the conversation, including earlier sessions and messages from other threads, regardless of the Turns filter. Press **Enter** for the next match, **Shift+Enter** for the previous one or **Esc** to clear. Tool output and sub-agent chats are separate.

@@ -6,6 +6,8 @@ import { DraftStore, threadDraftKey } from "./drafts";
 import { type PendingFile, pendingUploads, sendWithUploads, uploadsFor } from "./attachmentFiles";
 import { fetchThere, machineOf, pairedSession, setPairedPeers, startKey, takesCalls, unsure, withPairedThreads } from "./pairedApi";
 import { ownId, pairedId, pairedPart, pairedRef, pairedThread } from "./pairedId";
+import { restoredWindow, windowAfterGrowth } from "./timelineWindow";
+import { timelineSync } from "./mergeEvents";
 
 const ID = pairedId("trust", "t1");
 const peer = { trustId: "trust", device: "studio-device", name: "Studio", online: true, features: [PAIRED_CALLS_FEATURE], directory: { grant: "g", control: true, projects: [], threads: [{ id: "t1" }], tasks: {} } } as unknown as DesktopState;
@@ -511,6 +513,56 @@ it("reads the conversation once, then passes on what changes as this computer's 
     const reads = asked.length;
     await vi.advanceTimersByTimeAsync(10_000);
     expect(asked).toHaveLength(reads);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it("bounds a cached linked page while delayed history arrives, both reading and following", async () => {
+  vi.useFakeTimers();
+  try {
+    const session = pairedSession(ID);
+    let end = 500;
+    answer = async request => {
+      if (request.kind !== "read") return {};
+      await new Promise(resolve => setTimeout(resolve, 50));
+      const count = Math.min(500, end - request.after);
+      return {
+        conversation: conversation({ more: request.after + count < end }),
+        events: Array.from({ length: count }, (_, i) => stored(request.after + i + 1)),
+      };
+    };
+    const close = session.open();
+    await vi.advanceTimersByTimeAsync(60);
+    close();
+    end = 2000;
+    const reopened = pairedSession(ID);
+    const stop = reopened.open();
+    let events: StoredEvent[] = [];
+    const sync = timelineSync(ID, {
+      getEvents: api.getEvents, toolOutput: api.toolOutput, leaveOutOldOutput: true,
+      setEvents: next => { events = next; }, loaded: vi.fn(), missing: vi.fn(), gaps: vi.fn(), onError: vi.fn(),
+    });
+    const off = api.onEvent(sync.onEvent);
+    await sync.load();
+    expect(events).toHaveLength(500);
+    const reading = { range: restoredWindow(500, { from: 460, to: 500 }), rows: 500 };
+    const latest = { range: restoredWindow(500, "bottom"), rows: 500 };
+    for (const rows of [1000, 1500, 2000]) {
+      await vi.advanceTimersByTimeAsync(55);
+      expect(events).toEqual(reopened.events);
+      expect(events).toHaveLength(rows);
+      for (const page of [reading, latest]) {
+        page.range = windowAfterGrowth(page, rows, page === latest);
+        page.rows = rows;
+      }
+      expect(reading.range.from).toBe(460);
+      expect(reading.range.to).toBeLessThan(600);
+      expect(latest.range).toEqual({ from: rows - 40, to: undefined });
+    }
+    off();
+    stop();
+    sync.cancel();
   } finally {
     vi.useRealTimers();
   }

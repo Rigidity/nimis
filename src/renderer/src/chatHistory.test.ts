@@ -1,8 +1,8 @@
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
 import { withSenderNote } from "@shared/threadRefs";
 import type { StoredEvent, ThreadEvent } from "@shared/types";
 import { buildItems } from "./timelineItems";
-import { chatText, findInChat, turnEntries, turnStarts } from "./chatHistory";
+import { chatText, findInChat, prepareChat, turnEntries, turnStarts } from "./chatHistory";
 
 const stored = (...events: ThreadEvent[]): StoredEvent[] =>
   events.map((event, i) => ({ seq: i + 1, threadId: "t", at: i, event }));
@@ -126,4 +126,27 @@ it("ignores inline scripts removed by the chat sanitizer", () => {
     text: "Before <script>hiddenWords</script> after" }] }));
   expect(findInChat(items, "hiddenWords").count).toBe(0);
   expect(findInChat(items, "after").count).toBe(1);
+});
+
+it("yields while preparing visible Markdown, cancels and reuses it across searches and live events", async () => {
+  const items = buildItems(stored(...Array.from({ length: 200 }, (_, i): ThreadEvent =>
+    ({ kind: "reply", blocks: [{ type: "text", text: "item **" + i + "** [link](https://hidden.example)" }] }))));
+  const cache = new Map<string, string>();
+  const controller = new AbortController();
+  const now = vi.spyOn(performance, "now").mockReturnValueOnce(0).mockReturnValue(10);
+  try {
+    const preparing = prepareChat(items, cache, controller.signal);
+    expect(cache.size).toBe(1);
+    controller.abort();
+    await preparing;
+    expect(cache.size).toBe(1);
+  } finally {
+    now.mockRestore();
+  }
+  await prepareChat(items, cache, new AbortController().signal);
+  expect(cache.size).toBe(200);
+  expect(findInChat(items, "hidden.example", cache).count).toBe(0);
+  const live = findInChat([...items, { kind: "assistant-text", text: "item **0** again", key: "201.0" }], "item 0", cache);
+  expect(live.at(0)?.key).toBe("1.0");
+  expect(live.at(1)?.key).toBe("201.0");
 });

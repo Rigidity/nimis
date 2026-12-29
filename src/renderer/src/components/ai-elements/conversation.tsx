@@ -125,12 +125,13 @@ export type ConversationScrollButtonProps = ComponentProps<typeof Button>;
 
 export const ConversationScrollButton = ({
   className,
+  onClick,
   ...props
 }: ConversationScrollButtonProps) => {
   const { isAtBottom, moveTo } = useConversation();
 
   return (
-    !isAtBottom && (
+    (!isAtBottom || onClick) && (
       <Button
         className={cn(
           // nimis: solid in Dark too, since the conversation shows through the outline variant's fill.
@@ -138,7 +139,7 @@ export const ConversationScrollButton = ({
           className
         )}
         aria-label="Jump to bottom"
-        onClick={() => moveTo("bottom")}
+        onClick={event => { onClick?.(event); moveTo("bottom"); }}
         size="icon"
         type="button"
         variant="outline"

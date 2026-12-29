@@ -15,7 +15,8 @@ import { handleAgentRequest } from "./pairedAgents";
 import { replyCursor } from "./replyPage";
 import { parseForm } from "@shared/elicitation";
 import { createHandlers } from "./api";
-import { Desktops } from "./desktops";
+import { Desktops, packHistory, unpackHistory } from "./desktops";
+import { deflateRawSync } from "node:zlib";
 import { type DesktopDirectory, type DesktopState, heldDirectories, withDirectories } from "@shared/desktop";
 import { DEFAULT_WORKER_MODELS } from "@shared/workerModels";
 import * as desktopLan from "./desktopLan";
@@ -835,11 +836,58 @@ it("doesn't roll back a linked desktop's thread, and says where it is", async ()
   await expect(a.backend.rollbacks.run(id, 1, "")).rejects.toThrow(reason);
 });
 
+it("compresses only large history pages, accepts plain pages and caps expansion", () => {
+  const small = { events: [{ threadId: "t", seq: 1, at: 1, event: { kind: "error" as const, text: "hello" } }] };
+  expect(packHistory(small)).toBe(small);
+  const page = { events: Array.from({ length: 300 }, (_, seq) => ({ ...small.events[0], seq })) };
+  const packed = packHistory(page);
+  expect(JSON.stringify(packed).length).toBeLessThan(JSON.stringify(page).length / 2);
+  expect(unpackHistory(packed)).toEqual(page);
+  expect(unpackHistory(page)).toEqual(page);
+  const empty = (bytes: number) => ({ deflatedEvents: deflateRawSync("[" + " ".repeat(bytes - 2) + "]").toString("base64") });
+  expect(unpackHistory(empty(4 * 1024 * 1024))).toEqual({ events: [] });
+  expect(() => unpackHistory(empty(4 * 1024 * 1024 + 1))).toThrow();
+});
+
+it("filters before packing and still serves plain history to an older linked reader", async () => {
+  const { x, y, a } = await legacy();
+  const input = { projectId: a.project.id, workspace: "local" as const, prompt: "hello" };
+  const secret = await a.backend.createThread({ ...input, hideFromComputers: true });
+  const { id } = await a.backend.createThread(input);
+  a.store.appendEvent(id, { kind: "error", text: "Hidden " + secret.id });
+  a.store.appendEvent(id, { kind: "error", text: "Visible ".repeat(2000) });
+  const { call } = await share(x, y, "view");
+  const wire = y.transport;
+  let older = false;
+  let compressed = false;
+  y.transport = async (url, channel, bearer, body) => {
+    if (channel !== "human" || (body as { op?: string }).op !== "thread") return wire(url, channel, bearer, body);
+    const answer = await wire(url, channel, bearer, older ? { ...body as object, acceptDeflatedEvents: undefined } : body);
+    compressed = !!answer.deflatedEvents;
+    return answer;
+  };
+  const read = () => call({ kind: "read", id, after: 0 });
+  const first = await read();
+  expect(compressed).toBe(true);
+  expect(JSON.stringify(first.events)).not.toContain(secret.id);
+  expect(first.events).toEqual(a.backend.desktopView.events(a.backend.getEvents(id)));
+  older = true;
+  expect((await read()).events).toEqual(first.events);
+  expect(compressed).toBe(false);
+  // A single oversized event still advances the cursor on its own.
+  const large = a.store.appendEvent(id, { kind: "error", text: "x".repeat(2 * 1024 * 1024) });
+  const last = a.store.appendEvent(id, { kind: "error", text: "after" });
+  expect((await read()).events).toEqual(first.events);
+  expect((await call({ kind: "read", id, after: first.events!.at(-1)!.seq })).events).toEqual([large]);
+  expect((await call({ kind: "read", id, after: large.seq })).events).toEqual([last]);
+  await expect(call({ kind: "read", id: secret.id, after: 0 })).resolves.toEqual({ missingThread: true });
+});
+
 it("pages history and streams in the other direction, steering, queuing and refusing stale delivery", async () => {
   const { x, y, a, b, sessions } = await setup(true);
   const { id } = await a.backend.createThread({ projectId: a.project.id, prompt: "first", workspace: "local" });
   const { call, read } = await share(x, y, "control");
-  for (let i = 0; i < 180; i++) a.store.appendEvent(id, { kind: "error", text: String(i) });
+  for (let i = 0; i < 620; i++) a.store.appendEvent(id, { kind: "error", text: String(i) });
   sessions.get(id)!.onEvent({ type: "stream-start", text: true });
   sessions.get(id)!.onEvent({ type: "stream-text", text: "uncommitted text" });
   const first = await call({ kind: "read", id, after: 0 });

@@ -4,8 +4,8 @@ import { askedBy, externalApproval } from "./askedBy";
 import {Owner, useDecisionOwner, useLocked} from "./decisionOwner";
 import { useCodexModels } from "./codexModels";
 import { AlertCircle, ArrowRightLeft, Bot, ChevronRight, CircleStop, Clock, FilePen, FileText, FoldVertical, FolderGit2, GitFork, Globe, HardDrive, ListTodo, LoaderCircle, MessageCircleQuestion, RotateCcw, Search, ShieldAlert, ShieldCheck, ShieldX, SquareTerminal, Undo2, XCircle, type LucideIcon } from "lucide-react";
-import { type ComponentProps, memo, type ReactNode, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { createPortal } from "react-dom";
+import { type ComponentProps, createContext, memo, type ReactNode, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { createPortal, flushSync } from "react-dom";
 import { withoutMentions } from "@shared/mentions";
 import { agentName, modelLabel, providerLabel } from "@shared/providers";
 import { type ApprovalRequest, BROWSER_TOOL_PREFIX, SESSION_OUTLIVED_QUIT, type Settings, type StoredEvent, type TurnChanges } from "@shared/types";
@@ -46,7 +46,7 @@ import { NoticeCard, ThreadNews } from "./ThreadNews";
 import { threadNews } from "./parseThreadNews";
 import { SenderLine, ThreadChip, ToolThreadLine } from "./ThreadRefs";
 import { useLiveTasks, useThreadPartial } from "./state";
-import { EARLIER_ROWS, firstShownRow, rowOfMessage, searchWindowStart } from "./timelineWindow";
+import { type HistoryWindow, firstShownRow, historyPages, restoredWindow, rowOfMessage, windowAfterGrowth } from "./timelineWindow";
 import { formatElapsed, SubagentControls, SubagentList, SubagentPanelHead, type SubagentPanelTargets, SubagentStats, SubagentStatusBadge, subagentKind, subagentName } from "./Subagents";
 import {
   type Activity,
@@ -128,6 +128,10 @@ function bashCommand(name: string, input: unknown): string | undefined {
   return name === "Bash" && typeof command === "string" ? command : undefined;
 }
 
+// Paging can move the same approval between its tool and a standalone form.
+// Keep unsent reasons only in the owning timeline, until the request goes away.
+const DenialDrafts = createContext<Map<string, string> | null>(null);
+
 /** Allow/Deny controls for a pending tool call. `who` makes the call: Claude, or one of its sub-agents. `listed` is as in PendingApproval. */
 function Approval({ request, who = "Claude", listed }: { request: ApprovalRequest; who?: string; listed?: boolean }) {
   const api = useDecisionOwner();
@@ -136,7 +140,8 @@ function Approval({ request, who = "Claude", listed }: { request: ApprovalReques
   const missing = (request.toolName === "Bash" && !bashCommand(request.toolName, request.input)?.trim())
     || (request.toolName === PATCH_TOOL && (!Array.isArray(changes) || !changes.length
       || changes.some(c => !c?.path || (!c.diff && c.kind === "update" && !c.movePath))));
-  const [reason, setReason] = useState("");
+  const drafts = useContext(DenialDrafts);
+  const [reason, setReason] = useState(() => drafts?.get(request.id) ?? "");
   const [sending, setSending] = useState(false);
   const off = sending || !!useContext(Owner)?.held;
   async function decide(allow: boolean) {
@@ -159,7 +164,10 @@ function Approval({ request, who = "Claude", listed }: { request: ApprovalReques
       {request.reason && <div className="-mt-1 text-xs text-muted-foreground">{request.reason}</div>}
       <div className="flex items-center gap-2">
         {!externalApproval(request) && (
-          <Input className="h-8 flex-1 bg-background" placeholder="Reason for denying (optional)" value={reason} onChange={(e) => setReason(e.target.value)} />
+          <Input className="h-8 flex-1 bg-background" placeholder="Reason for denying (optional)" value={reason} onChange={(e) => {
+            drafts?.set(request.id, e.target.value);
+            setReason(e.target.value);
+          }} />
         )}
         <Button size="sm" variant="outline" className="text-destructive" disabled={off} onClick={() => decide(false)}>
           Deny
@@ -181,7 +189,7 @@ export function PendingApproval({ request, who, listed }: { request: ApprovalReq
     : <AssistantSettingsReview key={request.id} id={request.id} />;
   if (request.roleProposal) return owner ? <p>Review this role on the computer that owns this thread or a phone paired with it.</p>
     : <RoleReview key={request.id} id={request.id} proposal={request.roleProposal} />;
-  const form = questions ? <QuestionForm request={request} questions={questions} who={who} listed={listed} /> : <Approval request={request} who={who} listed={listed} />;
+  const form = questions ? <QuestionForm request={request} questions={questions} who={who} listed={listed} /> : <Approval key={request.id} request={request} who={who} listed={listed} />;
   return owner ? <fieldset className="min-w-0" disabled={owner.disabled}>{form}</fieldset> : form;
 }
 
@@ -301,25 +309,28 @@ function formatDuration(ms: number): string {
 
 /**
  * Where each thread was left, for this session: "bottom" when it was following the end, else its
- * scrollTop and the first row it had mounted, so the same rows are there to scroll back to.
+ * scrollTop and the range it had mounted, so the same rows are there to scroll back to.
  * Threads with no entry open at the bottom.
  */
-const savedScroll = new Map<string, "bottom" | { top: number; from: number }>();
+const savedScroll = new Map<string, "bottom" | ({ top: number } & HistoryWindow)>();
 
 /**
  * Puts a thread back where it was when it was last open, or at the bottom, before the first
  * paint, and records where it's left when it closes.
  */
-function ScrollMemory({ threadId, from }: { threadId: string; from: number }) {
-  const { position, moveTo } = useConversation();
-  const fromRef = useRef(from);
-  fromRef.current = from;
+function ScrollMemory({ threadId, range, rows, onFollow }: { threadId: string; range: HistoryWindow; rows: number; onFollow: (following: boolean) => void }) {
+  const { position, moveTo, isAtBottom } = useConversation();
+  useLayoutEffect(() => onFollow(isAtBottom), [isAtBottom, onFollow]);
+  const rangeRef = useRef({ range, rows });
+  rangeRef.current = { range, rows };
   useLayoutEffect(() => {
     const saved = savedScroll.get(threadId) ?? "bottom";
     moveTo(saved === "bottom" ? saved : saved.top);
     return () => {
       const { top, following } = position.current;
-      savedScroll.set(threadId, following ? "bottom" : { top, from: fromRef.current });
+      const { range: { from, to }, rows } = rangeRef.current;
+      // Don't mount everything received in the background when restoring a page.
+      savedScroll.set(threadId, following && to === undefined ? "bottom" : { top, from, to: to ?? rows });
     };
   }, [threadId, moveTo, position]);
   return null;
@@ -334,11 +345,19 @@ const FOCUS_RING = ["rounded-lg", "ring-2", "ring-info/50", "ring-offset-4", "ri
  * Scrolls the timeline to the message `focus` names and rings it for a moment, after ScrollMemory
  * has put the thread back where it was. Its first block, when it has several; nothing if it's gone.
  */
-function ScrollToMessage({ focus }: { focus: MessageFocus | undefined }) {
+function ScrollToMessage({ focus, absent = false }: { focus: MessageFocus | undefined; absent?: boolean }) {
+  // The Range is tied to the old DOM nodes. On return, highlight the new
+  // nodes without bringing the reader back to the selected match.
+  const evicted = useRef<MessageFocus>(undefined);
   const { scrollRef, moveTo } = useConversation();
   useLayoutEffect(() => {
     const scroller = scrollRef.current;
     if (!scroller || !focus) return;
+    if (absent) {
+      evicted.current = focus;
+      return;
+    }
+    const returning = evicted.current === focus;
     const block = focus.source?.reveal ? focus.source.key : focus.match?.key.includes(".") ? focus.match.key : null;
     const el = scroller.querySelector<HTMLElement>(block
       ? `[data-source="${block}"]` : `[data-seq="${focus.seq}"]`);
@@ -346,6 +365,7 @@ function ScrollToMessage({ focus }: { focus: MessageFocus | undefined }) {
     const place = () => {
       const range = focus.match && matchRange(el, focus.match);
       if (range && CSS.highlights) CSS.highlights.set("chat-match", new Highlight(range));
+      const code = range?.startContainer.parentElement?.closest('[data-streamdown="code-block"]');
       // Wide code and tables can scroll independently of the conversation.
       for (let pane = range?.startContainer.parentElement; range && pane && pane !== el; pane = pane.parentElement) {
         if (pane.scrollWidth <= pane.clientWidth || !["auto", "scroll"].includes(getComputedStyle(pane).overflowX)) continue;
@@ -355,12 +375,13 @@ function ScrollToMessage({ focus }: { focus: MessageFocus | undefined }) {
           pane.scrollLeft += hit.left - bounds.left - Math.max(0, (pane.clientWidth - hit.width) / 2);
         }
       }
+      if (returning) return code;
       const box = (range ?? el).getBoundingClientRect();
       const view = scroller.getBoundingClientRect();
       // Centred, or its top a little below the top when it's taller than the view.
       const offset = box.height > view.height - 48 ? 24 : (view.height - box.height) / 2;
       moveTo(scroller.scrollTop + box.top - view.top - offset);
-      return range?.startContainer.parentElement?.closest('[data-streamdown="code-block"]');
+      return code;
     };
     const code = place();
     // Streamdown replaces the initial code text when its lazy highlighter loads.
@@ -381,7 +402,7 @@ function ScrollToMessage({ focus }: { focus: MessageFocus | undefined }) {
     // The bubble, not the row: a user's message is narrower than the row it's in, and its text comes
     // after any attachments. Not a reply's forks, which come after its text.
     const ringed = focus.source ? el : el.querySelector(":scope > [data-quotable]") ?? [...el.children].findLast((child) => !child.hasAttribute("data-unringed")) ?? el;
-    ringed.classList.add(...FOCUS_RING);
+    if (!returning) ringed.classList.add(...FOCUS_RING);
     const timer = setTimeout(() => ringed.classList.remove(...FOCUS_RING), 2000);
     return () => {
       observer?.disconnect();
@@ -390,49 +411,50 @@ function ScrollToMessage({ focus }: { focus: MessageFocus | undefined }) {
       if (focus.match) CSS.highlights?.delete("chat-match");
       ringed.classList.remove(...FOCUS_RING);
     };
-  }, [focus, scrollRef, moveTo]);
+  }, [focus, absent, scrollRef, moveTo]);
   return null;
 }
 
 /** Shows the end once the thread has just been rolled back, where that says so and can be undone. */
-function ShowRollback({ last }: { last: StoredEvent | undefined }) {
+function ShowRollback({ last, latest }: { last: StoredEvent | undefined; latest: () => void }) {
   const { moveTo } = useConversation();
   const seq = last?.event.kind === "rolled-back" && Date.now() - last.at < 5000 ? last.seq : null;
   useEffect(() => {
-    if (seq !== null) moveTo("bottom");
-  }, [seq, moveTo]);
+    if (seq !== null) { latest(); moveTo("bottom"); }
+  }, [seq, moveTo, latest]);
   return null;
 }
 
-/**
- * Mounts the rows above the ones shown once the reader scrolls within a screen or so of them, and
- * keeps what's on screen where it was while they push the content down.
- */
-function EarlierRows({ from, onMore }: { from: number; onMore: () => void }) {
-  const { scrollRef } = useConversation();
+/** Keep a visible row stationary across a page change, even when the far
+ * end is trimmed too. Native scroll anchoring may already have moved it. */
+function PageEdge({ earlier, onMore }: { earlier?: boolean; onMore: () => void }) {
+  const { scrollRef, contentRef, moveTo } = useConversation();
   const sentinel = useRef<HTMLDivElement>(null);
-  // The distance from the end before the rows were added, to put back once they're in.
-  const fromEnd = useRef<number | null>(null);
-  useLayoutEffect(() => {
-    const el = scrollRef.current;
-    if (el && fromEnd.current !== null) el.scrollTop = el.scrollHeight - fromEnd.current;
-    fromEnd.current = null;
-  }, [from, scrollRef]);
   useEffect(() => {
     const el = scrollRef.current;
+    const content = contentRef.current;
     const target = sentinel.current;
-    if (!el || !target) return;
-    const observer = new IntersectionObserver(
-      (entries) => {
-        if (!entries.some((e) => e.isIntersecting) || fromEnd.current !== null) return;
-        fromEnd.current = el.scrollHeight - el.scrollTop;
-        onMore();
-      },
-      { root: el, rootMargin: "1200px 0px 0px 0px" },
-    );
+    if (!el || !content || !target) return;
+    const observer = new IntersectionObserver(entries => {
+      if (!entries.some(e => e.isIntersecting) || !el.clientHeight) return;
+      const view = el.getBoundingClientRect();
+      const visible = [...content.children].flatMap(child => {
+        const { top, bottom } = child.getBoundingClientRect();
+        return bottom > view.top && top < view.bottom && child !== target ? [{ child, top }] : [];
+      });
+      const top = el.scrollTop;
+      const height = el.scrollHeight;
+      flushSync(onMore);
+      const anchor = visible.find(({ child }) => content.contains(child));
+      moveTo(anchor ? el.scrollTop + anchor.child.getBoundingClientRect().top - anchor.top
+        : top + (earlier ? el.scrollHeight - height : 0));
+    }, { root: el, rootMargin: earlier ? "700px 0px 0px" : "0px 0px 700px" });
     observer.observe(target);
-    return () => observer.disconnect();
-  }, [from, scrollRef, onMore]);
+    return () => {
+      observer.takeRecords();
+      observer.disconnect();
+    };
+  }, [scrollRef, contentRef, moveTo, earlier, onMore]);
   return <div ref={sentinel} aria-hidden className="h-px shrink-0" />;
 }
 
@@ -549,6 +571,10 @@ export const Timeline = memo(function Timeline({
   /** Where the open sub-agent's header and chat go, once its panel is on screen. */
   agentPanel: SubagentPanelTargets | null;
 }) {
+  const denials = useMemo(() => new Map<string, string>(), [threadId]);
+  useEffect(() => {
+    for (const id of denials.keys()) if (!approvals.some(a => a.id === id)) denials.delete(id);
+  }, [approvals, denials]);
   const localTasks = useLiveTasks(paired ? null : threadId);
   const liveTasks = paired?.tasks ?? localTasks;
   const remote = !!paired;
@@ -648,12 +674,24 @@ export const Timeline = memo(function Timeline({
     };
   }, [events, gaps, onRetry, assistantId, remote, collapseToolCalls, intermediateText, toolOverrides, revealed, threadId, agent, onError, loadOutput, timeline, approvals, liveTasks, running, turnStartSeq, forkAnchors, readAnchors, title, forks, onFork, rollbackAnchors, undone, undoSeq, onRollBack, turns, onOpenTurn, onDraftReply, onReply, onResend, queuedResends, onOpenThread, onOpenLocal, onOpenAgent, openAgent]);
 
-  // The first row mounted. Opening a long thread used to build every message and tool call in it at
-  // once, freezing the window for a second or more; only the latest rows go in at first, and the
-  // earlier ones as the reader scrolls up to them. Pinned once the history is in, so rows that
-  // arrive later add to the end instead of pushing the first ones out. A message to scroll to
-  // (from search) reaches back to its row, so ScrollToMessage can find it.
-  const [pinnedFrom, setPinnedFrom] = useState<number | null>(null);
+  // Keep the window pinned across live updates. A jump resets it once,
+  // so scrolling away from a selected match can evict that row again.
+  const rows = timeline.items.length;
+  const [following, setFollowing] = useState(true);
+  const [pinned, setPinned] = useState<{ range: HistoryWindow; rows: number }>();
+  const pin = useCallback((range: HistoryWindow) => setPinned({ range, rows }), [rows]);
+  const range: HistoryWindow = !historyIn ? { from: 0 } : pinned
+    ? windowAfterGrowth(pinned, rows, following)
+    : restoredWindow(rows, savedScroll.get(threadId));
+  const { from } = range;
+  const to = range.to !== undefined && range.to < timeline.items.length ? range.to : undefined;
+  const liveAfter = running ? turnStart : null;
+  const pages = useMemo(() => historyPages(timeline.items, liveAfter, intermediateText), [timeline.items, liveAfter, intermediateText]);
+  const page = useCallback((target: number | "earlier" | "later") => pin(pages({ from, to }, target)), [pin, pages, from, to]);
+  const earlier = useCallback(() => page("earlier"), [page]);
+  const later = useCallback(() => page("later"), [page]);
+  const latest = useCallback(() => pin({ from: firstShownRow(rows, "bottom") }), [pin, rows]);
+  if (historyIn && range !== pinned?.range) pin(range);
   const nav = useChatNavigation(timeline.items, search, openAgent);
   const { target } = nav;
   const focus = target?.source?.agent ? undefined : target;
@@ -662,23 +700,19 @@ export const Timeline = memo(function Timeline({
     if (row) return timeline.items.findIndex(i => i.key === row);
     return focus ? rowOfMessage(timeline.items, focus.seq) : -1;
   }, [focus, timeline.items]);
-  // Mount search matches before ScrollToMessage runs, but allow closing the group afterwards.
+  // Mount a new target before ScrollToMessage runs. Include the whole
+  // activity for a folded match, even if the initial page cut it in two.
   const [shownFocus, setShownFocus] = useState<MessageFocus>();
   if (loaded && focus !== shownFocus && (!focus || focusRow >= 0)) {
     setShownFocus(focus);
+    if (focus && (focusRow < from || focusRow >= (to ?? Infinity) ||
+        (focus.match && intermediateText !== "show" && from && timeline.items[focusRow].kind === "assistant-text"))) page(focusRow);
     if (focus && !focus.source && intermediateText !== "show") {
       const ids = (focus.match ? [timeline.items[focusRow]] : timeline.items).flatMap((item) =>
         item.kind === "assistant-text" && Number.parseInt(item.key, 10) === focus.seq ? [disclosureId(item)] : []);
       if (ids.length) ctx.reveal(ids, true);
     }
   }
-  // Until the history is in, the few rows that arrived live all show.
-  const windowFrom = historyIn ? pinnedFrom ?? firstShownRow(timeline.items.length, savedScroll.get(threadId)) : 0;
-  const start = focus?.match && intermediateText !== "show" ? searchWindowStart(timeline.items, focusRow) : focusRow;
-  const from = start >= 0 ? Math.min(windowFrom, start) : windowFrom;
-  if (historyIn && pinnedFrom !== from) setPinnedFrom(from);
-  const showEarlier = useCallback(() => setPinnedFrom((f) => Math.max(0, (f ?? 0) - EARLIER_ROWS)), []);
-
   // Under the rows that asked, or at the end when those aren't mounted. One shown there stays once it's answered.
   const atEnd = useRef(new Set<string>());
   const cards = useMemo(() => {
@@ -688,10 +722,10 @@ export const Timeline = memo(function Timeline({
       shown.set(item.id, item);
       return <div key={item.id} className="overflow-hidden rounded-lg border bg-card text-card-foreground *:border-t-0"><ItemCard item={item} actions={asked.actions} who={agent} /></div>;
     };
-    const { byCall, rest } = placeAsked(timeline, asked.items, from, (item) => unfinished(item) || atEnd.current.has(item.id));
+    const { byCall, rest } = placeAsked(timeline, asked.items, from, (item) => unfinished(item) || atEnd.current.has(item.id), to);
     for (const { id } of rest) atEnd.current.add(id);
     return { shown, byCall: new Map([...byCall].map(([call, items]) => [call, items.map(card)])), rest: rest.map(card) };
-  }, [asked, timeline, from, agent]);
+  }, [asked, timeline, from, to, agent]);
 
   // A call that waited for an approval here counts from when it was allowed, not from when it was made.
   const allowed = useRef(new Map<string, number>());
@@ -707,6 +741,7 @@ export const Timeline = memo(function Timeline({
   const shown = openAgent ? timeline.agents.get(openAgent) : undefined;
 
   return (
+    <DenialDrafts.Provider value={denials}>
     <div className="flex min-h-0 flex-1 flex-col">
       {gallery && !remote && <ImageGallery threadId={threadId} timeline={timeline} running={running} shown={cards?.shown}
         problem={missing ?? gaps?.reason} retry={onRetry} close={() => gallery()} jump={source => {
@@ -752,10 +787,11 @@ export const Timeline = memo(function Timeline({
         <Conversation className="min-h-0">
           <ConversationContent className="see-through mx-auto max-w-3xl gap-3.5 px-6 pt-6 pb-8 max-md:px-3 max-md:pt-4">
             {missing && <LoadFailure text={`Couldn't load this thread's messages. ${missing}`} retry={onRetry} />}
-            {from > 0 && <EarlierRows from={from} onMore={showEarlier} />}
-            <ItemList items={timeline.items} from={from} ctx={ctx} liveAfter={running ? turnStart : null} settingUp={settingUp} lastSetupKey={lastSetupKey} cards={cards?.byCall} shown={cards?.shown} />
+            {from > 0 && <PageEdge earlier onMore={earlier} />}
+            <ItemList items={timeline.items} from={from} to={to} ctx={ctx} liveAfter={liveAfter} settingUp={settingUp} lastSetupKey={lastSetupKey} cards={cards?.byCall} shown={cards?.shown} />
+            {to !== undefined && <PageEdge onMore={later} />}
             {cards?.rest}
-            {unmountedApprovals(timeline, approvals, from).map(({ request, who }) => (
+            {unmountedApprovals(timeline, approvals, from, to).map(({ request, who }) => (
               <PendingApproval key={request.id} request={request} who={who ? subagentName(who) : ctx.agent} />
             ))}
             {ctx.orphanApprovals.map((a) => (
@@ -763,16 +799,16 @@ export const Timeline = memo(function Timeline({
                 <ToolCall item={{ key: a.id, id: a.toolUseId, name: a.toolName, input: a.input, denied: false, at: a.requestedAt }} approval={a} live ctx={ctx} />
               </div>
             ))}
-            <StreamingReply compact={intermediateText === "hide"} remotePartial={paired?.partial} threadId={threadId}
+            <StreamingReply hidden={to !== undefined} compact={intermediateText === "hide"} remotePartial={paired?.partial} threadId={threadId}
               status={waiting ?? (running && intermediateText === "hide" ? progressStatus(timeline.items, turnStart, revealed) : undefined)}
               call={call}
               working={running && approvals.length === 0} compacting={compacting} />
           </ConversationContent>
           {/* These place the history once, as they mount, so they wait for it. */}
-          {historyIn && <ScrollMemory threadId={threadId} from={from} />}
-          {(historyIn || focus?.source) && <ScrollToMessage focus={focus} />}
-          <ShowRollback last={events.at(-1)} />
-          <ConversationScrollButton />
+          {historyIn && <ScrollMemory threadId={threadId} range={range} rows={rows} onFollow={setFollowing} />}
+          {(historyIn || focus?.source) && <ScrollToMessage focus={focusRow < 0 ? undefined : focus} absent={!!focus?.match && (focusRow < from || focusRow >= (to ?? Infinity))} />}
+          <ShowRollback last={events.at(-1)} latest={latest} />
+          <ConversationScrollButton onClick={to === undefined ? undefined : () => flushSync(latest)} />
         </Conversation>
       )}
       {/* The panel is ThreadView's, laid out with the changes and the browser; what's in it is rendered
@@ -801,6 +837,7 @@ export const Timeline = memo(function Timeline({
         )}
       {shown && agentPanel && createPortal(<SubagentChat key={shown.toolUseId} agent={shown} ctx={ctx} focus={target?.source?.agent === shown.toolUseId ? target : undefined} />, agentPanel.body)}
     </div>
+    </DenialDrafts.Provider>
   );
 });
 
@@ -854,12 +891,14 @@ function ReplyActions({ at, seq, backTo, reply, ctx, children }: { children: Rea
  * The reply Claude is streaming, or "Working…" while a turn runs with nothing to stream. It follows
  * the stream itself, so each streamed update re-renders only this, not the whole timeline.
  */
-function StreamingReply({ remotePartial, threadId, working, compacting, compact, status, call }: {
-  remotePartial?: string | null; threadId: string; compact: boolean; working: boolean; compacting: boolean; status?: string;
+function StreamingReply({ hidden, remotePartial, threadId, working, compacting, compact, status, call }: {
+  hidden: boolean; remotePartial?: string | null; threadId: string; compact: boolean; working: boolean; compacting: boolean; status?: string;
   /** What the agent is waiting on, said instead of the rest once it has taken a moment. */
   call?: RunningCall;
 }) {
   const local = useThreadPartial(threadId);
+  // Stay subscribed while browsing older pages so Jump to bottom has the latest chunk.
+  if (hidden) return null;
   const partial = remotePartial === undefined ? local : remotePartial;
   if (partial && compact && !hasQuestion(partial))
     return <details className="text-sm">
@@ -1033,6 +1072,7 @@ export const ItemList = memo(function ItemList({
   items,
   from = 0,
   ctx,
+  to,
   liveAfter,
   settingUp = false,
   lastSetupKey,
@@ -1047,6 +1087,7 @@ export const ItemList = memo(function ItemList({
   days?: boolean;
   items: Item[];
   from?: number;
+  to?: number;
   ctx: Ctx;
   liveAfter: number | null;
   settingUp?: boolean;
@@ -1054,13 +1095,13 @@ export const ItemList = memo(function ItemList({
 }) {
   const codexModels = useCodexModels();
   // A day separator starts the list and each new day.
-  const starts = useMemo(() => (days ? dayStarts(items, from) : new Set<string>()), [days, items, from]);
+  const starts = useMemo(() => (days ? dayStarts(items, from, to) : new Set<string>()), [days, items, from, to]);
   // A sub-agent's messages can't be quoted: the agent has no way to read around them.
   const quotable = (seq: number) => {
     const { quote, onReply } = ctx;
     return days && quote ? { quote: (selected: string | null) => quote(seq, selected), onReply } : null;
   };
-  return timelineRows(items, from, liveAfter, ctx.intermediateText, starts).flatMap((item) => {
+  return timelineRows(items, from, liveAfter, ctx.intermediateText, starts, to).flatMap((item) => {
     let row = item.kind === "activity" ? <ToolRow key={item.key} row={item} ctx={ctx} renderText={renderItem} /> : renderItem(item);
     if (isUndone(ctx.undone, Number.parseInt(item.key, 10))) row = <div key={item.key} data-undone className="flex min-w-0 flex-col border-l-2 pl-3 opacity-60 transition-opacity focus-within:opacity-100 hover:opacity-100">{row}</div>;
     const under = item.kind === "activity" && cards?.size ? item.entries.flatMap((entry) => ("id" in entry && cards.get(entry.id)) || []) : [];

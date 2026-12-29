@@ -5,7 +5,7 @@ import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import { InputGroup, InputGroupAddon, InputGroupButton, InputGroupInput } from "@/components/ui/input-group";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
-import { findInChat, turnEntries, turnStarts } from "./chatHistory";
+import { findInChat, prepareChat, turnEntries, turnStarts } from "./chatHistory";
 import { isMac } from "./shortcuts";
 import { isPlainEscape } from "./chatEscape";
 import { timeOnDay } from "./time";
@@ -15,17 +15,30 @@ import { OVERLAY, SIDE_CHAT } from "./typeToFocus";
 
 /** A jump from elsewhere (sidebar, quote) replaces the last local jump and its search. */
 export function useChatNavigation(items: Item[], external: MessageFocus | undefined, openAgent: string | null) {
-  const [local, setLocal] = useState<{ external?: MessageFocus; focus?: MessageFocus; query?: string; index?: number }>();
+  const [local, setLocal] = useState<{ external?: MessageFocus; focus?: MessageFocus; query?: string; index?: number; steps?: number }>();
   const child = local?.focus?.source?.agent;
   const reset = local && (local.external !== external || (child && child !== openAgent));
   const query = local?.query ?? "";
   const term = query.trim();
-  const searching = !!term;
-  const replies = useMemo(() => new Map<string, string>(), [searching]);
-  const results = useMemo(() => findInChat(items, term, replies), [items, term, replies]);
+  const [replies] = useState(() => new Map<string, string>());
+  const [started, start] = useState(false);
+  const [ready, setReady] = useState(false);
+  useEffect(() => {
+    if (!started || ready) return;
+    const controller = new AbortController();
+    void prepareChat(items, replies, controller.signal).then(() => {
+      if (!controller.signal.aborted) setReady(true);
+    });
+    return () => controller.abort();
+  }, [started, ready, items, replies]);
+  const pending = !!term && !ready;
+  const results = useMemo(() => findInChat(items, ready ? term : "", replies), [items, ready, term, replies]);
   const { count } = results;
   // Start at the newest match. Keep that selection as new replies arrive.
-  const index = Math.min(local?.index ?? count - 1, count - 1);
+  // Enter can arrive before the first search completes. Apply those steps
+  // to the newest match of this query only.
+  const newest = count ? (count - 1 + (local?.steps ?? 0) % count + count) % count : -1;
+  const index = Math.min(local?.index ?? newest, count - 1);
   if (reset) setLocal(undefined);
   else if (count && index !== local?.index) setLocal({ external, query, index });
   const match = results.at(index);
@@ -39,10 +52,12 @@ export function useChatNavigation(items: Item[], external: MessageFocus | undefi
   return {
     target: local ? found ?? local.focus : external,
     jump: (focus: MessageFocus) => setLocal({ external, focus }),
-    query, count, index, match,
-    change: (query: string) => setLocal({ external, query }),
+    query, count, index, match, pending,
+    prepare: () => start(true),
+    change: (query: string) => { start(true); setLocal({ external, query }); },
     step: (delta: number) => {
-      if (count) setLocal({ external, query, index: (index + delta + count) % count });
+      if (pending) setLocal(previous => ({ external, query, steps: (previous?.steps ?? 0) + delta }));
+      else if (count) setLocal({ external, query, index: (index + delta + count) % count });
     },
   };
 }
@@ -132,14 +147,14 @@ export function ChatNavigation({ nav, items, events, incomplete }: {
           <InputGroupAddon className="@max-[22rem]:hidden"><Search /></InputGroupAddon>
           <InputGroupInput ref={input} value={query} placeholder="Search chat" aria-label="Search chat" maxLength={1024}
             title={isMac ? "Search chat (⌘F)" : "Search chat (Ctrl+F)"} autoComplete="off" spellCheck={false}
-            onChange={e => change(e.target.value)} onKeyDown={e => {
+            onFocus={nav.prepare} onChange={e => change(e.target.value)} onKeyDown={e => {
               if (e.key === "Enter" && !e.nativeEvent.isComposing) {
                 e.preventDefault();
                 step(e.shiftKey ? -1 : 1);
               }
             }} />
           {query && <InputGroupAddon align="inline-end" className="gap-0">
-            <span role="status" className="mr-1 text-xs whitespace-nowrap tabular-nums">{count ? `${index + 1} of ${count}` : "No matches"}</span>
+            <span role="status" className="mr-1 text-xs whitespace-nowrap tabular-nums">{nav.pending ? "Searching…" : count ? `${index + 1} of ${count}` : "No matches"}</span>
             <InputGroupButton size="icon-sm" aria-label="Previous match" title="Previous match (Shift+Enter)" disabled={!count} onClick={() => step(-1)}><ChevronUp /></InputGroupButton>
             <InputGroupButton size="icon-sm" aria-label="Next match" title="Next match (Enter)" disabled={!count} onClick={() => step(1)}><ChevronDown /></InputGroupButton>
             <InputGroupButton size="icon-sm" aria-label="Clear search" title="Clear search" onClick={() => { change(""); input.current?.focus(); }}><X /></InputGroupButton>

@@ -31,6 +31,8 @@ describe("leaving out older tool output", () => {
       ["short output", call("a"), result("a", "x".repeat(1000))],
       ["a sub-agent's report", call("a", "Agent"), result("a")],
       ["a sub-agent another tool started", { kind: "task", change: "started", taskId: "t", toolId: "a", type: "agent" }, result("a")],
+      ["a dashboard question", call("a", "mcp__nimis__ask_user"), result("a")],
+      ["a question put off", call("a", "AskUserQuestion"), result("a")],
       ["a thread it started", call("a", "mcp__nimis__create_thread"), result("a")],
       ["a local page", call("a"), result("a", LONG + "Local: \x1b[36mhttp://localhost:\x1b[1m5173\x1b[22m/")],
       ["a call that isn't here", call("b"), result("a")],

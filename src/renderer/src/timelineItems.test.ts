@@ -687,6 +687,7 @@ it("keeps older pending calls and nested questions visible without duplicating o
   const updates = Array.from({ length: 50 }, (): ThreadEvent => ({ kind: "reply", blocks: [{ type: "reasoning", text: "Update" }] }));
   const timeline = buildTimeline(stored(toolUse("root"), toolUse("agent", "Agent"), toolUse("child", "AskUserQuestion", "agent"), ...updates));
   const approvals = ["root", "child", "orphan"].map(id => ({ id, threadId: "t", toolUseId: id, toolName: "AskUserQuestion", input: {} }));
+  expect(unmountedApprovals(timeline, approvals, 0, 0).map(({ request }) => request.id)).toEqual(["root", "child"]);
   expect(unmountedApprovals(timeline, approvals, 10).map(({ request }) => request.id)).toEqual(["root", "child"]);
   expect(placeApprovals(timeline, approvals).orphans).toEqual([approvals[2]]);
   expect(unmountedApprovals(timeline, approvals, 0)).toEqual([]);
@@ -929,6 +930,9 @@ it("puts a recorded question under the call that asked it, and one it's told to 
   const all = placeAsked(timeline, asked, 0, open);
   expect([...all.byCall].map(([call, items]) => [call, items.map((i) => i.id)])).toEqual([["ask", ["1"]], ["a", ["2"]], ["old", ["3", "4"]]]);
   expect(all.rest.map((i) => i.id)).toEqual(["5"]);
+  const older = placeAsked(timeline, asked, 0, open, 2);
+  expect([...older.byCall.keys()]).toEqual(["old"]);
+  expect(older.rest.map(i => i.id)).toEqual(["1", "5"]);
   const recent = placeAsked(timeline, asked, 1, open);
   expect([...recent.byCall.keys()]).toEqual(["ask", "a"]);
   expect(recent.rest.map((i) => i.id)).toEqual(["3", "5"]);

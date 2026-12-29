@@ -1,3 +1,4 @@
+import { deflateRawSync, inflateRawSync } from "node:zlib";
 import { attentionStamp } from "./attentionDelivery";
 import { isOrdinary } from "@shared/privacy";
 import { prIdentity, STALE_DECISION } from "@shared/workDecision";
@@ -236,6 +237,25 @@ const key = "pairedDesktops.v1";
 const alertStamp = (base: string, wake?: string) => wake ? wake + "/" + base : base;
 /** A sealed request is base64url, a third larger, within the 512 KiB a desktop reads. */
 const MAX_REQUEST_BYTES = 360_000;
+
+// Compress only the already filtered conversation page, before sealing the reply.
+// Older hosts ignore the opt-in and older clients keep receiving plain events.
+const MAX_PAGE_BYTES = 4 * 1024 * 1024;
+export function packHistory(page: DesktopResponse) {
+  if (!page.events?.length) return page;
+  const json = JSON.stringify(page.events);
+  if (json.length < 4096 || Buffer.byteLength(json) > MAX_PAGE_BYTES) return page;
+  const deflatedEvents = deflateRawSync(json, { level: 1 }).toString("base64");
+  return deflatedEvents.length < json.length ? { ...page, events: undefined, deflatedEvents } : page;
+}
+
+export function unpackHistory(page: DesktopResponse & { deflatedEvents?: string }): DesktopResponse {
+  const { deflatedEvents, ...rest } = page;
+  if (deflatedEvents === undefined) return page;
+  const json = inflateRawSync(Buffer.from(deflatedEvents, "base64"), { maxOutputLength: MAX_PAGE_BYTES });
+  return { ...rest, events: JSON.parse(json.toString()) };
+}
+
 /**
  * An older Nimis can't show a provider switch, a rollback or an imported session, and its window fails on an
  * event it doesn't know. A new session is the closest it has to each, and imported messages show as plain ones.
@@ -864,7 +884,9 @@ export class Desktops {
       return wireCommand(original ? { ...c, owner: original } : c);
     };
     const humanStop = channel === "human" && request.op === "stopAssignment";
-    const payload = channel === "work" ? forReceipt(body as Command)
+    const payload = channel === "human" && request.op === "thread" && request.request?.kind === "read"
+      ? { ...request, acceptDeflatedEvents: true }
+      : channel === "work" ? forReceipt(body as Command)
       : humanStop ? { op: "stopAssignment", command: forReceipt((body as { command: Command }).command) } : body;
     const wire = group ? {
       from: this.data.id, exchange: this.keys().exchange.public,
@@ -1016,7 +1038,7 @@ export class Desktops {
           const project = a.request.id;
           this.remember(p.projects.find(t => t.id === project)?.githubRepo, p.device);
         }
-        return result;
+        return request.kind === "read" ? unpackHistory(result) : result;
       }
       case "state":
         return { state: this.state(undefined, a.have) };
@@ -1460,7 +1482,8 @@ export class Desktops {
           check();
           const result = await host.handle(body.request, check, this.trustId(p));
           check();
-          return forOlder(result, p.features);
+          const page = forOlder(result, p.features);
+          return body.acceptDeflatedEvents === true && body.request.kind === "read" ? packHistory(page) : page;
         }
         if (body.grant !== undefined) requireThat(body.grant === p.host?.grant, "Thread access changed.");
         requireThat(p.sharing !== "off", "Thread sharing is disabled on the owning computer.");
