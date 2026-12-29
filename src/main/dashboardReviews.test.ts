@@ -321,6 +321,16 @@ describe("a reply sent again, with a takeback the agent never read", () => {
     expect(input.sent).toContain("Merge a quoted PR only if they ask for it");
   });
 
+  it("can retry an unread Ship in the thread after a follow-up and push, with the takeback intact", async () => {
+    const { backend, store, id, ship, idle, links: [link], again } = await takenBack();
+    backend.sendUserMessage(id, "What else is in progress?");
+    await idle(id);
+    store.saveLink({ ...link, dismissed: false, pr: { ...link.pr!, head: sha(9) } });
+    expect(backend.getDashboard().actions).toMatchObject([{ ship: true, status: "unconfirmed" }]);
+    expect(again(ship).input.text).toContain(TAKEBACK);
+    expect(backend.getDashboard().actions).toMatchObject([{ ship: true, status: "sent" }]);
+  });
+
   it("does so again when the copy was stopped as well", async () => {
     const { again, ship, idle, id, leaveUnread } = await takenBack();
     const { copy } = again(ship);
@@ -757,6 +767,44 @@ describe("dashboard requests on desktop and phone", () => {
     expect(asked(again.backend)).toMatchObject(request);
   });
 
+  it("guards only the original stack through base movement, a push, CI and partial merge", async () => {
+    const { api, backend, idle, store, links: [bottom, top, extra], targets: stack } = await setup();
+    const id = bottom.threadId;
+    expect(api.dashboardReply(id, { target: { stack: stack.slice(0, 2) }, text: "Ship the stack" })).toBe("sent");
+    await idle(id);
+    const receipt = backend.getDashboard().actions;
+    expect(receipt).toMatchObject([{ ship: true, status: "unconfirmed", reviews: [{ ref: bottom.ref }, { ref: top.ref }] }]);
+    const before = store.lastEventSequence(id);
+    const moved = { ...bottom, dismissed: false, pr: { ...bottom.pr!, target: { ...bottom.pr!.target!, baseHead: sha(7) } } };
+    store.saveLink(moved);
+    expect(backend.getDashboard().actions).toEqual(receipt);
+    const pushed = { ...moved, pr: { ...moved.pr, head: sha(8), checks: "pending" as const } };
+    store.saveLink(pushed);
+    store.saveLink({ ...extra, dismissed: false, pr: { ...extra.pr!, below: 2 } });
+    expect(backend.getDashboard().actions).toEqual(receipt);
+    expect(() => api.dashboardReply(id, { target: reviewTarget(id, pushed), text: "Ship it" })).toThrow(/Already asked/);
+    expect(store.lastEventSequence(id)).toBe(before);
+    store.saveLink({ ...pushed, state: "merged" });
+    const rest = { ...top, dismissed: false, pr: { ...top.pr!, below: null, target: { ...top.pr!.target!, base: "main", baseHead: sha(8) } } };
+    store.saveLink(rest);
+    expect(backend.getDashboard().actions).toEqual(receipt);
+    expect(() => api.dashboardReply(top.threadId, { target: reviewTarget(top.threadId, rest), text: "Ship it" })).toThrow(/Already asked/);
+    store.saveLink({ ...rest, state: "merged" });
+    expect(backend.getDashboard().actions).toEqual([]);
+  });
+
+  it("allows a fresh retry after a failed Ship and a new commit", async () => {
+    const { api, backend, idle, store, ids: [,,id], links: [,,link], targets: [,,target] } = await setup();
+    expect(api.dashboardReply(id, { target, text: "Ship it" })).toBe("sent");
+    await idle(id);
+    store.updateThread(id, { status: "error", error: "Overloaded" });
+    expect(backend.getDashboard().actions).toMatchObject([{ ship: true, status: "failed" }]);
+    const pushed = { ...link, dismissed: false, pr: { ...link.pr!, head: sha(8) } };
+    store.saveLink(pushed);
+    expect(backend.getDashboard().actions).toEqual([]);
+    expect(api.dashboardReply(id, { target: reviewTarget(id, pushed), text: "Ship it" })).toBe("sent");
+  });
+
   it("tracks a stack through a paused queue and restart, deduplicating even another preview", async () => {
     const { api, backend, dir, github, ids: [id], targets: [bottom, top] } = await setup();
     const input = { target: { stack: [bottom, top] }, text: "Ship the stack" };
@@ -782,7 +830,7 @@ describe("dashboard requests on desktop and phone", () => {
     expect(phone.dashboardReply(id, { ...input, target: { stack } })).toBe("sent");
   });
 
-  it("does not mistake a completed turn for a merge or send Ship twice before a fresh mark", async () => {
+  it("keeps an unconfirmed Ship across a follow-up and a fresh ready note", async () => {
     const { api, backend, idle, ids: [,, id], targets: [,, target] } = await setup();
     const send = () => api.dashboardReply(id, { target, text: "Ship it" });
     expect(send()).toBe("sent");
@@ -797,9 +845,8 @@ describe("dashboard requests on desktop and phone", () => {
     await idle(id);
     expect(send).toThrow(/Already asked/);
     await backend.notes.markReady(id, { pr: ref(3), changed: "Updated", tested: "Tests", reviewedHead: liveHead(backend, id, ref(3)) });
-    expect(backend.getDashboard().actions).toEqual([]);
-    expect(send()).toBe("sent");
-    expect(backend.getDashboard().actions).toMatchObject([{ status: "sent" }]);
+    expect(backend.getDashboard().actions).toMatchObject([{ ship: true, status: "unconfirmed" }]);
+    expect(send).toThrow(/Already asked/);
   });
 
   it.each(["reviewing", "unlinked", "settled"])("keeps unconfirmed Ship through reads while %s, late taps and restart", async absence => {
@@ -848,14 +895,14 @@ describe("dashboard requests on desktop and phone", () => {
       expect(() => phone.dashboardReply(id, input)).toThrow(/review changed/);
     } else if (absence === "reviewing") {
       await again.backend.notes.markReady(id, { pr: target.ref, changed: "Rechecked", tested: "Tests", reviewedHead: liveHead(again.backend, id, target.ref) });
-      expect(again.backend.getDashboard().actions).toEqual([]);
-      expect(phone.dashboardReply(id, input)).toBe("sent");
+      expect(again.backend.getDashboard().actions).toMatchObject(receipt);
+      expect(() => phone.dashboardReply(id, input)).toThrow(/Already asked/);
     } else {
       const changed = { ...link, pr: { ...link.pr!, head: sha(9) }, dismissed: false };
       again.store.saveLink(changed);
-      expect(again.backend.getDashboard().actions).toEqual([]);
+      expect(again.backend.getDashboard().actions).toMatchObject(receipt);
       expect(() => phone.dashboardReply(id, input)).toThrow(/review changed/);
-      expect(phone.dashboardReply(id, { ...input, target: reviewTarget(id, changed) })).toBe("sent");
+      expect(() => phone.dashboardReply(id, { ...input, target: reviewTarget(id, changed) })).toThrow(/Already asked/);
     }
   });
 
@@ -900,12 +947,12 @@ describe("dashboard requests on desktop and phone", () => {
     expect(again.backend.getQueue(id).items).toEqual([]);
     expect(again.backend.getDashboard().actions).toMatchObject(receipt);
 
-    // A genuinely new commit on the other worker still supersedes the request.
+    // A new commit on the other worker still belongs to the same PR.
     const changed = { ...older, updatedAt: Date.now() + 2, pr: { ...older.pr, head: sha(9) } };
     again.store.saveLink(changed);
-    expect(again.backend.getDashboard().actions).toEqual([]);
+    expect(again.backend.getDashboard().actions).toMatchObject(receipt);
     expect(() => phone.dashboardReply(id, input)).toThrow(/review changed/);
-    expect(phone.dashboardReply(other, { ...input, target: reviewTarget(other, changed) })).toBe("sent");
+    expect(() => phone.dashboardReply(other, { ...input, target: reviewTarget(other, changed) })).toThrow(/Already asked/);
   });
 
   it.each(["role change", "relink"])("refreshes an empty dashboard when a worker takes over an unconfirmed Ship by %s", async how => {
