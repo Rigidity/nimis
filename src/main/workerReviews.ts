@@ -12,6 +12,7 @@ export type RemoteLead = { device: string; permissionMode: PermissionMode };
 export interface WorkerReviewHost {
   /** The thread, or undefined if there's none or it's withheld. */
   getThread(id: string): Thread | undefined;
+  hidden(id: string): boolean;
   settings(): Settings;
   schedules(): Schedule[];
   /** Whether the thread's permissions are being changed right now. */
@@ -33,12 +34,12 @@ export interface WorkerReviewHost {
 export class WorkerReviews {
   // Only live, directly delegated, single-turn assignments. A restart, follow-up,
   // explicit settlement or a second turn permanently drops eligibility.
-  private assignments = new Map<string, { branch?: string; end?: number }>();
+  private assignments = new Map<string, { branch?: string | null; end?: number }>();
   /** `child` is false for another thread's worker, which only the user's request lets `owner` complete. */
   private reviews = new Map<string, { device?: string; confirmed?: boolean; owner: string; turn: string; end: number; token: string; child: boolean; confirmedAfter?: number }>();
 
   constructor(
-    private store: Pick<Store, "finalReply" | "getProject" | "getThread" | "getValue" | "listMessageEvents" | "turnCommit" | "watchersOf" | "watching">,
+    private store: Pick<Store, "finalReply" | "getProject" | "getValue" | "listMessageEvents" | "turnCommit" | "watchersOf" | "watching">,
     private host: WorkerReviewHost,
   ) {}
 
@@ -47,9 +48,9 @@ export class WorkerReviews {
     return this.reviews.size > 0;
   }
 
-  /** The thread was delegated work of its own, in a new worktree. */
-  assign(id: string): void {
-    this.assignments.set(id, {});
+  /** A local assignment has no checkout of its own to remove. Worktrees wait for allocation. */
+  assign(id: string, workspace: Thread["workspace"]): void {
+    this.assignments.set(id, workspace === "local" ? { branch: null } : {});
   }
 
   endAssignment(id: string): void {
@@ -64,13 +65,13 @@ export class WorkerReviews {
   /** The worker's worktree was created on `branch`. */
   allocated(id: string, branch: string): void {
     const assignment = this.assignments.get(id);
-    if (assignment) assignment.branch ??= branch;
+    if (assignment && assignment.branch === undefined) assignment.branch = branch;
   }
 
   /** The worker's worktree was seen on `branch`: any but its own ends the assignment for good. */
   checkedOut(id: string, branch: string | null | undefined): void {
     const assignment = this.assignments.get(id);
-    if (assignment && branch !== assignment.branch) this.assignments.delete(id);
+    if (assignment && assignment.branch !== null && branch !== assignment.branch) this.assignments.delete(id);
   }
 
   /** What an event stored for the thread says about its assignment. */
@@ -82,7 +83,7 @@ export class WorkerReviews {
         || event.kind === "denied" || event.kind === "error" || (event.kind === "auto-answered" && !event.allowed)) {
         this.assignments.delete(threadId);
       } else if (event.kind === "turn-end") {
-        if (assignment.branch && event.ok && !event.agent && this.host.quiet(threadId)) assignment.end = seq;
+        if (assignment.branch !== undefined && event.ok && !event.agent && this.host.quiet(threadId)) assignment.end = seq;
         else this.assignments.delete(threadId);
       }
     }
@@ -103,17 +104,19 @@ export class WorkerReviews {
    * A delegated worker that finished its one turn and can be settled once its owner reviewed it. Not
    * while it's implementing anything still open (a PR, an issue, a ticket whose state isn't known to be
    * done): that work isn't finished. Nor while it re-reviews a PR on each push, which settling would
-   * stop. Any open PR holds the worker, including review assignments. `anyOwner`, for the user's
+   * stop. A one-off review may finish before the PR closes. `anyOwner`, for the user's
    * request, reaches another thread's worker too: its parent no longer holds it.
    */
   private finishedAssignment(owner: string, id: string, anyOwner = false, remote?: RemoteLead) {
     const assignment = this.assignments.get(id);
-    if (!assignment?.branch || !assignment.end || !this.host.quiet(id)) return;
+    if (assignment?.branch === undefined || !assignment.end || !this.host.quiet(id)) return;
     const mode = remote?.permissionMode ?? this.coordinatorMode(owner);
     if (!mode || mode === "plan") return;
-    const t = this.store.getThread(id);
-    if (!t || (!anyOwner && !this.host.childOf(t, owner, remote?.device)) || !permissionWithin(t.permissionMode, mode) || this.host.changingPermissions(id) || t.status !== "idle" || t.error || t.settledAt !== null || t.snoozedUntil !== null
-      || this.host.pendingWork(t) || !autoSettles(t, this.host.settings()) || t.branch !== assignment.branch || !t.worktreePath || t.cwd !== t.worktreePath
+    const t = this.host.getThread(id);
+    if (!t || (remote && this.host.hidden(id)) || (!anyOwner && !this.host.childOf(t, owner, remote?.device)) || !permissionWithin(t.permissionMode, mode) || this.host.changingPermissions(id) || t.status !== "idle" || t.error || t.settledAt !== null || t.snoozedUntil !== null
+      || this.host.pendingWork(t) || !autoSettles(t, this.host.settings())
+      || (assignment.branch === null ? t.workspace !== "local" || !!t.worktreePath
+        : t.branch !== assignment.branch || !t.worktreePath || t.cwd !== t.worktreePath)
       || t.links.some(l => (l.role === "implementing" && !DONE_STATES.has(l.state)) || l.reviewHead !== undefined)
       || this.store.watching(id).length || this.host.desktops().pairedWatching(id).length
       || this.host.desktops().otherPairedWatcher(id, owner, remote?.device, anyOwner ? this.store.getValue("pairedLead:" + id) : null)
@@ -216,16 +219,17 @@ export class WorkerReviews {
     const assignment = this.finishedAssignment(owner, id, anyOwner, remote);
     if (!assignment) return;
     const { thread, branch, end } = assignment;
-    const repo = this.store.getProject(thread.projectId)?.path;
-    const commit = this.store.turnCommit(id, end);
-    if (!repo || !commit) return;
     if (remote) {
       const mode = await this.host.desktops().checkReport(remote.device, id, remote.token, report);
       if (!mode || this.reviews.get(id)?.token !== remote.token || !this.host.getThread(id)) return;
       remote.permissionMode = mode;
     }
     // The checkout can change during the network round trip without any thread event.
-    if (!await unchangedWorker(repo, thread.cwd, branch, commit)) return;
+    if (branch !== null) {
+      const repo = this.store.getProject(thread.projectId)?.path;
+      const commit = this.store.turnCommit(id, end);
+      if (!repo || !commit || !await unchangedWorker(repo, thread.cwd, branch, commit)) return;
+    }
     if (remote ? this.reviews.get(id)?.token !== remote.token || !this.host.getThread(id) : !this.reportCurrent(owner, report)) return;
     // No await between the final state check and the worker being marked settled.
     const current = this.finishedAssignment(owner, id, anyOwner, remote);

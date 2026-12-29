@@ -675,7 +675,7 @@ const TOOLS = {
   }),
 
   complete_worker: def({
-    description: "Confirm your own reviewed direct assignments, or another thread's with userRequested, with no pending branch, PR, decision or follow-up. Use the full get_thread completionToken. Nimis rechecks after your final report.",
+    description: "Confirm your own reviewed direct assignments, or another thread's with userRequested, with no pending branch, implementation, decision or follow-up. One-off reviews may finish before the PR closes. Use the full get_thread completionToken. Nimis rechecks after your final report.",
     shape: { threadId: threadIdArg, completionToken: z.string(), fullyResolved: z.literal(true), userRequested: userAsked("Allows another owner or a token from an earlier turn for the same finished assignment.") },
     destructive: true,
     run: async ({ backend, self, call }, args) => {

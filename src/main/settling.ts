@@ -33,6 +33,8 @@ export interface SettlingHost {
   hasActiveDelegation(id: string): boolean;
   /** The branches and commits whose checks it watches, as "owner/repo@name". */
   watchedChecks(id: string): string[];
+  /** A hold, decision or other commitment that rules out automatic completion. */
+  held(thread: Thread): boolean;
   /** Whether updates on what it watches wait for it. */
   awaitingNews(id: string): boolean;
   /** How many updates on the threads it watches settling would drop. */
@@ -121,6 +123,12 @@ export class Settling {
     this.autoSettle(threadId);
   }
 
+  defaultOff(): void {
+    for (const id of [...this.waiting, ...this.onWake]) {
+      if (!this.store.getThread(id)?.autoSettle) this.clear(id);
+    }
+  }
+
   /** Settles the threads that were busy when their PRs were merged and are idle by now. */
   settleWaiting(): void {
     for (const id of [...this.waiting]) this.autoSettle(id);
@@ -142,12 +150,12 @@ export class Settling {
 
   /** Settles the thread if its agent asked to during the turn that just ended, unless there's more to do. Returns whether it does. */
   turnEnded(threadId: string, done: boolean): boolean {
-    if (!this.afterTurn.delete(threadId) || !done || this.pendingWork(this.host.thread(threadId), true)) return false;
+    if (!this.afterTurn.delete(threadId) || !done || this.pendingWork(this.host.thread(threadId), "self")) return false;
     this.settleQuietly(threadId);
     return true;
   }
 
-  /** The user answered the thread's question, or wrote to it with one open: it isn't done yet, though it still settles for its merged PRs once it is. */
+  /** An answer or passing checks need a turn but keep the merge pending. */
   answered(threadId: string): void {
     this.afterTurn.delete(threadId);
   }
@@ -161,10 +169,9 @@ export class Settling {
     if (this.onWake.delete(threadId) || waited) this.save();
   }
 
-  private outstanding(thread: Thread): boolean {
+  private outstanding(thread: Thread, reviewed = false): boolean {
     const id = thread.id;
-    return thread.links.some(l => l.kind === "github-pr" && OPEN_STATES.has(l.state))
-      || this.host.watchedChecks(id).length > 0
+    return thread.links.some(l => l.kind === "github-pr" && OPEN_STATES.has(l.state) && !(reviewed && l.role === "reviewing"))
       || this.host.awaitingNews(id)
       || this.store.watching(id, true).some(({ threadId }) => {
         const child = this.store.getThread(threadId);
@@ -175,8 +182,9 @@ export class Settling {
   }
 
   /** Whether the thread has work running, or work it still waits for. `self`: its own turn asks, so that doesn't count. */
-  pendingWork(thread: Thread, self = false): boolean {
-    return this.host.activeWork(thread, self) || this.host.asksUser(thread.id) > 0 || this.outstanding(thread);
+  pendingWork(thread: Thread, caller?: "self" | "reviewed"): boolean {
+    return this.host.activeWork(thread, caller === "self") || this.host.asksUser(thread.id) > 0
+      || this.host.watchedChecks(thread.id).length > 0 || this.outstanding(thread, caller === "reviewed");
   }
 
   private asking(threadId: string): string {
@@ -193,13 +201,13 @@ export class Settling {
    * approval), it isn't named again, and automatic cleanup may delete it once it's due. `fromThread`
    * is the thread whose agent settles it, if one does.
    */
-  async settle(threadId: string, fromThread?: string, userRequested = false): Promise<void> {
+  async settle(threadId: string, fromThread?: string, reason?: "reviewed" | "user"): Promise<void> {
     const thread = this.host.thread(threadId);
     if (thread.settledAt !== null) return;
     if (thread.assistant) throw new Error("The assistant doesn't settle: it's there for good.");
     if (isSettingUp(thread.status)) throw new Error("This thread is still being set up.");
     if (this.host.deleting(threadId)) throw new Error("This thread is being deleted.");
-    if (fromThread && !userRequested && this.pendingWork(thread)) throw new Error(`Pending work.${this.asking(threadId)} Finish it, pass userRequested if the user asked you to settle it, or let the user settle this thread in Nimis.`);
+    if (fromThread && reason !== "user" && this.pendingWork(thread, reason)) throw new Error(`Pending work.${this.asking(threadId)} Finish it, pass userRequested if the user asked you to settle it, or let the user settle this thread in Nimis.`);
     this.host.ending(thread, fromThread);
     this.clear(threadId);
     this.host.cutOffResume(threadId);
@@ -273,7 +281,7 @@ export class Settling {
     }
     if (this.host.desktops().scheduleDependsOn(id, "active"))
       left.push("Schedules on paired desktops are kept. While this creator is settled, timed runs are skipped and assistant follow-ups pause at their next check.");
-    const settling = this.settle(id, fromThread, true);
+    const settling = this.settle(id, fromThread, "user");
     // Settling pauses what's left of its queue before its first await.
     const queued = this.store.listQueue(id).length;
     if (queued) left.unshift(`${count(queued, "queued message")} kept, paused. The user can resume its queue in Nimis, which sends them and unsettles it. Automatic cleanup leaves the thread alone while it has them.`);
@@ -290,7 +298,7 @@ export class Settling {
   settleWhenTurnEnds(threadId: string): Promise<void> {
     const thread = this.host.thread(threadId);
     if (thread.assistant) return this.settle(threadId);
-    if (this.pendingWork(thread, true)) return Promise.reject(new Error(`Pending work.${this.asking(threadId)} Finish it or let the user settle this thread in Nimis.`));
+    if (this.pendingWork(thread, "self")) return Promise.reject(new Error(`Pending work.${this.asking(threadId)} Finish it or let the user settle this thread in Nimis.`));
     if (!isBusy(thread.status) || !this.host.hasRunner(threadId)) return this.settle(threadId);
     this.afterTurn.add(threadId);
     return Promise.resolve();
@@ -310,6 +318,7 @@ export class Settling {
   setAutoSettle(threadId: string, on: boolean): void {
     const thread = this.host.thread(threadId);
     if (typeof on !== "boolean") throw new Error("Auto-settle must be on or off.");
+    if (!on) this.clear(threadId);
     const autoSettle = on === this.host.settings().autoSettleMerged ? null : on;
     if (thread.autoSettle !== autoSettle) this.host.update(threadId, { autoSettle, updatedAt: thread.updatedAt });
   }
@@ -358,11 +367,13 @@ export class Settling {
       this.clear(threadId);
       return;
     }
-    if (this.host.activeWork(thread)) return;
+    // Keep the merge pending through a successful checks update. A cancellation,
+    // failed check or other input clears it. The reporting turn must finish too.
+    if (this.host.watchedChecks(threadId).length || this.host.activeWork(thread)) return;
     const restored = this.restored.has(threadId);
     this.clear(threadId);
     // A failed or stopped turn needs a look, whatever happened to the PRs meanwhile.
-    if (thread.status === "error" || this.host.turnStopped(threadId) || this.store.lastTurnGone(threadId) || (restored && !this.store.lastTurnSucceeded(threadId))) return;
+    if (this.host.held(thread) || thread.status === "error" || this.host.turnStopped(threadId) || this.store.lastTurnGone(threadId) || (restored && !this.store.lastTurnSucceeded(threadId))) return;
     this.host.appendEvent(threadId, { kind: "auto-settled", links: prs });
     this.settleQuietly(threadId);
   }

@@ -1370,6 +1370,18 @@ for (const path of ["server", "direct"] as const)
       expect(await watch(id)).toMatchObject({ error: true, text: expect.stringMatching(/Instructions changed/) });
       expect(backend.prFollowUp(id)).toBeUndefined();
 
+      const local = await start("local");
+      const inspect = async () => JSON.parse((await call("get_thread", { threadId: local })).text).completionToken;
+      backend.setAutoSettle(local, false);
+      expect(await inspect()).toBeUndefined();
+      backend.setAutoSettle(local, true);
+      const completionToken = await inspect();
+      expect(completionToken).toBeTruthy();
+      const completed = await call("complete_worker", { threadId: local, completionToken, fullyResolved: true });
+      expect(completed.error).toBe(false);
+      expect(backend.getThread(local)?.settledAt).toBeNull();
+      workers.push([backend, local]);
+
       const threadId = await start("worktree");
       workers.push([backend, threadId]);
       await waitFor(() => {
@@ -1442,7 +1454,7 @@ for (const path of ["server", "direct"] as const)
     feedSdk(a.backend, lead, { uuid: "end", type: "result", subtype: "success", is_error: false, result: "Done", total_cost_usd: 0 });
     for (const [backend, id] of workers) await waitFor(() => !!backend.getThread(id)?.settledAt, "settled after report");
     for (const attempt of attempts) {
-      await waitFor(() => attempt.mock.calls.length === 3, "all settlement checks started");
+      await waitFor(() => attempt.mock.calls.length === 4, "all settlement checks started");
       await Promise.all(attempt.mock.results.map(r => r.value));
     }
     for (const [backend, id] of held) expect(backend.getThread(id)?.settledAt).toBeNull();

@@ -244,9 +244,11 @@ Each linked computer keeps its own settings and themes, so these tools change on
 
 **Snoozing** a thread holds its notifications but doesn't stop its work. It can last up to 365 days. Waking a thread, or giving it an earlier time, can let held work start and spend usage. For “snooze these PRs until tomorrow”, the agent finds the thread implementing each PR and asks you if there's more than one, or if a thread also covers other PRs. See [what snoozing holds](github.md#snoozing-a-thread).
 
-**Settling** archives a thread. An agent can't settle one with work pending, an open PR or an active schedule, unless you ask it to settle another thread. Even then, running work has to be stopped first. PRs, issues and schedules stay as they are.
+**Settling** archives a thread. With `settle_thread`, an open PR, pending work or an active delegated schedule keeps the thread active unless you ask the agent to settle another thread. Even then, running work has to be stopped first. PRs, issues and schedules stay as they are.
 
-`complete_worker` is for a worker's finished assignment that the lead has reviewed. Nimis checks it again after the lead's report, then settles the worker if nothing is left.
+At handoff or on a later update, compare the assignment and final report in the full `get_thread` result. Check the history for remaining commitments. If the work is complete, use its `completionToken` with `complete_worker` before reporting back. A one-off PR review can finish while the PR stays open. Automatic re-review, open implementation work and outstanding decisions keep the thread active.
+
+This works for direct, single-turn assignments in a worktree or local folder, including on a linked computer. Nimis checks again after the lead reports. A restart or another assignment ends eligibility. To keep a worker active, turn off automatic settling in its thread menu.
 
 ## Asking on your dashboard
 

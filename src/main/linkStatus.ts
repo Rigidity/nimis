@@ -457,7 +457,6 @@ export class LinkStatus {
       this.changedDuringCheck = null;
     }
     if (this.host.quitting()) return;
-    this.checkWatches.observe(checkWatches, answers);
     // Copied only now: resuming a queue while GitHub was asked can have added one (see keepUntold).
     const alerts = new Map(this.heldConflictAlerts);
 
@@ -626,6 +625,9 @@ export class LinkStatus {
       this.heldConflictAlerts = alerts;
       this.store.setSetting("heldConflictAlerts", [...alerts]);
     }
+    // A merge and the end of a watch can arrive in the same reply. Register
+    // the merge while its watch still holds it, before delivering the result.
+    this.checkWatches.observe(checkWatches, answers);
     this.settling.confirmOnWake(asked, refreshed);
     for (const link of passing) {
       const now = this.host.now();
