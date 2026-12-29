@@ -11,7 +11,7 @@ import { SILENCE } from "./audio";
 import { BrowserMicrophone, BrowserSpeaker, conversationReadings, conversationThread, followThread, setConversationThread, subscribeConversationThread } from "./conversation";
 import { showError } from "./errors";
 import { player } from "./ReadAloud";
-import { isPlainEscape } from "./stopShortcut";
+import { isPlainEscape } from "./chatEscape";
 import { holdsKeys, OVERLAY } from "./typeToFocus";
 import { useSpeechState } from "./VoiceInput";
 import { speechProgressText } from "./voice";
@@ -131,9 +131,7 @@ export function VoiceConversationControl({
   // Leaving the thread (or the composer) ends the conversation.
   useEffect(() => end, [threadId]);
 
-  // Escape stops speaking, or ends the conversation when it isn't speaking. Caught first (capture), and
-  // marked handled, so it doesn't also arm Escape's "stop this turn" (stopShortcut.ts). Left alone while
-  // a menu, list or dialog is open, or in another field that takes keys (renaming, search): theirs.
+  // Handle Escape before the reply quote. Leave it to menus, lists, dialogs and other fields.
   const active = status !== "off";
   useEffect(() => {
     if (!active) return;

@@ -85,7 +85,7 @@ import { RoleReviewProviders } from "./Templates";
 import { timeAgoPhrase, useMinuteTick } from "./time";
 import { type MessageFocus, Timeline } from "./Timeline";
 import { removeReply } from "./replyDraft";
-import { listenForEscape } from "./stopShortcut";
+import { listenForEscape } from "./chatEscape";
 import { focusAtEnd, holdsKeys, shouldFocusComposer, SIDE_CHAT, typingSideChat } from "./typeToFocus";
 import { ReadAloudBar } from "./ReadAloud";
 import { UsageStopBanner } from "./UsageMeter";
@@ -96,7 +96,6 @@ import { RollBackDialog } from "./RollBack";
 import { type ForkRef, type ThreadFamily } from "./forkView";
 import {
   switchChoice,
-  interruptThread,
   regenerateTitle,
   settleThread,
   snoozeChoices,
@@ -373,14 +372,8 @@ export const ThreadView = memo(function ThreadView({
     TURN_BOUNDARY_KINDS.includes(event.kind))?.seq ?? 0;
   useEffect(() => {
     if (panels.shown !== "chat" || !chat.current || !composer.current) return;
-    return listenForEscape(chat.current, composer.current, () => removeReply(thread.id), busy ? {
-      prompt: () => {
-        const id = toast("Press Esc again to stop this turn", { position: "top-center" });
-        return () => toast.dismiss(id);
-      },
-      stop: () => void interruptThread(thread.id, false, lastMessage),
-    } : null);
-  }, [busy, panels.shown, thread.id, lastMessage]);
+    return listenForEscape(chat.current, composer.current, () => removeReply(thread.id));
+  }, [panels.shown, thread.id]);
 
   // Typing anywhere else in the thread goes to the composer, or in the side chat to its own box, so you don't have to click it first.
   // Capture phase, so the control that had focus never acts on the key (see shouldFocusComposer).
