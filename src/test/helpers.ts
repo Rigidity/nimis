@@ -415,3 +415,7 @@ export function legacyPrivateAssistant(store: Store, name: string, model = "clau
   if (memory !== undefined) store.setSetting(`privateAssistantMemory:${thread.id}`, { assistantId: projectId, revision: crypto.randomUUID(), text: memory });
   return thread;
 }
+
+/** The commit a thread's PR is at, for a mark that says it was reviewed. Any one while GitHub hasn't said. */
+export const liveHead = (backend: Backend, id: string, ref: string) =>
+  backend.getThread(id)!.links.find((l) => l.ref === ref)?.pr?.head ?? "a".repeat(40);

@@ -4,7 +4,7 @@ import type { DesktopAction } from "@shared/desktop";
 import { call, freePort, pair } from "../test/pairedClient";
 import { setup, unpaired } from "../test/pairedDesktops";
 import { legacyPair } from "../test/legacyPair";
-import { waitFor } from "../test/helpers";
+import { waitFor, liveHead } from "../test/helpers";
 import { FakeSpeech } from "../sandbox/fakeSpeech";
 import { createHandlers } from "./api";
 import { RemoteAccess, type CallTable } from "./remote";
@@ -21,7 +21,7 @@ async function worker(b: Awaited<ReturnType<typeof setup>>["b"], number = 12, be
   const pr = "acme/app#" + number;
   await backend.addLink(id, pr, "implementing");
   await backend.refreshLinks(id);
-  const mark = (notReady?: string) => backend.notes.markReady(id, { pr, ...note, notReady, ...(below && { stackTitle: "Receipts" }) });
+  const mark = (notReady?: string) => backend.notes.markReady(id, { pr, ...note, ...(notReady ? { notReady } : { reviewedHead: liveHead(backend, id, pr) }), ...(below && { stackTitle: "Receipts" }) });
   return { id, mark, item: await mark() };
 }
 
@@ -72,6 +72,26 @@ it("shares one live note over loopback, revalidates concurrent actions and refre
   await waitFor(() => state().online, "reconnected");
   expect(state().readyPrs).toEqual([]);
 }, 30000);
+
+it("shares a review recorded while checks ran only once they pass on that commit", async () => {
+  const { b, x } = await setup();
+  const t = await worker(b);
+  const head = "a".repeat(40);
+  const listed = async (status: object) => {
+    b.github.setStatus("acme/app", 12, status);
+    await b.backend.refreshLinks();
+    await x.poll();
+    return x.state().readyPrs!.map(p => p.ref);
+  };
+  await listed({ head, checks: "pending", running: 1 });
+  await b.backend.notes.markReady(t.id, { pr: ref, ...note, reviewedHead: head });
+  expect(await listed({})).toEqual([]);
+  // The computer that owns the decision keeps it, so the other one doesn't ask for one or list its own copy.
+  expect(x.hasReadyDecision(ref)).toBe(true);
+  expect(await listed({ checks: "passing", running: 0 })).toEqual([ref]);
+  expect(await listed({ head: "b".repeat(40) })).toEqual([]);
+  expect(await listed({ head })).toEqual([ref]);
+});
 
 it("uses the visible stack and keeps dashboard prose private while any thread is hidden", async () => {
   const { b, x } = await setup();

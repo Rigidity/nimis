@@ -17,7 +17,7 @@ import { replyCursor } from "./replyPage";
 import type { Store } from "./db";
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { withhold, commit, makeClone, makeRepo, sh, waitFor, githubRemotes } from "../test/helpers";
+import { withhold, commit, makeClone, makeRepo, sh, waitFor, githubRemotes, liveHead } from "../test/helpers";
 import { approve, setup } from "../test/pairedDesktops";
 import { PAIRED_TURN_NEWS } from "@shared/desktop";
 import { DEFAULT_WORKER_MODELS, type WorkerModels } from "@shared/workerModels";
@@ -68,7 +68,7 @@ for (const path of ["server", "direct"] as const)
       status: { head: "first", checks: "passing", failed: [], running: 0, review: null, unresolved: 0, conflicts: false, below: null } });
     await b.backend.addLink(idle, pr, "implementing");
     await b.backend.refreshLinks(idle);
-    const item = await b.backend.notes.markReady(idle, { pr, changed: "Work", tested: "Tests" });
+    const item = await b.backend.notes.markReady(idle, { pr, changed: "Work", tested: "Tests", reviewedHead: liveHead(b.backend, idle, pr) });
     await sync();
     const listed = async (args: object = { scope: "all" }) => JSON.parse((await call("list_dashboard", { ...args })).text);
     expect(await listed()).toMatchObject({ items: [], linkedReady: [{ pr, threadId: idle, device: expect.any(String) }] });

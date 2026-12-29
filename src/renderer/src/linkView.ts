@@ -2,7 +2,7 @@
 // and the GitHub and Jira URLs in messages that show as chips. Kept free of React so it can be unit
 // tested; Links.tsx renders it.
 
-import { CHECKS_LABEL, REVIEW_LABEL, GITHUB_URL_SOURCE, itemAtUrl, JIRA_URL_SOURCE } from "@shared/links";
+import { CHECKS_LABEL, CONFLICTS_LABEL, REVIEW_LABEL, unresolvedLabel, GITHUB_URL_SOURCE, itemAtUrl, JIRA_URL_SOURCE } from "@shared/links";
 import type { GitHubState, LinkKind, LinkSource, PrStatus, Thread, ThreadLink } from "@shared/types";
 
 /** "#12" for an issue or PR in the project's own repository, else the ref as stored ("owner/repo#12", "CLD-1234"). */
@@ -34,14 +34,7 @@ export function prStatus(link: Pick<ThreadLink, "kind" | "state" | "pr">): PrSta
   return link.kind === "github-pr" && (state === "open" || state === "draft") ? link.pr : null;
 }
 
-export { CHECKS_LABEL, REVIEW_LABEL };
-
-export const CONFLICTS_LABEL = "Conflicts with the base branch";
-
-/** "2 unresolved comments", or null for none. */
-export function unresolvedLabel(n: number): string | null {
-  return n ? `${n} unresolved ${n === 1 ? "comment" : "comments"}` : null;
-}
+export { CHECKS_LABEL, CONFLICTS_LABEL, REVIEW_LABEL, unresolvedLabel };
 
 /** A PR's checks and reviews as tooltip lines: "Checks failed: test, lint", "Changes requested · 2 unresolved comments". */
 export function prStatusLines(pr: PrStatus): string[] {

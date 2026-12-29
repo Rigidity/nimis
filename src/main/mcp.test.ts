@@ -228,7 +228,8 @@ describe("nimis MCP server", () => {
     expect(tools.find((tool) => tool.name === "create_thread")?.description).toContain("Unless explicitly asked to work in chat, assistants reuse or start a visible thread for requested code or PR reviews and substantial creative or asset work. Workers use native subagents for independent reviews within their thread");
 
     const ready = tools.find(tool => tool.name === "mark_ready")?.description;
-    expect(ready).toContain("only after clean independent review covers the current changes and configured CI passes on the live head");
+    expect(ready).toContain("Record that clean independent review covers a PR's current changes, even while CI runs");
+    expect(ready).toContain("lists it as ready once GitHub shows that the reviewed commit's checks passed");
     expect(ready).toContain("If review stops without a clean result, still publish as requested and call this with notReady explaining why");
     expect(ready).toContain("each linked to a visible open worker on this or a linked computer");
     expect(ready).not.toContain("once they can review or merge it");

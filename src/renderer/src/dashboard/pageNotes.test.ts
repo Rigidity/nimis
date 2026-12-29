@@ -146,7 +146,7 @@ it("claims nothing before the saved items load, and offers to try again when the
   expect(page(null)).toContain("Loading…");
   failed = "Disconnected.";
   const without = page(null, []);
-  expect(without).toContain("Couldn&#x27;t load agents&#x27; latest questions, notes, results and suggestions. Pull requests marked ready are in In progress. Disconnected.");
+  expect(without).toContain("Couldn&#x27;t load agents&#x27; latest questions, notes, results and suggestions. Pull requests marked ready are in In progress or Not ready yet. Disconnected.");
   expect(without).toContain("Couldn&#x27;t check for finished work.");
   expect(without).not.toMatch(/caught up|Nothing needs you/);
   for (const [i, which] of [retry.live, retry.saved].entries()) {
@@ -158,6 +158,50 @@ it("claims nothing before the saved items load, and offers to try again when the
   // Whether a PR was marked ready isn't known either.
   expect(page(null)).toContain("#1 couldn&#x27;t check if it&#x27;s marked ready");
   failed = null;
+});
+
+it("shows a stack that isn't ready apart from Ready, with why, its order and an open question, but no Ship", () => {
+  const [{ links: [bottom] }] = threads;
+  const stack = [{ ...threads[0], links: [{ ...bottom, pr: { ...bottom.pr!, checks: "pending" } }, { ...bottom, ref: "acme/web#2", title: "Totals", pr: { ...bottom.pr!, below: 1 } }] }] as Thread[];
+  const question = item({ kind: "question", question: "Which format?", context: "", options: [], recommended: null, why: null, held: null, carryingOn: null, decided: null },
+    { id: "q", revision: 1, projectId: "web", answer: null, closed: null, stage: null, outdated: null, unconfirmed: false });
+  const html = page([note({ stack: { title: "Receipts", at: 1 } }), { ...note({}), id: "two", pr: "acme/web#2" }, question], stack);
+  expect(html).toMatch(/Not ready yet <span[^>]*>1<.*Receipts <span[^>]*>stack of 2<.*#1 checks running.*its agent has a question.*web #1, #2/s);
+  expect(html).not.toMatch(/Ready to look at|>Ship<|>Stuck |stopped/);
+  expect(html).toContain("1 not ready yet");
+  // The question isn't the only thing that says so.
+  expect(page([note({})], stack)).not.toContain("Nothing needs you");
+  const { held } = dashboard({ projects, threads: stack, waiting: [], tasks: {}, live, notes: notesByPr([note({}), { ...note({}), id: "two", pr: "acme/web#2" }]) });
+  const open = renderToStaticMarkup(createElement(Ready, { setReading: vi.fn(), context, nameOf: () => "web", reviews: [], items: [], held, stuck: [], outcomes: [], threads: stack, reading: held[0].id }));
+  expect(open).toMatch(/Tax line.*Checks running.*Totals.*Waiting for #1 below it to be ready.*Ask anything…/s);
+  expect(open).not.toContain("fix it");
+  // Closed, it names what needs work before what only waits, and who is on it.
+  const failing = [{ ...stack[0], status: "running" }].map(t => ({ ...t, links: [t.links[0], { ...t.links[1], pr: { ...t.links[1].pr!, checks: "failing" } }] })) as Thread[];
+  expect(page([note({}), { ...note({}), id: "two", pr: "acme/web#2" }], failing)).toMatch(/Not ready yet.*#2 checks failed.*· its agent is working/s);
+  const left = [failing[0], { ...failing[0], id: "other", status: "idle", links: [failing[0].links[1]] }] as Thread[];
+  left[0] = { ...left[0], links: [failing[0].links[0]] };
+  expect(page([note({}), { ...note({}), id: "two", threadId: "other", pr: "acme/web#2" }], left)).toMatch(/Not ready yet.*#2 checks failed, nobody on it.*#1’s agent is working/s);
+  // Whose question it is, as an answer won't help the other.
+  const asks = item({ ...question.body, kind: "question" }, { ...question, id: "q2", threadId: left[0].id, pr: "acme/web#1" });
+  expect(page([note({}), { ...note({}), id: "two", threadId: "other", pr: "acme/web#2" }, asks], [{ ...left[0], status: "idle" }, left[1]] as Thread[])).toMatch(/#2 checks failed, nobody on it.*#1’s agent has a question/s);
+  // Each is said of the right agent when both show.
+  expect(page([note({}), { ...note({}), id: "two", threadId: "other", pr: "acme/web#2" }, asks], [{ ...left[0], status: "idle" }, { ...left[1], status: "running" }] as Thread[])).toMatch(/#2 checks failed<\/span> · its agent is working · <[^>]*>#1’s agent has a question/);
+  // One that another thread asked has no agent here to name.
+  expect(page([note({}), { ...note({}), id: "two", pr: "acme/web#2" }, item({ ...question.body, kind: "question" }, { ...question, id: "q3", threadId: "elsewhere", pr: "acme/web#2" })], stack)).toMatch(/#1 checks running.*question open.*web #1, #2/s);
+  // One a request left out waits by itself, with nothing to ship it.
+  const request = { threadId: stack[0].id, reviews: [{ ref: "acme/web#1", revision: "v" }], ship: true, status: "queued" as const };
+  const { held: [rest] } = dashboard({ projects, threads: stack, waiting: [], tasks: {}, live, actions: [request], notes: notesByPr([note({}), { ...note({}), id: "two", pr: "acme/web#2" }]) });
+  const alone = renderToStaticMarkup(createElement(Ready, { setReading: vi.fn(), context, nameOf: () => "web", reviews: [], items: [], held: [rest], stuck: [], outcomes: [], threads: stack, reading: rest.prs[0].id }));
+  expect(alone).toMatch(/Totals.*Waiting for #1 below it to be ready · not in your Ship request.*Ask anything…/s);
+  expect(alone).not.toMatch(/>Ship<|fix it|stopped/);
+  // Several keep the whole stack's name, though each has the one it was marked with.
+  const three = [{ ...stack[0], links: [...stack[0].links, { ...stack[0].links[1], ref: "acme/web#3", pr: { ...stack[0].links[1].pr!, below: 2 } }] }] as Thread[];
+  const old = { stack: { title: "Old name", at: 1 } };
+  const { held: more } = dashboard({ projects, threads: three, waiting: [], tasks: {}, live, actions: [request],
+    notes: notesByPr([note({ stack: { title: "Receipts", at: 2 } }), { ...note(old), id: "two", pr: "acme/web#2" }, { ...note(old), id: "three", pr: "acme/web#3" }]) });
+  const several = renderToStaticMarkup(createElement(Ready, { setReading: vi.fn(), context, nameOf: () => "web", reviews: [], items: [], held: more, stuck: [], outcomes: [], threads: three, reading: null }));
+  expect(several).toMatch(/Receipts <span[^>]*>rest of stack, 2 PRs</);
+  expect(several).not.toMatch(/>Ship<|Old name/);
 });
 
 it("offers a reply to an idle report listed in In progress", () => {

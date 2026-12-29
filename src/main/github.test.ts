@@ -42,6 +42,7 @@ describe("buildQuery", () => {
     expect(query).toContain("on CheckRun { databaseId name");
     expect(query).toContain("checkSuite { databaseId app { slug } workflowRun { event workflow { databaseId } } }");
     expect(query).toContain("targetUrl createdAt }");
+    expect(query).toMatch(/commits\(last: 1\) \{ nodes \{ commit \{ oid statusCheckRollup .* checkSuites\(first: 100\)/);
     expect(query).not.toContain("evil");
     expect(query).toMatch(/^query\(\$owner: String!, \$name: String!, \$h0: String!, \$h1: String!\) \{ rateLimit \{ remaining resetAt \} viewer \{ login \} repository\(owner: \$owner, name: \$name\)/);
   });
@@ -209,6 +210,13 @@ describe("parseAnswer", () => {
       unresolved: 2,
       conflicts: null,
     });
+    // Checks of the commit before, which GitHub can still give just after a push, aren't the head's.
+    const lagging = (oid: string) => answer({ headRefOid: "new", commits: { nodes: [{ commit: { oid, statusCheckRollup: { state: "SUCCESS", contexts: { nodes: [] } } } }] } })?.checks;
+    expect([lagging("old"), lagging("new")]).toEqual(["pending", "passing"]);
+    // An Actions workflow that hasn't started has nothing in GitHub's rollup yet, unlike an app that never reports.
+    const suite = (status: string, workflowRun: object | null, state: string | null = "SUCCESS") => answer({ headRefOid: "new", commits: { nodes: [{ commit: { oid: "new",
+      statusCheckRollup: state && { state, contexts: { nodes: [] } }, checkSuites: { nodes: [{ status, workflowRun }] } } }] } })?.checks;
+    expect([suite("QUEUED", {}), suite("QUEUED", {}, null), suite("QUEUED", {}, "FAILURE"), suite("QUEUED", null), suite("COMPLETED", {})]).toEqual(["pending", "pending", "failing", "passing", "passing"]);
     // Whether it conflicts with its base; UNKNOWN (or nothing) while GitHub works it out.
     expect(answer({ mergeable: "CONFLICTING" })?.conflicts).toBe(true);
     expect(answer({ mergeable: "MERGEABLE" })?.conflicts).toBe(false);

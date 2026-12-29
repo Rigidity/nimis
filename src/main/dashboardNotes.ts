@@ -3,8 +3,10 @@
 // holds it up.
 
 import { z } from "zod";
-import { DASHBOARD_LIMITS, type DashboardItem, type OutcomeBody, type ReadyBody, type SuggestionBody } from "@shared/dashboard";
+import { DASHBOARD_LIMITS, type DashboardItem, type OutcomeBody, type ReadyBody, readyGap, type SuggestionBody } from "@shared/dashboard";
 import type { Project, Thread, ThreadLink } from "@shared/types";
+import { openReviews } from "@shared/dashboardReview";
+import { latestLink } from "@shared/readyMerges";
 import { prIdentity } from "@shared/workDecision";
 import { hasCredential } from "@shared/credentialMarkers";
 import { dashboardImage } from "./dashboardAgents";
@@ -30,7 +32,10 @@ const readyShape = {
   tested: note.optional().describe("What was tested, and what wasn't. A PR that's ready needs this and changed."),
   lookClosely: note.optional().describe('What you\'re unsure about or want checked, and where, in a few words, like "rounding on refunds".'),
   stackTitle: text(DASHBOARD_LIMITS.label).optional().describe('For a PR in a stack: what the whole stack does, in a few words, like "CSV import". It titles the stack, so don\'t repeat one PR\'s title. Needed once, for a PR on top of another. Give it again only to change it.'),
-  notReady: text(DASHBOARD_LIMITS.why).optional().describe("Why it isn't ready, instead of the fields above, like \"the refund case is untested\" or \"it conflicts with main\"."),
+  reviewedHead: z.string().trim().toLowerCase().regex(/^[0-9a-f]{40}$/, "Give the commit's full SHA.").optional()
+    .describe("The full SHA of the commit that a clean independent review covers and that was tested. A PR that's ready needs it."),
+  noCi: z.literal(true).optional().describe("Only if you checked that the repository has no CI. Without it, a PR with no checks isn't listed, as they can take a minute to show after a push."),
+  notReady: text(DASHBOARD_LIMITS.why).optional().describe("Why it isn't ready, instead of the fields above, like \"the refund case is untested\" or \"it conflicts with main\". Running CI alone is no reason: give reviewedHead."),
 };
 const suggestShape = {
   project: z.string().min(1).describe("The project's id or name, from list_projects."),
@@ -79,17 +84,21 @@ export class DashboardNotes {
     let { thread, link } = find();
     const missing = (["changed", "tested"] as const).filter((field) => args[field] === undefined);
     if (args.notReady === undefined && missing.length) throw new Error(`Give ${missing.join(" and ")} for a PR that's ready, or notReady for one that isn't.`);
-    // A PR opened just now may not have been looked at yet, so it isn't known whether it's in a stack.
-    if (args.notReady === undefined && !args.stackTitle && link.pr?.below === undefined) {
+    if (args.notReady === undefined && !args.reviewedHead) throw new Error("Give reviewedHead, the full SHA of the commit that the clean review covers and you tested, or notReady for a PR that isn't ready.");
+    if (args.notReady !== undefined && (args.reviewedHead || args.noCi)) throw new Error("Give reviewedHead for a clean review, or notReady for a PR that isn't ready, not both.");
+    const before = noteOn(link.ref);
+    // A PR opened or pushed just now may not have been looked at yet, so it isn't known whether it's in a stack, or that it's at that commit.
+    if (args.notReady === undefined && ((!args.stackTitle && link.pr?.below === undefined) || args.reviewedHead !== link.pr?.head)) {
       await Promise.race([this.backend.refreshLinks(thread.id), new Promise((resolve) => setTimeout(resolve, GITHUB_WAIT).unref())]);
       ({ thread, link } = find());
+      const now = noteOn(link.ref);
+      if (now?.id !== before?.id || now?.revision !== before?.revision) throw new Error("This PR's note was changed or put away meanwhile. Check why before you mark it again.");
     }
-    const before = noteOn(link.ref);
     const below = link.pr?.below ? noteOn(link.ref.replace(/\d+$/, String(link.pr.below))) : undefined;
     const stack = args.stackTitle ? { title: oneLine(args.stackTitle), at: this.now() } : before?.body.stack ?? below?.body.stack;
     if (args.notReady === undefined && link.pr?.below && !stack) throw new Error(`Give stackTitle too, a few words on what the whole stack does, like "CSV import". ${link.ref} is on top of #${link.pr.below}, and the user sees the stack under that title.`);
     const body: ReadyBody = {
-      kind: "ready", changed: args.changed ?? null, tested: args.tested ?? null, lookClosely: args.lookClosely ?? null, notReady: args.notReady ? oneLine(args.notReady) : null, ...(stack && { stack }),
+      kind: "ready", changed: args.changed ?? null, tested: args.tested ?? null, lookClosely: args.lookClosely ?? null, notReady: args.notReady ? oneLine(args.notReady) : null, ...(args.reviewedHead && { reviewedHead: args.reviewedHead }), ...(args.noCi && { noCi: true }), ...(stack && { stack }),
     };
     if (before && before.threadId !== thread.id && this.activeOwner(before)) {
       throw new Error("Another worker owns the readiness note for this PR. Ask that worker to update it.");
@@ -103,6 +112,20 @@ export class DashboardNotes {
     const owner = item.threadId && this.backend.getThread(item.threadId);
     return !!owner && owner.settledAt === null && owner.links.some(l =>
       l.kind === "github-pr" && l.role === "implementing" && prIdentity(l.ref) === prIdentity(item.pr));
+  }
+
+  /** Why a PR marked ready isn't listed as ready, as GitHub last told any thread. Leaves out what it may be stacked on. */
+  whyNotListed({ body, pr, threadId }: DashboardItem): string | null {
+    if (body.kind !== "ready" || body.notReady) return null;
+    const linked = openReviews(this.store.pollThreads()).get(prIdentity(pr)!);
+    const owner = linked?.find((l) => l.thread.id === threadId);
+    if (!linked || !owner) return "its thread no longer works on it";
+    if (owner.thread.snoozedUntil !== null) return "its thread is snoozed";
+    const link = latestLink(linked);
+    const head = link.pr?.head;
+    // The agent can tell a push from a mistyped commit.
+    if (body.reviewedHead && head && head !== body.reviewedHead) return `GitHub shows commit ${head.slice(0, 12)}, not the reviewed one`;
+    return readyGap(body, link) ?? (link.pr?.below === undefined ? "checking GitHub" : null);
   }
 
   /** The open thread here that's doing the PR's work, and its link to it. */
@@ -205,16 +228,18 @@ export function dashboardNoteTools(define: DefineTool, mustProject: (backend: Ba
   return {
     mark_ready: define({
       description:
-        "List a PR as ready on the user's dashboard only after clean independent review covers the current changes and configured CI passes on the live head. " +
+        "Record that clean independent review covers a PR's current changes, even while CI runs. The user's dashboard lists it as ready once GitHub shows that the reviewed commit's checks passed. " +
         "Substantive fixes need fresh independent review. If review stops without a clean result, still publish as requested and call this with notReady explaining why. " +
         "Mark each qualifying PR of a stack. One is listed only while those below it are ready too, each linked to a visible open worker on this or a linked computer. " +
         "GitHub calls a stacked PR mergeable even if it conflicts with the default branch, so check that yourself. " +
-        "Only marked PRs appear in Ready. They stay listed whatever their threads do next, unless GitHub shows something left to do, like a failing check or an unresolved comment. " +
+        "Only marked PRs appear in Ready. They stay listed whatever their threads do next, until a new commit or until GitHub shows something left to do, like a failing check or an unresolved comment. " +
+        "After any push, including a rebase or conflict fix, call this again with the new commit once review covers it, as long as list_dashboard still lists its note and the user hasn't asked to hold it. notListed in the result says what a PR still waits for, besides those below it. " +
         "If you go back to work on it or it stops being ready, call this again with notReady. It approves nothing.",
       shape: readyShape,
       run: async ({ backend, self }, args) => {
-        const { id, pr } = await backend.notes.markReady(self, args);
-        return { itemId: id, pr };
+        const item = await backend.notes.markReady(self, args);
+        const notListed = backend.notes.whyNotListed(item);
+        return { itemId: item.id, pr: item.pr, ...(notListed && { notListed }) };
       },
     }),
     share_outcome: define({

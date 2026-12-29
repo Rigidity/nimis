@@ -11,12 +11,16 @@ import { cannotReply, type ReviewPr } from "./model";
 import { stackTitle } from "./notes";
 import { replyFailure } from "./Reply";
 
+/** Whether a question that waits for the user is about one of these, or came from its thread. */
+export const questionOpen = (prs: readonly ReviewPr[], questions: readonly QuestionItem[]): boolean =>
+  prs.some(p => questions.some(q => !q.body.decided && (q.pr ? prIdentity(q.pr) === prIdentity(p.link.ref) : q.threadId === p.thread.id)));
+
 /** Only the whole listed review can be shipped. A written reply can give more specific instructions. */
 export function shipAction(prs: ReviewPr[], questions: readonly QuestionItem[], viewing?: string, conflicts: string[] = []) {
   if (prs.some(p => p.blocker) || cannotReply(prs[0].thread)) return null;
   // A snoozed thread still counts for readiness but is missing from the quote.
   if (prs[0].basedOn) return <span className="mr-2 text-xs text-warning @max-md/ready:max-w-16">Lower PR missing</span>;
-  if (prs.some(p => questions.some(q => !q.body.decided && (q.pr ? prIdentity(q.pr) === prIdentity(p.link.ref) : q.threadId === p.thread.id))))
+  if (questionOpen(prs, questions))
     return <span className="mr-2 text-xs text-warning @max-md/ready:max-w-16">Question open</span>;
   if (prs.some(p => !/^[a-f0-9]{40}$/.test(p.link.pr?.head ?? "")) || prs.length > 50) return null;
   const targets = prs.map(p => reviewTarget(p.thread.id, p.link, p.afterEdit));

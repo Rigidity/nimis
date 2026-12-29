@@ -1540,11 +1540,14 @@ for (const path of ["server", "direct"] as const) {
     await invoke("close_item", { itemId: askedId, as: "answered-in-chat", note: "Never said" }, /copy the user's own words exactly/);
     await invoke("close_item", { itemId: askedId, as: "withdrawn", note: "Not needed" });
     // Either role describes its own PRs and suggests work. Neither approves or starts anything.
-    const note = { pr: "acme/app#7", changed: "The tax line.", tested: "Unit tests." };
+    const note = { pr: "acme/app#7", changed: "The tax line.", tested: "Unit tests.", reviewedHead: "a".repeat(40) };
     await invoke("mark_ready", note, /No thread of yours/);
     await backend.addLink(self, "https://github.com/acme/app/pull/7", "implementing");
     await invoke("mark_ready", { pr: note.pr }, /changed and tested/);
+    await invoke("mark_ready", { ...note, reviewedHead: undefined, noCi: true }, /Give reviewedHead/);
     const { itemId } = JSON.parse(await invoke("mark_ready", note));
+    // A review counts only once GitHub has that commit with passing checks, or with none and noCi.
+    expect(JSON.parse(await invoke("mark_ready", { ...note, noCi: true }))).toEqual({ itemId, pr: note.pr, notListed: "checking GitHub" });
     expect(JSON.parse(await invoke("mark_ready", { pr: note.pr, notReady: "a test is missing" }))).toMatchObject({ itemId });
     const idea = { project, title: "Cache the index", why: "it's read twice", prompt: "Cache it." };
     await invoke("suggest_work", { ...idea, project: "missing" }, /No project is/);

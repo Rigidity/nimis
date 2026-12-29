@@ -3,7 +3,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
-import { notesByPr, prReady } from "@shared/dashboard";
+import { marksReady, notesByPr } from "@shared/dashboard";
 import { implementations, latestLink, prWorkers, mergeRepo, pairRevision } from "@shared/readyMerges";
 import type { Project, ThreadLink } from "@shared/types";
 import { prIdentity } from "@shared/workDecision";
@@ -51,9 +51,9 @@ export class ReadyMerges {
     const ready = new Map<string, { link: ThreadLink; projects: Set<string> }>();
     for (const [key, linked] of implementations(this.store.pollThreads())) {
       const note = notes.get(key);
-      if (!note || note.body.notReady) continue;
+      if (!note) continue;
       const link = latestLink(linked);
-      if (!prReady(link) || link.pr?.below !== null || !mergeRepo(link)) continue;
+      if (!marksReady(note.body, link) || link.pr?.below !== null || !mergeRepo(link)) continue;
       const workers = prWorkers(linked, id => this.store.coordinatorsOf(id));
       if (!workers.some(({ thread }) => thread.snoozedUntil === null)) continue;
       ready.set(key, { link, projects: new Set(linked.filter(l => l.thread.snoozedUntil === null).map(l => l.thread.projectId)) });

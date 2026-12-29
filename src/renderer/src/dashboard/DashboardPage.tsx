@@ -77,6 +77,8 @@ export function DashboardPage({ projects, threads, waiting, saved, tasks, settin
   });
   const answers = useMemo(() => cards ? [...cards.withAgent, ...cards.closed, ...cards.waiting]
     .filter(card => movedAnswer(card, threads)) : [], [cards, threads]);
+  // Keeps "2m ago" right in a window that's only looked at, in what the model words too.
+  const now = useNow(true, 60_000);
   const { model, missing } = useMemo(() => {
     const { rows, missing, bases } = linkedPrs(peers, peerError);
     // Keep the report behind its question while the phone sends the answer.
@@ -87,7 +89,7 @@ export function DashboardPage({ projects, threads, waiting, saved, tasks, settin
     for (const ref of bases) elsewhere.set(ref, true);
     for (const { row } of rows) elsewhere.set(prIdentity(row.ref)!, true);
     return { missing, model: dashboard({ linked: rows, elsewhere, projects, threads, waiting, tasks, live, asking, notes, reading, actions: requests, edits: snapshot?.edits, stale: snapshot?.stale, answers, itemTitles }) };
-  }, [projects, threads, waiting, tasks, live, questions, notes, reading, requests, snapshot, peers, peerError, answers, itemTitles]);
+  }, [projects, threads, waiting, tasks, live, questions, notes, reading, requests, snapshot, peers, peerError, answers, itemTitles, now]);
   const moved = new Set(answers.map(card => card.id));
   const holding = useRef(new Set<string>());
   const asked = useMemo(() => holdingFirst(cards?.waiting ?? [], threads, tasks, holding.current), [cards, threads, tasks]).filter(c => !moved.has(c.id));
@@ -102,14 +104,12 @@ export function DashboardPage({ projects, threads, waiting, saved, tasks, settin
   const actions = useMemo(() => cardActions(onOpen), [onOpen]);
   useScrollKept(page, ready);
   useFocusKept(page);
-  // Keeps "2m ago" right in a window that's only looked at.
-  useNow(true, 60_000);
   useLayoutEffect(() => {
     if (visit) page.current?.querySelector("h1")?.focus({ preventScroll: true });
   }, [visit]);
 
-  const counts = { waiting: model.waiting.length + asked.length, decided: cards?.decided.length ?? 0, ready: model.reviews.length + model.ready.filter(i => i.kind === "report").length + shared.ready.length, trying: shared.trying.length, stuck: model.stuck.length };
-  const clear = !counts.waiting && !counts.decided && !counts.ready && !counts.stuck && !counts.trying;
+  const counts = { waiting: model.waiting.length + asked.length, decided: cards?.decided.length ?? 0, ready: model.reviews.length + model.ready.filter(i => i.kind === "report").length + shared.ready.length, trying: shared.trying.length, stuck: model.stuck.length, held: model.held.length };
+  const clear = !counts.waiting && !counts.decided && !counts.ready && !counts.stuck && !counts.trying && !counts.held;
   const nothing = clear && !model.progress.some((p) => p.unread);
   const answered = cards ? answeredCards(cards, live?.since ?? null).filter(c => !moved.has(c.id)) : [];
   const unknown = failed !== null || saved.failed !== null;
@@ -127,13 +127,13 @@ export function DashboardPage({ projects, threads, waiting, saved, tasks, settin
         {ready && (
           <>
             {failed && <LoadFailure text={`Couldn't check for finished work. Threads that just finished are in In progress. ${failed}`} retry={retry} />}
-            {saved.failed && <LoadFailure text={`Couldn't load agents' latest questions, notes, results and suggestions.${snapshot ? "" : " Pull requests marked ready are in In progress."} ${saved.failed}`} retry={saved.retry} />}
+            {saved.failed && <LoadFailure text={`Couldn't load agents' latest questions, notes, results and suggestions.${snapshot ? "" : " Pull requests marked ready are in In progress or Not ready yet."} ${saved.failed}`} retry={saved.retry} />}
             {nothing && !unknown && !shared.later.length && <Nothing working={new Set(model.progress.filter(p => p.working).map(p => p.thread.id)).size} linked={linked} />}
             <RoleReviewProviders.Provider value={settings?.providers}>
               <Waiting items={model.waiting} tasks={tasks} asked={asked} actions={actions} nameOf={nameOf} onOpen={onOpen} />
             </RoleReviewProviders.Provider>
             {cards && <DecidedForNow items={cards.decided} actions={actions} />}
-            <Ready actions={actions} questions={questions} reviews={model.reviews} paired={peers.length > 0} onPeer={onPeer} items={model.ready} stuck={model.stuck} outcomes={shared.ready} threads={threads} nameOf={nameOf} reading={reading} setReading={setReading} context={context} />
+            <Ready actions={actions} questions={questions} reviews={model.reviews} paired={peers.length > 0} onPeer={onPeer} items={model.ready} held={model.held} stuck={model.stuck} outcomes={shared.ready} threads={threads} nameOf={nameOf} reading={reading} setReading={setReading} context={context} />
             <ThingsToTry items={shared.trying} later={shared.later} threads={threads} nameOf={nameOf} reading={reading} setReading={setReading} context={context} />
             <Suggestions items={suggested.filter(i => !local.some(a => "start" in a && a.start === i.id))} threads={threads} nameOf={nameOf} onOpen={onOpen} />
             {(starting.length > 0 || model.progress.length > 0 || model.done.length > 0 || answered.length > 0) && (
@@ -170,8 +170,8 @@ export function liveKey(threads: readonly Thread[], tasks: DashboardProps["tasks
 }
 
 /** The line under the title, with what needs the user: "4 waiting for you · 2 decided for now · 5 ready to look at · 1 stuck". */
-export function summary({ waiting, decided, ready, stuck, trying }: { waiting: number; decided: number; ready: number; stuck: number; trying?: number }, linked: number | null): string {
-  const parts = [waiting ? `${waiting} waiting for you` : "", decided ? `${decided} decided for now` : "", ready ? `${ready} ready to look at` : "", stuck ? `${stuck} stuck` : "", trying ? `${trying} to try` : ""];
+export function summary({ waiting, decided, ready, held, stuck, trying }: { waiting: number; decided: number; ready: number; held?: number; stuck: number; trying?: number }, linked: number | null): string {
+  const parts = [waiting ? `${waiting} waiting for you` : "", decided ? `${decided} decided for now` : "", ready ? `${ready} ready to look at` : "", stuck ? `${stuck} stuck` : "", held ? `${held} not ready yet` : "", trying ? `${trying} to try` : ""];
   if (linked) parts.push(`${linked} on linked computers, in the sidebar`);
   return parts.filter(Boolean).join(" · ") || (linked === null ? "All caught up." : "All caught up on this computer.");
 }

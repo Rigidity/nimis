@@ -8,7 +8,7 @@ import { EventEmitter } from "node:events";
 import type Bonjour from "bonjour-service";
 import { randomUUID } from "node:crypto";
 import { join } from "node:path";
-import { withhold, githubRemotes, makeBackend, makeProject, makeRepo, rerunPermissionUpgrade, sh, waitFor } from "../test/helpers";
+import { withhold, githubRemotes, makeBackend, makeProject, makeRepo, rerunPermissionUpgrade, sh, waitFor, liveHead } from "../test/helpers";
 import { Store } from "./db";
 import { approve, setup, unpaired } from "../test/pairedDesktops";
 import { handleAgentRequest } from "./pairedAgents";
@@ -3997,7 +3997,7 @@ it.each(["pr-ci", "revoke", "role change", "relink", "followPr", "other decision
   const dismissOnLead = async () => {
     a.github.put("acme/app", { kind: "github-pr", number: 1, title: "Change", state: "open" });
     expect(await a.backend.addLink(lead.id, ref, "implementing")).toMatchObject({ kind: "github-pr" });
-    const item = await a.backend.notes.markReady(lead.id, { pr: ref, changed: "Change", tested: "Tests" });
+    const item = await a.backend.notes.markReady(lead.id, { pr: ref, changed: "Change", tested: "Tests", reviewedHead: liveHead(a.backend, lead.id, ref) });
     a.backend.dashboard.dismiss(item.id);
   };
   if (mode === "ci dismissal") await dismissOnLead();
@@ -4078,7 +4078,7 @@ it.each(["pr-ci", "revoke", "role change", "relink", "followPr", "other decision
     expect(receipt()).toBeFalsy();
     const transport = x.transport;
     if (mode === "dismissed") {
-      const item = await b.backend.notes.markReady(id, { pr: ref, changed: "Change", tested: "Tests" });
+      const item = await b.backend.notes.markReady(id, { pr: ref, changed: "Change", tested: "Tests", reviewedHead: liveHead(b.backend, id, ref) });
       b.backend.dashboard.dismiss(item.id);
     } else if (mode === "held") b.store["db"].prepare("INSERT INTO dashboard_holds (target, at) VALUES (?, 1)").run("pr:" + ref);
     else if (mode === "disconnect") x.transport = async () => { throw new Error("offline"); };

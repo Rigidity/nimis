@@ -238,10 +238,11 @@ const PER_PR = 100;
 const CHECK_ROLLUP_FIELDS =
   `statusCheckRollup { state contexts(first: ${PER_PR}) { pageInfo { hasNextPage } nodes { __typename ` +
   `... on CheckRun { databaseId name status conclusion title summary detailsUrl checkSuite { databaseId app { slug } workflowRun { event workflow { databaseId } } } } ` +
-  `... on StatusContext { context state description targetUrl createdAt } } } }`;
+  `... on StatusContext { context state description targetUrl createdAt } } } } ` +
+  `checkSuites(first: ${PER_PR}) { pageInfo { hasNextPage } nodes { status workflowRun { __typename } } }`;
 const PR_STATUS_FIELDS =
   `headRefOid headRefName headRepository { nameWithOwner } baseRefName baseRefOid baseRepository { nameWithOwner defaultBranchRef { name } } baseRef { associatedPullRequests(first: ${PER_PR}, states: OPEN) { nodes { number repository { nameWithOwner } } } } mergeable reviewDecision reviewThreads(last: ${PER_PR}) { nodes { isResolved } } ` +
-  `commits(last: 1) { nodes { commit { ${CHECK_ROLLUP_FIELDS} } } }`;
+  `commits(last: 1) { nodes { commit { oid ${CHECK_ROLLUP_FIELDS} } } }`;
 const ITEM_FIELDS = `__typename ... on Issue { number title state } ... on PullRequest { number title state isDraft ${PR_STATUS_FIELDS} }`;
 const PR_FIELDS = `number title state isDraft headRepositoryOwner { login } ${PR_STATUS_FIELDS}`;
 
@@ -266,8 +267,7 @@ export function buildQuery(q: GitHubQuery): { query: string; variables: Record<s
   q.commits?.forEach((commit, i) => {
     variables[`c${i}`] = commit;
     params.push(`$c${i}: String!`);
-    fields.push(`c${i}: object(expression: $c${i}) { ... on Commit { oid ${CHECK_ROLLUP_FIELDS} ` +
-      `checkSuites(first: ${PER_PR}) { pageInfo { hasNextPage } nodes { status workflowRun { __typename } } } } }`);
+    fields.push(`c${i}: object(expression: $c${i}) { ... on Commit { oid ${CHECK_ROLLUP_FIELDS} } }`);
   });
   // rateLimit costs nothing extra; it says how much of the hourly limit is left (see GitHubAsker.lowOnQuota).
   return { query: `query(${params.join(", ")}) { rateLimit { remaining resetAt } viewer { login } repository(owner: $owner, name: $name) { ${fields.join(" ")} } }`, variables };
@@ -368,7 +368,11 @@ function checksFrom(commit: Node | null): Pick<PrStatus, "checks" | "failed" | "
     const state = running ? "pending" : failed.length ? "failing" : current.every(isPassed) ? "passing" : "pending";
     if (state !== "passing" || !hasMore(rollup?.contexts)) checks = state;
   }
-  return { checks, failed, running };
+  // Actions can wait on concurrency before creating any jobs in the rollup. Other apps
+  // can leave empty suites queued indefinitely. Unseen suites can't confirm a pass,
+  // but don't hide known failures behind an approval wait (see isRunning).
+  const waiting = hasMore(commit?.checkSuites) || nodesOf(commit?.checkSuites).some(s => s.workflowRun && s.status !== "COMPLETED");
+  return { checks: waiting && checks !== "failing" ? "pending" : checks, failed, running };
 }
 
 function commitChecks(node: Node): CommitChecks | null {
@@ -378,21 +382,20 @@ function commitChecks(node: Node): CommitChecks | null {
   const contexts = (node.statusCheckRollup as Node | null)?.contexts;
   const current = currentChecks(nodesOf(contexts));
   const names = (cancelled: boolean) => current.flatMap((c) => ((c.conclusion === "CANCELLED") === cancelled && failedCheck(c)?.name) || []);
-  // Actions can wait on concurrency before creating any jobs in the rollup. Other apps
-  // can leave empty suites queued indefinitely. Unseen suites can't confirm a pass,
-  // but don't hide known failures behind an approval wait (see isRunning).
-  const waiting = hasMore(node.checkSuites) || nodesOf(node.checkSuites).some(s => s.workflowRun && s.status !== "COMPLETED");
-  return { oid, checks: waiting && checks !== "failing" ? "pending" : checks, failed: names(false), cancelled: names(true), running, ...(hasMore(contexts) && { more: true }) };
+  return { oid, checks, failed: names(false), cancelled: names(true), running, ...(hasMore(contexts) && { more: true }) };
 }
 
 /** A PR's checks and reviews from the PR_STATUS_FIELDS of a GraphQL answer. */
 function prStatusFrom(node: Node): PrStatus {
   const commit = (nodesOf(node.commits)[0]?.commit ?? null) as Node | null;
+  const head = text(node.headRefOid);
+  const oid = text(commit?.oid);
   return {
-    head: text(node.headRefOid),
+    head,
     ...prTarget(node),
     ...prBelow(node),
-    ...checksFrom(commit),
+    // Just after a push the commits can lag behind the head. The last one's checks say nothing about it.
+    ...(oid && head && oid !== head ? { checks: "pending" as const, failed: [], running: 0 } : checksFrom(commit)),
     review: REVIEW_STATE[String(node.reviewDecision)] ?? null,
     unresolved: nodesOf(node.reviewThreads).filter((t) => t.isResolved === false).length,
     // UNKNOWN while GitHub works it out: not known yet, rather than no conflicts.

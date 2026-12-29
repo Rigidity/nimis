@@ -58,7 +58,7 @@ export function LinkedRow({ item: { peer, row }, open, onToggle, onThread }: {
   };
   return <Row icon={<GitPullRequest className="text-success" />} title={row.title} threadTitle={thread?.title ?? row.title}
     detail={[device, row.ref, row.below ? `Merge after #${row.below}` : row.into && `merges into ${row.into}`,
-      row.noChecks && "no checks", row.reviewRequired && "review required", row.readyAt && `ready ${timeAgoPhrase(row.readyAt)}`].filter(Boolean).join(" · ")}
+      row.noChecks && "no checks", row.reviewRequired && "review required", row.readyAt && `marked ready ${timeAgoPhrase(row.readyAt)}`].filter(Boolean).join(" · ")}
     open={open} onToggle={() => { setConfirm(""); onToggle(); }}
     onOpen={thread && onThread && (() => onThread(peer.trustId!, row.threadId))}
     web={{ url: githubLink(repo, "github-pr", number).url, label: `View ${row.ref} on GitHub` }}>

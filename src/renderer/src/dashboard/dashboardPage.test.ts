@@ -143,6 +143,7 @@ it("shows nothing for an empty part", () => {
 it("sums up the page, naming linked computers only when something waits there", () => {
   const nothing = { waiting: 0, decided: 0, ready: 0, stuck: 0 };
   expect(summary({ waiting: 2, decided: 3, ready: 1, stuck: 4 }, null)).toBe("2 waiting for you · 3 decided for now · 1 ready to look at · 4 stuck");
+  expect(summary({ ...nothing, held: 2 }, null)).toBe("2 not ready yet");
   expect(summary(nothing, 3)).toBe("3 on linked computers, in the sidebar");
   expect(summary(nothing, 0)).toBe("All caught up on this computer.");
   expect(summary(nothing, null)).toBe("All caught up.");
@@ -288,7 +289,7 @@ it("names the right thread inside expanded reviews on narrow screens", () => {
 
 it("names a stacked PR's base only when it isn't the row above", () => {
   const drawn = reviewsOpen([readyPr(3, 2), readyPr(4, 1), readyPr(1, null), readyPr(2, 1), readyPr(5, null)], STACK);
-  const rows = [...drawn.matchAll(/<button[^>]*aria-expanded[^>]*>(.*?)<\/button>/gs)].map(([, row]) => row.replace(/<[^>]*>/g, " ").replace(/\s+/g, " ").replace(/ · ready on \S+ \S+/, "").trim());
+  const rows = [...drawn.matchAll(/<button[^>]*aria-expanded[^>]*>(.*?)<\/button>/gs)].map(([, row]) => row.replace(/<[^>]*>/g, " ").replace(/\s+/g, " ").replace(/ · marked ready on \S+ \S+/, "").trim());
   expect(rows).toEqual([
     "Stack of 4 web #1, #2, #3, #4",
     "Change 1 web #1",
@@ -309,7 +310,7 @@ it("titles a stack with what agents last called it", () => {
     // The first note was written last, but still has the older title.
     return { ...item, updatedAt: 9 - i, body: { ...item.body, ...(i < 2 && { stack: { title: ["Imports", "CSV import"][i], at: i + 1 } }) } } as DashboardItem;
   });
-  expect(reviewsOpen(threads, STACK, items).replace(/<[^>]*>/g, " ").replace(/\s+/g, " ")).toMatch(/CSV import stack of 3 web #1, #2, #3 · ready on \S+ \S+ Open .*Change 1/);
+  expect(reviewsOpen(threads, STACK, items).replace(/<[^>]*>/g, " ").replace(/\s+/g, " ")).toMatch(/CSV import stack of 3 web #1, #2, #3 · marked ready on \S+ \S+ Open .*Change 1/);
 });
 
 it("shortens a long summary", () => {
@@ -533,7 +534,7 @@ it("says what's unusual about a closed stack's checks and reviews", () => {
   expect(detail(pr(1, { checks: null }), pr(2, { review: "review-required" }))).toBe("1 of 2 without checks · 1 of 2 need a review");
   expect(detail(pr(1, { checks: null, review: "review-required" }))).toBe("no checks · review required");
   const drawn = reviewsOpen([readyPr(1, null), readyPr(2, 1)], null).replace(/<[^>]*>/g, " ").replace(/\s+/g, " ");
-  expect(drawn).toContain("Stack of 2 web #1, #2 · ready ");
+  expect(drawn).toContain("Stack of 2 web #1, #2 · marked ready ");
 });
 
 it("keeps conflicts between ready PRs off rows, stacks and Show more, but flags base conflicts", () => {
@@ -561,7 +562,7 @@ it("shows stuck reviews once per stack with missing predecessors and keeps unrel
   const threads = [readyPr(2, 1), base, readyPr(4, 3), readyPr(5, null)];
   const page = readyPage(threads);
   expect(page).toContain("1 ready to look at");
-  expect(page).toMatch(/>1 ready to look at · 2 stuck<.*Stuck <span[^>]*>2<.*>Stack .*2 blocked.*Change 4/s);
+  expect(page).toMatch(/>1 ready to look at · 2 stuck<.*Stuck <span[^>]*>2<.*>Stack .*#1 checks failed.*Change 4/s);
   expect(reviewsOpen(threads, STACK)).toMatch(/Stuck.*>Stack .*Checks failed.*Change 2.*Waiting for #1 below it.*Say “fix it”/s);
   const other = reviewsOpen(threads, "pr:acme/web#4");
   expect(other).toContain("Goes on top of #3, which no open thread here works on");
@@ -695,6 +696,8 @@ it("offers one shortcut per complete review, including collapsed stacks, and hol
     expect(missing).toContain("Lower PR missing");
     expect(missing).not.toContain('aria-label="Ship');
   }
+  // Closed, it says why too.
+  expect(reviewsOpen(threads, null, [notes[0], notes[2]])).toMatch(/1 blocked · Ship waits for all PRs.*#2 not marked ready/s);
   const partial = reviewsOpen(threads, STACK, [notes[0], notes[2]]);
   expect(partial).toContain("1 blocked · Ship waits for all PRs");
   expect(partial).not.toMatch(/Ship, stack|Ship the stack/);

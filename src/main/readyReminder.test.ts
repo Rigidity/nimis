@@ -1,7 +1,7 @@
 import { expect, it, vi } from "vitest";
 import { linksInToolCall } from "./links";
 import { busyWith, ghProject } from "../test/ghProject";
-import { makeBackend, waitFor } from "../test/helpers";
+import { makeBackend, waitFor, liveHead } from "../test/helpers";
 
 async function fixture() {
   let now = Date.now();
@@ -48,6 +48,20 @@ it("prompts once per settled passing head across reruns and restarts, without ma
   expect(again.runnersCreated()).toBe(0);
 });
 
+it("doesn't ask again once a review is recorded, when its checks pass or after another push", async () => {
+  const t = await fixture();
+  const reviewedHead = "a".repeat(40);
+  t.github.setStatus("acme/app", t.number, { head: reviewedHead, checks: "pending", running: 1 });
+  await t.refresh();
+  await t.backend.notes.markReady(t.worker, { pr: t.ref, changed: "Feature", tested: "Tests", reviewedHead });
+  for (const head of [reviewedHead, "b".repeat(40)]) {
+    t.pass(head);
+    await t.refresh();
+    await t.refresh();
+  }
+  expect(t.reminders()).toEqual([]);
+});
+
 it("waits out a provider usage stop before spending the one reminder", async () => {
   const t = await fixture();
   const provider = t.thread(t.worker)!.provider;
@@ -84,7 +98,7 @@ it("respects pauses, missing authority, either decision and a dismissal even aft
   store["db"].prepare("DELETE FROM dashboard_holds WHERE target = ?").run("pr:" + ref);
   const { id } = await backend.notes.markReady(worker, { pr: ref, notReady: "Reviewing" });
   await t.refresh();
-  await backend.notes.markReady(worker, { pr: ref, changed: "New feature", tested: "Tests" });
+  await backend.notes.markReady(worker, { pr: ref, changed: "New feature", tested: "Tests", reviewedHead: liveHead(backend, worker, ref) });
   await t.refresh();
   backend.dashboard.dismiss(id);
   store.dashboard.prune(t.now() + 1);
@@ -97,7 +111,8 @@ it("respects pauses, missing authority, either decision and a dismissal even aft
 it("keeps the newest legacy note and honors a prior dismissal after history expires", async () => {
   const t = await fixture();
   const { dashboard } = t.store;
-  const first = await t.backend.notes.markReady(t.worker, { pr: t.ref, changed: "Feature", tested: "Tests" });
+  await t.refresh();
+  const first = await t.backend.notes.markReady(t.worker, { pr: t.ref, changed: "Feature", tested: "Tests", reviewedHead: liveHead(t.backend, t.worker, t.ref) });
   dashboard.close(first.id, "dismissed", t.now());
   expect(t.store.getValue("dismissedReady:" + t.ref)).toBeFalsy();
   const other = { ...first, pr: "acme/app#88", threadId: t.worker };

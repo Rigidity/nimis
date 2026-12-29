@@ -133,14 +133,15 @@ describe("assistant guidance", () => {
     const prompt = sessionPrompt({ assistant, cwd: "/work", branch: "fix", forkedFrom: null });
     for (const rule of [
       "Ready and Ship both require clean independent review covering the current changes and passing CI on the live head",
-      "Verify that CI passed or the repository has no CI configured. Missing or pending results don't count as passing",
+      "Before Ship, verify that CI passed or the repository has no CI configured. Missing or pending results don't count as passing",
       "Reuse valid review evidence for unchanged work",
       "Every substantive change, including a fix after the final pass, needs fresh independent review and retesting",
       "Self-review can't clear this requirement",
       "Publish requested PRs even if review stops without a clean result",
       "including no progress or a round limit, call mark_ready with a clear notReady reason and report the gap without restarting the loop",
       "Use notReady as soon as work resumes or readiness lapses",
-      "Call mark_ready to list the PR once it meets the requirements. Before reporting a PR ready, make sure it is listed",
+      "Once review is clean, call mark_ready with reviewedHead without waiting for CI",
+      "Before reporting a PR ready, make sure it is listed",
       "For linked work, verify the entry with list_dashboard (scope all) or have the worker mark it. Never add a duplicate link",
       "Ship only with the user's authorization. It covers the named PRs or tasks through in-scope rebases, conflict resolution, fixes, retesting, review and merge",
       "A new commit alone needs no fresh approval. Ask before taking on new scope, another PR or a version outside a limit they set. Stop if they cancel",
