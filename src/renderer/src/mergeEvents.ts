@@ -131,6 +131,9 @@ export function timelineSync(threadId: string, host: TimelineHost) {
       }
       if (e.type !== "thread-event" || e.event.threadId !== threadId) return;
       if (pending > 0) held.push(e.event);
+      // Linked catch-up delivers a whole page in sequence. Avoid rebuilding
+      // a set and sorting the complete history for every new event.
+      else if (e.event.seq > (events.at(-1)?.seq ?? 0)) show(events.concat(e.event));
       else show(mergeEvents(events, [e.event]));
     },
     /** Fetches a tool call's output and puts it in the event that left it out. Rejects if it can't. */

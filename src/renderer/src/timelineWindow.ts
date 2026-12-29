@@ -25,6 +25,15 @@ export function restoredWindow(rows: number, saved: "bottom" | HistoryWindow | u
   return { from: firstShownRow(rows, saved), to: to && to < rows ? to : undefined };
 }
 
+/** Cached linked sessions deliver missed pages as live events. Leave room for
+ * ordinary appends, then keep the reader's page or advance the live end. */
+export function windowAfterGrowth(pinned: { range: HistoryWindow; rows: number }, rows: number, following: boolean): HistoryWindow {
+  const { range } = pinned;
+  const limit = pinned.rows + FIRST_ROWS;
+  if (range.to !== undefined || rows <= limit) return range;
+  return following ? restoredWindow(rows, "bottom") : { from: range.from, to: limit };
+}
+
 /** Match the first data-seq anchor. A reply's reasoning or tools can be on the previous page. */
 export function rowOfMessage(items: readonly Item[], seq: number): number {
   return items.findIndex(item => (item.kind === "user" || item.kind === "assistant-text") && Number.parseInt(item.key, 10) === seq);

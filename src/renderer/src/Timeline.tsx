@@ -46,7 +46,7 @@ import { NoticeCard, ThreadNews } from "./ThreadNews";
 import { threadNews } from "./parseThreadNews";
 import { SenderLine, ThreadChip, ToolThreadLine } from "./ThreadRefs";
 import { useLiveTasks, useThreadPartial } from "./state";
-import { type HistoryWindow, firstShownRow, historyPages, restoredWindow, rowOfMessage } from "./timelineWindow";
+import { type HistoryWindow, firstShownRow, historyPages, restoredWindow, rowOfMessage, windowAfterGrowth } from "./timelineWindow";
 import { formatElapsed, SubagentControls, SubagentList, SubagentPanelHead, type SubagentPanelTargets, SubagentStats, SubagentStatusBadge, subagentKind, subagentName } from "./Subagents";
 import {
   type Activity,
@@ -318,8 +318,9 @@ const savedScroll = new Map<string, "bottom" | ({ top: number } & HistoryWindow)
  * Puts a thread back where it was when it was last open, or at the bottom, before the first
  * paint, and records where it's left when it closes.
  */
-function ScrollMemory({ threadId, range, rows }: { threadId: string; range: HistoryWindow; rows: number }) {
-  const { position, moveTo } = useConversation();
+function ScrollMemory({ threadId, range, rows, onFollow }: { threadId: string; range: HistoryWindow; rows: number; onFollow: (following: boolean) => void }) {
+  const { position, moveTo, isAtBottom } = useConversation();
+  useLayoutEffect(() => onFollow(isAtBottom), [isAtBottom, onFollow]);
   const rangeRef = useRef({ range, rows });
   rangeRef.current = { range, rows };
   useLayoutEffect(() => {
@@ -675,17 +676,22 @@ export const Timeline = memo(function Timeline({
 
   // Keep the window pinned across live updates. A jump resets it once,
   // so scrolling away from a selected match can evict that row again.
-  const [pinned, pin] = useState<HistoryWindow>();
-  const range: HistoryWindow = !historyIn ? { from: 0 } : pinned ?? restoredWindow(timeline.items.length, savedScroll.get(threadId));
+  const rows = timeline.items.length;
+  const [following, setFollowing] = useState(true);
+  const [pinned, setPinned] = useState<{ range: HistoryWindow; rows: number }>();
+  const pin = useCallback((range: HistoryWindow) => setPinned({ range, rows }), [rows]);
+  const range: HistoryWindow = !historyIn ? { from: 0 } : pinned
+    ? windowAfterGrowth(pinned, rows, following)
+    : restoredWindow(rows, savedScroll.get(threadId));
   const { from } = range;
   const to = range.to !== undefined && range.to < timeline.items.length ? range.to : undefined;
   const liveAfter = running ? turnStart : null;
   const pages = useMemo(() => historyPages(timeline.items, liveAfter, intermediateText), [timeline.items, liveAfter, intermediateText]);
-  const page = useCallback((target: number | "earlier" | "later") => pin(pages({ from, to }, target)), [pages, from, to]);
+  const page = useCallback((target: number | "earlier" | "later") => pin(pages({ from, to }, target)), [pin, pages, from, to]);
   const earlier = useCallback(() => page("earlier"), [page]);
   const later = useCallback(() => page("later"), [page]);
-  const latest = useCallback(() => pin({ from: firstShownRow(timeline.items.length, "bottom") }), [timeline.items.length]);
-  if (historyIn && !pinned) pin(range);
+  const latest = useCallback(() => pin({ from: firstShownRow(rows, "bottom") }), [pin, rows]);
+  if (historyIn && range !== pinned?.range) pin(range);
   const nav = useChatNavigation(timeline.items, search, openAgent);
   const { target } = nav;
   const focus = target?.source?.agent ? undefined : target;
@@ -799,8 +805,8 @@ export const Timeline = memo(function Timeline({
               working={running && approvals.length === 0} compacting={compacting} />
           </ConversationContent>
           {/* These place the history once, as they mount, so they wait for it. */}
-          {historyIn && <ScrollMemory threadId={threadId} range={range} rows={timeline.items.length} />}
-          {(historyIn || focus?.source) && <ScrollToMessage focus={focus} absent={!!focus?.match && (focusRow < from || focusRow >= (to ?? Infinity))} />}
+          {historyIn && <ScrollMemory threadId={threadId} range={range} rows={rows} onFollow={setFollowing} />}
+          {(historyIn || focus?.source) && <ScrollToMessage focus={focusRow < 0 ? undefined : focus} absent={!!focus?.match && (focusRow < from || focusRow >= (to ?? Infinity))} />}
           <ShowRollback last={events.at(-1)} latest={latest} />
           <ConversationScrollButton onClick={to === undefined ? undefined : () => flushSync(latest)} />
         </Conversation>
