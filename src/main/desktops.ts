@@ -4,6 +4,7 @@ import { isOrdinary } from "@shared/privacy";
 import { prIdentity, STALE_DECISION } from "@shared/workDecision";
 import { createHash, randomBytes, randomUUID, createHmac, timingSafeEqual } from "node:crypto";
 import { parseWatchLine } from "@shared/watchUpdate";
+import { prBlocker } from "@shared/dashboard";
 import { readyStack } from "./linkedReady";
 import { desktopName, LINKED_ANSWER_UNCONFIRMED, PAIRED_TEXT_MAX, PAIRED_TURN_NEWS, type DesktopDirectory, type ThreadAccess } from "@shared/desktop";
 import { changedQuestion, linkedAnswer, linkedQuestions, LINKED_CLIENT } from "./linkedQuestions";
@@ -2251,6 +2252,21 @@ export class Desktops {
   private coordinates(w: PairedWatch, ref: string) {
     return w.events.includes("pr") && w.events.includes("finished") &&
       (!w.follow || prIdentity(w.follow.ref) === prIdentity(ref));
+  }
+
+  /** Resolve prerequisites once per tool call, only if it includes a stack.
+   * Workers hidden from peers still count here. Only control peers can supply a base to an agent. */
+  stackBlocker() {
+    let ready: ReturnType<Desktops["readyHomes"]> | undefined;
+    return (key: string, below: number) => {
+      ready ??= this.readyHomes([...this.peers.values()].filter(p => this.agentReady(p)), this.backend.pollThreads());
+      const base = key.replace(/\d+$/, String(below));
+      if (ready.stack.has(base)) return null;
+      // Never quote a different worker's note or disclose a peer's unlisted PR details.
+      const link = !ready.homes.get(base) && ready.local.latest.get(base);
+      const reason = link && prBlocker(link);
+      return `waiting for #${below} below it to be ready${reason ? ` (${reason})` : ""}`;
+    };
   }
 
   /** Agent callers get references on control links only, never human dismissal tokens. */

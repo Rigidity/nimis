@@ -79,6 +79,36 @@ it("has an agent name a stack once, for the first PR on top of another", async (
   expect(t.items().find((i) => i.pr === "acme/app#3")!.body).toEqual(given);
 });
 
+it("reports a lower PR holding up the stack until its checks pass, even outside the caller's own notes", async () => {
+  const t = await setUp();
+  const link = (thread: string, ref: string, below: number | null, checks: "pending" | "passing" = "passing") => t.link(thread, ref, {
+    pr: { head: note.reviewedHead, checks, running: checks === "pending" ? 1 : 0, failed: [], review: null, unresolved: 0, conflicts: false, below },
+  });
+  link(t.lead, "Acme/App#23", null, "pending");
+  link(t.worker, "acme/app#12", 23, "pending");
+  link(t.worker, "acme/app#13", 12);
+  const mark = (pr: string) => t.call(t.worker, "mark_ready", { ...note, pr, stackTitle: "Receipts" });
+  const listed = async () => (await t.call(t.worker, "list_dashboard", {})).items;
+  await t.call(t.lead, "mark_ready", { ...note, pr: "#23" });
+  expect((await mark("#12")).notListed).toBe("checks running");
+  link(t.worker, "acme/app#12", 23);
+  expect((await mark("#12")).notListed).toMatch(/#23.*checks running/);
+  expect((await mark("#13")).notListed).toContain("#12");
+  expect(await listed()).toMatchObject([{ notListed: expect.stringMatching(/#23.*checks running/) }, { notListed: expect.stringContaining("#12") }]);
+  link(t.lead, "Acme/App#23", null);
+  const cleared = await listed();
+  expect(cleared).toHaveLength(2);
+  for (const item of cleared) expect(item).not.toHaveProperty("notListed");
+  t.backend.snoozeThread(t.lead, 60);
+  expect(await mark("#12")).not.toHaveProperty("notListed");
+  t.backend.unsnoozeThread(t.lead);
+  link(t.lead, "Acme/App#23", 13);
+  expect((await mark("#12")).notListed).toContain("#23");
+  link(t.lead, "Acme/App#23", null);
+  await t.call(t.lead, "mark_ready", { pr: "#23", notReady: "private reason" });
+  expect((await mark("#12")).notListed).toBe("waiting for #23 below it to be ready");
+});
+
 it("looks at GitHub before marking a PR it hasn't seen, and marks it anyway if that fails", async () => {
   const t = await setUp();
   t.github.put("acme/app", { kind: "github-pr", number: 2, title: "Quotes", state: "open",

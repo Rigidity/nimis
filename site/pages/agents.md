@@ -32,4 +32,6 @@ Use `share_outcome` for a result with concrete next steps. For a hands-on activi
 
 Use `link` to associate the PR with its implementing thread. Verify the live head and independent review of the current changes. If blocked or reworking it, call `mark_ready` with `notReady` and the reason. Once the review is clear, give `changed`, `tested` and any `lookClosely` note, with `reviewedHead`, the full SHA of the commit you reviewed and tested. Do this even while CI runs, which alone is no reason for `notReady`. Nimis lists the PR once GitHub shows passing checks on that commit, and a new commit needs a new review. Add `noCi` only after checking that the repository has no CI. Readiness grants no merge permission.
 
-Before reporting a PR ready, check that it appears on the dashboard. For linked work, use `list_dashboard` with scope `all` on a computer with control, or have the implementing worker check its own dashboard. Avoid adding a duplicate link.
+Before reporting a PR ready, check that it appears on the dashboard. In a stack, mark each reviewed PR. If a lower PR is holding one up, `notListed` in `mark_ready` and `list_dashboard` names the PR directly below it. Check that PR for the next blocker.
+
+For linked work, use `list_dashboard` with scope `all` on a computer with control, or have the implementing worker check its own dashboard. Avoid adding a duplicate link.
