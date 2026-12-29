@@ -384,6 +384,48 @@ it("doesn't use up its tries at letting go when the app only renders again", asy
   }
 });
 
+it("lets go of a queued message whose window closed before its computer had answered", async () => {
+  vi.useFakeTimers();
+  const on: Record<string, (() => void)[]> = {}, storage = new Map<string, string>();
+  vi.stubGlobal("addEventListener", (name: string, listener: () => void) => void (on[name] ??= []).push(listener));
+  vi.stubGlobal("localStorage", { getItem: (key: string) => storage.get(key) ?? null, setItem: (key: string, value: string) => void storage.set(key, value), removeItem: (key: string) => void storage.delete(key) });
+  try {
+    const q = pairedPart(ID, "q1"), told = () => asked.flatMap((r) => (r.kind === "call" ? [r.args[1]] : []));
+    const change = (patch: object) => void api.updateQueuedMessage(q, { editor: "e", ...patch }).catch(() => {});
+    api = withPairedThreads(here as unknown as NimisApi);
+    answer = () => new Promise(() => {});
+    change({ editing: true });
+    change({ text: "x" });
+    await vi.advanceTimersByTimeAsync(100);
+    expect(told()).toEqual([{ editor: "e", editing: true }]);
+    on.beforeunload!.at(-1)!();
+    // As the page does on its way out.
+    change({ editing: false });
+    await Promise.resolve().then(() => {});
+    on.pagehide!.at(-1)!();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(told()).toEqual([{ editor: "e", editing: true }, { editor: "e", text: "x" }, { editor: "e", editing: false }]);
+
+    // Nimis starts again, and that last one never arrived.
+    vi.resetModules();
+    const next = await import("./pairedApi");
+    asked = [];
+    answer = () => ({ outcome: { state: "done", value: undefined } });
+    next.withPairedThreads(here as unknown as NimisApi);
+    next.setPairedPeers([]);
+    next.setPairedPeers([{ ...peer, online: false }]);
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(told()).toEqual([]);
+    next.setPairedPeers([peer]);
+    await vi.advanceTimersByTimeAsync(20_000);
+    expect(told()).toEqual([{ editor: "e", editing: false }]);
+    expect(storage.size).toBe(0);
+  } finally {
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+  }
+});
+
 it("answers a paused queue with ids this computer can act on", async () => {
   answer = () => ({ outcome: { state: "done", value: { threadId: "t1", paused: "user", items: [{ id: "q1", threadId: "t1", text: "later" }] } } });
   expect(await api.pauseQueue(ID)).toMatchObject({ threadId: ID, items: [{ id: pairedPart(ID, "q1"), threadId: ID }] });

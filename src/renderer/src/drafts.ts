@@ -229,10 +229,13 @@ export class DraftStore {
     });
   }
 
-  /** Drops a thread's unsaved queue edits whose messages have left the queue: sent as they were, or removed. */
-  pruneQueueEdits(threadId: string, messageIds: readonly string[]): void {
+  /** Drops a thread's unsaved queue edits whose messages have left the queue: sent as they were, or removed. Returns what they held. */
+  pruneQueueEdits(threadId: string, messageIds: readonly string[]): string[] {
     const kept = new Set(messageIds.map((id) => queueEditKey(threadId, id)));
-    this.discard((key) => key.startsWith(queueEditKey(threadId, "")) && !kept.has(key));
+    const stale = (key: string) => key.startsWith(queueEditKey(threadId, "")) && !kept.has(key);
+    const dropped = [...new Set([...this.memory.keys(), ...this.keys()])].filter(stale).map((key) => this.get(key)).filter(Boolean);
+    this.discard(stale);
+    return dropped;
   }
 
   /** Drops what was typed in the cards of dashboard items that no longer exist (see itemDraftKey). */

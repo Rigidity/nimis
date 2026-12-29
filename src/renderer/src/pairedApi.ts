@@ -54,10 +54,13 @@ interface QueuedEdit {
   turns: number;
   /** Changes not answered yet. */
   waiting: number;
+  /** Saves that haven't been sent yet, which Cancel can still take back. */
+  unsent: Set<QueuedMessagePatch>;
   /** Settles with the last change. */
   last: Promise<void>;
 }
 const edits = new Map<string, QueuedEdit>();
+const editKey = (message: string, editor: string) => `${message} ${editor}`;
 const TRIES = 3;
 /** When it's asked again if nothing else has the app look at the linked computers. */
 const RELEASE_RETRY_MS = 2500;
@@ -71,11 +74,49 @@ function release(): void {
   }
 }
 
+/** Settles as the window closes, when nothing can wait any longer. */
+let leaving: Promise<void>, leave: () => void;
+const stay = () => (leaving = new Promise((done) => (leave = done)));
+stay();
+const LEFT = "nimis.leftQueueEdits";
+/** Takes over the editors of windows that closed before their messages were known to be let go. */
+function takeLeft(): void {
+  try {
+    const kept = globalThis.localStorage.getItem(LEFT);
+    if (!kept) return;
+    const left = JSON.parse(kept) as [message: string, editor: string][];
+    globalThis.localStorage.removeItem(LEFT);
+    for (const [message, editor] of left) if (pairedRef(message) && !edits.has(editKey(message, editor))) edits.set(editKey(message, editor), { message, editor, held: true, open: false, tries: TRIES, turns: 0, waiting: 0, unsent: new Set(), last: Promise.resolve() });
+  } catch {
+    // Without storage, only what was sent as the window closed lets go.
+  }
+}
+function keepLeft(): void {
+  // One that was asked often enough has most likely been sent or removed.
+  const left = [...edits.values()].filter((edit) => edit.waiting || edit.tries > 0);
+  if (!left.length) return;
+  try {
+    const before = JSON.parse(globalThis.localStorage.getItem(LEFT) ?? "[]") as unknown[];
+    globalThis.localStorage.setItem(LEFT, JSON.stringify([...before, ...left.map((edit) => [edit.message, edit.editor])]));
+  } catch {
+    // As above.
+  }
+}
+
+/** Takes back a save of a linked thread's queued message. False if it's on its way already. */
+export function withdrawSave(message: string, editor: string): boolean {
+  if (!pairedRef(message)) return true;
+  const edit = edits.get(editKey(message, editor));
+  const waiting = !!edit?.unsent.size;
+  edit?.unsent.clear();
+  return waiting;
+}
+
 /** Opens or closes a queued message's editor, or saves it, which closes it. One change at a time, as they could arrive in any order. */
 async function changeQueued(ref: PairedRef, message: string, patch: QueuedMessagePatch, tries = TRIES): Promise<void> {
   const { editor, editing } = patch;
-  const key = `${message} ${editor}`;
-  const edit = edits.get(key) ?? { message, editor, held: !editing, open: true, tries, turns: 0, waiting: 0, last: Promise.resolve() };
+  const key = editKey(message, editor);
+  const edit = edits.get(key) ?? { message, editor, held: !editing, open: true, tries, turns: 0, waiting: 0, unsent: new Set(), last: Promise.resolve() };
   edits.set(key, edit);
   if (editing !== undefined) Object.assign(edit, { open: editing, tries, turns: edit.turns + 1 });
   const turn = edit.turns;
@@ -83,10 +124,12 @@ async function changeQueued(ref: PairedRef, message: string, patch: QueuedMessag
   let settled!: () => void;
   edit.last = new Promise((done) => (settled = done));
   edit.waiting++;
-  await earlier;
+  if (editing === undefined) edit.unsent.add(patch);
+  await Promise.race([earlier, leaving]);
   try {
     // It was opened or closed again while this waited, which is all that counts.
     if (editing !== undefined && edit.turns !== turn) return;
+    if (editing === undefined && !edit.unsent.delete(patch)) return;
     await act(ref, "updateQueuedMessage", [ref.part, { ...patch, ...(patch.attachments && { attachments: ownFiles(ref, patch.attachments) }) }]);
     edit.held = !!editing;
   } catch (error) {
@@ -107,6 +150,8 @@ export function setPairedPeers(next: readonly DesktopState[]): void {
   // The app says so each time it renders, which mustn't use up the tries.
   if (next !== peers) {
     peers = next;
+    // None are known until the app has asked, which doesn't mean they aren't linked.
+    if (next.length) takeLeft();
     release();
   }
   for (const [thread, session] of sessions) {
@@ -372,6 +417,13 @@ async function route(name: string, ref: PairedRef, given: unknown[]): Promise<un
 /** `api` with calls about linked computers' threads sent to them. */
 export function withPairedThreads(api: NimisApi): NimisApi {
   host = api;
+  // Before the pages' own listeners, so what they still send as the window closes doesn't wait either.
+  globalThis.addEventListener?.("beforeunload", () => {
+    leave();
+    // Should the window stay open after all.
+    setTimeout(stay);
+  });
+  globalThis.addEventListener?.("pagehide", keepLeft);
   const open = () => [...sessions.values()].filter((s) => s.isOpen);
   const routed = Object.fromEntries(Object.entries(api).filter(([name]) => name !== "onEvent").map(([name, call]) => [name, (...args: unknown[]) => {
     const run = call as (...a: unknown[]) => unknown;

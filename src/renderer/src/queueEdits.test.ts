@@ -48,6 +48,26 @@ describe("an unsaved queue edit", () => {
     }
   });
 
+  it("comes back over the message as saved from there, and is handed over when that went without it", () => {
+    const { store, edits } = setUp();
+    edits.keep(item(), { ...typed("hi there, all"), sent: "hi there" });
+    for (const text of ["hi", "hi there"]) expect(edits.find(item({ text }))).toEqual(typed("hi there, all"));
+    expect(edits.find(item({ text: "hello" }))).toBeNull();
+    expect(edits.prune("t", ["m"])).toEqual([]);
+    expect(edits.prune("t", [])).toEqual(["hi there, all"]);
+    expect(edits.prune("t", [])).toEqual([]);
+    // Saved after all, though that wasn't known.
+    edits.keep(item(), { ...typed("hi there"), sent: "hi there" });
+    expect(edits.find(item({ text: "hi there" }))).toBeNull();
+    // Typed back to what it was before the save.
+    edits.keep(item(), { ...typed("hi"), sent: "hi there" });
+    expect(edits.find(item({ text: "hi there" }))).toEqual(typed("hi"));
+    edits.keep(item({ id: "same" }), { ...typed("hi there"), sent: "hi there" });
+    edits.keep(item({ id: "unsaved" }), typed("hi all"));
+    store.save(queueEditKey("t", "broken"), { text: "x" });
+    expect(edits.prune("t", ["m"])).toEqual([]);
+  });
+
   it("goes once saved, unless more was typed while the save was on its way", () => {
     const { edits } = setUp();
     edits.keep(item(), typed("hi there"));
