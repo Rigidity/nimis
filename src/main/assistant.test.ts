@@ -176,7 +176,7 @@ describe("assistant guidance", () => {
       expectRules(
         "For a GitHub stack, the normal path is one atomic request through the highest authorized PR",
         "GitHub can't lock the lower heads or the stack's membership, so your recheck covers those. Use stronger locks if it offers them, but missing ones are no reason to merge separately or hold the stack back",
-        "repos/{owner}/{repo}/pulls/{pr}/merge-async -f sha=TESTED_HEAD, naming the highest authorized PR and its tested head",
+        "repos/OWNER/REPO/pulls/PR/merge-async -f sha=TESTED_HEAD, naming the verified repository, the highest authorized PR and its tested head",
         "It takes every open PR below that one and none above",
         "Don't use gh stack merge unless its help shows it can require an expected head SHA. Through 0.3.0 it can't, reads a bare number as a stack number first and can merge the whole stack",
       );
@@ -194,10 +194,10 @@ describe("assistant guidance", () => {
 
     it("merges separately only without atomic stack merging, never after a failure", () => {
       expectRules(
-        "Merge separately only if an atomic stack merge is genuinely unavailable before submission, as for ordinary dependency chains outside GitHub stacks or a repository without the merge-async API, and separate merges are allowed. A 404 from it submitted nothing, but means unavailable only once you've confirmed the repository, PR and your access. Then explain why and merge one verified bottom PR at a time with the same safeguards",
+        "Merge separately only if an atomic stack merge is genuinely unavailable before submission, as for ordinary dependency chains outside GitHub stacks or a repository without the merge-async API, and separate merges are allowed. A 404 from that PUT submitted nothing, but means unavailable only once you've confirmed the repository, PR and your access. Then explain why and merge one verified bottom PR at a time with the same safeguards",
         "Confirm each merge and recheck the new base and remaining PRs before continuing. If unsafe, stop and report",
         "Never split a failed or uncertain request. Only after a direct merge is confirmed failed with nothing landed, fix what's in scope, revalidate the whole group and submit it together again",
-        "If any PR landed or a queue removed one, stop and report",
+        "If a failed request landed any PR or a queue removed one, stop and report",
         "If the outcome is uncertain or a request is already pending, don't submit another. Follow it if its expected head and options match yours. Otherwise check each PR's state, stop and report",
       );
     });
@@ -205,7 +205,7 @@ describe("assistant guidance", () => {
     it("follows queues and verifies each result", () => {
       expectRules(
         "Set the route yourself, never the default: -f merge_action=merge_queue if the destination branch has a merge queue, otherwise -f merge_action=direct_merge with the allowed -f merge_method the repository usually uses",
-        "Queued PRs can land separately. If the user requires all or nothing, don't submit to a queue",
+        "Queued PRs can land separately. If the user requires all or nothing, don't submit to a queue or force a direct merge around one. Stop and ask",
         "Track pending requests by UUID and follow merge queues without resubmitting",
         "Verify each PR actually merged at its expected revision into the intended destination",
         "Report partial results or failures and use watch_thread with checks for CI on the combined result",
