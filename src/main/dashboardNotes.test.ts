@@ -332,7 +332,10 @@ it("puts a result on the dashboard, and replaces its own by title", async () => 
   t.backend.dashboard.dismiss(itemId);
   expect(t.items()).toMatchObject([{ threadId: t.worker, leadId: t.lead }]);
   t.store.updateThread(t.worker, { permissionMode: "plan" });
-  await expect(share(t.worker, "More")).rejects.toThrow(/plan mode/);
+  await share(t.worker, "More");
+  expect(t.items()).toHaveLength(2);
+  t.store.updateThread(t.worker, { settledAt: 1 });
+  await expect(share(t.worker, "Late")).rejects.toThrow(/unavailable/);
 });
 
 it("takes a note on a watched thread's PR from its watcher", async () => {
@@ -349,6 +352,7 @@ const idea = { title: "Speed up the first run", why: "it reads every file twice"
 it("starts a suggestion once, as an ordinary thread with the project's defaults", async () => {
   const t = await setUp();
   await t.backend.updateProject(t.project.id, { defaults: { workspace: "local", effort: "low" } });
+  t.store.updateThread(t.worker, { permissionMode: "plan" });
   const { itemId } = await t.call(t.worker, "suggest_work", { ...idea, project: t.project.name });
   expect(t.items()).toMatchObject([{ id: itemId, projectId: t.project.id, threadId: t.worker, body: { kind: "suggestion", ...idea } }]);
   const before = t.backend.listThreads().length;

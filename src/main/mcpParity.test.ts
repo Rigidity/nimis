@@ -187,6 +187,37 @@ it.each(["ordinary", "assistant"] as const)("preserves provider prompts for shar
   }
   t.store.updateThread(self, { permissionMode: "plan" });
   await prompted(ask("snooze_thread", args));
+  // Only ordinary main-agent calls. An explicit ask or safety check wins in Plan too.
+  const outcome = { title: "Export", text: "CSV.", choices: ["Add CSV"] };
+  const routine = async (name: NimisToolName, input = {}) => {
+    const pending = ask(name, input);
+    expect(t.backend.pendingApprovals(), name).toEqual([]);
+    expect(await pending).toEqual({ allow: true, input });
+  };
+  await routine("share_outcome", outcome);
+  await routine("suggest_work", { project: t.project.id, title: "Review", why: "New code", prompt: "Review it" });
+  await routine("edit_checklist", { add: ["Review"] });
+  await routine("rename_thread", { title: "Review" });
+  await routine("rename_thread", { threadId: self, title: "Review" });
+  await routine("current_thread");
+  await routine("list_threads");
+  await routine("get_thread", { threadId: args.threadId });
+  await prompted(ask("rename_thread", { threadId: args.threadId, title: "Other" }));
+  await prompted(ask("rename_thread", { title: " " }));
+  await prompted(ask("share_outcome", outcome, true));
+  await prompted(ask("share_outcome", outcome, false, "check"));
+  for (const tool of ["watch_thread", "unwatch_thread"] as const) {
+    await routine(tool, { checks: "main" });
+    await prompted(ask(tool, { threadId: args.threadId }));
+    for (const extra of [{ threadId: args.threadId }, { events: ["pr-ci"] }, { followPr: "acme/app#7" },
+      { verbosePr: "acme/app#7" }, { userRequested: true }, { continueOnPass: false }, { maxTurns: 1 }])
+      await prompted(ask(tool, { checks: "main", ...extra }));
+  }
+  for (const name of ["create_thread", "complete_worker", "answer_approval", "answer_question", "manage_thread", "change_settings",
+    "mark_ready", "notify_user", "send_message", "create_schedule", "propose_assistant_settings", "link", "settle_thread"])
+    await prompted(ask(name, { threadId: self, userRequested: true }));
+  for (const name of ["Write", "Edit", "Bash", "mcp__other__share_outcome", "mcp__nimis__share_outcome_extra"])
+    await prompted(hooks.requestApproval(name, outcome, "call", undefined, signal));
 });
 
 const creation = { primaryId: null, change: { action: "create", name: "Suggested", preset: "coding", instructions: "Extra" } };
@@ -1561,8 +1592,15 @@ for (const path of ["server", "direct"] as const) {
     for (const { id } of backend.dashboard.snapshot().items) backend.dashboard.dismiss(id);
     t.store.updateThread(self, { permissionMode: "plan" });
     await invoke("mark_ready", note, /plan mode/);
-    await invoke("suggest_work", { ...idea, title: "Another" }, /plan mode/);
-    await invoke("share_outcome", { title: "Another", text: "CSV.", choices: ["Add CSV export"] }, /plan mode/);
+    const count = backend.listThreads().length;
+    const planIdea = JSON.parse(await invoke("suggest_work", { ...idea, title: "Another" }));
+    const planResult = JSON.parse(await invoke("share_outcome", { title: "Another", text: "CSV.", choices: ["Add CSV export"] }));
+    expect(t.store.dashboard.get(planIdea.itemId)).toMatchObject({ threadId: self, body: { kind: "suggestion" } });
+    expect(t.store.dashboard.get(planResult.itemId)).toMatchObject({ threadId: self, body: { kind: "outcome" } });
+    expect(backend.listThreads()).toHaveLength(count);
+    expect(backend.getQueue(self).items).toHaveLength(0);
+    await invoke("ask_user", { ...asked, userRequested: true }, /native question tool/);
+    for (const itemId of [planIdea.itemId, planResult.itemId]) await invoke("close_item", { itemId, as: "withdrawn", note: "Done" });
     t.store.updateThread(self, { permissionMode: "auto" });
     await backend.removeLink(self, t.store.findLink(self, "acme/app#7")!.id);
 
@@ -1630,7 +1668,11 @@ for (const path of ["server", "direct"] as const) {
     await invoke("edit_checklist", { remove: [added[0].id] });
     expect(listed(await invoke("list_checklist"))).toEqual([]);
     t.store.updateThread(self, { permissionMode: "plan" });
-    await invoke("edit_checklist", { add: ["planned"] }, /unavailable/);
+    const [planned] = JSON.parse(await invoke("edit_checklist", { add: ["planned"] })).added;
+    await invoke("edit_checklist", { update: [{ id: planned.id, text: "Changed" }], remove: [secret[0].id] }, /isn't on your checklist/);
+    expect(listed(await invoke("list_checklist"))).toEqual(["planned"]);
+    expect(backend.listChecklist(other)).toEqual(secret);
+    await invoke("edit_checklist", { remove: [planned.id] });
     expect(listed(await invoke("list_checklist"))).toEqual([]);
     await invoke("snooze_thread", { threadId, minutes: 1 }, /unavailable/);
     await invoke("unsnooze_thread", target, /unavailable/);
@@ -1960,6 +2002,7 @@ for (const path of ["server", "direct"] as const) {
     expect(t.eventKinds(threadId)).not.toContain("user-answer");
     await invoke("unwatch_thread", target);
     // The same for both, whatever repository their project has. Neither reaches the other's.
+    t.store.updateThread(self, { permissionMode: "plan" });
     const checks = { checks: "octo/demo@main" };
     t.github.setChecks("octo/demo", "refs/heads/main", { oid: "c1", checks: "pending", failed: [], cancelled: [], running: 1 });
     expect(await invoke("watch_thread", checks)).toMatch(/^Watching the checks on octo\/demo@main, now at c1\./);
@@ -1973,6 +2016,7 @@ for (const path of ["server", "direct"] as const) {
     expect(backend.checkWatches.list(self)).toEqual([]);
     expect(backend.checkWatches.list(other)).toHaveLength(1);
     backend.checkWatches.forgetThread(other);
+    t.store.updateThread(self, { permissionMode: "auto" });
 
     const correction = { delivery: "steer", text: "fix docs" };
     expect(await invoke("send_message", { ...correction, threadId: child.id })).toContain("Steering requested");

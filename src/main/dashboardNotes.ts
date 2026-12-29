@@ -145,7 +145,7 @@ export class DashboardNotes {
 
   suggest(self: string, { project, title: rawTitle, why, prompt }: Omit<SuggestArgs, "project"> & { project: Project }): DashboardItem {
     const title = oneLine(rawTitle);
-    const caller = this.backend.activeCaller(self, true);
+    const caller = this.backend.activeCaller(self, "personal");
     const { dashboard } = this.store;
     const twin = named(dashboard.suggestions(project.id), "suggestion").filter((i) => same(i.body.title, title));
     if (twin.some((i) => i.closed?.reason === "started")) throw new Error("The user already started this.");
@@ -164,7 +164,7 @@ export class DashboardNotes {
   }
 
   shareOutcome(self: string, { title: rawTitle, text, choices, experience, image }: OutcomeArgs): DashboardItem {
-    const caller = this.backend.activeCaller(self, true);
+    const caller = this.backend.activeCaller(self, "personal");
     const steps = choices.map(oneLine);
     if (new Set(steps.map(step => step.toLowerCase())).size !== steps.length) throw new Error("Give different next steps.");
     const body: OutcomeBody = { kind: "outcome", title: oneLine(rawTitle), text, choices: steps };

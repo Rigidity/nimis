@@ -355,6 +355,23 @@ describe("ask_user", () => {
 });
 
 describe("close_item", () => {
+  it("keeps Plan decisions and quoted answers with the thread that asked", async () => {
+    const t = await setup();
+    const lead = await t.start();
+    const worker = await t.start("work", lead);
+    const own = await t.call(lead, "ask_user", { ...choice, userRequested: true });
+    const { itemId } = await t.call(worker, "ask_user", ask);
+    t.store.updateThread(lead, { permissionMode: "plan" });
+    expect(await t.call(lead, "ask_user", { ...choice, itemId: own.itemId, why: "New reason." })).toMatchObject({ itemId: own.itemId });
+    expect((await t.call(lead, "ask_user", { ...choice, itemId })).error).toMatch(/Only the thread that asked/);
+    const quoted = { as: "answered-in-chat", note: "Use CSV." };
+    expect((await t.call(lead, "close_item", { itemId: own.itemId, ...quoted })).error).toMatch(/user's own words/);
+    for (const as of ["withdrawn", "answered-in-chat", "done"])
+      expect((await t.call(lead, "close_item", { itemId, ...quoted, as })).error).toMatch(/Plan mode/);
+    expect(t.item(itemId).state).toBe("open");
+    expect(t.backend.getQueue(worker).items).toEqual([]);
+  });
+
   it("tells the agent what the user asked back before it can close the question", async () => {
     const t = await setup();
     const id = await t.start();
@@ -533,7 +550,7 @@ it("lists its own and its workers' items, or all, saying what the user really sa
   expect((await t.call(lead, "list_dashboard", { closed: true })).items[0]).toMatchObject({ itemId, threadId: worker });
 });
 
-it("asks without a permission prompt only from the thread's own agent, outside Plan", async () => {
+it("asks without a permission prompt only from the thread's own agent", async () => {
   const t = await setup();
   const id = await t.start("hello", undefined, "auto");
   const { hooks } = t.runners[0] as unknown as { hooks: RunnerHooks };
@@ -551,5 +568,8 @@ it("asks without a permission prompt only from the thread's own agent, outside P
   }
   for (const tool of ["mcp__other__ask_user", "mcp__nimis__ask_user2", "mcp__nimis__send_message"]) await prompted(request(tool));
   t.store.updateThread(id, { permissionMode: "plan" });
-  for (const tool of ["mcp__nimis__ask_user", "mcp__nimis__close_item"]) await prompted(request(tool));
+  for (const tool of ["mcp__nimis__ask_user", "mcp__nimis__close_item"]) {
+    expect(await request(tool)).toEqual({ allow: true, input });
+    await prompted(request(tool, { userOnly: "rule" }));
+  }
 });

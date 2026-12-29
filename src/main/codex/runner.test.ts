@@ -1389,6 +1389,42 @@ describe("CodexRunner", () => {
     await runner.stop();
   });
 
+  it("shares Plan results only for the live main agent and asks on other targets and paid watches", async () => {
+    const t = await makeProject();
+    const { id } = await t.backend.createThread({ projectId: t.project.id, prompt: "review", workspace: "local", permissionMode: "plan" });
+    await waitFor(() => t.statusOf(id) === "idle", "review ready");
+    const { server, runner, approvals } = setup({ thread: { id, permissionMode: "plan" }, nimis: nimisMcp(t.backend, id),
+      approve: async () => ({ allow: false, message: "Denied" }) });
+    server.handle("turn/start", () => ({ turn: { id: "current" } }));
+    runner.send({ text: "review", images: [] }, "msg");
+    await tick();
+    let seq = 0;
+    const call = async (tool: string, args: object, patch = {}) => (await server.request("item/tool/call", {
+      threadId: "codex-thread", turnId: "current", namespace: "nimis", tool, arguments: args, callId: String(++seq), ...patch,
+    }).answer).result;
+    const outcome = { title: "Export", text: "CSV.", choices: ["Add CSV"] };
+    for (const title of ["Export", "Import"]) expect(await call("share_outcome", { ...outcome, title })).toMatchObject({ success: true });
+    expect(await call("edit_checklist", { add: ["Investigate"] })).toMatchObject({ success: true });
+    expect(await call("rename_thread", { threadId: id, title: "Review" })).toMatchObject({ success: true });
+    expect(await call("share_outcome", { ...outcome, threadId: "other" })).toMatchObject({ success: false });
+    expect(await call("edit_checklist", { add: ["Mixed"], threadId: "other" })).toMatchObject({ success: false });
+    expect(await call("unwatch_thread", { checks: "main", followPr: "acme/app#7" })).toMatchObject({ success: false });
+    expect(approvals).toEqual([]);
+    for (const patch of [{ threadId: "child" }, { turnId: "stale" }])
+      expect(await call("share_outcome", { ...outcome, title: "Late" }, patch)).toMatchObject({ success: false });
+    expect(await call("rename_thread", { threadId: "other", title: "Other" })).toMatchObject({ success: false });
+    const watch = { threadId: "other", events: ["finished"], followPr: "acme/app#7", userRequested: true };
+    expect(await call("watch_thread", watch)).toMatchObject({ success: false });
+    expect(await call("watch_thread", { ...watch, checks: "main" })).toMatchObject({ success: false });
+    expect(approvals.map(a => a.name)).toEqual(["share_outcome", "share_outcome", "rename_thread", "watch_thread", "watch_thread"].map(n => "mcp__nimis__" + n));
+    expect(approvals.every(a => a.userOnly)).toBe(true);
+    expect(t.store.dashboard.open({ threadId: id })).toHaveLength(2);
+    expect(t.backend.listChecklist(id)).toMatchObject([{ text: "Investigate" }]);
+    expect(t.thread(id)?.title).toBe("Review");
+    await runner.stop();
+    await t.backend.shutdown();
+  });
+
   it("runs nimis's tools, asking first for one that changes things", async () => {
     const { server, runner, approvals, tools } = setup({ thread: { permissionMode: "plan" } });
     await tick();

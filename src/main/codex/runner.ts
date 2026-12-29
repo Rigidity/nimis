@@ -1,4 +1,4 @@
-import { RELAUNCH_TOOL, strictAction } from "../mcp";
+import { planWithoutApproval, RELAUNCH_TOOL, strictAction } from "../mcp";
 import { scheduleRequestSchema } from "../scheduleTools";
 // Runs a thread's Codex session through Codex's app server (`codex app-server`), one server process
 // per thread, signed in the way the user's Codex CLI is.
@@ -959,7 +959,9 @@ export class CodexRunner implements AgentRunner {
     const fullName = mcpName(server.name, tool.name);
     // Plan asks before mutating tools. Auto and Bypass skip routine prompts.
     // Relaunch has its own policy after preparation, including in Plan.
-    if (fullName !== RELAUNCH_TOOL && !tool.readOnly && this.mode === "plan") {
+    const personal = this.liveTurn && p.threadId === this.threadId && p.turnId === this.turnId
+      && planWithoutApproval(this.thread.id, fullName, args);
+    if (fullName !== RELAUNCH_TOOL && !tool.readOnly && this.mode === "plan" && !personal) {
       const decision = await this.approve(requestId, { itemId: p.callId, threadId: p.threadId }, fullName, args);
       if (!decision.allow) return failed(decision.message);
       if (stale(args) || stale(decision.input)) return failed("The turn changed during approval.");

@@ -2,7 +2,7 @@ import type { ChildProcess } from "node:child_process";
 import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { readAfterExit } from "../../test/helpers";
+import { makeProject, readAfterExit, waitFor } from "../../test/helpers";
 import { ASSISTANT_INSTRUCTIONS } from "../assistant";
 import { questionGuidance } from "@shared/questionGuidance";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
@@ -91,6 +91,37 @@ const thread: Thread = {
   assistant: false,
   headline: null,
 };
+
+it("allows ordinary Plan results through canUseTool but keeps explicit asks and helpers separate", async () => {
+  let hooks!: RunnerHooks;
+  const t = await makeProject({ runner: (th, h) => {
+    hooks = h;
+    return new ClaudeRunner(th, hooks);
+  } });
+  onTestFinished(() => t.backend.shutdown());
+  const { id } = await t.backend.createThread({ projectId: t.project.id, prompt: "review", workspace: "local", permissionMode: "plan" });
+  await waitFor(() => !!hooks, "Claude session");
+  expect(session.options!.permissionMode).toBe("plan");
+  const canUse = session.options!.canUseTool as (name: string, input: unknown, options: Record<string, unknown>) => Promise<unknown>;
+  const outcome = { title: "Report", text: "Use CSV.", choices: ["Add export"] };
+  const request = (options: object) => canUse("mcp__nimis__share_outcome", outcome,
+    { signal: new AbortController().signal, toolUseID: "result", mcpServer: { name: "nimis", source: "sdk" }, ...options });
+  expect(await request({ decisionReasonType: "mode" })).toEqual({ behavior: "allow", updatedInput: outcome });
+  expect(t.backend.pendingApprovals()).toEqual([]);
+  expect((await hooks.nimis.call("share_outcome", outcome)).isError).toBeFalsy();
+  expect(t.store.dashboard.open({ threadId: id })).toMatchObject([{ body: { kind: "outcome", ...outcome } }]);
+  for (const details of [{ decisionReasonType: "hook" }, { decisionReasonType: "rule" }, { askRuleSource: "userSettings" },
+    { matchedAskRule: { source: "policySettings" } }, { decisionReasonType: "safetyCheck" },
+    { decisionReasonType: "safetyCheck", decisionReasonCode: "unknown" }, { toolWarning: "Check this" },
+    { requiresUserInteraction: true }, { agentID: "child" }, { mcpServer: undefined },
+    { mcpServer: { name: "nimis", source: "plugin" } }, { mcpServer: { name: "other", source: "sdk" } }]) {
+    const pending = request(details);
+    const [card] = t.backend.pendingApprovals();
+    expect(card?.toolName, JSON.stringify(details)).toBe("mcp__nimis__share_outcome");
+    t.backend.resolveApproval(card.id, false);
+    expect(await pending).toMatchObject({ behavior: "deny" });
+  }
+});
 
 it("adds what nimis has to tell the agent to its next tool result, failed or not", async () => {
   const nimis: NimisMcp = { server: () => ({ name: "nimis", instructions: "", tools: [] }), call: async () => ({ content: [] }) };
@@ -287,6 +318,12 @@ describe("ClaudeRunner", () => {
       expect(matcher.test(tool_name)).toBe(true);
       expect(await guard.hooks[0]({ ...parent, tool_name, tool_input })).toEqual({});
       expect(await guard.hooks[0]({ ...parent, tool_name, tool_input: { ...tool_input, threadId: "t" } })).toMatchObject({ hookSpecificOutput: { permissionDecision: "deny" } });
+    }
+    for (const name of ["edit_checklist", "ask_user", "close_item", "rename_thread", "unwatch_thread"]) {
+      const tool_name = "mcp__nimis__" + name;
+      expect(matcher.test(tool_name)).toBe(true);
+      expect(await guard.hooks[0]({ ...parent, tool_name, tool_input: { device: "elsewhere" } }))
+        .toMatchObject({ hookSpecificOutput: { permissionDecision: "deny" } });
     }
     const proposal = { primaryId: "target", change: { action: "instructions", text: "Draft" } };
     expect(await guard.hooks[0]({ ...parent, tool_name: "mcp__nimis__propose_assistant_settings",

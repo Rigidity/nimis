@@ -24,7 +24,7 @@ import { outputRead } from "../processOutput";
 import type { Transcript } from "../resume";
 import { type AgentInput, type AgentRunner, type AgentToolCall, type ApprovalDecision, type InterruptOptions, type RunnerHooks, type SessionThread, sessionServers, sessionPrompt, TURN_BOUND_TOOLS, needsCurrentTurn, type SafetyCheck, type ToolServer, type UserOnly } from "../runner";
 import { settingsProposal } from "../assistantPreferences";
-import { unsupportedActionField } from "../mcp";
+import { NIMIS_SERVER, unsupportedActionField } from "../mcp";
 import { settingsChangeRequest } from "../settingsTool";
 import { liveClaudeEvents } from "./events";
 import { LOOKUP_AGENT, lookupAgent } from "../assistant";
@@ -94,6 +94,9 @@ interface AskDetails {
   requiresUserInteraction?: boolean;
   matchedAskRule?: unknown;
   askRuleSource?: string;
+  autoModeUnchecked?: boolean;
+  toolWarning?: string;
+  mcpServer?: { name: string; source: string };
 }
 
 function sandboxAsk(options: AskDetails) {
@@ -121,6 +124,10 @@ export function forUserOnly(toolName: string, options: AskDetails, input: Record
   const rule = options.matchedAskRule !== undefined || options.askRuleSource !== undefined;
   const check = options.decisionReasonType === "safetyCheck" || options.decisionReasonCode === "wide_removal" ||
     (options.decisionReasonType === "subcommandResults" && !!options.decisionReason?.trim());
+  // Only the SDK server we registered can claim a Nimis exemption. Older CLIs without
+  // provenance, provider warnings and unfamiliar safety codes must still prompt.
+  if (toolName.startsWith(`mcp__${NIMIS_SERVER}__`) && (options.mcpServer?.source !== "sdk" ||
+    options.mcpServer.name !== NIMIS_SERVER || options.autoModeUnchecked || options.toolWarning || (check && !safety))) return true;
   if (rule && check) return true;
   if (options.decisionReasonCode === "org_ask_ceiling") return true;
   if (options.askRuleSource === "policySettings" || ruleSource(options.matchedAskRule) === "policySettings") return true;
@@ -313,7 +320,7 @@ export class ClaudeRunner implements AgentRunner {
           PostToolUse: [addNote],
           PostToolUseFailure: [addNote],
           PreToolUse: [{
-            matcher: `^mcp__nimis__(${TURN_BOUND_TOOLS.join("|")}|interrupt_thread|create_schedule|update_schedule|change_settings|change_theme|mark_ready|share_outcome|suggest_work)$`,
+            matcher: `^mcp__nimis__(${TURN_BOUND_TOOLS.join("|")}|interrupt_thread|unwatch_thread|rename_thread|edit_checklist|close_item|create_schedule|update_schedule|change_settings|change_theme|mark_ready|share_outcome|suggest_work)$`,
             hooks: [async input => {
               if (input.hook_event_name !== "PreToolUse") return {};
               const name = input.tool_name.replace(/^mcp__nimis__/, "");
