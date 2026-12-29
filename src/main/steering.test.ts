@@ -480,8 +480,7 @@ describe("CI news while a turn runs", () => {
   it.each([[false, "hold"], [true, "Leave #1 unmerged for now."]])("waits behind another agent's hold or correction (correction: %s)", async (correction, text) => {
     const t = await watching();
     t.about();
-    t.backend.sendMessage(t.self, text, t.worker);
-    if (correction) t.backend["queueAuthors"].set(t.backend.getQueue(t.self).items[0].id, { sender: t.worker, correction, agentMessage: true });
+    t.backend.sendAgentMessage(t.self, text, t.worker, { correction });
     t.deliver(t.ci);
     expect(t.steered()).toEqual([]);
     expect(t.queued()).toHaveLength(2);
