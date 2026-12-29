@@ -104,16 +104,18 @@ export function Ready({ actions, questions = [], reviews, paired = false, onPeer
     const action = shipAction(prs, questions, viewing, conflicts);
     if (prs.length === 1) return show(first, action);
     const issues = prs.filter(p => p.blocker);
-    const title = stackTitle(prs.map(p => p.note));
+    const title = stackTitle(prs.map(p => p.note)) ?? group.title;
     // Opening anything else closes it, as it does a row.
     const open = reading === id || prs.some(p => p.id === reading);
     // What someone can act on comes before what only waits. Open, each PR gives its own.
-    const why = !open && (issues.find(p => p.stuck) ?? issues[0]);
+    const why = !open && (issues.find(p => p.stuck) ?? issues.find(p => p.needsWork) ?? issues[0]);
     const name = (p: ReviewPr) => shortRef(p.link.ref, context.repoOf(p.thread.projectId));
-    const asks = prs.find(p => p.doing === HAS_QUESTION);
-    const onIt = prs.find(p => p.doing && p.doing !== HAS_QUESTION);
+    // The agent of the PR whose reason is given, before any other's.
+    const byReason = why ? [why, ...prs] : prs;
+    const asks = byReason.find(p => p.doing === HAS_QUESTION);
+    const onIt = byReason.find(p => p.doing && p.doing !== HAS_QUESTION);
     // Named unless it's the PR whose reason is given.
-    const doing = (p: ReviewPr) => why === p ? p.doing : p.doing!.startsWith("its ") ? `${name(p)}’s ${p.doing!.slice(4)}` : `${name(p)} ${p.doing}`;
+    const doing = (p: ReviewPr) => `${why === p ? "its" : `${name(p)}’s`} agent ${p.doing}`;
     const reason = why && <Problem>{name(why)} {why.blocker}{why.stuck && (onIt || asks) && ", nobody on it"}</Problem>;
     const question = asks ? doing(asks) : issues.length > 0 && questionOpen(prs, questions) && "question open";
     const report = !open && prs.map(p => p.report?.prs).find(Boolean);
@@ -239,7 +241,7 @@ function ReadyRow({ paired, item, stack, project, open, onToggle, context, actio
         <span className="block">
           {paired && "This computer · "}{project} {ref}
           {branch && <span className={compact ? "@max-md/ready:hidden" : undefined}> · <span className="font-mono"><bdi>{branch.branch}</bdi>{!afterAbove && <> → <bdi>{branch.base}</bdi></>}</span></span>}
-          {detail && ` · ${detail}`}{item.doing && ` · ${item.doing}`}{age && ` · ${age}`}
+          {detail && ` · ${detail}`}{item.doing && ` · its agent ${item.doing}`}{age && ` · ${age}`}
           {item.report?.unread && " · not read yet"}
         </span>
         {item.report?.prs && <span className="block">{item.report.prs}</span>}

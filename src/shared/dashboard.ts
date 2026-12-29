@@ -328,9 +328,13 @@ export function reviewGap({ reviewedHead, noCi }: Pick<ReadyBody, "reviewedHead"
   return pr.checks || noCi ? null : "no checks reported yet";
 }
 
+/** What a recorded review still waits for, in a few words. Null when nothing. Leaves out what the PR may be stacked on. */
+export const readyGap = (note: ReadyBody, link: Pick<ThreadLink, "kind" | "state" | "pr">): string | null =>
+  reviewGap(note, link.pr) ?? prBlocker(link);
+
 /** Whether a note lists its PR as ready, given what GitHub shows. Leaves out what it may be stacked on. */
 export const marksReady = (note: ReadyBody, link: Pick<ThreadLink, "kind" | "state" | "pr">): boolean =>
-  !note.notReady && prReady(link) && !reviewGap(note, link.pr);
+  !note.notReady && !readyGap(note, link);
 
 /** Where a choice made for now stands, given its PR as last seen. Only a merge is Nimis's to tell. */
 export function choiceStage({ until, reached }: Pick<DecidedForNow, "until" | "reached">, pr: Pick<ThreadLink, "kind" | "state" | "pr"> | null): ChoiceStage {

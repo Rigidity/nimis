@@ -199,6 +199,12 @@ it("records a review while CI runs, which counts only for that commit's own pass
   expect((await review(first)).notListed).toBe("GitHub shows commit bbbbbbbbbbbb, not the reviewed one");
   expect(await review(second)).not.toHaveProperty("notListed");
   expect((await t.call(t.worker, "list_dashboard", {})).items[0]).not.toHaveProperty("notListed");
+  // The page leaves out what a snoozed or settled thread worked on.
+  const why = () => t.backend.notes.whyNotListed(t.items()[0]);
+  t.backend.snoozeThread(t.worker, 60);
+  expect(why()).toBe("its thread is snoozed");
+  t.backend.unsnoozeThread(t.worker);
+  expect(why()).toBeNull();
   // Taken back by a hold, which no check lifts.
   await t.call(t.worker, "mark_ready", { pr: "#12", notReady: "CI is still running" });
   expect(t.items()[0].body).not.toHaveProperty("reviewedHead");

@@ -3,7 +3,7 @@
 // holds it up.
 
 import { z } from "zod";
-import { DASHBOARD_LIMITS, type DashboardItem, type OutcomeBody, prBlocker, type ReadyBody, reviewGap, type SuggestionBody } from "@shared/dashboard";
+import { DASHBOARD_LIMITS, type DashboardItem, type OutcomeBody, type ReadyBody, readyGap, type SuggestionBody } from "@shared/dashboard";
 import type { Project, Thread, ThreadLink } from "@shared/types";
 import { openReviews } from "@shared/dashboardReview";
 import { latestLink } from "@shared/readyMerges";
@@ -115,14 +115,17 @@ export class DashboardNotes {
   }
 
   /** Why a PR marked ready isn't listed as ready, as GitHub last told any thread. Leaves out what it may be stacked on. */
-  whyNotListed({ body, pr }: DashboardItem): string | null {
-    const linked = body.kind === "ready" && !body.notReady && openReviews(this.store.pollThreads()).get(prIdentity(pr)!);
-    if (!linked) return null;
+  whyNotListed({ body, pr, threadId }: DashboardItem): string | null {
+    if (body.kind !== "ready" || body.notReady) return null;
+    const linked = openReviews(this.store.pollThreads()).get(prIdentity(pr)!);
+    const owner = linked?.find((l) => l.thread.id === threadId);
+    if (!linked || !owner) return "its thread no longer works on it";
+    if (owner.thread.snoozedUntil !== null) return "its thread is snoozed";
     const link = latestLink(linked);
     const head = link.pr?.head;
     // The agent can tell a push from a mistyped commit.
     if (body.reviewedHead && head && head !== body.reviewedHead) return `GitHub shows commit ${head.slice(0, 12)}, not the reviewed one`;
-    return reviewGap(body, link.pr) ?? prBlocker(link);
+    return readyGap(body, link) ?? (link.pr?.below === undefined ? "checking GitHub" : null);
   }
 
   /** The open thread here that's doing the PR's work, and its link to it. */
@@ -230,7 +233,7 @@ export function dashboardNoteTools(define: DefineTool, mustProject: (backend: Ba
         "Mark each qualifying PR of a stack. One is listed only while those below it are ready too, each linked to a visible open worker on this or a linked computer. " +
         "GitHub calls a stacked PR mergeable even if it conflicts with the default branch, so check that yourself. " +
         "Only marked PRs appear in Ready. They stay listed whatever their threads do next, until a new commit or until GitHub shows something left to do, like a failing check or an unresolved comment. " +
-        "After any push, including a rebase or conflict fix, call this again with the new commit once review covers it. notListed in the result says what a PR still waits for, besides those below it. " +
+        "After any push, including a rebase or conflict fix, call this again with the new commit once review covers it, unless the user put it away or asked to hold it. notListed in the result says what a PR still waits for, besides those below it. " +
         "If you go back to work on it or it stops being ready, call this again with notReady. It approves nothing.",
       shape: readyShape,
       run: async ({ backend, self }, args) => {
