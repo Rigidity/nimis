@@ -997,7 +997,7 @@ describe("Store", () => {
       addThread(store, "a", "Claude");
       addThread(store, "c", "Codex", "codex");
       const db = store["db"];
-      // A Claude lead's Codex worker, which has a Claude fork, and a thread deleted since whose suggestion is still open.
+      // A Claude lead's Codex worker, which has a Claude fork, and threads deleted since whose suggestions are still open.
       addThread(store, "worker", "Worker", "codex");
       addThread(store, "fork", "Fork");
       db.exec(`INSERT INTO thread_leads VALUES ('worker', 'a'); UPDATE threads SET forked_from = '{"threadId":"worker"}' WHERE id = 'fork'`);
@@ -1006,11 +1006,11 @@ describe("Store", () => {
       addThread(store, "helper", "Helper");
       db.exec("INSERT INTO thread_leads VALUES ('helper', 'moved')");
       for (const id of ["gone", "moved"]) db.exec(`INSERT INTO codex_requests (thread_id, turn_id, cumulative, at, input, output) VALUES ('${id}', 't', 30, 5, 27, 3)`);
-      db.exec("INSERT INTO dashboard_items (id, state, thread_id, thread_title, project_name, body, created_at, updated_at) VALUES ('i', 'open', 'gone', 'Gone', 'P', '{}', 1, 1)");
+      for (const id of ["gone", "deleted"]) db.exec(`INSERT INTO dashboard_items (id, state, thread_id, thread_title, project_name, body, created_at, updated_at) VALUES ('${id}', 'open', '${id}', 'Gone', 'P', '{}', 1, 1)`);
       store.insertProject({ id: "repo", name: "Repo", path: "/repo", setupScript: "", createdAt: 0 });
       insertLegacySchedule(store, "timed");
       db.exec("INSERT INTO codex_snapshots (minute, window_id, at, utilization, resets_at, source) VALUES (2, 'seven_day', 125000, 0.45, NULL, 'report')");
-      db.exec("INSERT INTO turn_usage (thread_id, project_id, thread_title, provider, at, cost_usd, shares, started_at) VALUES ('c', 'p1', 'Codex', 'codex', 5, 0.1, NULL, 5)");
+      db.exec("INSERT INTO turn_usage (thread_id, project_id, thread_title, provider, at, cost_usd, shares, started_at) VALUES ('deleted', 'p1', 'Gone', 'claude', 5, 0.1, NULL, 5)");
       db.close();
       const upgraded = new Store(file);
       for (const id of ["a", "c"]) {
@@ -1023,12 +1023,12 @@ describe("Store", () => {
         if (account) expect(account).toEqual({ key: provider, pinned: false });
         return account;
       });
-      expect(Object.fromEntries(["a", "c", "worker", "fork", "gone", "moved", "helper"].map((id) => [id, on(id)]))).toEqual({ a: ["claude"], c: ["codex"], worker: ["claude", "codex"], fork: ["claude", "codex"], gone: ["codex"], moved: ["claude", "codex"], helper: ["claude", "codex"] });
+      expect(Object.fromEntries(["a", "c", "worker", "fork", "gone", "deleted", "moved", "helper"].map((id) => [id, on(id)]))).toEqual({ a: ["claude"], c: ["codex"], worker: ["claude", "codex"], fork: ["claude", "codex"], gone: ["codex"], deleted: ["claude"], moved: ["claude", "codex"], helper: ["claude", "codex"] });
       addThread(upgraded, "new", "New");
       expect(upgraded.workAccount("new", "codex")).toBeUndefined();
       expect(upgraded.listSchedules()).toMatchObject([{ id: "timed" }]);
       expect(upgraded.listSchedules()[0].account).toBeUndefined();
-      expect(upgraded.listTurnUsage(0)).toMatchObject([{ provider: "codex", account: "codex" }]);
+      expect(upgraded.listTurnUsage(0)).toMatchObject([{ provider: "claude", account: "claude" }]);
       // Each account has a reading of its own from then on, in the same minute too.
       upgraded.insertCodexSnapshot({ account: "codex:work", at: 125000, windowId: "seven_day", utilization: 0.1, resetsAt: null });
       upgraded.insertCodexSnapshot({ account: "codex", at: 126000, windowId: "seven_day", utilization: 0.46, resetsAt: null });
