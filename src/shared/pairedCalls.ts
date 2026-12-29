@@ -270,7 +270,11 @@ export type CallOutcome =
   | { state: "running" }
   | { state: "unknown" };
 
-/** The settings of a thread's computer that its page goes by. */
+/**
+ * The settings of a thread's computer that its page goes by. A computer with an older version doesn't send one added later, nor
+ * does one that only shows its threads (see VIEW_SETTINGS), and the page then sees this computer's. So give one whose value matters
+ * a feature of its own to check for (see PAIRED_CALLS_FEATURE).
+ */
 export const COMPUTER_SETTINGS = ["providers", "usageStopPercent", "assistantHandoff", "autoSettleMerged", "cleanUpAfterHours", "bypassAsks",
   "jiraSite", "editor", "terminal", "branchPrefix", "defaultModel", "defaultEffort", "defaultPermissionMode"] as const satisfies readonly (keyof Settings)[];
 export type ComputerSettings = Pick<Settings, (typeof COMPUTER_SETTINGS)[number]>;

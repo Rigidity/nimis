@@ -49,11 +49,13 @@ function hostOf({ peer, directory, error }: Omit<There, "open">, failed: string 
   const name = machineName(peer);
   const offline = !peer.online || !!error || !!failed;
   const viewOnly = !directory.control;
+  // Why it can't be read, unless it's only that it's away.
+  const reason = failed && peer.online && !failed.startsWith("Offline.") ? ` ${failed}` : "";
   return {
     name, offline, viewOnly,
     blocked: offline || viewOnly,
     ...(unconfirmed && { unconfirmed: { text: unconfirmed, onChecked } }),
-    ...(offline && { notice: `Can’t reach ${name}. This is how the thread was when last seen${viewOnly ? "" : ", and nothing can be done to it until the connection is back"}. Nimis keeps trying.${failed && peer.online ? ` ${failed}` : ""}` }),
+    ...(offline && { notice: `Can’t reach ${name}. This is how the thread was when last seen${viewOnly ? "" : ", and nothing can be done to it until the connection is back"}.${reason} Nimis keeps trying.` }),
   };
 }
 

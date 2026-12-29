@@ -306,7 +306,8 @@ it("leaves a queued message's editor open when it was opened again before an ear
       asked = [];
       let fail!: () => void;
       answer = () => new Promise((_, reject) => (fail = () => reject(new Error("The other computer didn't get this. Try again."))));
-      const closing = expect(change(false)).rejects.toThrow(/didn't get this/);
+      // It was reopened, so there's nothing to tell.
+      const closing = expect(change(false)).resolves.toBeUndefined();
       await vi.advanceTimersByTimeAsync(0);
       answer = () => ({ outcome: { state: "done" } });
       await meanwhile();
@@ -322,6 +323,41 @@ it("leaves a queued message's editor open when it was opened again before an ear
       answer = () => { throw new Error("The other computer didn't get this. Try again."); };
       return expect(change(true)).rejects.toThrow(/didn't get this/);
     })).toEqual([false, true, false]);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it("goes by the last of a queued message's overlapping changes, however the earlier ones are answered", async () => {
+  vi.useFakeTimers();
+  try {
+    const FAILED = new Error("The other computer didn't get this. Try again."), DONE = { outcome: { state: "done" } }, LOST = { unconfirmed: true };
+    /** Makes the changes before any is answered, then answers them in `order`. What's told after that is done. */
+    const overlap = async (changes: object[], order: [change: number, answered: object][]) => {
+      asked = [];
+      const waiting: ((answered: object) => void)[] = [];
+      answer = () => new Promise<never>((done, fail) => waiting.push((answered) => (answered instanceof Error ? fail(answered) : done(answered as never))));
+      const made = changes.map((patch) => api.updateQueuedMessage(pairedPart(ID, "q1"), { editor: "e", ...patch }).then(() => "done", (error: Error) => error.message));
+      await vi.advanceTimersByTimeAsync(0);
+      expect(waiting).toHaveLength(changes.length);
+      answer = () => DONE as never;
+      for (const [change, answered] of order) {
+        waiting[change]!(answered);
+        await vi.advanceTimersByTimeAsync(0);
+      }
+      await vi.advanceTimersByTimeAsync(20_000);
+      return { told: asked.flatMap((r) => (r.kind === "call" ? [(r.args[1] as { editing?: boolean }).editing] : [])), said: await Promise.all(made) };
+    };
+    const [open, close] = [{ editing: true }, { editing: false }];
+    // The editor that's open now stays so, without an error about an earlier one.
+    expect(await overlap([close, open], [[0, FAILED], [1, DONE]])).toEqual({ told: [false, true], said: ["done", "done"] });
+    expect(await overlap([open, close, open], [[2, DONE], [0, FAILED], [1, DONE]])).toEqual({ told: [true, false, true], said: ["done", "done", "done"] });
+    expect(await overlap([open, close, open], [[2, DONE], [1, DONE], [0, DONE]])).toMatchObject({ told: [true, false, true] });
+    // One that may be held with no editor open is let go of.
+    expect(await overlap([close, open], [[0, DONE], [1, LOST]])).toMatchObject({ told: [false, true, false], said: ["done", expect.stringMatching(/may or may not/)] });
+    expect(await overlap([open, close], [[1, DONE], [0, DONE]])).toMatchObject({ told: [true, false, false] });
+    // Text that wasn't saved is always said.
+    expect(await overlap([{ text: "x" }, close], [[0, FAILED], [1, DONE]])).toEqual({ told: [undefined, false], said: [FAILED.message, "done"] });
   } finally {
     vi.useRealTimers();
   }

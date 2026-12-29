@@ -59,7 +59,7 @@ import {
  * What links in a thread's view are shown relative to: its project's GitHub repository, the thread's
  * links, and the Jira sites whose ticket URLs show as chips (see jiraSites).
  */
-export const LinksContext = createContext<{ repo: string | null; links: ThreadLink[]; jiraSites: string[]; threadId?: string; loadRemoteImages?: boolean; paired?: boolean }>({ repo: null, links: [], jiraSites: [] });
+export const LinksContext = createContext<{ repo: string | null; links: ThreadLink[]; jiraSites: string[]; threadId?: string; loadRemoteImages?: boolean; /** Only on the simpler page for an older linked computer. Elsewhere, `machineOf` tells. */ paired?: boolean }>({ repo: null, links: [], jiraSites: [] });
 
 /** The icon and colour for each GitHub state GitHub shows its own way; Jira states and the rest use the kind's icon. */
 const STATE_ICON: Partial<Record<`${Exclude<LinkKind, "jira">}:${GitHubState}`, { icon: LucideIcon; className: string }>> = {

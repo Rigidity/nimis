@@ -461,6 +461,7 @@ export const Timeline = memo(function Timeline({
   asked?: Asked;
   threadId: string;
   assistantId?: string;
+  /** Only given by the simpler page for an older linked computer (see PairedConversation). */
   paired?: { partial: string | null; tasks: ReadonlySet<string> };
   /** The thread's title, which Read aloud's player shows. */
   title: string;
@@ -885,6 +886,7 @@ function RunningCallStatus({ call: { at, text, calls, since }, children }: { cal
 /** What rendering a list of items needs beyond the items: approvals, sub-agents' status, and opening one. */
 type Ctx = {
   assistantId?: string;
+  /** On the simpler page for an older linked computer (see PairedConversation). For any other linked thread, `machineOf` and `Owner` tell. */
   remote: boolean;
   threadId: string;
   /** What the thread's agent is called ("Claude", "Codex"), for its approvals. */
@@ -1387,7 +1389,7 @@ function SubagentChat({ agent, ctx, focus }: { agent: Subagent; ctx: Ctx; focus?
   const said = agent.items.some((i) => i.kind === "assistant-text");
   return (
     <Conversation className="min-h-0">
-      {/* A linked desktop's is on the page itself, not in the solid side panel. */}
+      {/* An older linked computer's is on the page itself (see PairedConversation), not in the solid side panel. */}
       <ConversationContent className={cn("gap-3.5 px-5 pt-5 pb-8", ctx.remote && "see-through")}>
         {agent.prompt && (
           <div className="flex flex-col gap-1">

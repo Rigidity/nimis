@@ -473,9 +473,9 @@ export const ThreadView = memo(function ThreadView({
             <div className="flex h-7 min-w-0 items-center">
               {/* Rename is also in the More menu, for the keyboard and touch. */}
               <h1
-                className="no-drag flex min-w-0 cursor-text text-[15px] font-semibold tracking-tight"
+                className={cn("no-drag flex min-w-0 text-[15px] font-semibold tracking-tight", !locked && "cursor-text")}
                 onDoubleClick={() => !locked && setRenaming(true)}
-                title="Double-click to rename"
+                title={locked ? undefined : "Double-click to rename"}
               >
                 <ThreadTitle thread={thread} titling={titling} />
               </h1>

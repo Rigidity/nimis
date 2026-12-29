@@ -23,6 +23,11 @@ vi.mock("react", async (importOriginal) => ({
   useSyncExternalStore: (_: unknown, get: () => unknown) => get(),
 }));
 
+// How much room there is, which is measured once it's on screen.
+let narrow: boolean | null = null;
+vi.mock("./narrow", async (importOriginal) => ({ ...await importOriginal<object>(), useNoRoomBeside: () => narrow }));
+let sideChat = false;
+vi.mock("./panelLayout", async (importOriginal) => ({ ...await importOriginal<object>(), usePanelOpen: (panel: string) => [panel === "sideChat" && sideChat, () => {}] }));
 // These fill in with effects, which don't run here. The timeline shows what waits for the user, and what it's given is kept.
 let timeline: Record<string, unknown> = {};
 vi.mock("./Timeline", async (importOriginal) => {
@@ -54,7 +59,7 @@ const base = {
 const studio: PairedHost = { name: "Studio", blocked: false, offline: false, viewOnly: false };
 
 beforeEach(() => {
-  [events, queue] = [[], null];
+  [events, queue, narrow, sideChat] = [[], null, null, false];
   vi.stubGlobal("window", { nimis: {}, matchMedia: () => ({ matches: false, addEventListener() {}, removeEventListener() {} }), addEventListener() {}, removeEventListener() {} });
   vi.stubGlobal("localStorage", { getItem: () => null, setItem() {} });
 });
@@ -84,10 +89,35 @@ it("has every header and message box control of a thread here on a linked comput
   expect(page(undefined, waiting).html).toContain("Waiting to resume: this computer is low on memory");
 });
 
+it("leaves focus alone when a panel's text is clicked, so typing and scrolling stay with the panel", () => {
+  [narrow, sideChat] = [false, true];
+  for (const host of [undefined, studio]) {
+    const { html } = page(host);
+    // What it's in, from the page down.
+    const within: string[] = [];
+    for (const [tag, close, name] of html.slice(0, html.indexOf("data-side-chat")).matchAll(/<(\/?)([a-z][a-z0-9]*)[^>]*>/g)) {
+      if (close) within.splice(within.findLastIndex((open) => open.startsWith(`<${name}`)));
+      else if (!/^(input|img|br|hr)$/.test(name) && !tag.endsWith("/>")) within.push(tag);
+    }
+    expect(html).toContain("data-side-chat");
+    expect(within.length).toBeGreaterThan(1);
+    expect(within.filter((tag) => /tabindex/i.test(tag))).toEqual([]);
+  }
+});
+
+it("offers the servers a thread's commands started on its own computer, while it can be told", () => {
+  vi.stubGlobal("location", { hostname: "localhost" });
+  const chip = (host?: PairedHost) => page(host, { listeningPorts: [3000] }).html.split("<button").find((part) => part.includes("localhost:"))!.split("</button>")[0];
+  expect(chip()).not.toMatch(/Studio| disabled=""/);
+  expect(chip(studio)).toMatch(/^(?!.* disabled="").*on Studio/s);
+  expect(chip({ ...studio, blocked: true, offline: true })).toContain(' disabled=""');
+});
+
 it("keeps the page while the computer is away, says so and holds what acts on it", () => {
   const { html, buttons } = page({ ...studio, blocked: true, offline: true, notice: "Can’t reach Studio." });
   expect(html).toContain("Can’t reach Studio.");
   expect(html).toContain("· Offline");
+  expect([html.includes("Double-click to rename"), page(studio).html.includes("Double-click to rename")]).toEqual([false, true]);
   expect(html).toContain("<textarea");
   expect(buttons).toMatchObject({ "Settle thread": false, "Commit &amp; PR": false, "Show changes": true, "Link an issue, PR or ticket": false });
   expect(html).not.toContain("I’ve checked");

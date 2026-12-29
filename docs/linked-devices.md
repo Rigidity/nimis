@@ -74,7 +74,7 @@ Some things still differ:
 - **Only on the thread's own computer:** answering a form from one of Codex's MCP servers, the cards in a chat for [dashboard questions](dashboard.md#linked-computers), an assistant's memory and tracking, reviewing settings and worker roles an agent proposes, choosing what a thread does **When it has a question**, [importing a session](conversations.md#importing-a-claude-code-session), managing templates, clearing build output, and [hiding a thread](#hide-threads-from-other-computers).
 - **After you reload Nimis,** it opens on the dashboard instead of the linked thread you had open.
 
-If a computer shares its threads only to view, as some linked with old versions of Nimis do, you can read the conversation, its attachments and its changes, and nothing else.
+If a computer shares its threads only to view, as some linked with old versions of Nimis do, you can read the conversation, its attachments, its changes and the files of PRs linked to it, and nothing else. That computer gets those files with its own GitHub sign-in.
 
 ### Notifications
 

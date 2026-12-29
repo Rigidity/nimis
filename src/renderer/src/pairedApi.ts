@@ -43,9 +43,10 @@ const KEPT = 5;
 /**
  * Queued messages whose editor's last change isn't settled, by message and editor. One whose editor closed while its computer couldn't
  * be told is `owed` a release, or it would be held for good. An error doesn't say whether that computer refused or was just gone, so
- * it's asked `tries` more times, and again after it was away. Only the `latest` change decides: an editor opened again stays open.
+ * it's asked `tries` more times, and again after it was away. Only the `latest` change decides, whichever is answered last: an editor
+ * opened again stays open, and one closed for good (`closing`) lets go.
  */
-const edits = new Map<string, { message: string; editor: string; tries: number; owed: boolean; latest: number; busy: boolean }>();
+const edits = new Map<string, { message: string; editor: string; tries: number; owed: boolean; closing: boolean; latest: number; busy: boolean }>();
 const TRIES = 3;
 /** When it's asked again if nothing else has the app look at the linked computers. */
 const RELEASE_RETRY_MS = 2500;
@@ -291,17 +292,24 @@ async function route(name: string, ref: PairedRef, given: unknown[]): Promise<un
       const patch = args[1] as Parameters<NimisApi["updateQueuedMessage"]>[1];
       const message = given[0] as string;
       const key = `${message} ${patch.editor}`;
-      const edit = edits.get(key) ?? { message, editor: patch.editor, tries: TRIES + 1, owed: false, latest: 0, busy: false };
+      const edit = edits.get(key) ?? { message, editor: patch.editor, tries: TRIES + 1, owed: false, closing: false, latest: 0, busy: false };
       edits.set(key, edit);
       const mine = ++edit.latest;
       edit.busy = true;
-      if (patch.editing === false) edit.owed = true;
+      edit.closing = patch.editing === false;
+      edit.owed ||= edit.closing;
       try {
         const done = await act(ref, call, [ref.part, { ...patch, ...(patch.attachments && { attachments: ownFiles(ref, patch.attachments) }) }]);
         if (mine === edit.latest) edits.delete(key);
+        // It may have arrived after the change that closed the editor, and hold the message again.
+        else if (patch.editing && edit.closing) void window.nimis.updateQueuedMessage(message, { editor: patch.editor, editing: false }).catch(() => {});
         return done;
       } catch (error) {
-        if (mine !== edit.latest) throw error;
+        if (mine !== edit.latest) {
+          // What an opening or closing would have done is up to the later one, so its error isn't the editor's any more.
+          if (patch.editing !== undefined) return;
+          throw error;
+        }
         edit.busy = false;
         const lost = error instanceof NoAnswer;
         // One that was to be opened isn't, though its computer may have been told.
@@ -323,8 +331,7 @@ async function route(name: string, ref: PairedRef, given: unknown[]): Promise<un
       const from = fork && pairedRef(fork.threadId);
       if (fork && from?.trustId !== ref.trustId) throw new Error("A thread can only be forked on its own computer.");
       const attachments = input.attachments && ownFiles(ref, input.attachments);
-      // Through JSON, which leaves out what isn't set.
-      const there = JSON.parse(JSON.stringify({ ...input, attachments, ...(fork && { fork: { ...fork, threadId: from!.id } }) }));
+      const there = { ...input, attachments, ...(fork && { fork: { ...fork, threadId: from!.id } }) };
       const id = (await act(ref, call, [there], { once: {
         key: startKey(from?.thread ?? ref.thread),
         unsure: `Contact with ${machineName(peerOf(ref.trustId))} was lost, so the thread may or may not have started. Look for it in the sidebar. If it’s there, clear your unsent copy. Then choose I’ve checked.`,
