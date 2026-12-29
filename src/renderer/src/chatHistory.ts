@@ -1,4 +1,5 @@
 import type { Nodes } from "mdast";
+import { parseFragment, type DefaultTreeAdapterTypes } from "parse5";
 import { parseReply } from "@shared/speakable";
 import { ownWords } from "@shared/messageRefs";
 import type { StoredEvent } from "@shared/types";
@@ -50,6 +51,8 @@ export function turnStarts(events: readonly StoredEvent[]): Set<string> {
       case "provider-switched":
       case "rolled-back":
       case "handoff":
+        // A lost session is replaced after recording the input that starts its successor.
+        if (event.kind === "handoff" && event.lost) break;
         finish();
         break;
     }
@@ -81,11 +84,21 @@ export function turnEntries(items: readonly Item[], starts: ReadonlySet<string>,
   return entries.reverse();
 }
 
+// Markdown stores HTML blocks as leaves. Read inert text without loading embedded resources.
+function fragmentText(node: DefaultTreeAdapterTypes.Node): string {
+  if ("value" in node) return node.value;
+  if (!("childNodes" in node)) return "";
+  if ("tagName" in node && (["script", "style", "template", "head"].includes(node.tagName) ||
+      node.attrs.some(attr => attr.name === "hidden"))) return "";
+  return node.childNodes.map(fragmentText).join("");
+}
+
 // Match the link labels and formatted prose a reader sees. Keep code verbatim and
 // separate blocks so a phrase can't accidentally run across unrelated paragraphs.
 function visibleReply(node: Nodes): string {
   if (node.type === "break") return "\n";
-  if (node.type === "html") return "";
+  if (node.type === "html") return fragmentText(parseFragment(node.value));
+  if (node.type === "text") return node.value.replace(/\r?\n/g, " ");
   if ("value" in node) return node.value;
   if (!("children" in node)) return "";
   const blocks = ["root", "list", "listItem", "blockquote", "table", "tableRow"].includes(node.type);
@@ -158,7 +171,9 @@ export function matchRange(element: HTMLElement, match: MatchTarget): Range | un
   let text = "";
   for (let node = walker.nextNode(); node; node = walker.nextNode()) {
     nodes.push({ node, start: text.length });
-    text += node.textContent;
+    const value = node.textContent ?? "";
+    text += element.hasAttribute("data-source") && !node.parentElement?.closest("pre,code")
+      ? value.replace(/\n/g, " ") : value;
   }
   // A chip or collapsed card can replace part of the text. In that case keep
   // the highlighted excerpt alone instead of pointing at the wrong occurrence.

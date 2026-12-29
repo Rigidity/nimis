@@ -32,6 +32,11 @@ it("distinguishes a steer from a later turn, even across sub-agent results and h
   expect(turns(events)).toEqual(["current", "next", "first"]);
 });
 
+it("keeps the triggering input pending when its session was lost", () => {
+  expect(turns(stored(user("start"), { kind: "handoff", percent: 0, lost: true },
+    user("steer"), end(["start", "steer"])))).toEqual(["start"]);
+});
+
 it("searches earlier, steered, imported and delegated chat text, excluding private sub-agent and tool traffic", () => {
   const items = buildItems(stored(
     { kind: "imported", message: { kind: "user", text: "Imported" } },
@@ -89,4 +94,14 @@ it("counts visible link labels, formatted phrases and code without indexing a hi
   expect(findInChat(items, "api").at(1)).toMatchObject({ occurrences: 2, occurrence: 1, offset: 9 });
   expect(findInChat(items, "deploy now").count).toBe(1);
   expect(findInChat(items, "a.*b").count).toBe(1);
+});
+
+it("searches visible HTML blocks and soft line breaks without joining paragraphs or changing code", () => {
+  const items = buildItems(stored({ kind: "reply", blocks: [{ type: "text",
+    text: "<div>Cedar <b>grove</b><span hidden>omit</span></div>\n\nRead this\ncarefully.\n\nNext\n\n~~~\na\nb\n~~~" }] }));
+  expect(findInChat(items, "cedar grove").count).toBe(1);
+  expect(findInChat(items, "omit").count).toBe(0);
+  expect(findInChat(items, "this carefully").count).toBe(1);
+  expect(findInChat(items, "carefully. next").count).toBe(0);
+  expect(findInChat(items, "a b").count).toBe(0);
 });

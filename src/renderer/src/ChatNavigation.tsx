@@ -1,5 +1,5 @@
 import { ChevronDown, ChevronUp, History, Search, X } from "lucide-react";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { StoredEvent } from "@shared/types";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
@@ -60,6 +60,10 @@ export function ChatNavigation({ nav, items, events, incomplete }: {
   const [open, setOpen] = useState(false);
   const [includeThreads, setIncludeThreads] = useState(false);
   const [limit, setLimit] = useState(PAGE);
+  const firstEarlier = useRef<HTMLButtonElement>(null);
+  useLayoutEffect(() => {
+    if (limit > PAGE) firstEarlier.current?.focus();
+  }, [limit]);
   const entries = useMemo(() => open ? turnEntries(items, turnStarts(events), includeThreads) : [],
     [open, items, events, includeThreads]);
   useEffect(() => {
@@ -100,8 +104,9 @@ export function ChatNavigation({ nav, items, events, incomplete }: {
             </div>
             <div className="overflow-y-auto overscroll-contain p-1">
               {!entries.length && <p className="p-3 text-sm text-muted-foreground">{includeThreads ? "No turns started by you or another thread." : "No turns started by you."}</p>}
-              {entries.slice(0, limit).map(entry => (
-                <button type="button" key={entry.key} className="flex w-full gap-3 rounded-md px-3 py-2 text-left hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
+              {entries.slice(0, limit).map((entry, i) => (
+                <button type="button" key={entry.key} ref={i === limit - PAGE ? firstEarlier : undefined}
+                  className="flex w-full gap-3 rounded-md px-3 py-2 text-left hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
                   onClick={() => { jumping.current = true; setOpen(false); nav.jump({ seq: Number(entry.key), turn: true }); }}>
                   <span className={entry.other ? "mt-1 size-2 shrink-0 rounded-full border border-primary" : "mt-1 size-2 shrink-0 rounded-full bg-primary"} />
                   <span className="min-w-0 flex-1">
