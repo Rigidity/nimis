@@ -189,6 +189,7 @@ export class PairedCalls {
         throw new Error("Part of this message isn't shown on linked computers. Edit it on the thread's own computer.");
       return this.attaching(patch.attachments, (attachments) => run(message, { ...patch, ...(attachments && { attachments }) }));
     }
+    if (call === "getUsage") return this.b.usageForLinked();
     if (pairedRule(call).where === "none") return call === "providerStatus" ? run(true) : run();
     switch (call) {
       case "sendMessage": {
@@ -296,8 +297,9 @@ export class PairedCalls {
       // These answer why it can't be done, rather than failing, and a hidden thread can be why.
       case "previewRollback":
       case "previewProviderSwitch": {
-        const { blocked } = value as { blocked: string | null };
-        return blocked ? { ...(value as object), blocked: view.problem(blocked) } : value;
+        // Nor which account it would go to.
+        const { account: _, ...shown } = value as { blocked: string | null; account?: string };
+        return shown.blocked ? { ...shown, blocked: view.problem(shown.blocked) } : shown;
       }
       case "pauseQueue": return view.queue(value as ThreadQueue);
       case "sideChat": return (value as SideExchange[]).map((e) => ({ ...e, question: view.quotes(e.question), answer: view.quotes(e.answer), ...(e.error && { error: view.problem(e.error) }) }));

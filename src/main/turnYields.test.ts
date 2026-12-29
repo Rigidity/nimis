@@ -629,7 +629,7 @@ it("takes a Codex session through a backlog in order, ending only its waits, and
 
 it("doesn't ask a turn to end for a message that a usage stop holds", async () => {
   const t = await setUp();
-  const stopped = vi.spyOn(t.backend as unknown as { stopped(): unknown }, "stopped").mockReturnValue(true);
+  const stopped = vi.spyOn(t.backend as unknown as { halted(): string | null }, "halted").mockReturnValue("At its usage limit.");
   t.backend["watchDelivery"].deliverWatchNews(t.b, ["checks passed"]);
   expect(queued(t)).toHaveLength(1);
   expect(t.note()).toBeUndefined();

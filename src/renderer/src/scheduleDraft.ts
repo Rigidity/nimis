@@ -3,6 +3,8 @@ import { NO_PROJECT, permissionWithin, type Thread } from "@shared/types";
 
 import { cronPreset, nextRunOrError, pendingScheduleCheck, presetCron, type RepeatPreset, type ScheduleWhen } from "@shared/schedule";
 import type { EffortLevel, PermissionMode, Project, Schedule, ScheduleInput, ScheduleRoute, Settings, Workspace } from "@shared/types";
+import { type AccountKey, pickedFor } from "@shared/accounts";
+import { providerOfModel } from "@shared/providers";
 import { newThreadDefaults } from "@shared/projectDefaults";
 import { type DraftStore, drafts, scheduleDraftKey } from "./drafts";
 
@@ -31,6 +33,8 @@ export interface ScheduleDraft {
   model: string;
   permissionMode: PermissionMode;
   effort: EffortLevel;
+  /** The account picked, or none for Automatic. Only counts for its own provider's models (see draftAccount). */
+  account?: AccountKey;
   repeat: Repeat;
   /** For "once": a datetime-local value, "2026-12-11T09:00". */
   onceAt: string;
@@ -153,6 +157,7 @@ export function draftFrom(s: Schedule, now = Date.now()): ScheduleDraft {
     model: s.model,
     permissionMode: s.permissionMode,
     effort: s.effort,
+    account: s.account,
     onceAt: toLocalInput(s.when.kind === "once" ? s.when.at : now + 3_600_000),
     time: "09:00",
     minute: 0,
@@ -205,6 +210,10 @@ export function draftNextRun(d: ScheduleDraft, now = Date.now(), current?: Sched
   return when ? nextRunOrError(when, now) : { error: "Pick a date and time." };
 }
 
+/** The account picked for the model's provider, or undefined for Automatic. */
+export const draftAccount = (d: Pick<ScheduleDraft, "account" | "model">): AccountKey | undefined =>
+  pickedFor(providerOfModel(d.model), d.account);
+
 /** What to save, or null if the form isn't complete. */
 export function draftInput(d: ScheduleDraft): ScheduleInput | null {
   const when = draftWhen(d);
@@ -220,5 +229,6 @@ export function draftInput(d: ScheduleDraft): ScheduleInput | null {
     model: d.model,
     permissionMode: d.permissionMode,
     effort: d.effort,
+    ...(d.target === NEW_THREAD && !d.route && draftAccount(d) && { account: draftAccount(d) }),
   };
 }

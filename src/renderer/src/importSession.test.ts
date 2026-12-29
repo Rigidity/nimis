@@ -111,3 +111,8 @@ it("counts imported history as over while a turn runs, and its context for the o
   expect(currentTurnStart(items)).toBe(items.findIndex((i) => i.kind === "event"));
   expect(contextSize(events)).toEqual({ tokens: 150_000, lastRequestAt: 0 });
 });
+
+it("says which account it runs on once there's a choice of them", () => {
+  expect(text(view())).not.toContain("It runs on");
+  expect(text(view({ account: "Personal" }))).toContain("It runs on Personal, whichever account is picked for new threads.");
+});

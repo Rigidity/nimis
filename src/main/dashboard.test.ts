@@ -349,7 +349,7 @@ describe("how a thread asks", () => {
       branch: null, sessionId: null, provider: "claude", model: null, permissionMode: "auto", effort: "high", costUsd: 0, error: null, createdAt: 1, updatedAt: 1, parentId }) as never;
     for (const [id, parent] of [["mine", null], ["lead", null], ["worker", "mine"], ["orphan", "lead"]] as const) old.insertThread(row(id, parent));
     old.insertThread({ ...(row("home", null) as object), assistant: true } as never);
-    old.deleteThread("lead");
+    old["db"].exec("DELETE FROM threads WHERE id = 'lead'");
     old.setSetting("pairedLead:orphan", { device: "other", owner: "lead" });
     old.insertThread(row("assigned", null));
     old.setSetting("pairedDesktops.v1", { receipts: { one: { thread: "assigned" } } });

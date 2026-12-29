@@ -203,6 +203,12 @@ export const PAIRED_CALLS = {
   respondDecision: false,
   listPrAssignments: false,
   updateSettings: false,
+  // Linked computers aren't told of accounts, by name or how many.
+  addAccount: false,
+  updateAccount: false,
+  removeAccount: false,
+  accountSignIn: false,
+  checkAccount: false,
   themeState: false,
   chooseTheme: false,
   deleteTheme: false,
@@ -286,8 +292,10 @@ type OwnSettings = "collapseToolCalls" | "intermediateText" | "loadRemoteImages"
   | "workerModels" | "assistantProfiles";
 /**
  * Fails to compile while a setting is in neither list. A page still sees this computer's value of the ones in `OwnSettings`,
- * so move one to the list above before a thread's page goes by it.
+ * so move one to the list above before a thread's page goes by it. `accounts` is in neither (see withOwnerSettings).
  */
-export const EVERY_SETTING_DECIDED: [Exclude<keyof Settings, keyof ComputerSettings | OwnSettings>] extends [never] ? true : never = true;
+export const EVERY_SETTING_DECIDED: [Exclude<keyof Settings, keyof ComputerSettings | OwnSettings | "accounts">] extends [never] ? true : never = true;
+/** What a page about another computer's thread goes by: its settings over this computer's, and neither's accounts, as they're never shared and this one's don't apply. */
+export const withOwnerSettings = (here: Settings, owner: Partial<ComputerSettings>): Settings => ({ ...here, ...owner, accounts: undefined });
 /** The ones a page that only shows the thread has a use for. */
 export const VIEW_SETTINGS = ["autoSettleMerged", "cleanUpAfterHours"] as const satisfies readonly (keyof ComputerSettings)[];

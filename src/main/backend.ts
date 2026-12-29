@@ -104,9 +104,9 @@ import {
   replyText,
 } from "@shared/types";
 import { forkPoints } from "@shared/forks";
-import { FRESH_CODEX_KEY, GOAL_WORKER_NOTICE_KEY, RETIRED_WORKERS_KEY, type QueuedOrigin, type StoredQueuedMessage, type Store } from "./db";
+import { FRESH_CODEX_KEY, GOAL_WORKER_NOTICE_KEY, RETIRED_WORKERS_KEY, type QueuedOrigin, type StoredQueuedMessage, type Store, type ThreadAccount } from "./db";
 import type { WakeRequest, WakeResult } from "./wake";
-import { CreatorOffline, sameRepository, scheduleDirectory, Scheduler } from "./schedules";
+import { CreatorOffline, sameRepository, scheduleDirectory, Scheduler, startsThreads, type StartsThreads } from "./schedules";
 import { reviewKey, type ReviewRequest, type ReviewList, turnOf } from "@shared/types";
 import { READING_TOOLS, TurnSnapshots } from "./turnSnapshots";
 import { withoutOldOutput } from "./toolOutput";
@@ -226,8 +226,10 @@ import { inputInstructions } from "./codex/questions";
 import { findCodex } from "./codex/rpc";
 import { watcherForm } from "@shared/elicitation";
 import { type AgentEvent, type AgentRecord, type AgentRunner, deferredRunner, type PlanUsageReport, type RunnerFactory, type RunnerHooks, type SessionThread, type TranscriptReader } from "./runner";
+import { ACCOUNT_REMOVED, accountName, type AccountCheck, type AccountKey, accountProvider, automaticAccount, automaticBlocked, automaticChoices, automaticPool, isExisting, PICKED_REMOVED, type ProviderAccount, threadAccount, usable } from "@shared/accounts";
+import { Accounts, type SignInChecker } from "./accounts";
 import { claudeHomeDir, claudeSessionGone } from "./claude/sessions";
-import { askSide, createRunner as providerRunner, forkSessionAt, ProviderTitler, readTranscript } from "./providers";
+import { askSide, checkSignIn, createRunner as providerRunner, forkSessionAt, ProviderTitler, readTranscript } from "./providers";
 import { type SideAsker, type SideChatHost, SideChats } from "./sideChat";
 import { type UsageReader, UsageRefresher } from "./usageRefresh";
 import { agentName, capabilities, DEFAULT_PROVIDER, enabledModel, enabledProviders, isProviderId, modelFits, modelLabel, modelOptions, type ModelChoice, PROVIDER_IDS, PROVIDERS, type ProviderId, providerLabel, providerOfModel } from "@shared/providers";
@@ -250,16 +252,16 @@ import { CONTINUE_NOTE, type Left, slotYieldNote, Steps, TurnYields } from "./tu
 import { applyPlanUsage, type Calibration, calibrate, claudeReadAgainst, estimateShares, turnCost, withoutReadings } from "./usage";
 
 
-/** Where each provider's last reported plan usage is kept, in the settings table (Claude's under the key nimis first used). */
-function usageKey(provider: ProviderId): string {
-  return provider === "claude" ? "planUsage" : `planUsage.${provider}`;
+/** Where each account's last reported plan usage is kept, in the settings table (Claude's under the key nimis first used). */
+function usageKey(account: AccountKey): string {
+  return account === "claude" ? "planUsage" : `planUsage.${account}`;
 }
 /**
  * Where what nimis has learned about each usage window's cost is kept. The first version kept it
  * under "usageCalibration", learning from turns this one leaves out; those samples are dropped.
  */
-function calibrationKey(provider: ProviderId): string {
-  return provider === "claude" ? "planUsageCalibration" : `planUsageCalibration.${provider}`;
+function calibrationKey(account: AccountKey): string {
+  return account === "claude" ? "planUsageCalibration" : `planUsageCalibration.${account}`;
 }
 /** The agent processes sessions run in, so a start can stop what an earlier nimis left running (see sessionProcesses.ts). */
 const SESSION_PROCESSES_KEY = "sessionProcesses";
@@ -435,7 +437,13 @@ const FAILED_HELD = "A turn failed.";
  */
 const lifts = (reason: string | undefined) => reason === QUEUE_PAUSED.failed || reason === QUEUE_PAUSED.crashed;
 /** Why a thread's queue stopped at the weekly usage limit set in Settings. */
-const usagePaused = (provider: ProviderId) => `Nimis stopped ${providerLabel(provider)}'s threads at the weekly usage limit set in Settings.`;
+const usagePaused = (name: string) => `Nimis stopped ${name}'s threads${USAGE_PAUSED}`;
+const USAGE_PAUSED = " at the weekly usage limit set in Settings.";
+/** As when its account was turned off or needs its sign-in checked. True once it can be used again too. */
+const accountPaused = (name: string) => `${name}${ACCOUNT_PAUSED}`;
+const ACCOUNT_PAUSED = " couldn't be used. Resume to send these once it can.";
+/** How a reason ends that goes away when the thread moves to another provider. */
+const ACCOUNT_PAUSES = [USAGE_PAUSED, ACCOUNT_PAUSED, ACCOUNT_REMOVED];
 /** Why a queue waits after its thread moved to `provider`. */
 const movedPause = (provider: ProviderId) => `The thread moved to ${providerLabel(provider)}. Resume to send these.`;
 
@@ -511,7 +519,11 @@ export interface BackendOptions extends LinkStatusOptions {
   /** Reads a session's transcript; the sandbox and tests read the fake agent's. */
   readTranscript?: TranscriptReader;
   /** Whether Claude Code has deleted a session (see claudeSessionGone). */
-  sessionGone?: (sessionId: string) => boolean;
+  sessionGone?: (sessionId: string, home?: string) => boolean;
+  /** Where the folders of added accounts go (see accounts.ts). */
+  accountsDir?: string;
+  /** Asks a provider who is signed in; tests and the sandbox use a fake. */
+  checkSignIn?: SignInChecker;
   /** Overrides IDLE_CLOSE_MS. */
   idleCloseMs?: number;
   /** How long to wait before trying again to save that a session ended. */
@@ -835,6 +847,17 @@ type PendingMessage = Pick<Unanswered, "uuid" | "userMessages"> & {
   steered?: true;
 };
 
+/** What new work needs an account for (see Backend.chooseAccount). */
+interface AccountRequest {
+  account?: AccountKey;
+  /** The thread it's for. */
+  lead?: string;
+  despiteStop?: boolean;
+}
+
+/** `stopped`: only the user's own usage limit is in the way. `name`: the account's, if only that one would do. */
+type ChosenAccount = { key: AccountKey; pinned: boolean } | { key: null; why: string; stopped: boolean; name?: string };
+
 export class Backend {
   /** What linked desktops may see of this one's threads. */
   readonly desktopView: DesktopView;
@@ -851,7 +874,7 @@ export class Backend {
       : this.store.stoppedSinceMessage(id) || this.lastTurnStopped.has(id) ? "last turn stopped"
       : !this.activeWatcher(t) ? "session inactive" : null;
     if (reason) throw new Error("Lead unavailable. Reason: " + reason + ".");
-    this.checkUsageStop(t.provider, id);
+    this.checkUsageStop(threadAccount(t), id);
     return t;
   }
 
@@ -1086,19 +1109,20 @@ export class Backend {
    * worktree, and a second delete of the same thread shares the first one's outcome.
    */
   private deleting = new Map<string, Promise<{ keptBranch: string | null }>>();
-  /** Each provider's plan usage limits as last reported by any of its sessions. */
+  private accounts: Accounts;
+  /** Each account's plan usage limits as last reported by any of its sessions. */
   private usage: ProviderUsage = {};
   /** Keeps `usage` fresh between turns, null without a reader (see BackendOptions.usageReader). */
   private usageRefresher: UsageRefresher | null = null;
-  /** Providers whose usage the refresher can't read right now, and why (see PlanUsage.notRefreshed). */
-  private usageNotRefreshed: Partial<Record<ProviderId, "unavailable" | "failed">> = {};
-  /** How usage tracks cost, by provider, learned from turns over time; turns a turn's cost into a share of each limit. */
-  private calibrations: Partial<Record<ProviderId, Calibration>> = {};
+  /** Accounts whose usage the refresher can't read right now, and why (see PlanUsage.notRefreshed). */
+  private usageNotRefreshed: Partial<Record<AccountKey, "unavailable" | "failed">> = {};
+  /** How usage tracks cost, by account, learned from turns over time; turns a turn's cost into a share of each limit. */
+  private calibrations: Partial<Record<AccountKey, Calibration>> = {};
   /**
-   * Why a provider's work is stopped, while it is (see usageStopFor and stopProviderWork): none of its
+   * Why an account's work is stopped, while it is (see usageStopFor and stopAccountWork): none of its
    * threads start a turn, and no title is generated with it. Kept up to date by updateUsageStop.
    */
-  private usageStops: Partial<Record<ProviderId, UsageStop>> = {};
+  private usageStops: Partial<Record<AccountKey, UsageStop>> = {};
   /**
    * Threads whose current session has reported plan usage. Claude Code reports it on a session's
    * first request and then only when a limit moves by a whole percentage point, so a turn with no
@@ -1289,7 +1313,7 @@ export class Backend {
   // Only the live assistant reply can trigger a spoken summary. Multiple listening
   // devices share its one call, including a failed result. Never accept arbitrary prompts.
   private spokenReply?: { threadId: string; seq: number; text: string; result?: Promise<string | null> };
-  private briefCall?: { provider: ProviderId; abort: AbortController };
+  private briefCall?: { account: AccountKey; abort: AbortController };
   /** Threads that just stopped working, to check once whatever stopped them has finished (see update). */
   private attentionChecks = new Set<string>();
   private queuesAwaitingReport = new Set<string>();
@@ -1352,6 +1376,8 @@ export class Backend {
       emit(event.type === "thread-updated" ? { ...event, thread: this.withActiveSettings(event.thread) } : event);
       if (event.type === "thread-deleted" || event.type === "projects-changed") this.dashboard.namesChanged();
     };
+    this.accounts = new Accounts(store, options.accountsDir ?? join(homedir(), ".nimis", "accounts"), options.checkSignIn ?? checkSignIn,
+      (key, why, wasUsable) => this.accountRefused(key, why, wasUsable));
     this.approvals = new Approvals(store, this.approvalHost());
     this.settling = new Settling(store, this.settlingHost());
     this.dashboard = new Dashboard(store, this.dashboardHost());
@@ -1437,10 +1463,10 @@ export class Backend {
       imported: (thread) => this.emit({ type: "thread-updated", thread }),
     });
     this.sideChats = new SideChats(this.sideChatHost());
-    for (const provider of PROVIDER_IDS) {
-      const usage = store.getValue<PlanUsage>(usageKey(provider));
-      if (usage) this.usage[provider] = usage;
-      this.calibrations[provider] = store.getValue<Calibration>(calibrationKey(provider)) ?? {};
+    for (const { key } of this.accounts.list()) {
+      const usage = store.getValue<PlanUsage>(usageKey(key));
+      if (usage) this.usage[key] = usage;
+      this.calibrations[key] = store.getValue<Calibration>(calibrationKey(key)) ?? {};
     }
     // Threads Nimis went down with before their resumed turn had worked a while: resuming again could crash it again.
     this.autoResumed = new AutoResumed(store);
@@ -1688,7 +1714,14 @@ export class Backend {
           this.checkCanSend(thread);
           return true;
         },
-        usageStopped: (thread) => !!this.stopped(thread.provider),
+        checkAccount: (account, model) => void this.newAccount(providerOfModel(model), { account, despiteStop: true }),
+        keptAccount: (threadId, provider) => this.keptAccount(threadId, provider),
+        staysOn: (schedule) => this.scheduleAccount(schedule),
+        usageStopped: (thread, worker) => {
+          const chosen = this.chooseAccount(thread.provider, worker ? { lead: this.accountLead(thread.provider, thread.id, worker.creatorId) } : { account: threadAccount(thread) });
+          if (chosen.key === null && !chosen.stopped) throw new Error(chosen.why);
+          return chosen.key === null;
+        },
         sendMessage: (threadId, text, owner, scheduled) => {
           // Never race an unconfirmed permission change, even for a queued message.
           if (owner && this.changingPermissions.has(threadId)) throw new Error("Scheduled target is changing permissions.");
@@ -1709,27 +1742,29 @@ export class Backend {
     this.wakeSnoozed();
     if (options.usageReader) {
       this.usageRefresher = new UsageRefresher({
-        read: options.usageReader,
-        providers: () => this.getSettings().providers,
-        reportedAt: (provider) => this.usage[provider]?.at,
-        apply: (provider, report) => {
-          const taken = provider === "claude" ? claudeReadAgainst(this.usage.claude ?? null, report, this.now()) : report;
+        read: (account, signal) => options.usageReader!(accountProvider(account), signal, this.accounts.login(account)),
+        accounts: () => {
+          const { providers } = this.getSettings();
+          return this.accounts.list().filter((a) => providers.includes(a.provider) && usable(a)).map((a) => a.key);
+        },
+        reportedAt: (account) => this.usage[account]?.at,
+        apply: (account, report) => {
+          const taken = accountProvider(account) === "claude" ? claudeReadAgainst(this.usage[account] ?? null, report, this.now()) : report;
           // Nothing in the read is newer than what's known.
           if (!taken.windows.length) return false;
           // Cleared first, so the update it sends doesn't still say reads are failing. If nothing is
           // recorded the read counts as failed, and outcome() sets the note again.
-          delete this.usageNotRefreshed[provider];
-          return this.recordPlanUsage(provider, taken, true);
+          delete this.usageNotRefreshed[account];
+          return this.recordPlanUsage(account, taken, true);
         },
         now: () => this.now(),
-        outcome: (provider, outcome, error) => {
-          if (outcome === "failed") console.warn(`nimis: couldn't read ${providerLabel(provider)} usage:`, error instanceof Error ? error.message : error);
+        outcome: (account, outcome, error) => {
+          if (outcome === "failed") console.warn(`nimis: couldn't read ${providerLabel(accountProvider(account))} usage:`, error instanceof Error ? error.message : error);
           const gap = outcome === "read" ? undefined : outcome;
-          if (this.usageNotRefreshed[provider] === gap) return;
-          if (gap) this.usageNotRefreshed[provider] = gap;
-          else delete this.usageNotRefreshed[provider];
-          const usage = this.shownUsage(provider);
-          if (usage) this.emit({ type: "usage-updated", provider, usage });
+          if (this.usageNotRefreshed[account] === gap) return;
+          if (gap) this.usageNotRefreshed[account] = gap;
+          else delete this.usageNotRefreshed[account];
+          this.emitUsage(account);
         },
       }, options.usagePollMs);
       this.usageRefresher.start();
@@ -1778,8 +1813,7 @@ export class Backend {
   private conflictCutOff(threadId: string, text: string): string {
     const note = this.conflicts.cutOffNote(threadId);
     if (!note) return text;
-    const { provider } = this.mustThread(threadId);
-    this.pauseQueue(threadId, this.stopped(provider) ? usagePaused(provider) : QUEUE_PAUSED.stopped, this.queuePausedBy.get(threadId));
+    this.pauseQueue(threadId, this.haltPause(this.mustThread(threadId)) ?? QUEUE_PAUSED.stopped, this.queuePausedBy.get(threadId));
     this.conflicts.finishConflict(threadId, false);
     return `${text.replace(/[^.!?]$/, "$&.")} ${note}`;
   }
@@ -2098,7 +2132,7 @@ export class Backend {
     else if (!existsSync(thread.cwd)) reason = `its folder ${thread.cwd} no longer exists`;
     else if (thread.sessionId) {
       try {
-        transcript = await this.readTranscript(thread);
+        transcript = await this.readTranscript(thread, this.accounts.readable(threadAccount(thread)));
       } catch (err) {
         console.warn(`[nimis] Couldn't read the transcript of session ${thread.sessionId}: ${errorMessage(err)}`);
       }
@@ -2463,24 +2497,41 @@ export class Backend {
     return this.shownUsages();
   }
 
+  /**
+   * Usage by provider, for linked computers, which aren't told of accounts: a thread's is its account's. A new
+   * thread's is that of an account Automatic could pick now, or with all of them stopped, of the first to start again.
+   */
+  usageForLinked(thread?: Thread): ProviderUsage {
+    const usage = this.getUsage();
+    const lifts = (key: AccountKey) => { const stop = this.stopped(key); return stop ? stop.liftsAt ?? Infinity : 0; };
+    return Object.fromEntries((thread ? [thread.provider] : PROVIDER_IDS).flatMap((provider) => {
+      const keys = thread ? [threadAccount(thread)] : automaticChoices(this.accounts.of(provider)).map((a) => a.key);
+      const key = keys.reduce<AccountKey | undefined>((best, k) => (best === undefined || lifts(k) < lifts(best) ? k : best), undefined);
+      return key && usage[key] ? [[provider, usage[key]]] : [];
+    }));
+  }
+
   /** Usage, read again first when older than USAGE_STALE_MS. On a failed read it's the last good usage. */
   async freshUsage(): Promise<ProviderUsage> {
     await this.usageRefresher?.refresh();
     return this.shownUsages();
   }
 
-  /** A provider's usage as handed out: saying so while it can't be read between turns. */
-  private shownUsage(provider: ProviderId, enabled = this.getSettings().providers): PlanUsage | undefined {
-    const usage = this.usage[provider];
-    const gap = this.usageRefresher && !enabled.includes(provider) ? "off" : this.usageNotRefreshed[provider];
+  /** An account's usage as handed out: saying so while it can't be read between turns. */
+  private shownUsage(account: AccountKey, enabled = this.getSettings().providers): PlanUsage | undefined {
+    const usage = this.usage[account];
+    const off = !enabled.includes(accountProvider(account)) || this.accounts.blocked(account) !== null;
+    const gap = this.usageRefresher && off ? "off" : this.usageNotRefreshed[account];
+    // Beside other accounts, one that never could be read says so.
+    if (!usage && gap === "failed" && this.accounts.of(accountProvider(account)).length > 1) return { windows: [], at: this.now(), notRefreshed: gap };
     return usage && gap ? { ...usage, notRefreshed: gap } : usage;
   }
 
   private shownUsages(): ProviderUsage {
     const enabled = this.getSettings().providers;
-    return Object.fromEntries(PROVIDER_IDS.flatMap((p) => {
-      const usage = this.shownUsage(p, enabled);
-      return usage ? [[p, usage]] : [];
+    return Object.fromEntries(this.accounts.list().flatMap(({ key }) => {
+      const usage = this.shownUsage(key, enabled);
+      return usage ? [[key, usage]] : [];
     }));
   }
 
@@ -2510,10 +2561,20 @@ export class Backend {
     return said;
   }
 
-  /** The provider and model nimis's own one-shot calls use (Settings.utilityModel). */
-  private utilityModel(): { provider: ProviderId; model: string } {
+  /**
+   * The provider and model nimis's own one-shot calls use (Settings.utilityModel). One about a thread goes to
+   * the account the thread's work is on there, if there is one.
+   */
+  private utilityModel(threadId?: string): { provider: ProviderId; model: string; account: AccountKey } {
     const model = this.getSettings().utilityModel;
-    return { provider: providerOfModel(model), model };
+    const provider = providerOfModel(model);
+    return { provider, model, account: (threadId && this.store.workAccount(threadId, provider)?.key) || provider };
+  }
+
+  /** `utility` as the titler takes it. Throws if its account can't be used. */
+  private utilityCall({ provider, model, account }: ReturnType<Backend["utilityModel"]>): CompletionModel {
+    const login = this.accounts.login(account);
+    return { provider, model, ...(login && { login }) };
   }
 
   /**
@@ -2527,89 +2588,268 @@ export class Backend {
   }
 
   /**
-   * Works out again whether a provider's work is stopped (every provider's, without one), after usage
+   * Works out again whether an account's work is stopped (every account's, without one), after usage
    * was reported, the threshold changed or a weekly limit reset. Stops its work when it has just been crossed.
    */
-  private updateUsageStop(provider?: ProviderId): void {
-    for (const id of provider ? [provider] : PROVIDER_IDS) {
-      const was = this.usageStops[id];
-      const stop = usageStopFor(id, this.usage[id], this.getSettings().usageStopPercent, this.now());
-      if (stop) this.usageStops[id] = stop;
-      else delete this.usageStops[id];
-      if (stop && !was) this.stopProviderWork(stop);
+  private updateUsageStop(account?: AccountKey): void {
+    const accounts = this.accounts.list();
+    const { usageStopPercent } = this.getSettings();
+    for (const { key, provider } of accounts) {
+      if (account && key !== account) continue;
+      const was = this.usageStops[key];
+      const stop = usageStopFor(provider, this.usage[key], usageStopPercent, this.now(), accountName(key, accounts));
+      if (stop) this.usageStops[key] = stop;
+      else delete this.usageStops[key];
+      if (stop && !was) this.stopAccountWork(key, describeUsageStop(stop), usagePaused(stop.name));
       if (was && !stop) {
         for (const threadId of this.rotationDue.keys()) {
-          if (this.store.getThread(threadId)?.provider === id) this.pokeRotation(threadId);
+          const thread = this.store.getThread(threadId);
+          if (thread && threadAccount(thread) === key) this.pokeRotation(threadId);
         }
       }
     }
   }
 
   /**
-   * Why a provider's work is stopped, if it is. Every check comes through here, so a stop lifts the
+   * Why an account's work is stopped, if it is. Every check comes through here, so a stop lifts the
    * moment the limits that caused it have reset, with no timer: nothing can start in between anyway.
    */
-  private stopped(provider: ProviderId): UsageStop | null {
-    const liftsAt = this.usageStops[provider]?.liftsAt;
-    if (liftsAt != null && liftsAt <= this.now()) this.updateUsageStop(provider);
-    return this.usageStops[provider] ?? null;
+  private stopped(account: AccountKey): UsageStop | null {
+    const liftsAt = this.usageStops[account]?.liftsAt;
+    if (liftsAt != null && liftsAt <= this.now()) this.updateUsageStop(account);
+    return this.usageStops[account] ?? null;
+  }
+
+  /** Why nothing may start on the account: it can't be used, or its work is stopped at the usage limit, unless `despiteStop`. Null if it may. */
+  private halted(account: AccountKey, despiteStop = false): string | null {
+    const stop = despiteStop ? null : this.stopped(account);
+    return this.accounts.blocked(account) ?? (stop && describeUsageStop(stop));
+  }
+
+  /** Why the thread's queue waits while nothing may start on its account, or null. */
+  private haltPause(thread: Thread): string | null {
+    const account = threadAccount(thread);
+    const stop = this.stopped(account);
+    return this.accounts.blocked(account) ? this.accountPause(account) : stop && usagePaused(stop.name);
+  }
+
+  /** Why a queue waits while its account can't be used, which a removed one never can again. */
+  private accountPause(key: AccountKey): string {
+    return this.accounts.get(key) ? accountPaused(this.accountName(key)) : this.accounts.blocked(key)!;
+  }
+
+  // Accounts (see accounts.ts and shared/accounts.ts)
+
+  private accountName(key: AccountKey): string {
+    return accountName(key, this.accounts.list());
+  }
+
+  /**
+   * The account that the thread's work on the provider has to stay on: the one it goes by (see
+   * Store.workAccount), if the user picked that or left it out of the ones Automatic may use for the same
+   * work. Undefined if Automatic may pick.
+   */
+  private keptAccount(threadId: string | undefined, provider: ProviderId): AccountKey | undefined {
+    const on = threadId === undefined ? undefined : this.store.workAccount(threadId, provider);
+    return on && (on.pinned || !this.accounts.get(on.key)?.automatic) ? on.key : undefined;
+  }
+
+  /**
+   * The thread whose account a new one goes by: the one that starts it, unless the one that asked for that, by
+   * setting up a schedule an assistant carries out, has work that must stay on an account.
+   */
+  private accountLead(provider: ProviderId, starter: string | undefined, creator: string | undefined): string | undefined {
+    return this.keptAccount(creator, provider) ? creator : starter ?? creator;
+  }
+
+  private scheduleAccount(s: StartsThreads): AccountKey | undefined {
+    if (!startsThreads(s)) return undefined;
+    // An assistant's worker goes by what the assistant is on when it starts.
+    const provider = (s.route && this.store.getThread(s.route.primaryId)?.provider) ?? providerOfModel(s.model);
+    return this.keptAccount(this.accountLead(provider, s.route?.primaryId, s.creatorId), provider);
+  }
+
+  /**
+   * The accounts a thread's agent is told the usage of: its own, and those its work could go to. The rest are
+   * kept apart from it.
+   */
+  accountsFor(thread: Thread): AccountKey[] {
+    const own = threadAccount(thread);
+    const others = PROVIDER_IDS.flatMap((provider) => this.keptAccount(thread.id, provider) ?? automaticPool(this.accounts.of(provider)).map((a) => a.key));
+    return [own, ...others.filter((key) => key !== own)];
+  }
+
+  /**
+   * The account new work on the provider runs on, for good: `account`, the user's pick; or the one `lead`'s
+   * work stays on; or the one Automatic picks. Or why there's none: never another one instead.
+   */
+  private chooseAccount(provider: ProviderId, { account, lead, despiteStop = false }: AccountRequest = {}): ChosenAccount {
+    const kept = account ?? this.keptAccount(lead, provider);
+    if (kept) {
+      const why = this.halted(kept, despiteStop);
+      return why ? { key: null, why, stopped: !this.accounts.blocked(kept), name: this.accountName(kept) } : { key: kept, pinned: true };
+    }
+    const accounts = this.accounts.of(provider);
+    let working: Thread[] | undefined;
+    const load = (key: AccountKey) => {
+      working ??= this.store.listThreads(undefined, true).filter((t) => isBusy(t.status) || isSettingUp(t.status) || this.hasActiveTasks(t.id));
+      return working.filter((t) => threadAccount(t) === key).length;
+    };
+    const pick = (stopped: (key: AccountKey) => boolean) => automaticAccount(accounts, load, stopped);
+    const key = pick((k) => this.stopped(k) !== null) ?? (despiteStop ? pick(() => false) : null);
+    if (key) return { key, pinned: false };
+    return { key: null, ...automaticBlocked(provider, accounts, (k) => this.stopped(k))! };
+  }
+
+  /** chooseAccount as a new thread stores it. Throws if there's none, with what an agent that asked needs to know. */
+  private newAccount(provider: ProviderId, from: AccountRequest | undefined, fromThread?: string, override?: string): ThreadAccount {
+    if (from?.account !== undefined) {
+      if (accountProvider(from.account) !== provider) throw new Error(`Pick a ${providerLabel(provider)} account, or Automatic.`);
+      if (!this.accounts.get(from.account)) throw new Error(PICKED_REMOVED);
+    }
+    const chosen = this.chooseAccount(provider, from);
+    if (chosen.key === null) throw new Error(this.refusal(chosen.why, chosen.stopped, fromThread, override));
+    return { ...(!isExisting(chosen.key) && { account: chosen.key }), ...(chosen.pinned && { accountPinned: true }) };
+  }
+
+  addAccount(provider: ProviderId, label: string): AccountKey {
+    const key = this.accounts.add(provider, label);
+    // The existing sign-in goes by its own name from the second account on.
+    this.updateUsageStop();
+    this.emit({ type: "settings-changed" });
+    return key;
+  }
+
+  updateAccount(key: AccountKey, patch: Partial<Pick<ProviderAccount, "label" | "automatic" | "off">>): void {
+    const was = this.accounts.blocked(key);
+    this.accounts.update(key, patch);
+    const blocked = this.accounts.blocked(key);
+    if (blocked && !was) this.stopAccountWork(key, `${blocked} Then send your last message again.`, this.accountPause(key));
+    if (was && !blocked) this.readUsageAgain(key);
+    // A stop goes by the account's name.
+    this.updateUsageStop();
+    this.emit({ type: "settings-changed" });
+    this.emitUsage(key);
+  }
+
+  removeAccount(key: AccountKey): void {
+    this.accounts.remove(key);
+    this.stopAccountWork(key, this.accounts.blocked(key)!, this.accountPause(key));
+    this.forgetUsage(key);
+    this.updateUsageStop();
+    this.emit({ type: "settings-changed" });
+  }
+
+  accountSignIn(key: AccountKey): string {
+    return this.accounts.signIn(key);
+  }
+
+  /** The account isn't signed in as whom the user checked, so nothing goes on there until they check it again. */
+  private accountRefused(key: AccountKey, why: string, wasUsable: boolean): void {
+    if (this.quitting) return;
+    // Its last message may not have reached the agent.
+    if (wasUsable) this.stopAccountWork(key, `${why} Once ${this.accountName(key)}'s sign-in is checked, send your last message again.`, this.accountPause(key));
+    this.emit({ type: "settings-changed" });
+  }
+
+  async checkAccount(key: AccountKey): Promise<AccountCheck> {
+    const found = await this.accounts.verify(key);
+    if (this.quitting) throw new Error("Nimis is closing.");
+    this.readUsageAgain(key);
+    this.emit({ type: "settings-changed" });
+    return found;
+  }
+
+  private forgetUsage(key: AccountKey): void {
+    delete this.usage[key];
+    delete this.usageStops[key];
+    delete this.usageNotRefreshed[key];
+    this.calibrations[key] = {};
+    this.store.setSetting(usageKey(key), null);
+    this.store.setSetting(calibrationKey(key), null);
+  }
+
+  /** Reads the account's usage now, whatever went wrong before. */
+  private readUsageAgain(key: AccountKey): void {
+    this.forgetReadFailure(key);
+    void this.usageRefresher?.refresh();
+  }
+
+  private forgetReadFailure(key: AccountKey): void {
+    delete this.usageNotRefreshed[key];
+    this.usageRefresher?.forget(key);
+  }
+
+  private emitUsage(account: AccountKey): void {
+    const usage = this.shownUsage(account);
+    if (usage) this.emit({ type: "usage-updated", account, usage });
   }
 
   /**
    * The model and effort a worker that `request` asks for runs with under the user's worker model
-   * rules, or why none can start (see chooseWorkerModel). The caller checks that the rules are on.
+   * rules, or why none can start (see chooseWorkerModel). The caller checks that the rules are on. `lead`
+   * is the thread it's for, whose account it may have to stay on.
    */
-  workerModel(request: WorkerRequest, overrideUsageStop = false): WorkerDecision {
+  workerModel(request: WorkerRequest, overrideUsageStop = false, lead?: string): WorkerDecision {
     const settings = this.getSettings();
+    const chosen = Object.fromEntries(PROVIDER_IDS.map((provider) => [provider, this.chooseAccount(provider, { lead, despiteStop: overrideUsageStop })])) as Record<ProviderId, ChosenAccount>;
+    const usage = Object.fromEntries(settings.providers.flatMap((provider) => {
+      const { key } = chosen[provider];
+      return key && this.usage[key] ? [[provider, this.usage[key]]] : [];
+    }));
     return chooseWorkerModel(settings.workerModels, request, {
-      usage: this.usage,
+      usage,
       now: this.now(),
       stopPercent: settings.usageStopPercent,
-      unavailable: (provider) => this.providerUnavailable(provider, overrideUsageStop),
+      unavailable: (provider) => this.providerUnavailable(provider, chosen[provider]),
     });
   }
 
-  private providerUnavailable(provider: ProviderId, overrideUsageStop = false): string | null {
+  /** Why work can't start on the provider, on the account that was `chosen` for it. */
+  private providerUnavailable(provider: ProviderId, chosen: ChosenAccount): string | null {
     return providerUnavailable(provider, {
       providers: this.getSettings().providers,
-      stopped: (p) => !overrideUsageStop && this.stopped(p) !== null,
+      halted: chosen.key === null ? chosen : null,
       installed: (p) => this.providerStatus().some((s) => s.provider === p && s.installed),
     });
   }
 
   /**
-   * Throws while a provider's work is stopped. `fromThread` is the thread whose agent asked, through
+   * Throws while nothing may start on the account. `fromThread` is the thread whose agent asked, through
    * nimis's tools, if one did, and `override` how that tool takes overrideUsageStop, if it does.
    */
-  private checkUsageStop(provider: ProviderId, fromThread?: string, override?: string): void {
-    const stop = this.stopped(provider);
-    if (!stop) return;
-    const why = describeUsageStop(stop);
+  private checkUsageStop(account: AccountKey, fromThread?: string, override?: string): void {
+    const why = this.halted(account);
+    if (why) throw new Error(this.refusal(why, !this.accounts.blocked(account), fromThread, override));
+  }
+
+  private refusal(why: string, stopped: boolean, fromThread?: string, override?: string): string {
+    if (fromThread === undefined) return why;
     // @prompt Usage stop
-    throw new Error(fromThread === undefined ? why : `${why} Report the blocked work. After usage resets, check delivery and retry unsent work. The user can resume paused queues.${override ? ` If the user asks to start one turn anyway, pass ${override}.` : ""}`);
+    if (!stopped) return `${why} Report the blocked work. Only the user can change accounts.`;
+    return `${why} Report the blocked work. After usage resets, check delivery and retry unsent work. The user can resume paused queues.${override ? ` If the user asks to start one turn anyway, pass ${override}.` : ""}`;
     // @endprompt
   }
 
   /**
-   * Stops every session of the provider, which cuts off running turns along with their sub-agents and
-   * background tasks (an interrupt would leave those running), cancels title generation if the utility
-   * model is the provider's, and pauses its threads' queues. Threads that were working, and ones
+   * Stops every session on the account, which cuts off running turns along with their sub-agents and
+   * background tasks (an interrupt would leave those running), cancels title generation that uses it,
+   * and pauses its threads' queues, giving `pause` as the reason. Threads that were working, and ones
    * waiting to be resumed after a restart, say why in their timeline. A session stopped this way is
-   * resumed by the next message, as after a settle. Other providers' threads carry on.
+   * resumed by the next message, as after a settle. Other accounts' threads carry on.
    */
-  private stopProviderWork(stop: UsageStop): void {
-    const why = describeUsageStop(stop);
-    const titles = this.utilityModel().provider === stop.provider;
-    if (this.briefCall?.provider === stop.provider) this.briefCall.abort.abort();
-    this.sideChats.stopProvider(stop.provider, why);
+  private stopAccountWork(account: AccountKey, why: string, pause: string): void {
+    if (this.briefCall?.account === account) this.briefCall.abort.abort();
+    for (const [abort, on] of this.commitPrCalls) if (on === account) abort.abort(new Error("its account was stopped"));
+    this.sideChats.stopAccount(account, why);
     for (const thread of this.store.listThreads(undefined, true)) {
       const id = thread.id;
       // A branch name already suggested still names a worktree being set up.
-      if (titles) {
+      if ((this.titling.has(id) || this.scopeChanged.has(id) || this.headlineCalls.has(id)) && this.utilityModel(id).account === account) {
         this.cancelTitling(id, true);
         this.cancelHeadline(id);
       }
-      if (thread.provider !== stop.provider) continue;
+      if (threadAccount(thread) !== account) continue;
       if (this.rotation?.id === id) this.rotation.controller.abort();
       if (this.resumes.has(id)) {
         this.dropResume(id);
@@ -2621,7 +2861,7 @@ export class Backend {
         this.stopRunner(id).catch((err) => console.warn(`[nimis] Couldn't stop thread ${id}'s session: ${errorMessage(err)}`));
         if (working) this.cutOff(id, why);
       }
-      this.pauseQueue(id, usagePaused(stop.provider));
+      this.pauseQueue(id, pause);
     }
   }
 
@@ -2637,7 +2877,7 @@ export class Backend {
   }
 
   listSchedules(): Schedule[] {
-    return this.scheduler.list();
+    return this.scheduler.shown();
   }
 
   createSchedule(input: ScheduleInput): Schedule {
@@ -2684,6 +2924,7 @@ export class Backend {
       // A speech model nimis no longer offers falls back to the default.
       voiceModel: VOICE_MODELS.some((o) => o.value === settings.voiceModel) ? settings.voiceModel : DEFAULT_SETTINGS.voiceModel,
       workerModels: checkWorkerModels(settings.workerModels, false),
+      accounts: this.accounts.list(),
     };
   }
 
@@ -2842,14 +3083,12 @@ export class Backend {
     if (this.usageRefresher) {
       const enabled = this.getSettings().providers;
       for (const provider of PROVIDER_IDS.filter((p) => current.providers.includes(p) !== enabled.includes(p))) {
-        if (enabled.includes(provider)) {
-          // Turned on: what went wrong before is forgotten, and providers with stale usage are read now.
-          delete this.usageNotRefreshed[provider];
-          this.usageRefresher.forget(provider);
-          void this.usageRefresher.refresh();
+        for (const { key } of this.accounts.of(provider)) {
+          // Turned on: what went wrong before is forgotten, and accounts with stale usage are read now.
+          if (enabled.includes(provider)) this.forgetReadFailure(key);
+          this.emitUsage(key);
         }
-        const usage = this.shownUsage(provider, enabled);
-        if (usage) this.emit({ type: "usage-updated", provider, usage });
+        if (enabled.includes(provider)) void this.usageRefresher.refresh();
       }
     }
     if (patch.readAloud === false) this.briefCall?.abort.abort();
@@ -3880,7 +4119,13 @@ export class Backend {
     const { provider, model } = threadModel(input, defaults, forked, settings.defaultModel);
     // A fork carries on its parent's session, whichever provider it is; a new thread needs one that's on.
     if (!input.fork && !settings.providers.includes(provider)) throw new Error(`${providerLabel(provider)} is turned off. Turn it on in Settings to start ${agentName(provider)} threads.`);
-    if (!overrideUsageStop) this.checkUsageStop(provider, lead, override);
+    // For good, so it's settled just before the thread is added. Now only says why there's none. A fork's session is in its parent's account.
+    const settleAccount = (): ThreadAccount => {
+      if (!forked) return this.newAccount(provider, { account: input.account, lead: this.accountLead(provider, fromThread, request?.creator), despiteStop: overrideUsageStop }, lead, override);
+      this.checkUsageStop(threadAccount(forked), lead, override);
+      return { account: forked.account, accountPinned: forked.accountPinned };
+    };
+    settleAccount();
     const general = input.projectId === NO_PROJECT;
     if (general && (input.fork || input.links?.length)) throw new Error("Forks and links require a project.");
     const fork = input.fork ? await this.prepareFork(input.fork.threadId, input.fork.seq) : null;
@@ -3918,8 +4163,8 @@ export class Backend {
     if (fromThread && input.permissionMode && (!permissionWithin(input.permissionMode, this.mustThread(fromThread).permissionMode)
       || this.changingPermissions.has(fromThread))) throw new Error("The parent's permissions changed during setup.");
     if (fromThread !== undefined) this.checkDelegatorRunning(fromThread, !!recheckSchedule);
-    // Work may have stopped while waiting.
-    if (!overrideUsageStop) this.checkUsageStop(provider, lead, override);
+    // Work may have stopped, or accounts got busier, while waiting.
+    const account = settleAccount();
 
     const now = Date.now();
     const id = reservedId ?? randomUUID();
@@ -3955,6 +4200,8 @@ export class Backend {
       branch: null,
       sessionId: null,
       provider,
+      ...account,
+      workOf: (on) => fork?.origin.threadId ?? this.accountLead(on, fromThread, request?.creator),
       model,
       permissionMode: input.permissionMode ?? defaults.defaultPermissionMode,
       effort: input.effort ?? defaults.defaultEffort,
@@ -4247,7 +4494,7 @@ export class Backend {
       this.handoffs.set(threadId, { ...target, instructions, presetVersion, noteUuid: null });
       return this.handOver(threadId, hasSession);
     }
-    this.checkUsageStop(thread.provider);
+    this.checkUsageStop(threadAccount(thread));
     const noteUuid = this.sendNow(threadId, handoffOutNote(target.provider !== thread.provider ? agentName(target.provider) : null), []);
     this.handoffs.set(threadId, { ...target, instructions, presetVersion, noteUuid, verify });
     // An agent's proposed change isn't in the user's settings to go back to.
@@ -4350,7 +4597,7 @@ export class Backend {
       try {
         const current = this.mustThread(threadId);
         this.checkCanSend(current);
-        this.checkUsageStop(current.provider);
+        this.checkUsageStop(threadAccount(current));
         this.sendNow(threadId, handoffInNote(watching, false, this.checkWatches.list(threadId).map((w) => w.checks)), [], { welcome: true });
       } catch (err) {
         this.appendEvent(threadId, { kind: "error", text: `The new session wasn't told to read its notes: ${errorMessage(err)} Tell it to when you next write to it.` });
@@ -4563,13 +4810,19 @@ export class Backend {
   /** How often each thread has switched session in this run, so a session it left can't report into the next one. */
   private switches = new Map<string, number>();
 
-  private switchBlocked(thread: Thread, to: ProviderId, switching = false): string | null {
+  private switchBlocked(thread: Thread, to: ProviderId, switching = false, chosen?: ChosenAccount): string | null {
     if (thread.assistant) return "Switch an assistant's provider in Settings → Assistant.";
     const blocked = this.sessionBlocked(thread, switching);
     if (blocked) return blocked;
     if (this.rollbacks.stuck(thread.id)) return UNDO_FIRST;
-    const unavailable = this.providerUnavailable(to);
+    const unavailable = this.providerUnavailable(to, chosen ?? this.switchAccount(thread, to));
     return unavailable && `${unavailable}.`;
+  }
+
+  /** The account the thread would be on there: the one it had, or the one new work of its own would get. */
+  private switchAccount({ id }: Thread, to: ProviderId): ChosenAccount {
+    const before = this.store.lastAccountOn(id, to);
+    return this.chooseAccount(to, before ? { account: threadAccount({ provider: to, account: before.account }) } : { lead: id });
   }
 
   /** Why the thread can't leave its session now, or null. Queued messages are kept, so they don't stop it. */
@@ -4602,10 +4855,10 @@ export class Backend {
       blocked: (thread, switching) => this.sessionBlocked(thread, switching),
       // Its folder can be another project's in the same checkout, and it commits all of that.
       committing: (folder) => this.committingIn(folder),
-      unavailable: (provider) => this.providerUnavailable(provider),
+      unavailable: (provider, account) => this.providerUnavailable(provider, this.chooseAccount(provider, { account })),
       working: (id) => isBusy(this.mustThread(id).status) || this.inTurn(id) || this.hasActiveTasks(id) || this.handoffs.has(id),
       duringSwitch: (id, change) => this.duringSwitch(id, change),
-      forkSession: this.options.forkSession ?? forkSessionAt,
+      forkSession: (provider, cwd, at, account) => (this.options.forkSession ?? forkSessionAt)(provider, cwd, at, this.accounts.login(account)),
       compactionNote: (id, at) => {
         const last = this.store.listEvents(id).findLast(({ seq, event }) => seq <= at.resultSeq && (event.kind === "user" || (event.kind === "compacted" && !event.agent)));
         const history = last?.event.kind === "compacted" && this.assignmentHistory(id, 0, last.seq);
@@ -4643,25 +4896,28 @@ export class Backend {
         this.checkCanSend(thread);
         if (this.handoffs.has(id)) throw new Error("This thread is changing sessions. Try again in a moment.");
         if (!sessionId) throw new Error(`${agentName(provider)} hasn't started on this thread yet, so there's nothing to ask about.`);
-        this.checkUsageStop(provider);
+        this.checkUsageStop(threadAccount(thread));
         return { ...thread, sessionId };
       },
+      account: (thread) => ({ account: this.accounts.login(threadAccount(thread)), accountsRoot: this.accounts.guarded() }),
       ask: this.options.askSide ?? askSide,
       track: (id, provider) => (child) => this.processes.track(child, id, provider),
       emit: (event) => this.emit(event),
       // The thread can change provider or model before an answer ends, so usage goes under the ones it was asked on.
-      usage: ({ id, provider, model }, event) => {
-        if (event.type === "plan-usage") this.recordPlanUsage(provider, event);
-        else if (this.store.insertCodexRequest(id, { ...event, model }, Date.now())) this.emit({ type: "codex-tokens-updated" });
+      usage: (asked, event) => {
+        if (event.type === "plan-usage") this.recordPlanUsage(threadAccount(asked), event);
+        else if (this.store.insertCodexRequest(asked.id, { ...event, model: asked.model }, Date.now())) this.emit({ type: "codex-tokens-updated" });
       },
-      spent: ({ id, provider, model }, cost, onPlan, startedAt) => {
+      spent: (asked, cost, onPlan, startedAt) => {
+        const { id, provider, model } = asked;
+        const account = threadAccount(asked);
         // The store may be closed once quitting.
         if (this.quitting) return;
         const thread = this.store.getThread(id);
-        const usage = this.usage[provider];
+        const usage = this.usage[account];
         let shares: Record<string, number> | null = null;
-        if (usage && onPlan) shares = this.countCost(provider, usage, cost);
-        if (thread) this.store.insertTurnUsage({ threadId: id, projectId: thread.projectId, threadTitle: thread.title, provider, model, at: Date.now(), startedAt, costUsd: cost, shares });
+        if (usage && onPlan) shares = this.countCost(account, usage, cost);
+        if (thread) this.store.insertTurnUsage({ threadId: id, projectId: thread.projectId, threadTitle: thread.title, provider, account, model, at: Date.now(), startedAt, costUsd: cost, shares });
       },
     };
   }
@@ -4690,7 +4946,8 @@ export class Backend {
     this.devServers.wake(); // It warns about running servers.
     const thread = this.mustThread(threadId);
     const { model } = this.switchTarget(thread, { provider });
-    return { model, blocked: this.switchBlocked(thread, provider) };
+    const chosen = this.switchAccount(thread, provider);
+    return { model, blocked: this.switchBlocked(thread, provider, false, chosen), ...(chosen.key && { account: chosen.key }) };
   }
 
   /**
@@ -4716,12 +4973,13 @@ export class Backend {
       else {
         const { recent, earlier } = this.handoffHistory(threadId, this.store.lastEventSequence(threadId));
         const seed = providerSeed(old.provider, target.provider, workState(old, changes, commits.map(c => c.title)), recent, earlier);
-        this.publishEvent(this.store.switchProvider(threadId, target, seed, this.undeliveredNote(threadId)));
+        const account = this.store.lastAccountOn(threadId, target.provider) ?? this.newAccount(target.provider, { lead: threadId });
+        this.publishEvent(this.store.switchProvider(threadId, { ...target, ...account }, seed, this.undeliveredNote(threadId)));
       }
       // The old provider's limit or failure no longer explains it, and the user decides when these go to the new one,
       // not an agent that had paused it.
       const paused = this.queuePaused.get(threadId);
-      if (paused === usagePaused(old.provider) || lifts(paused) || this.queuePausedBy.has(threadId)) this.repauseQueue(threadId, movedPause(target.provider));
+      if (ACCOUNT_PAUSES.some((end) => paused?.endsWith(end)) || lifts(paused) || this.queuePausedBy.has(threadId)) this.repauseQueue(threadId, movedPause(target.provider));
       this.update(threadId, { status: "idle", error: null });
     });
   }
@@ -5012,7 +5270,7 @@ export class Backend {
     // Claude Code deletes old sessions' transcripts (after cleanupPeriodDays), and a fork can't carry
     // on from one that's gone; say so before making anything.
     if (parent.provider === "claude") {
-      const transcript = await this.readTranscript({ provider: parent.provider, sessionId: point.sessionId, cwd: parent.cwd }).catch(() => null);
+      const transcript = await this.readTranscript({ provider: parent.provider, sessionId: point.sessionId, cwd: parent.cwd }, this.accounts.readable(threadAccount(parent))).catch(() => null);
       if (!transcript || (!transcript.received.size && transcript.compactedAt === null)) {
         throw new Error("Claude Code no longer has this thread's session (it deletes old ones after a while), so there's nothing for a fork to carry on from.");
       }
@@ -5278,7 +5536,7 @@ export class Backend {
       throw new Error("The thread is unavailable or busy. Open it to review the latest activity.");
     }
     this.checkCanSend(thread);
-    this.checkUsageStop(thread.provider);
+    this.checkUsageStop(threadAccount(thread));
     return thread;
   }
 
@@ -5528,7 +5786,7 @@ export class Backend {
     if (!trimmed && !uploads?.length && !how.attachments?.length) return null;
     if (isCompactCommand(trimmed) && !capabilities(thread.provider).compact) throw new Error(`${providerLabel(thread.provider)} threads can't be compacted.`);
     // send_message takes the override; the paired lead's steering doesn't (see steerDesktopWorker).
-    this.checkUsageStop(thread.provider, how.resends ? undefined : fromThread, how.delegated && fromThread !== "peer" ? "overrideUsageStop without delivery or pr" : undefined);
+    this.checkUsageStop(threadAccount(thread), how.resends ? undefined : fromThread, how.delegated && fromThread !== "peer" ? "overrideUsageStop without delivery or pr" : undefined);
     const attachments = how.attachments ?? saveAttachments(this.images, threadId, uploads);
     if (how.fromUser && !queueForSweep) this.resumeAtOnce(threadId);
     // A note from Nimis itself isn't new input on the thread's PR work.
@@ -5738,6 +5996,8 @@ export class Backend {
     const blocked = target.snoozedUntil !== null ? "The worker is snoozed." : this.resumes.has(threadId) ? "The worker is resuming after a restart."
       : this.workerBusy(target) ?? (this.pausedByUser(threadId) ? "The user paused the worker's queue." : null);
     if (blocked) throw new Error(`Not sent. ${blocked} A one-turn usage override needs an idle, awake thread with an empty queue.`);
+    const unusable = this.accounts.blocked(threadAccount(target));
+    if (unusable) throw new Error(this.refusal(unusable, false, self));
     this.checkCanSend(target);
     this.prInput(threadId, text, {});
     this.settling.cancelAfterTurn(threadId);
@@ -6030,7 +6290,7 @@ export class Backend {
       const body = change.text.trim();
       const text = targetPr ? "Target PR: " + targetPr + "\n" + body : body;
       if (!body || startsWithCompact(body)) throw new Error("Supply nonempty message text without a compact command.");
-      this.checkUsageStop(target.provider, self);
+      this.checkUsageStop(threadAccount(target), self);
       const correction = this.queuedAuthor(messageId)?.correction;
       // A sender on a paired desktop is never in this Mac's projects.
       if (correction && target.parentId !== self && (paired !== undefined || !sameRepository(this.mustThread(self).projectId, target.projectId))) {
@@ -6225,7 +6485,7 @@ export class Backend {
     // Switching off the user's own pause with nothing waiting sends nothing, so the thread stays as it is.
     if (!this.pausedByUser(threadId) || this.queueWaiting(threadId)) {
       this.checkCanQueue(thread, this.pausedByUser(threadId) && isSettingUp(thread.status));
-      this.checkUsageStop(thread.provider);
+      this.checkUsageStop(threadAccount(thread));
       if (thread.settledAt !== null) this.unsettleThread(threadId);
       if (thread.snoozedUntil !== null) this.unsnoozeThread(threadId);
     }
@@ -6277,7 +6537,7 @@ export class Backend {
     if (this.queueEditing.has(id)) throw new Error("Finish editing this message first.");
     const threadId = item.threadId;
     const thread = this.mustThread(threadId);
-    this.checkUsageStop(thread.provider);
+    this.checkUsageStop(threadAccount(thread));
     this.checkCanSend(thread);
     const forcing = this.forcing.get(threadId);
     if (forcing?.id === id) return;
@@ -6339,7 +6599,7 @@ export class Backend {
     if (this.changingPermissions.has(item.threadId)) throw new Error("Scheduled target is changing permissions.");
     if (continuing) {
       const thread = this.mustThread(item.threadId);
-      this.checkUsageStop(thread.provider);
+      this.checkUsageStop(threadAccount(thread));
       this.checkCanSend(thread);
     }
     this.scheduler.checkQueued(item, continuing);
@@ -6412,7 +6672,7 @@ export class Backend {
 
   /** Whether a queued message whose turn has come can go by itself. */
   private canGo(thread: Thread, item: StoredQueuedMessage): boolean {
-    return !(item.origin?.waitForWake && thread.snoozedUntil !== null) && !this.queueEditing.has(item.id) && !this.stopped(thread.provider);
+    return !(item.origin?.waitForWake && thread.snoozedUntil !== null) && !this.queueEditing.has(item.id) && !this.halted(threadAccount(thread));
   }
 
   /** Whether something other than a turn holds the whole queue. */
@@ -6672,11 +6932,12 @@ export class Backend {
       }
     }
     if (currentThread.assistant) this.checkCanSend(currentThread);
-    const stop = this.stopped(currentThread.provider);
-    if (stop && !overrideUsageStop) {
+    const account = threadAccount(currentThread);
+    const halted = this.halted(account, overrideUsageStop);
+    if (halted) {
       // Messages are refused before they get here while work is stopped; this is a turn starting by
       // itself, such as a new thread's first once its setup finishes. It isn't sent.
-      this.cutOff(threadId, describeUsageStop(stop));
+      this.cutOff(threadId, halted);
       return;
     }
     if (this.rotation?.id === threadId) this.rotation.controller.abort();
@@ -6719,6 +6980,8 @@ export class Backend {
       const hooks: RunnerHooks = {
         onEvent: (event) => {
           if (event.type === "prompt-suggestion" && this.runners.get(threadId) !== created) return;
+          // Someone else may have signed in to the account since.
+          if (event.type === "plan-usage" && !isExisting(account) && this.runners.get(threadId) !== created) return;
           // Order-preserving delivery can wait on other reads. Recheck opt-in at the write.
           if (event.type === "record" && event.viewedImage && event.event.kind === "tool-results" &&
               event.event.results[0]?.images && !savingViews()) delete event.event.results[0].images;
@@ -6753,6 +7016,8 @@ export class Backend {
         },
         lookupModel: thread.assistant ? this.lookupModel() : undefined,
         env: buildJobsEnv(thread.cwd, this.getSettings().buildSlots),
+        account: this.accounts.login(account),
+        accountsRoot: this.accounts.guarded(),
         elicit: async (form, signal) => {
           const current = () => {
             const owner = this.store.getThread(threadId);
@@ -7108,8 +7373,8 @@ export class Backend {
   private withSession(thread: Thread, uuid: string): Thread {
     if (thread.provider !== "claude") return thread;
     const homes = this.store.getValue<string[]>("claudeHomes") ?? [];
-    if (!homes.includes(claudeHomeDir())) this.store.setSetting("claudeHomes", [...homes, claudeHomeDir()]);
-    if (!thread.sessionId || !this.sessionGone(thread.sessionId)) return thread;
+    if (!thread.account && !homes.includes(claudeHomeDir())) this.store.setSetting("claudeHomes", [...homes, claudeHomeDir()]);
+    if (!thread.sessionId || !this.sessionGone(thread, thread.sessionId)) return thread;
     const { id } = thread;
     // Nimis's note resuming a thread is no message, but the ones it sends again follow it.
     const resumed = this.store.listEvents(id).findLast(({ event }) => event.kind === "resumed" && event.uuid === uuid)?.event;
@@ -7122,8 +7387,9 @@ export class Backend {
   }
 
   /** Whether Claude Code has deleted the session. */
-  private sessionGone(session: string): boolean {
-    return (this.options.sessionGone ?? ((id: string) => claudeSessionGone(id, this.store.getValue<string[]>("claudeHomes") ?? [])))(session);
+  private sessionGone(thread: Thread, session: string): boolean {
+    const home = this.accounts.readable(threadAccount(thread));
+    return (this.options.sessionGone ?? ((id: string) => claudeSessionGone(id, this.store.getValue<string[]>("claudeHomes") ?? [], home)))(session, home);
   }
 
   /** What a rollback left for the session to be told, if no turn has got it across yet. */
@@ -7269,34 +7535,35 @@ export class Backend {
 
   /** A provider's session reported its plan usage. */
   private onPlanUsage(threadId: string, report: Extract<AgentEvent, { type: "plan-usage" }>): void {
-    const provider = this.store.getThread(threadId)?.provider;
-    if (!provider) return;
-    if (this.recordPlanUsage(provider, report)) this.reportingSessions.add(threadId);
+    const thread = this.store.getThread(threadId);
+    if (thread && this.recordPlanUsage(threadAccount(thread), report)) this.reportingSessions.add(threadId);
   }
 
   /**
-   * Folds in a report of a provider's plan usage, from a session or a read between turns (`read`);
+   * Folds in a report of an account's plan usage, from a session or a read between turns (`read`);
    * false if it recorded nothing (applyPlanUsage found nothing to take).
    */
-  private recordPlanUsage(provider: ProviderId, report: PlanUsageReport, read = false): boolean {
-    const previous = this.usage[provider] ?? null;
+  private recordPlanUsage(account: AccountKey, report: PlanUsageReport, read = false): boolean {
+    // A last word from one that was just removed.
+    if (!this.accounts.get(account)) return false;
+    const previous = this.usage[account] ?? null;
     const usage = applyPlanUsage(previous, report, this.now());
     if (!usage) return false;
-    this.usage[provider] = usage;
-    this.store.setSetting(usageKey(provider), usage);
+    this.usage[account] = usage;
+    this.store.setSetting(usageKey(account), usage);
     // Only the main limit. Merged windows can be stale or belong to a different limit.
-    if (provider === "codex") {
+    if (accountProvider(account) === "codex") {
       for (const w of usage.windows) {
         const { id, utilization, resetsAt } = w;
         if (usageWindowParts(id).limitId || id === "unknown" || previous?.windows.includes(w)) continue;
         // A read between turns that found nothing new adds no point to the history (they come every few minutes).
         const before = previous?.windows.find((p) => p.id === id);
         if (read && before && before.utilization === utilization && before.resetsAt === resetsAt) continue;
-        this.store.insertCodexSnapshot({ at: usage.at, windowId: id, utilization, resetsAt });
+        this.store.insertCodexSnapshot({ account, at: usage.at, windowId: id, utilization, resetsAt });
       }
     }
-    this.emit({ type: "usage-updated", provider, usage: this.shownUsage(provider)! });
-    this.updateUsageStop(provider);
+    this.emitUsage(account);
+    this.updateUsageStop(account);
     return true;
   }
 
@@ -7624,40 +7891,41 @@ export class Backend {
   private recordTurnUsage(threadId: string, end: Extract<AgentRecord, { kind: "turn-end" }>): void {
     const thread = this.store.getThread(threadId);
     const cost = turnCost(end, thread?.costUsd ?? 0);
-    const provider = thread?.provider;
-    const usage = provider && this.usage[provider];
+    const account = thread && threadAccount(thread);
+    const usage = account && this.usage[account];
     // A session that never reported usage is on an API key, so what it spends isn't plan usage.
     let shares: Record<string, number> | null = null;
-    if (provider && usage && this.reportingSessions.has(threadId)) {
-      shares = cost === null ? {} : this.countCost(provider, usage, cost);
+    if (account && usage && this.reportingSessions.has(threadId)) {
+      shares = cost === null ? {} : this.countCost(account, usage, cost);
       // A limit that has reset since the last report shows as empty, as the meter shows it. The
       // readings are only for the meter's pace, so they stay out of the stored event.
       this.appendEvent(threadId, { kind: "usage", usage: withoutReadings(usageAt(usage, Date.now())), shares });
     }
     // A turn of unknown cost has nothing to add to the history. Late results from a deleted thread aren't kept either.
-    if (cost === null || !thread) return;
+    if (cost === null || !thread || !account) return;
     const at = Date.now();
-    this.store.insertTurnUsage({ threadId, projectId: thread.projectId, threadTitle: thread.title, provider: thread.provider, at, costUsd: cost, shares, startedAt: at - end.durationMs });
+    this.store.insertTurnUsage({ threadId, projectId: thread.projectId, threadTitle: thread.title, provider: thread.provider, account, at, costUsd: cost, shares, startedAt: at - end.durationMs });
   }
 
   /** Counts what a finished turn, side chat answer or utility model call cost toward calibration, and estimates its share of each limit. */
-  private countCost(provider: ProviderId, usage: PlanUsage, cost: number): Record<string, number> {
-    const calibration = calibrate(this.calibrations[provider] ?? {}, usage, cost);
-    this.calibrations[provider] = calibration;
-    this.store.setSetting(calibrationKey(provider), calibration);
+  private countCost(account: AccountKey, usage: PlanUsage, cost: number): Record<string, number> {
+    const calibration = calibrate(this.calibrations[account] ?? {}, usage, cost);
+    this.calibrations[account] = calibration;
+    this.store.setSetting(calibrationKey(account), calibration);
     return estimateShares(calibration, cost);
   }
 
   /**
    * Counts a title call's cost toward calibration like a turn's: the utility model runs on the same
-   * login as the provider's threads, so on a plan it raises plan usage too. Only when the thread's own
+   * login as the thread's (see utilityModel), so on a plan it raises plan usage too. Only when the thread's own
    * session is on that plan, as its usage reports show (a login on an API key never reports any).
    */
-  private countTitleCost(threadId: string, provider: ProviderId, cost: number | null): void {
-    const usage = this.usage[provider];
+  private countTitleCost(threadId: string, account: AccountKey, cost: number | null): void {
+    const usage = this.usage[account];
+    const thread = this.store.getThread(threadId);
     // The store may be closed once quitting.
-    if (cost === null || !usage || this.quitting || !this.reportingSessions.has(threadId) || this.store.getThread(threadId)?.provider !== provider) return;
-    this.countCost(provider, usage, cost);
+    if (cost === null || !usage || this.quitting || !this.reportingSessions.has(threadId) || !thread || threadAccount(thread) !== account) return;
+    this.countCost(account, usage, cost);
   }
 
   /**
@@ -8202,7 +8470,7 @@ export class Backend {
   async regenerateTitle(threadId: string): Promise<void> {
     if (this.mustThread(threadId).assistant) throw new Error("The assistant keeps the name it has; rename it to change it.");
     if (this.deleting.has(threadId)) throw new Error("This thread is being deleted.");
-    this.checkUsageStop(this.utilityModel().provider);
+    this.checkUsageStop(this.utilityModel(threadId).account);
     await this.retitle(threadId, true);
   }
 
@@ -8213,11 +8481,6 @@ export class Backend {
    */
   regenerateOpenTitles(): Promise<BulkTitleResult> {
     // Not async: a call while a run is going returns that run's own promise.
-    try {
-      this.checkUsageStop(this.utilityModel().provider);
-    } catch (err) {
-      return Promise.reject(err);
-    }
     this.bulkTitling ??= this.runBulkTitling().finally(() => (this.bulkTitling = null));
     return this.bulkTitling;
   }
@@ -8225,10 +8488,21 @@ export class Backend {
   private async runBulkTitling(): Promise<BulkTitleResult> {
     const queue = this.store.listThreads().map((t) => t.id);
     const result: BulkTitleResult = { renamed: 0, failed: 0, error: null };
+    /** Those left alone because nothing may run on the account that would name them. */
+    let held: string | null = null;
+    const accounts = new Set<AccountKey>();
     // Checked as each thread's turn comes, so one settled, deleted or renamed by hand meanwhile is skipped, as is the rest once work stops.
     const due = (id: string) => {
       const thread = this.store.getThread(id);
-      return !!thread && thread.settledAt === null && thread.titleSource !== "user" && !this.deleting.has(id) && !this.titling.has(id) && !this.stopped(this.utilityModel().provider);
+      if (!thread || thread.settledAt !== null || thread.titleSource === "user" || this.deleting.has(id) || this.titling.has(id)) return false;
+      const { account } = this.utilityModel(id);
+      accounts.add(account);
+      const why = this.halted(account);
+      if (why) {
+        result.failed++;
+        held ??= why;
+      }
+      return !why;
     };
     const worker = async () => {
       for (let id = queue.shift(); id !== undefined && !this.quitting; id = queue.shift()) {
@@ -8244,9 +8518,9 @@ export class Backend {
     };
     await Promise.all(Array.from({ length: BULK_TITLE_CONCURRENCY }, worker));
     // Cut short: the calls in flight were cancelled and the rest skipped.
-    const stop = this.stopped(this.utilityModel().provider);
-    if (stop) throw new Error(`Renamed ${result.renamed} ${result.renamed === 1 ? "thread" : "threads"} before ${describeUsageStop(stop)}`);
-    return result;
+    const stops = [...accounts].map((account) => this.halted(account));
+    if (stops.length && stops.every(Boolean)) throw new Error(result.renamed ? `Renamed ${result.renamed} ${result.renamed === 1 ? "thread" : "threads"}. ${stops[0]}` : stops[0]!);
+    return { ...result, error: result.error ?? held };
   }
 
   titlingThreads(): string[] {
@@ -8260,7 +8534,7 @@ export class Backend {
   private autoRetitle(threadId: string, turnOk = true): Promise<void> {
     const thread = this.store.getThread(threadId);
     // Settling cancels naming and stops the session; this guards a result that arrives anyway.
-    if (!thread || thread.settledAt !== null || this.quitting || this.deleting.has(threadId) || this.stopped(this.utilityModel().provider) || !this.getSettings().autoTitle) return Promise.resolve();
+    if (!thread || thread.settledAt !== null || this.quitting || this.deleting.has(threadId) || !this.getSettings().autoTitle) return Promise.resolve();
     const current = this.titling.get(threadId);
     if (current) {
       this.retitleAfter.add(threadId);
@@ -8272,6 +8546,7 @@ export class Backend {
     const turns = this.completedTurns(thread);
     // A changed scope is checked once a turn has done some of the new work; a failed or stopped one hasn't.
     if (!titleDue(thread, turns) && !(this.scopeChanged.has(threadId) && turns > 0 && turnOk)) return Promise.resolve();
+    if (this.halted(this.utilityModel(threadId).account)) return Promise.resolve();
     return this.retitle(threadId, false).then(
       () => {},
       (err) => console.warn(`[nimis] Couldn't name thread ${threadId}: ${errorMessage(err)}`),
@@ -8319,9 +8594,9 @@ export class Backend {
     let title: string | null;
     let branchName: string | null;
     try {
-      const utility = this.utilityModel();
-      const reply = await this.titler.generate(context, signal, utility);
-      this.countTitleCost(threadId, utility.provider, reply.costUsd);
+      const utility = this.utilityModel(threadId);
+      const reply = await this.titler.generate(context, signal, this.utilityCall(utility));
+      this.countTitleCost(threadId, utility.account, reply.costUsd);
       signal.throwIfAborted();
       const candidate = parseTitleReply(reply.text, thread.title);
       if (!candidate && thread.titleSource === "user") throw new Error("The title model kept the manual name.");
@@ -8415,8 +8690,10 @@ export class Backend {
    * reply's headline is never replaced by this one's.
    */
   private writeModelHeadline(threadId: string, seq: number, text: string): void {
+    if (!this.store.getThread(threadId)?.assistant || !this.titler.complete || this.quitting) return;
+    // Assistants are only ever on the existing sign-ins.
     const utility = this.utilityModel();
-    if (!this.store.getThread(threadId)?.assistant || !this.titler.complete || this.quitting || this.stopped(utility.provider)) return;
+    if (this.halted(utility.account)) return;
     const abort = new AbortController();
     const call = { abort, done: this.askForHeadline(threadId, seq, text, utility, abort.signal).finally(() => {
       if (this.headlineCalls.get(threadId) === call) this.headlineCalls.delete(threadId);
@@ -8424,15 +8701,15 @@ export class Backend {
     this.headlineCalls.set(threadId, call);
   }
 
-  private async askForHeadline(threadId: string, seq: number, text: string, utility: CompletionModel, signal: AbortSignal): Promise<void> {
+  private async askForHeadline(threadId: string, seq: number, text: string, utility: ReturnType<Backend["utilityModel"]>, signal: AbortSignal): Promise<void> {
     let answer: TitleReply;
     try {
-      answer = await this.titler.complete!(HEADLINE_PROMPT, headlineInput(text), signal, utility);
+      answer = await this.titler.complete!(HEADLINE_PROMPT, headlineInput(text), signal, this.utilityCall(utility));
     } catch (err) {
       if (!signal.aborted) console.warn(`[nimis] Couldn't write a headline for the assistant's reply: ${errorMessage(err)}`);
       return;
     }
-    this.countTitleCost(threadId, utility.provider, answer.costUsd);
+    this.countTitleCost(threadId, utility.account, answer.costUsd);
     const headline = readHeadline(answer.text);
     if (signal.aborted || !headline) return;
     // Only over its own reply's headline: never one cleared since, or a later reply's.
@@ -8464,16 +8741,16 @@ export class Backend {
   }
 
   private async generateBrief(threadId: string, text: string): Promise<string | null> {
-    const utility = this.utilityModel();
-    if (!this.titler.complete || this.stopped(utility.provider)) return null;
+    const utility = this.utilityModel(threadId);
+    if (!this.titler.complete || this.halted(utility.account)) return null;
     const { brief, spoken } = replyBrief(text);
     if (!brief) return null;
     const abort = new AbortController();
-    this.briefCall = { provider: utility.provider, abort };
+    this.briefCall = { account: utility.account, abort };
     const timer = setTimeout(() => abort.abort(), BRIEF_WAIT_MS);
     try {
-      const answer = await this.titler.complete(SPOKEN_BRIEF_PROMPT, spokenBriefInput(spoken), abort.signal, utility);
-      this.countTitleCost(threadId, utility.provider, answer.costUsd);
+      const answer = await this.titler.complete(SPOKEN_BRIEF_PROMPT, spokenBriefInput(spoken), abort.signal, this.utilityCall(utility));
+      this.countTitleCost(threadId, utility.account, answer.costUsd);
       return abort.signal.aborted ? null : answer.text;
     } catch {
       return null;
@@ -9342,7 +9619,7 @@ export class Backend {
       // Keep the assistant warm on the idle timer, but reset its Plan sandbox like any other.
       || (!!thread.assistant && !leavingPlan)
       || !thread.sessionId || !!this.store.continuity(id)?.pending
-      || (thread.provider === "claude" && (this.sessionGone(thread.sessionId) || hasSavedJobs(thread.cwd)));
+      || (thread.provider === "claude" && (this.sessionGone(thread, thread.sessionId) || hasSavedJobs(thread.cwd)));
   }
 
   private async closeIdleSession(id: string, leavingPlan = false): Promise<void> {
@@ -9614,21 +9891,22 @@ export class Backend {
     }
     const draft = { branch: state.branch, base: state.base, uncommitted: state.uncommitted, files: state.files, unpushed: state.unpushed, pr, changes };
     const fallback = { commitMessage: thread.title, title: thread.title, body: "" };
-    const utility = this.utilityModel();
+    const utility = this.utilityModel(threadId);
     // A push to an open PR has nothing to write.
     if (!write || (pr && !state.uncommitted)) return { ...draft, ...fallback, note: null };
     if (!this.titler.complete) return { ...draft, ...fallback, note: "The model for names and summaries isn't available, so these start from the thread's title." };
-    if (this.stopped(utility.provider)) return { ...draft, ...fallback, note: "The provider of the model for names and summaries is stopped at its usage limit, so these start from the thread's title." };
+    const halted = this.halted(utility.account);
+    if (halted) return { ...draft, ...fallback, note: `These start from the thread's title. ${halted}` };
     const project = this.store.getProject(thread.projectId);
     const context = buildTitleContext(thread, project?.name ?? "", liveEvents(this.store.listEvents(threadId)), false);
     const input = commitPrInput(threadSections(context).join("\n\n"), await changeSummary(cwd, state), await prTemplate(cwd), this.getSettings().commitInstructions);
     const abort = new AbortController();
-    this.commitPrCalls.add(abort);
+    this.commitPrCalls.set(abort, utility.account);
     // The user is waiting on this: past the limit, they start from the title instead.
     const timer = setTimeout(() => abort.abort(new Error("it took too long")), COMMIT_PR_WAIT_MS);
     try {
-      const reply = await this.titler.complete(COMMIT_PR_PROMPT, input, abort.signal, utility);
-      this.countTitleCost(threadId, utility.provider, reply.costUsd);
+      const reply = await this.titler.complete(COMMIT_PR_PROMPT, input, abort.signal, this.utilityCall(utility));
+      this.countTitleCost(threadId, utility.account, reply.costUsd);
       const written = parseCommitPrReply(reply.text);
       const note = !written.commitMessage || !written.title ? "The model left part of this out, so that part starts from the thread's title." : null;
       return { ...draft, commitMessage: written.commitMessage || fallback.commitMessage, title: written.title || fallback.title, body: written.body, note };
@@ -9640,8 +9918,8 @@ export class Backend {
     }
   }
 
-  /** Commit & PR's utility model calls, cancelled on quit (see draftCommitPr). */
-  private commitPrCalls = new Set<AbortController>();
+  /** Commit & PR's utility model calls and their accounts, cancelled on quit (see draftCommitPr). */
+  private commitPrCalls = new Map<AbortController, AccountKey>();
   /** Checkouts with a Commit & PR running, so a second click (or another thread in the same folder) can't commit or push the same work twice. */
   private committing = new Set<string>();
 
@@ -9940,7 +10218,7 @@ export class Backend {
     }
     const sessionsStopped = this.stopSessions();
     for (const { abort } of this.titling.values()) abort.abort();
-    for (const abort of this.commitPrCalls) abort.abort();
+    for (const abort of this.commitPrCalls.keys()) abort.abort();
     this.cancelAllHeadlines();
     this.briefCall?.abort.abort();
     this.retitleAfter.clear();
@@ -10122,7 +10400,7 @@ export class Backend {
     if (this.queuePaused.has(thread.id)) return false;
     try {
       this.checkCanSend(thread);
-      this.checkUsageStop(thread.provider);
+      this.checkUsageStop(threadAccount(thread));
       return true;
     } catch {
       return false;
@@ -10324,12 +10602,13 @@ export class Backend {
       note: (id, text, keep) => {
         const thread = this.store.getThread(id);
         if (!thread || thread.settledAt !== null) return;
-        if (!keep || !this.stopped(thread.provider)) return this.sendNimisNote(id, text, "a dashboard item");
+        const pause = this.haltPause(thread);
+        if (!keep || !pause) return this.sendNimisNote(id, text, "a dashboard item");
         this.queueFirst({ id: randomUUID(), threadId: id, text, attachments: [], createdAt: Date.now(), origin: { fromNimis: true } });
-        this.pauseQueue(id, usagePaused(thread.provider));
+        this.pauseQueue(id, pause);
       },
       autoSettle: (id) => this.settling.autoSettle(id),
-      createThread: (projectId, prompt, suggestedTitle, dashboard, hidden) => this.createThread({ projectId, prompt, suggestedTitle, ...(hidden && { hideFromComputers: true }) }, undefined, [], undefined, undefined, { dashboard }),
+      createThread: (projectId, prompt, suggestedTitle, dashboard, hidden, creator) => this.createThread({ projectId, prompt, suggestedTitle, ...(hidden && { hideFromComputers: true }) }, undefined, [], undefined, undefined, { dashboard, creator }),
       startSuggestion: (id) => this.notes.start(id),
     };
   }
@@ -10377,7 +10656,8 @@ export class Backend {
     this.emitQueue(threadId);
     const thread = this.mustThread(threadId);
     if (this.rollbacks.stuck(threadId)) return this.pauseQueue(threadId, HALF_ROLLED_BACK);
-    if (this.stopped(thread.provider)) return this.pauseQueue(threadId, usagePaused(thread.provider));
+    const pause = this.haltPause(thread);
+    if (pause) return this.pauseQueue(threadId, pause);
     if (this.checkingSessions.has(threadId) || this.queuePaused.get(threadId) === QUEUE_PAUSED.uncleared) return;
     if (this.quitting || this.managingAssistant === threadId || this.handoffs.has(threadId) || this.forcing.has(threadId) || this.changingPermissions.has(threadId)
       || this.pendingStops.has(threadId) || isSettingUp(thread.status) || this.hasPendingApproval(threadId)) return;
@@ -10429,9 +10709,12 @@ export class Backend {
       checkCanSend: (id) => this.checkCanQueue(this.mustThread(id)),
       usageStopped: (id) => {
         const thread = this.store.getThread(id);
-        return !!thread && this.stopped(thread.provider) !== null;
+        return !!thread && this.halted(threadAccount(thread)) !== null;
       },
-      pauseForUsage: (id) => this.pauseQueue(id, usagePaused(this.mustThread(id).provider)),
+      pauseForUsage: (id) => {
+        const pause = this.haltPause(this.mustThread(id));
+        if (pause) this.pauseQueue(id, pause);
+      },
       joinsTurn: (id, items) => this.newsJoinsTurn(id, items),
       deliver: (id, text, reports, unread) => void this.deliverMessage(id, text, { unsnooze: false, watch: reports, steer: !!unread, unread }),
       followUp: (worker) => this.followUps.get(worker),
@@ -10740,7 +11023,7 @@ export class Backend {
   /** Whether news reaches a watcher now, rather than waiting for the user to resume its queue. */
   private hearsNow(watcherId: string): boolean {
     const watcher = this.eligibleWatcher(watcherId);
-    return !!watcher && !this.queuePaused.has(watcherId) && !this.stopped(watcher.provider);
+    return !!watcher && !this.queuePaused.has(watcherId) && !this.halted(threadAccount(watcher));
   }
 
   /** See NimisApi.latestReply. */

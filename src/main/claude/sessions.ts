@@ -11,6 +11,7 @@ import { createInterface } from "node:readline";
 import type { ImportedMessage } from "@shared/types";
 import { realPath } from "../git";
 import { isAlive } from "../relaunch";
+import { homeSessions, projectFolders } from "./homeSessions";
 import { claudeRecord, isObj, type Obj } from "./events";
 
 /** A session as the list shows it. */
@@ -72,17 +73,16 @@ export async function openSessions(): Promise<Set<string>> {
   return open;
 }
 
-/** Copies the session up to the message `last` into a new one of Nimis's own. The original isn't written to, and nothing runs. */
-export async function copyClaudeSession(id: string, folder: string, last: string, title?: string): Promise<string> {
-  return (await forkSession(id, { dir: folder, upToMessageId: last, title })).sessionId;
+/** Copies the session up to the message `last` into a new one of Nimis's own, in the added account's folder `home` if it's there. The original isn't written to, and nothing runs. */
+export async function copyClaudeSession(id: string, folder: string, last: string, title?: string, home?: string): Promise<string> {
+  return (await forkSession(id, { dir: folder, upToMessageId: last, title, ...(home && { sessionStore: homeSessions(home) }) })).sessionId;
 }
 
-/** Where Claude Code keeps the session: in a folder named after the one it was started in, cut short if that's long. */
+/** Where Claude Code keeps the session: in a folder named after the one it was started in. */
 async function transcriptPath(id: string, folder: string): Promise<string> {
   const projects = join(configDir(), "projects");
   const key = realPath(folder).normalize("NFC").replace(/[^a-zA-Z0-9]/g, "-");
-  const names = key.length <= 200 ? [key] : (await readdir(projects)).filter((name) => name.startsWith(key.slice(0, 200)));
-  for (const name of names) {
+  for (const name of await projectFolders(projects, key)) {
     const path = join(projects, name, `${id}.jsonl`);
     if (await stat(path).then((s) => s.isFile(), () => false)) return path;
   }
@@ -92,11 +92,12 @@ async function transcriptPath(id: string, folder: string): Promise<string> {
 /**
  * Whether Claude Code has deleted the session: no folder has its transcript, in any of `homes`, the
  * ones Nimis has run sessions in (CLAUDE_CONFIG_DIR can differ from one start to the next). False when
- * unsure, since the session is then replaced. Every folder counts: a thread's own may be named differently.
+ * unsure, since the session is then replaced. Every folder counts: a thread's own may be named
+ * differently. With `only`, an added account's folder, just that one is looked in.
  */
-export function claudeSessionGone(id: string, homes: Iterable<string> = []): boolean {
-  const all = new Set([...homes, configDir()]);
-  if (existsSync(join(DEFAULT_HOME(), "projects"))) all.add(DEFAULT_HOME());
+export function claudeSessionGone(id: string, homes: Iterable<string> = [], only?: string): boolean {
+  const all = new Set(only ? [only] : [...homes, configDir()]);
+  if (!only && existsSync(join(DEFAULT_HOME(), "projects"))) all.add(DEFAULT_HOME());
   try {
     for (const home of all) {
       const projects = join(home, "projects");

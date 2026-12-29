@@ -1,6 +1,7 @@
 import { createElement, type ReactNode } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { expect, it, vi } from "vitest";
+import { existingAccount } from "@shared/accounts";
 import type { Settings, Thread } from "@shared/types";
 import { accessDescription } from "./accessDescription";
 import { SwitchProviderView } from "./SwitchProvider";
@@ -34,6 +35,10 @@ it("shows what the thread will get before the switch", () => {
   expect(html).toContain("port 3000");
   expect(html).not.toContain('role="alert"');
   expect(confirm(html)).not.toContain('disabled=""');
+  // Which account matters only when there's a choice.
+  expect(html).not.toContain("Account");
+  const accounts = [existingAccount("codex"), { ...existingAccount("codex"), key: "codex:work" as const, label: "Work" }];
+  expect(view({ preview: { model: "gpt-6-luna", blocked: null, account: "codex:work" }, settings: { bypassAsks: "ask", accounts } as unknown as Settings })).toMatch(/Account<\/span><span[^>]*>Work</);
   // What the user picked instead.
   expect(view({ model: "gpt-6-sol", effort: "low" })).toMatch(/Model: gpt-6-sol.*Effort: low/);
 });

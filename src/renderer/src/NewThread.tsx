@@ -34,10 +34,11 @@ import { showError } from "./errors";
 import { composerClass } from "./Composer";
 import { issueUrl } from "@shared/links";
 import { useQuoteCheck } from "./MessageRefs";
-import { draftChoices, readRoleDraft, roleDraft, roleKey, selectRoleDraft, drafts, useDraft } from "./drafts";
+import { draftChoices, readRoleDraft, roleDraft, roleKey, selectRoleDraft, accountDraftKey, drafts, useDraft } from "./drafts";
 import { showSendFailure } from "./attachmentFiles";
 import { AttachButton, COMPOSER_ATTACHMENT_PROPS, ComposerAttachments, ComposerDropZone, pageOpen, sendWithComposerFiles, useComposerSend, useOpenPage, useOpenRef } from "./ComposerAttachments";
-import { PermissionSelect } from "./FormParts";
+import { type AccountKey, pickedFor, threadAccount } from "@shared/accounts";
+import { AccountSelect, PermissionSelect } from "./FormParts";
 import { ownId } from "./pairedId";
 import { ImportSessionButton } from "./ImportSession";
 import { pillTrigger } from "./OptionSelect";
@@ -48,6 +49,7 @@ import { TemplateMenu, TemplatesDialog, type SyncTemplate, useTemplateFill } fro
 import { focusAtEnd } from "./typeToFocus";
 import { insertIntoDraft, VoiceInput } from "./VoiceInput";
 import { offered } from "./pairedApi";
+import { accountStopped } from "./accountUsage";
 import { UsageStopBanner } from "./UsageMeter";
 import { replyText } from "./forkView";
 
@@ -207,6 +209,12 @@ export function NewThread({
   const workspace = noProject ? "local" : choices.workspace;
   // A fork carries on its parent's session, so it runs with the parent's provider.
   const provider = parent?.provider ?? providerOfModel(model);
+  // Kept with the prompt, as what's meant for one account mustn't start on another.
+  const accountKey = accountDraftKey(draftKey);
+  const [draftAccount, setDraftAccount] = useDraft(accountKey);
+  const pickAccount = (key: AccountKey | undefined) => setDraftAccount(key ?? "");
+  // One of another provider's is only remembered, for when its model is picked again.
+  const account = pickedFor(provider, draftAccount as AccountKey | "");
   // Set from the submit on, while the files are read and the thread is made.
   const { sending: submitting, ...guard } = useComposerSend(draftKey);
   useEffect(() => {
@@ -285,6 +293,7 @@ export function NewThread({
         provider,
         model,
         effort,
+        ...(!fork && account && { account }),
         ...(fork && parent && { fork: { threadId: parent.id, seq: fork.seq } }),
         ...(issue && { links: [{ target: issue, role: "implementing" as const }] }),
       })));
@@ -293,6 +302,7 @@ export function NewThread({
       if (drafts.get(selectionKey) === selection) {
         drafts.clearSent(draftKey, promptSnapshot);
         if (selection && !drafts.get(draftKey)) saveRole("");
+        if (!drafts.get(draftKey)) pickAccount(undefined);
       }
       if (created) onCreated(created, pageOpen(draftKey));
     } catch (err) {
@@ -346,7 +356,7 @@ export function NewThread({
         </div>}
         {retryTemplates && <p role="alert" className="text-sm">Could not load templates and roles. <Button variant="outline" size="sm" onClick={retryTemplates}>Retry</Button></p>}
         {issue && <p className="text-center text-xs text-muted-foreground">Links the thread to <a className="underline" href={issueUrl(issue)} target="_blank" rel="noreferrer">{issue}</a> as implementing.</p>}
-        <UsageStopBanner provider={provider} usage={usage} stopPercent={settings.usageStopPercent} machine={machine} />
+        <UsageStopBanner picking={!parent} provider={provider} account={parent ? threadAccount(parent) : account} accounts={settings.accounts} usage={usage} stopPercent={settings.usageStopPercent} machine={machine} />
         <PromptInput className={composerClass} onSubmitCapture={guard.onSubmitCapture} onSubmit={(message) => submit(message.files)} {...COMPOSER_ATTACHMENT_PROPS}>
           <ComposerDropZone zone={page} disabled={submitting} />
           <ComposerAttachments progress={guard.progress} cancelState={guard.cancelState} onCancel={guard.cancel} />
@@ -386,6 +396,8 @@ export function NewThread({
                 onEffortChange={(effort) => choose({ effort })}
                 providers={parent ? [parent.provider] : settings.providers}
               />
+              {/* A fork carries on its parent's session, which is in its parent's account. */}
+              {!fork && <AccountSelect pill provider={provider} accounts={settings.accounts} stopped={(key) => accountStopped(key, usage, settings.usageStopPercent, Date.now())} value={account} onChange={pickAccount} disabled={submitting} />}
             </PromptInputTools>
             <div className="ml-auto flex min-w-0 items-center gap-1">
               <VoiceInput enabled={settings.voiceModel !== "off"} disabled={submitting} context={{ projectId: project.id }} draftKey={draftKey} onText={insertIntoDraft(promptRef, prompt, setPrompt)} />
@@ -427,7 +439,7 @@ export function NewThread({
           )}
         </p>
         {!fork && !noProject && offered(project.id, "importSession") && settings.providers.includes("claude") && (
-          <ImportSessionButton project={project} disabled={submitting} upsertThread={upsertThread} onImported={(t) => onCreated(t, true)} />
+          <ImportSessionButton project={project} accounts={settings.accounts} disabled={submitting} upsertThread={upsertThread} onImported={(t) => onCreated(t, true)} />
         )}
       </div>
     </div>

@@ -29,6 +29,8 @@ export const assistantDraftKey = (threadId: string) => `assistant:${threadId}`;
 export const queueEditKey = (threadId: string, messageId: string) => `queued:${threadId}:${messageId}`;
 /** The draft key for the new-thread page of a project, or of a particular GitHub issue ("owner/repo#12"). */
 export const newThreadDraftKey = (projectId: string, task?: string) => `new:${projectId}` + (task ? ":" + task : "");
+/** The draft key for the account picked on the new-thread page whose prompt is under `key`. */
+export const accountDraftKey = (key: string) => `account:${key}`;
 /** The draft key for the prompt of a fork of `threadId` after the reply at `seq`. */
 export const forkDraftKey = (threadId: string, seq: number) => `fork:${threadId}:${seq}`;
 
@@ -45,7 +47,7 @@ export const openDraftKey = (page: string) => `open:${page}`;
 
 /** The thread or project a draft belongs to. */
 function draftOwner(key: string): { thread: string } | { project: string } | null {
-  const [kind, id] = key.replace(/^(?:role|reply|quotes):/, "").split(":");
+  const [kind, id] = key.replace(/^(?:role|reply|quotes|account):/, "").split(":");
   if (kind === "thread" || kind === "side" || kind === "fork" || kind === "queued" || kind === "assistant" || kind === "commit-pr") return { thread: id };
   if (kind === "new" && id !== NO_PROJECT) return { project: id };
   return null;

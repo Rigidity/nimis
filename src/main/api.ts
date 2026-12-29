@@ -32,6 +32,8 @@ import type {
   StorageScope,
 } from "@shared/types";
 import { checkRemoteDownload } from "@shared/types";
+import type { AccountKey, ProviderAccount } from "@shared/accounts";
+import type { ProviderId } from "@shared/providers";
 import type { ThemeChoice } from "@shared/theme";
 import { cachedCodexModels } from "./codex/models";
 import type { Backend } from "./backend";
@@ -344,6 +346,11 @@ export function createHandlers(backend: Backend, host: HostServices): Handlers {
       }
       return status;
     },
+    addAccount: (provider: ProviderId, label: string) => backend.addAccount(provider, label),
+    updateAccount: (key: AccountKey, patch: Partial<Pick<ProviderAccount, "label" | "automatic" | "off">>) => backend.updateAccount(key, patch),
+    removeAccount: (key: AccountKey) => backend.removeAccount(key),
+    accountSignIn: (key: AccountKey) => backend.accountSignIn(key),
+    checkAccount: (key: AccountKey) => backend.checkAccount(key),
     updateSettings: async (patch: Partial<Settings>, base?: Partial<Settings>) => {
       const settings = await backend.updateSettings(patch, base);
       if (patch.readAloud === false && !backend.getSettings().readAloud) host.readAloud?.reset();

@@ -102,11 +102,11 @@ describe("continuing a thread on another provider", { timeout: 60_000 }, () => {
   it("previews what the thread will get, with the model it last used there", async () => {
     const t = await setup();
     const id = await t.start("hello", { effort: "low", permissionMode: "plan" });
-    expect(t.backend.previewProviderSwitch(id, "codex")).toEqual({ model: expect.stringMatching(/^gpt/), blocked: null });
+    expect(t.backend.previewProviderSwitch(id, "codex")).toEqual({ model: expect.stringMatching(/^gpt/), blocked: null, account: "codex" });
     await t.backend.switchProvider(id, { provider: "codex", effort: "medium" });
     t.backend.sendMessage(id, "hello");
     await t.done(id, 2);
-    expect(t.backend.previewProviderSwitch(id, "claude")).toEqual({ model: CLAUDE, blocked: null });
+    expect(t.backend.previewProviderSwitch(id, "claude")).toEqual({ model: CLAUDE, blocked: null, account: "claude" });
     expect(() => t.backend.previewProviderSwitch(id, "codex")).toThrow(/already runs on Codex/);
     await expect(t.backend.switchProvider(id, { provider: "claude", model: CODEX })).rejects.toThrow(/model/i);
     expect(t.thread(id)?.provider).toBe("codex");

@@ -3,6 +3,7 @@
 import type { OpenTarget } from "./openIn";
 import type { Issue, IssueFilter, IssuePage } from "./issues";
 import { parseSenderNote } from "./threadRefs";
+import type { AccountCheck, AccountKey, ProviderAccount } from "./accounts";
 import { type ModelChoice, type ProviderId, providerLabel } from "./providers";
 import type { ScheduleWhen } from "./schedule";
 import type { ThemeChoice, ThemeState } from "./theme";
@@ -304,6 +305,10 @@ export interface Thread {
   sessionId: string | null;
   /** The coding agent the thread runs with, fixed when it's created. */
   provider: ProviderId;
+  /** The added account it runs on, or absent on the provider's existing sign-in (see threadAccount). It changes only with the provider. */
+  account?: AccountKey;
+  /** The user picked its account, or whoever started it had to stay on it, so the threads it starts stay on it too. */
+  accountPinned?: true;
   model: string | null;
   permissionMode: PermissionMode;
   effort: EffortLevel;
@@ -842,7 +847,7 @@ export type ThreadEvent =
    * before it. The next message starts a new session with a handoff, except with `resumed`: then the
    * thread went back to the session it had, since the other provider's never got to work.
    */
-  | { kind: "provider-switched"; from: { provider: ProviderId; model: string | null }; provider: ProviderId; model: string | null; resumed?: true }
+  | { kind: "provider-switched"; from: { provider: ProviderId; model: string | null } & Pick<Thread, "account" | "accountPinned">; provider: ProviderId; model: string | null; resumed?: true }
   /**
    * The thread went back to an earlier turn (see main/rollback.ts): the conversation carries on from the
    * event `to`, and what came between is undone (see undoneRanges). `prompt` is the start of the message
@@ -851,7 +856,7 @@ export type ThreadEvent =
    * `cutShort`: restoring the files failed partway, or Nimis closed during it, and says why. The
    * conversation didn't go back then, so `to` is the event before this one.
    */
-  | { kind: "rolled-back"; to: number; prompt: string | null; undo?: true; cutShort?: string; from?: { provider: ProviderId; model: string | null }; provider?: ProviderId; model?: string | null }
+  | { kind: "rolled-back"; to: number; prompt: string | null; undo?: true; cutShort?: string; from?: { provider: ProviderId; model: string | null } & Pick<Thread, "account" | "accountPinned">; provider?: ProviderId; model?: string | null }
   /**
    * A message of a session the user started outside Nimis and imported (see main/sessionImport.ts), kept in
    * a kind of its own so that nothing takes it for one sent here: it's no instruction or permission,
@@ -905,6 +910,8 @@ export type RollbackPreview = { blocked: string } | {
 export interface ProviderSwitchPreview {
   model: string;
   blocked: string | null;
+  /** The account it would be on there, if one can be used now. */
+  account?: AccountKey;
 }
 
 /** The schedule that sent a message, as it was when it fired. */
@@ -1224,8 +1231,8 @@ export interface Settings {
   /** The user's own instructions for the commit messages and PRs the utility model writes for Commit & PR; empty for none. */
   commitInstructions: string;
   /**
-   * Stop a provider's work once one of its weekly plan limits reaches this percentage (see
-   * usageStopFor), or null for never. Each provider stops on its own: the others' threads carry on.
+   * Stop an account's work once one of its weekly plan limits reaches this percentage (see
+   * usageStopFor), or null for never. Each account stops on its own: the others' threads carry on.
    * Has no effect with an API key, which reports no plan usage.
    */
   usageStopPercent: number | null;
@@ -1257,6 +1264,8 @@ export interface Settings {
   glassesPhoneReplies: boolean;
   /** Daily local times on the Mac, in HH:mm. */
   phoneQuietHours: { enabled: boolean; start: string; end: string };
+  /** The accounts of every provider, only to read: they change through addAccount and the calls after it. Absent from older hosts. */
+  accounts?: ProviderAccount[];
   /** Older hosts lack home-specific settings and ignore profile arguments. */
   assistantProfiles?: boolean;
 }
@@ -1283,6 +1292,8 @@ export interface CreateThreadInput {
   workspace?: Workspace;
   /** The coding agent to run it with: the provider of `model` when not given, else the default model's. */
   provider?: ProviderId;
+  /** The account of `provider` to run it on. Automatic picks one when not given (see automaticAccount). */
+  account?: AccountKey;
   model?: string;
   permissionMode?: PermissionMode;
   effort?: EffortLevel;
@@ -1357,6 +1368,10 @@ export interface Schedule {
   model: string;
   permissionMode: PermissionMode;
   effort: EffortLevel;
+  /** For a new thread: the account it runs on, or absent for Automatic to pick one each time. */
+  account?: AccountKey;
+  /** With none picked: the one its runs stay on all the same, as other work of the thread that made it does. Not stored. */
+  staysOn?: AccountKey;
   /** A paused schedule doesn't run until it's resumed; runs it misses meanwhile are skipped. */
   paused: boolean;
   /** When it runs next, or null while paused or once a one-off schedule has run. */
@@ -1374,7 +1389,7 @@ export interface Schedule {
 }
 
 /** What the user sets on a schedule. An empty name is filled in from the prompt. */
-export type ScheduleInput = Pick<Schedule, "projectId" | "name" | "prompt" | "when" | "threadId" | "workspace" | "model" | "permissionMode" | "effort"> & { route?: ScheduleRoute };
+export type ScheduleInput = Pick<Schedule, "projectId" | "name" | "prompt" | "when" | "threadId" | "workspace" | "model" | "permissionMode" | "effort" | "account"> & { route?: ScheduleRoute };
 
 export interface CodexHistory {
   /** Observed requests grouped by turn and minute for local calendar boundaries. Cached input and reasoning are already included. */
@@ -1391,11 +1406,11 @@ export interface CodexHistory {
     reasoning: number | null;
   }[];
   /** Account-wide observations, never additive or attributed to a thread. */
-  snapshots: { source: "summary" | "report"; at: number; windowId: string; utilization: number; resetsAt: number | null }[];
+  snapshots: { source: "summary" | "report"; account: AccountKey; at: number; windowId: string; utilization: number; resetsAt: number | null }[];
 }
 
-/** Plan usage by provider, for the providers that have reported it. */
-export type ProviderUsage = Partial<Record<ProviderId, PlanUsage>>;
+/** Plan usage by account, for those that have reported it. A provider's existing sign-in goes by the provider's id. */
+export type ProviderUsage = Partial<Record<AccountKey, PlanUsage>>;
 
 /** One of a claude.ai plan's usage limits, such as the 5-hour or the weekly one. */
 export interface UsageWindow {
@@ -1448,7 +1463,7 @@ export const USAGE_REFRESH_NOTES: Record<NonNullable<PlanUsage["notRefreshed"]> 
   read: "Nimis checks every few minutes and as threads run.",
   unavailable: "This login doesn't share usage between turns, so it updates only as threads run.",
   failed: "Nimis couldn't check it between turns, so it updates as threads run until a check works.",
-  off: "Nimis doesn't check it while the provider is turned off in Settings.",
+  off: "Nimis doesn't check it while it's turned off in Settings.",
 };
 
 /**
@@ -1466,6 +1481,8 @@ export interface TurnUsage {
   projectName: string | null;
   /** The provider whose plan (or API key) the turn used. */
   provider: ProviderId;
+  /** The account it ran on (see threadAccount). */
+  account: AccountKey;
   /** When the turn finished. */
   at: number;
   /** What the turn cost at API list prices. On a plan it's spent from the plan's limits instead. */
@@ -1559,10 +1576,10 @@ export const USAGE_STOP_PERCENTS = [80, 90, 95];
 /** Whether a window is one of the plan's weekly limits: the overall one or a model's ("seven_day_opus"...). */
 const isWeeklyWindow = (id: string) => id.startsWith("seven_day");
 
-/** Why nimis has stopped a provider's work (see usageStopFor). */
+/** Why nimis has stopped an account's work (see usageStopFor). */
 export interface UsageStop {
-  /** The provider whose threads are stopped. */
-  provider: ProviderId;
+  /** What to call whose threads are stopped: the provider, or one of its accounts (see accountName). */
+  name: string;
   /** The threshold it stopped at, as a percentage (Settings.usageStopPercent). */
   percent: number;
   /** The weekly window closest to its limit, at or past the threshold. */
@@ -1576,13 +1593,13 @@ export interface UsageStop {
  * since the last report) has reached it. Null otherwise, and always for an API key, which reports
  * no usage. The backend and the UI both decide by this.
  */
-export function usageStopFor(provider: ProviderId, usage: PlanUsage | null | undefined, percent: number | null, now: number): UsageStop | null {
+export function usageStopFor(provider: ProviderId, usage: PlanUsage | null | undefined, percent: number | null, now: number, name = providerLabel(provider)): UsageStop | null {
   if (!usage || percent === null) return null;
   const over = usageAt(usage, now).windows.filter((w) => (provider === "codex" ? w.id === "seven_day" : isWeeklyWindow(w.id)) && w.utilization * 100 >= percent - 1e-9);
   const window = tightestWindow({ windows: over, at: usage.at });
   if (!window) return null;
   const liftsAt = over.every((w) => w.resetsAt !== null) ? Math.max(...over.map((w) => w.resetsAt!)) : null;
-  return { provider, percent, window, liftsAt };
+  return { name, percent, window, liftsAt };
 }
 
 /**
@@ -1591,13 +1608,13 @@ export function usageStopFor(provider: ProviderId, usage: PlanUsage | null | und
  * `machine` which linked computer it's about.
  */
 export function describeUsageStop(stop: UsageStop, resetsIn?: string, machine?: string): string {
-  const name = providerLabel(stop.provider);
-  const limit = `${name}'s ${usageWindowLabel(stop.window.id).toLowerCase()} limit`;
+  const { name } = stop;
+  const limit = `${usageWindowLabel(stop.window.id).toLowerCase()} limit`;
   const again =
     stop.liftsAt === null
-      ? `Its threads can start again when you raise or turn off that setting (${name} didn't say when the limit resets).`
-      : `Its threads can start again when ${limit} resets${resetsIn ? ` in ${resetsIn}` : ""}, or when you raise or turn off that setting.`;
-  return `Nimis stopped ${name}'s threads: ${limit} is at ${formatPercent(stop.window.utilization)}, and Settings${machine ? ` on ${machine}` : ""} say to stop at ${stop.percent}%. ${again}`;
+      ? `They can start again when you raise or turn off that setting (${name} didn't say when the limit resets).`
+      : `They can start again when the ${limit} resets${resetsIn ? ` in ${resetsIn}` : ""}, or when you raise or turn off that setting.`;
+  return `Nimis stopped ${name}'s threads: its ${limit} is at ${formatPercent(stop.window.utilization)}, and Settings${machine ? ` on ${machine}` : ""} say to stop at ${stop.percent}%. ${again}`;
 }
 
 /**
@@ -2036,7 +2053,7 @@ export type BackendEvent =
   /** A template or worker role was added, changed or deleted, or went with its project. */
   | { type: "templates-changed" }
   | { type: "codex-tokens-updated" }
-  | { type: "usage-updated"; provider: ProviderId; usage: PlanUsage }
+  | { type: "usage-updated"; account: AccountKey; usage: PlanUsage }
   /** Building nimis from a branch made progress (desktop app only; not persisted). */
   | { type: "relaunch-updated"; state: RelaunchState }
   | { type: "queue-updated"; queue: ThreadQueue }
@@ -2602,6 +2619,17 @@ export interface NimisApi {
   /** Whether each provider's agent is installed on the machine running nimis. */
   providerStatus(includeModels?: boolean): Promise<ProviderStatus[]>;
   updateSettings(patch: Partial<Settings>, base?: Partial<Settings>): Promise<Settings>;
+  /**
+   * Adds an account of a provider: a folder of its own, which the user signs in to with the provider's own
+   * CLI (see accountSignIn). Nothing runs on it until checkAccount has seen who that is.
+   */
+  addAccount(provider: ProviderId, label: string): Promise<AccountKey>;
+  updateAccount(key: AccountKey, patch: Partial<Pick<ProviderAccount, "label" | "automatic" | "off">>): Promise<void>;
+  /** Forgets an added account and stops its threads. Its folder stays on disk, with its sign-in and sessions. */
+  removeAccount(key: AccountKey): Promise<void>;
+  accountSignIn(key: AccountKey): Promise<string>;
+  /** Asks the provider who the account is signed in as, without a turn, and has it stay that. Throws if it can't be used. */
+  checkAccount(key: AccountKey): Promise<AccountCheck>;
   /** The saved themes and what's picked. Remote access fills in `device`, the paired device asking. */
   themeState(device?: string): Promise<ThemeState>;
   /**

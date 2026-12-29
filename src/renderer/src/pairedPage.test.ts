@@ -4,7 +4,7 @@ import { createElement, createRef, type ReactElement, useContext } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { beforeEach, expect, it, vi } from "vitest";
 import type { DesktopDirectory, DesktopState } from "@shared/desktop";
-import { PAIRED_CALLS_FEATURE } from "@shared/pairedCalls";
+import { PAIRED_CALLS_FEATURE, withOwnerSettings } from "@shared/pairedCalls";
 import type { ApprovalRequest, Settings, Thread } from "@shared/types";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { MessageResponse } from "@/components/ai-elements/message";
@@ -64,10 +64,10 @@ beforeEach(() => {
   vi.stubGlobal("localStorage", { getItem: () => null, setItem() {} });
 });
 
-function page(host?: PairedHost, thread: Partial<Thread> = {}) {
+function page(host?: PairedHost, thread: Partial<Thread> = {}, extra: object = {}) {
   const html = renderToStaticMarkup(createElement(TooltipProvider, null, createElement(ThreadView, {
     thread: { ...base, ...thread, ...(host && { id: pairedId("trust", "t1") }) }, host, acknowledgeReply: false, automaticReading: false, repo: null, titling: false, compacting: false,
-    approvals: [], tasks: undefined, usage: {}, settings, loadRemoteImages: false, commands: createRef(), family: null, onFork() {}, onOpenThread() {}, onOpenStorage() {},
+    approvals: [], tasks: undefined, usage: {}, settings, loadRemoteImages: false, commands: createRef(), family: null, onFork() {}, onOpenThread() {}, onOpenStorage() {}, ...extra,
   } as never)));
   /** Every button by name, with whether it can be used. */
   const buttons = Object.fromEntries([...html.matchAll(/<button[^>]*?>/g)].flatMap(([tag]) => {
@@ -269,6 +269,16 @@ it("goes by the usage and settings of the thread's computer, not this one's", as
   // This one doesn't stop work at any share of its usage. Studio does, at half, and has used more.
   expect(settings.usageStopPercent).toBeNull();
   expect(await linked()).toMatch(/Nimis stopped Claude Code&#x27;s threads: [^<]* 80%, and Settings on Studio say to stop at 50%/);
+});
+
+it("shows no accounts on a linked computer's pages, neither its own nor this one's", () => {
+  const accounts = (["claude", "claude:x"] as const).map((key, i) => ({ key, provider: "claude" as const, label: ["Home", "Work"][i]!, automatic: true, off: false, checked: true }));
+  const here = { ...settings, accounts, usageStopPercent: 90 };
+  const shown = (host?: PairedHost) => page(host, {}, { settings: host ? withOwnerSettings(here, { usageStopPercent: 80 }) : here, usage: { claude: { at: Date.now(), windows: [{ id: "seven_day", utilization: 0.85, resetsAt: null, status: "allowed" }] } } }).html;
+  expect(shown()).toContain("Claude Code account:");
+  expect(shown()).not.toContain("Nimis stopped");
+  expect(shown(studio)).not.toContain("Claude Code account:");
+  expect(shown(studio)).toMatch(/Nimis stopped Claude Code(&#x27;|')s threads: its [\w-]+ limit is at 85%, and Settings on Studio say to stop at 80%/);
 });
 
 it("names the dashboard an unread answer is on", async () => {

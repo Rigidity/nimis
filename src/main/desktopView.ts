@@ -62,6 +62,11 @@ function withoutOutcomes(text: string): string {
   }
 }
 
+/** What Nimis calls an account, by the name the user gave it, whose provider's name is all another computer is told. */
+const ACCOUNT_NAME = /\b(Claude Code|Codex) \((?:[^()]|\([^()]*\)){1,60}\)/g;
+export const withoutAccountNames = (text: string): string => text.replace(ACCOUNT_NAME, "$1");
+const unnamedRow = (row: WatchDisplay): WatchDisplay => "github" in row ? row : { ...row, body: withoutAccountNames(row.body), ...(row.error && { error: withoutAccountNames(row.error) }) };
+
 export class DesktopView {
   constructor(private readonly store: DesktopStore) {}
 
@@ -84,16 +89,20 @@ export class DesktopView {
       questionMode: undefined,
       startedByAgent: undefined,
       suggestedReply: this.mentions(t.suggestedReply) ? undefined : t.suggestedReply,
+      // Linked desktops don't know this computer's accounts.
+      account: undefined,
+      accountPinned: undefined,
       parentId: this.hidden(t.parentId) ? null : t.parentId,
       // Its folders include earlier ancestors', which can be hidden, and only a session here needs them and its files.
       forkedFrom: !t.forkedFrom || this.hidden(t.forkedFrom.threadId) ? null : { ...t.forkedFrom, cwds: [], files: undefined },
-      error: this.mentions(t.error) ? HIDDEN_NOTE : t.error,
+      error: this.mentions(t.error) ? HIDDEN_NOTE : t.error && withoutAccountNames(t.error),
       ...(t.watchedThreadIds && { watchedThreadIds: t.watchedThreadIds.filter((id) => !this.hidden(id)) }),
     };
   }
 
-  /** Why something here failed or can't be done, without naming a hidden thread (see Rollbacks.checkFree). */
-  problem(text: string): string {
+  /** Why something here failed or can't be done, without naming a hidden thread (see Rollbacks.checkFree) or an account. */
+  problem(why: string): string {
+    const text = withoutAccountNames(why);
     if (!this.store.hasHiddenThreads()) return text;
     return this.mentions(text) ? HIDDEN_NOTE : text.replace(OTHER_THREAD, "Another thread ");
   }
@@ -122,7 +131,7 @@ export class DesktopView {
   queue(q: ThreadQueue): ThreadQueue {
     const { threadId, paused, lifts, heldUpdates, waitingForCreator, holdingForHandoff } = q;
     return {
-      threadId, paused, ...(lifts && { lifts }), ...(heldUpdates && { heldUpdates }), ...(waitingForCreator && { waitingForCreator }), ...(holdingForHandoff && { holdingForHandoff }),
+      threadId, paused: paused && withoutAccountNames(paused), ...(lifts && { lifts }), ...(heldUpdates && { heldUpdates }), ...(waitingForCreator && { waitingForCreator }), ...(holdingForHandoff && { holdingForHandoff }),
       items: q.items.map((item) => this.queued(item)),
     };
   }
@@ -144,10 +153,18 @@ export class DesktopView {
   }
 
   event<T extends EventContent>(e: T): T {
+    const own = this.withoutAccounts(e);
     // A call starting the first hidden thread comes before there is one, and so do updates on that call.
-    if (e.event.kind !== "reply" && e.event.kind !== "user" && !this.store.hasHiddenThreads()) return e;
-    const event = this.content(e);
+    const event = e.event.kind !== "reply" && e.event.kind !== "user" && !this.store.hasHiddenThreads() ? own : this.content({ ...e, event: own });
     return event === e.event ? e : { ...e, event };
+  }
+
+  /** An event without this computer's accounts. */
+  private withoutAccounts({ threadId, seq, event }: EventContent): ThreadEvent {
+    if (event.kind === "error") return { ...event, text: withoutAccountNames(event.text) };
+    if ((event.kind === "provider-switched" || event.kind === "rolled-back") && event.from) return { ...event, from: { provider: event.from.provider, model: event.from.model } } as typeof event;
+    if (event.kind !== "tool-results" || !event.results.some((r) => r.text !== withoutAccountNames(r.text))) return event;
+    return { ...event, results: event.results.map((r) => (this.store.toolCallInput(threadId, r.toolId, seq)?.name.startsWith(NIMIS_TOOL) ? { ...r, text: withoutAccountNames(r.text) } : r)) };
   }
 
   /** Which message began each turn, by thread and turn. That never changes once the turn has ended, and an open conversation asks often. */
@@ -177,7 +194,7 @@ export class DesktopView {
   /** A message Nimis put together: a report on watched threads, or another thread's message and its sender. */
   messageText(text: string): string {
     if (isDashboardNote(text) && this.store.hasHiddenThreads()) return HIDDEN_ANSWERS;
-    if (isNimisNote(text)) text = this.withoutAsks(text.replace(WAITING_CALL, "$1."));
+    if (isNimisNote(text)) text = this.withoutAsks(withoutAccountNames(text).replace(WAITING_CALL, "$1."));
     if (!this.mentions(text)) {
       const briefing = text.indexOf(BRIEFING_CONTEXT_START);
       return briefing >= 0 && this.store.hasHiddenThreads() ? text.slice(0, briefing) + text.slice(briefing).replace(UNLISTED, "- … and more.") : text;
@@ -217,7 +234,7 @@ export class DesktopView {
         const lead = this.hidden(event.delegatedBy);
         const written = this.quotes(event.text);
         const text = event.fromUser ? written : event.fromNimis && this.mentions(written) && !isNimisNote(written) ? HIDDEN_UPDATE : this.messageText(written);
-        const rows = event.watchUpdates?.filter((row: WatchDisplay) => !this.mentions(row)).map((row) => "request" in row && row.request
+        const rows = event.watchUpdates?.filter((row: WatchDisplay) => !this.mentions(row)).map(unnamedRow).map((row) => "request" in row && row.request
           ? { ...row, body: row.body.replace(WAITING_CALL, "$1."), request: row.request.replace(REQUEST, "$1.") } : "body" in row ? { ...row, body: this.withoutAsks(row.body) } : row);
         const scheduled = this.scheduled(event.scheduled);
         if (!lead && text === event.text && !rows && scheduled === event.scheduled) return event;

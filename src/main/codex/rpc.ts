@@ -29,7 +29,7 @@ export interface CodexLaunch {
 }
 
 /** `track` records the app server's process, and `env` is added to its environment (see RunnerHooks). */
-export type TransportFactory = (cwd: string, track?: (child: SessionChild) => void, launch?: CodexLaunch, env?: Record<string, string>) => CodexTransport;
+export type TransportFactory = (cwd: string, track?: (child: SessionChild) => void, launch?: CodexLaunch, env?: Record<string, string | undefined>) => CodexTransport;
 
 /** An error the server answered a request with. */
 export class CodexRpcError extends Error {
@@ -84,7 +84,7 @@ export function processTransport(
   cwd: string,
   track?: (child: SessionChild) => void,
   launch?: CodexLaunch,
-  env?: Record<string, string>,
+  env?: Record<string, string | undefined>,
 ): CodexTransport {
   const binary = launch?.binary ?? findCodex();
   if (!binary) throw new Error("Codex isn't installed: Nimis looks for the Codex app, or the codex command.");

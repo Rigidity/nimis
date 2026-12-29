@@ -11,7 +11,8 @@ import { isUndone, rollbackPoints, stuckRollback, undoableRollback } from "@shar
 import { type FinishedTurn, type ForkPoint, forkPoints } from "@shared/forks";
 import { providerLabel, type ProviderId } from "@shared/providers";
 import type { RollbackPreview, StoredEvent, Thread } from "@shared/types";
-import type { Store } from "./db";
+import { threadAccount, type AccountKey } from "@shared/accounts";
+import { leaving, type Store, type ThreadAccount } from "./db";
 import { privateIndex, realPath } from "./git";
 import { withinFolder } from "./insideFolder";
 import { apply, CHANGED_MEANWHILE, changedPaths, checkRecordable, checkSettled, commitsSince, planRestore, putBack, Refused, type RestorePlan, setStaged, type Snapshot } from "./restore";
@@ -24,15 +25,15 @@ export interface RollbackHost {
   thread(id: string): Thread;
   /** Why the thread can't leave its session now, or null. `switching`: it's in duringSwitch already, which doesn't count. */
   blocked(thread: Thread, switching: boolean): string | null;
-  /** Why the provider can't run threads now, or null. */
-  unavailable(provider: ProviderId): string | null;
+  /** Why the provider can't run threads on the account now, or null. */
+  unavailable(provider: ProviderId, account: AccountKey): string | null;
   /** Whether Commit & PR is running in the folder or one inside it. */
   committing(folder: string): boolean;
   /** Whether the thread is at work, or something it started is. */
   working(id: string): boolean;
   /** Stops the thread's session, then runs `change`. Messages sent meanwhile wait in the queue. */
   duringSwitch(id: string, change: () => Promise<void>): Promise<void>;
-  forkSession(provider: ProviderId, cwd: string, at: ForkPoint): Promise<string>;
+  forkSession(provider: ProviderId, cwd: string, at: ForkPoint, account: AccountKey): Promise<string>;
   /** What the thread's next message must carry if the session was compacted at the end of the turn, or "". */
   compactionNote(id: string, at: FinishedTurn): string;
   /** Tells everyone about the thread's new event and state, and holds what's in its queue until the user resumes it, saying why. `reply` is the one it's back at. */
@@ -48,7 +49,7 @@ interface Target {
   /** The turn, or null to undo a rollback. */
   point: FinishedTurn | null;
   /** The provider the thread returns to, if it isn't the one it's on. */
-  returnsTo: { provider: ProviderId; model: string | null } | null;
+  returnsTo: ({ provider: ProviderId; model: string | null } & ThreadAccount) | null;
 }
 
 /** Why messages wait after a rollback stopped partway. */
@@ -88,7 +89,7 @@ export class Rollbacks {
     const target = this.target(threadId, seq);
     await this.host.duringSwitch(threadId, async () => {
       // The conversation first: if it can't go back, the files don't either.
-      const session = target.point && (await this.copySession(target.thread, target.point));
+      const session = target.point && (await this.copySession(target.thread, target.point, threadAccount({ provider: target.point.provider, account: (target.returnsTo ?? target.thread).account })));
       // That took a while, so everything is worked out and checked again.
       await this.turns.after(threadId, () => this.prepare(target, async (ready) => {
         await check(ready);
@@ -152,9 +153,10 @@ export class Rollbacks {
     const was = undoing && !undoing.cutShort ? this.store.rolledBackFrom(threadId) : null;
     let returnsTo: Target["returnsTo"] = was && was.provider !== thread.provider ? was : null;
     if (point && point.provider !== thread.provider) {
-      const why = this.host.unavailable(point.provider);
+      const account = this.store.lastAccountOn(threadId, point.provider) ?? {};
+      const why = this.host.unavailable(point.provider, threadAccount({ provider: point.provider, ...account }));
       if (why) throw new Refused(`${providerLabel(point.provider)} ran that turn, and only it can carry on from there. ${why}.`);
-      returnsTo = { provider: point.provider, model: this.store.lastModelOn(threadId, point.provider) };
+      returnsTo = { provider: point.provider, model: this.store.lastModelOn(threadId, point.provider), ...account };
     }
     return { thread, turn, point, returnsTo, snapshot: { repo: turn.repo, commit, head: turn.head, skipped, written: undoing ? turn.rollback?.after : undefined } };
   }
@@ -198,9 +200,9 @@ export class Rollbacks {
     }
   }
 
-  private async copySession(thread: Thread, point: FinishedTurn): Promise<string> {
+  private async copySession(thread: Thread, point: FinishedTurn, account: AccountKey): Promise<string> {
     try {
-      const copy = await this.host.forkSession(point.provider, thread.cwd, point);
+      const copy = await this.host.forkSession(point.provider, thread.cwd, point, account);
       // Even if the rollback is refused now: an imported session's copy would look like one started in a terminal.
       this.store.ownSession(copy);
       return copy;
@@ -232,8 +234,9 @@ export class Rollbacks {
       await setStaged(cwd, head === snapshot.head ? (turn.rollback?.index ?? null) : null);
       if (!point) event = this.store.undoRollback(id, turn.seq);
       else {
-        event = this.store.rollBack(id, { to: point.resultSeq, prompt: turn.prompt, ...(returnsTo && { from: { provider: thread.provider, model: thread.model }, ...returnsTo }) }, {
+        event = this.store.rollBack(id, { to: point.resultSeq, prompt: turn.prompt, ...(returnsTo && { from: leaving(thread), provider: returnsTo.provider, model: returnsTo.model }) }, {
           provider: point.provider, model: returnsTo ? returnsTo.model : thread.model, sessionId: session!, from: point.sessionId,
+          account: (returnsTo ?? thread).account, accountPinned: (returnsTo ?? thread).accountPinned,
           note: rollbackNote(commits, plan.left) + this.host.compactionNote(id, point),
         });
       }

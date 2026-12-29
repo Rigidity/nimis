@@ -29,7 +29,7 @@ vi.mock("./firstLoad", () => ({ useLoadOnce: (load: () => Promise<void>) => void
 vi.mock("./alerts", () => ({ useWindowFocused: () => page.focused }));
 
 const ID = pairedId("trust", "t1");
-const settings = { voice: {}, autoRead: "all" } as unknown as Settings;
+const settings = { voice: {}, autoRead: "all", accounts: [{ key: "claude:here" }] } as unknown as Settings;
 const thread = { id: "t1", projectId: "p", title: "Work", status: "idle", links: [], attentionAt: 7 } as unknown as Thread;
 const directory = { grant: "g", control: true, projects: [{ id: "p", name: "demo", path: "/demo" }], threads: [thread], tasks: {} } as unknown as DesktopDirectory;
 const peer = { trustId: "trust", device: "studio-device", name: "Studio", online: true, features: [PAIRED_CALLS_FEATURE], directory } as unknown as DesktopState;
@@ -109,6 +109,8 @@ it("forks the thread its computer knows, and goes by that computer's settings", 
   const onFork = vi.fn();
   const { props, close } = show({}, { onFork, settings: { ...settings, bypassAsks: "ask" } });
   expect(props.settings).toMatchObject({ voice: {}, bypassAsks: "approve" });
+  // Its accounts aren't shared, and this computer's aren't the thread's.
+  expect((props.settings as Settings).accounts).toBeUndefined();
   (props.onFork as (...args: unknown[]) => void)("p", ID, 3);
   expect(onFork).toHaveBeenCalledWith("p", "t1", 3);
   close();
@@ -146,6 +148,7 @@ it("opens a thread started there by the id its computer knows, and holds another
   page.loaded = { settings: { branchPrefix: "there/" }, usage: { claude: "theirs" }, templates: [{ id: "x" }] };
   start();
   expect(page.props).toMatchObject({ held: false, machine: "Studio", settings: { voice: {}, branchPrefix: "there/" }, usage: { claude: "theirs" }, templates: [{ id: "x" }] });
+  expect((page.props.settings as Settings).accounts).toBeUndefined();
   (page.props.onCreated as (thread: unknown, here: boolean) => void)({ id: pairedId("trust", "t2"), title: "New" }, true);
   expect(open).toHaveBeenCalledWith("t2");
   // The user has gone elsewhere meanwhile, so it's only mentioned.

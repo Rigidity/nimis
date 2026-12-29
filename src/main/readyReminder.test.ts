@@ -66,7 +66,7 @@ it("waits out a provider usage stop before spending the one reminder", async () 
   const t = await fixture();
   const provider = t.thread(t.worker)!.provider;
   const stops = t.backend["usageStops"];
-  stops[provider] = { provider, percent: 90, liftsAt: null,
+  stops[provider] = { name: "Claude Code", percent: 90, liftsAt: null,
     window: { id: "seven_day", utilization: 0.95, resetsAt: null, status: "allowed" } };
   t.pass();
   await t.refresh();

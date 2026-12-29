@@ -13,6 +13,7 @@ import type { SessionChild } from "./sessionProcesses";
 import type { ReturnedCall } from "./slotRuns";
 import type { Transcript } from "./resume";
 import { ASSISTANT_INSTRUCTIONS } from "./assistant";
+import type { AccountLogin } from "./accounts";
 
 /**
  * Tools that act on the user's message the current turn answers. Only the
@@ -130,6 +131,10 @@ export interface RunnerHooks {
   suggestReplies?: boolean;
   /** Added to the session's environment, which its commands inherit (see buildJobsEnv). */
   env?: Record<string, string>;
+  /** The added account the session runs on, which it confirms before anything is sent. The provider's existing sign-in without it. */
+  account?: AccountLogin;
+  /** The folder of added accounts, which a Codex sandbox that hides sign-ins hides too. */
+  accountsRoot?: string;
   /** Starts a new session even for a fork without one: the thread moved here from another provider, with a handoff. */
   freshSession?: boolean;
   onEvent(event: AgentEvent): void;
@@ -299,8 +304,8 @@ export function deferredRunner(ready: Promise<unknown>, make: () => AgentRunner,
   };
 }
 
-/** Reads what a session's transcript shows it received; nothing if the transcript can't be found. */
-export type TranscriptReader = (thread: Pick<Thread, "provider" | "sessionId" | "cwd">) => Promise<Transcript>;
+/** Reads what a session's transcript shows it received; nothing if the transcript can't be found. `home` is its account's folder, if that was added. */
+export type TranscriptReader = (thread: Pick<Thread, "provider" | "sessionId" | "cwd">, home?: string) => Promise<Transcript>;
 
 /** A thread as its session is started, with what only nimis's settings say about it. */
 export type SessionThread = Thread & { assistantInstructions?: string; questionStep?: QuestionMode };

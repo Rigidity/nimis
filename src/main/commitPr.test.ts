@@ -1,6 +1,6 @@
 import { chmodSync, mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { FakeGitHub } from "../sandbox/fakeGitHub";
 import { FakeTitler } from "../sandbox/fakeTitler";
 import { commit, isAlive, makeBackend, makeClone, sh, tempDir, waitFor, waitForPid } from "../test/helpers";
@@ -36,6 +36,24 @@ const hook = (clone: string, name: string, script: string) => {
 };
 
 describe("Commit & PR", () => {
+  it("has its text written on the thread's own account", async () => {
+    const t = await setup();
+    const work = t.backend.addAccount("claude", "Work");
+    await t.backend.checkAccount(work);
+    const thread = await t.backend.createThread({ projectId: t.backend.listProjects()[0].id, prompt: "quiet add a fern", workspace: "worktree", provider: "claude", account: work });
+    await waitFor(() => t.statusOf(thread.id) === "idle" && !t.backend.titlingThreads().length, "the turn and naming");
+    writeFileSync(join(t.thread(thread.id)!.cwd, "fern.txt"), "green\n");
+    const complete = vi.spyOn(t.titler, "complete");
+    expect((await t.backend.draftCommitPr(thread.id)).note).toBeNull();
+    expect(complete.mock.calls.map(([, , , model]) => model.login?.key)).toEqual([work]);
+    // Turned off, it writes no more.
+    complete.mockImplementationOnce((_system, _input, signal) => new Promise((_resolve, reject) => {
+      signal.addEventListener("abort", () => reject(signal.reason));
+      t.backend.updateAccount(work, { off: true });
+    }));
+    expect((await t.backend.draftCommitPr(thread.id)).note).toContain("its account was stopped");
+  });
+
   it("writes the text from the thread, the template and the user's instructions, then commits, pushes and opens a linked PR", async () => {
     const t = await setup();
     await t.backend.updateSettings({ commitInstructions: "Use Conventional Commits." });

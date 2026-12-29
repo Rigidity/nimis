@@ -14,7 +14,7 @@ Look under **Settings → Storage and updates** to manage storage. Settling move
 
 ## Running agents
 
-The desktop app talks to your configured tools and services. It doesn’t route your sessions through a Rigid Network LLC account. Agent providers may receive prompts, images, code, commands, results and conversation context. Automatic titles, summaries and follow-up work can make additional requests. Your sign-in, plan and provider settings affect processing and retention. See [Claude Code data usage](https://code.claude.com/docs/en/data-usage) and [Codex account controls](https://developers.openai.com/codex/auth/).
+The desktop app talks to your configured tools and services. It doesn’t route your sessions through a Rigid Network LLC account. Agent providers may receive prompts, images, code, commands, results and conversation context. Automatic titles, summaries and follow-up work can make additional requests. Your sign-in, plan and provider settings affect processing and retention. If you add a second account, its provider keeps that sign-in in a folder under `~/.nimis/accounts`. Nimis stores a one-way fingerprint of who is signed in, to notice changes. Removing the account leaves the folder. See [Claude Code data usage](https://code.claude.com/docs/en/data-usage) and [Codex account controls](https://developers.openai.com/codex/auth/).
 
 ## Other connections
 

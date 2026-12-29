@@ -223,15 +223,22 @@ describe("schedules", () => {
 
   /** Stops Claude's work at the usage limit, as another thread's turn reports usage past it. */
   async function stopAtLimit(t: Awaited<ReturnType<typeof owned>>) {
-    const other = await t.backend.createThread({ projectId: t.project.id, prompt: "hello", workspace: "local" });
+    const other = await t.backend.createThread({ projectId: t.project.id, prompt: "hello", workspace: "local", account: "claude" });
     await waitFor(() => t.statusOf(other.id) === "idle", "a turn that reports usage");
     await t.backend.updateSettings({ usageStopPercent: 10 });
     expect(() => t.backend.sendMessage(other.id, "more")).toThrow(/weekly limit/);
     return other;
   }
 
-  it.each(["cron", "once", "worker"] as const)("runs an assistant follow-up due during a usage stop once, after the reset (%s)", async (kind) => {
+  it.each(["cron", "once", "worker", "cron with a second account", "once with a second account"] as const)("runs an assistant follow-up due during a usage stop once, after the reset (%s)", async (which) => {
+    const kind = which.split(" ")[0] as "cron" | "once" | "worker";
     const t = kind === "worker" ? await roleSchedule("claude") : await owned();
+    if (which !== kind) {
+      // Automatic could use it for a new thread, but the assistant stays on the existing sign-in.
+      const spare = t.backend.addAccount("claude", "Spare");
+      await t.backend.checkAccount(spare);
+      t.backend.updateAccount(spare, { automatic: true });
+    }
     const inputs = () => t.backend.getEvents(t.owner.id).filter((e) => e.event.kind === "user").length;
     if (kind !== "worker") {
       // An idle session, which the stop closes.
@@ -270,6 +277,19 @@ describe("schedules", () => {
     expect(t.store.getSchedule(s.id)).toMatchObject({ lastThreadId: t.owner.id, lastError: null });
     await waitFor(() => t.statusOf(t.owner.id) === "idle", "the follow-up");
     await t.backend.shutdown();
+  });
+
+  it("starts a due worker on another account Automatic may use while its owner's is stopped", async () => {
+    const t = await roleSchedule("claude");
+    const spare = t.backend.addAccount("claude", "Spare");
+    await t.backend.checkAccount(spare);
+    t.backend.updateAccount(spare, { automatic: true });
+    const s = t.backend.createSchedule(t.task);
+    await stopAtLimit(t);
+    const had = new Set(t.backend.listThreads().map((x) => x.id));
+    await t.backend.runScheduleNow(s.id);
+    await waitFor(() => t.backend.listThreads().some((x) => !had.has(x.id)), "the worker");
+    expect(t.backend.listThreads().find((x) => !had.has(x.id))).toMatchObject({ account: spare });
   });
 
   it("defers a worker when its owner is snoozed during lookup and rejects an overdue workspace change", async () => {
@@ -1466,7 +1486,7 @@ describe("the schedule timer", () => {
       followUpInput: () => { throw new Error("Unexpected delegated follow-up"); },
       checkParticipants: () => { throw new Error("Unexpected delegated follow-up"); },
       assistantRevision: () => { throw new Error("Unexpected assistant schedule"); },
-      followUpReady: () => false, usageStopped: () => false,
+      followUpReady: () => false, usageStopped: () => false, checkAccount: () => {}, keptAccount: () => undefined, staysOn: () => undefined,
       getThread: () => undefined,
       createThread: async (input) => {
         started.push(input.prompt);

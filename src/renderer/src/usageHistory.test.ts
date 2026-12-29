@@ -1,12 +1,12 @@
 import { describe, expect, it } from "vitest";
 import type { TurnUsage } from "@shared/types";
-import { codexDays, dayStart, formatMeasure, summarizeUsage, TOP_THREADS, usageMeasures } from "./usageHistory";
+import { accountHistory, codexDays, dayStart, formatMeasure, summarizeUsage, TOP_THREADS, usageMeasures } from "./usageHistory";
 
 const NOW = new Date(2026, 11, 11, 15, 0).getTime();
 const HOUR = 3_600_000;
 
 function turn(patch: Partial<TurnUsage>): TurnUsage {
-  return { threadId: "t1", projectId: "p1", threadTitle: "Thread", threadExists: true, projectName: "Project", at: NOW, costUsd: 0.1, shares: {}, provider: "claude", ...patch };
+  return { threadId: "t1", projectId: "p1", threadTitle: "Thread", threadExists: true, projectName: "Project", at: NOW, costUsd: 0.1, shares: {}, provider: "claude", account: "claude", ...patch };
 }
 
 describe("usageMeasures", () => {
@@ -24,6 +24,19 @@ describe("usageMeasures", () => {
     expect(usageMeasures([turn({ shares: {} }), turn({ shares: null })])).toEqual([{ kind: "cost" }]);
     expect(usageMeasures([])).toEqual([{ kind: "cost" }]);
   });
+});
+
+it("shows one account's turns, or every account's by cost alone", () => {
+  const [own, work] = [turn({ shares: { seven_day: 0.01 } }), turn({ shares: { seven_day: 0.02 }, account: "claude:work" })];
+  const week = { kind: "share", windowId: "seven_day" };
+  expect(accountHistory([own], undefined)).toMatchObject({ turns: [own], measures: [week, { kind: "cost" }] });
+  // Shares of two accounts' limits don't add up.
+  expect(accountHistory([own, work], undefined)).toEqual({ used: ["claude", "claude:work"], account: undefined, turns: [own, work], limits: true, measures: [{ kind: "cost" }] });
+  expect(accountHistory([own, work], "claude:work")).toMatchObject({ account: "claude:work", turns: [work], measures: [week, { kind: "cost" }] });
+  // Without estimates, there's no account to pick to see one.
+  expect(accountHistory([turn({ shares: null }), turn({ shares: null, account: "claude:work" })], undefined)).toMatchObject({ limits: false });
+  // One that has nothing in the range isn't picked.
+  expect(accountHistory([own], "claude:work")).toMatchObject({ account: undefined, turns: [own] });
 });
 
 describe("summarizeUsage", () => {
@@ -105,8 +118,8 @@ describe("codexDays", () => {
     expect(tokens[1].input).toBe(20);
   });
   it("keeps missing days, observed zeroes and resets distinct and never adds snapshots", () => {
-    const before = { source: "report" as const, at: NOW - HOUR, windowId: "five_hour", utilization: 0.96, resetsAt: NOW - 1 };
-    const after = { source: "report" as const, at: NOW, windowId: "five_hour", utilization: 0, resetsAt: NOW + 5 * HOUR };
+    const before = { source: "report" as const, account: "codex" as const, at: NOW - HOUR, windowId: "five_hour", utilization: 0.96, resetsAt: NOW - 1 };
+    const after = { source: "report" as const, account: "codex" as const, at: NOW, windowId: "five_hour", utilization: 0, resetsAt: NOW + 5 * HOUR };
     const weekly = { ...after, windowId: "seven_day", utilization: 0.45, resetsAt: null };
     const legacy = { ...weekly, source: "summary" as const, utilization: 0.95 };
     const { rows, windows } = codexDays({
@@ -120,5 +133,10 @@ describe("codexDays", () => {
     expect(rows[0].snapshots.get("seven_day")).toEqual([weekly]);
     expect(rows[1].snapshots.size).toBe(0);
     expect(codexDays({ snapshots: [], tokens: [] }, 7, NOW).windows).toEqual([]);
+    // Each account has its own limits.
+    const work = { ...weekly, account: "codex:work" as const, utilization: 0.1 };
+    const both = codexDays({ tokens: [], snapshots: [weekly, work] }, 1, NOW);
+    expect(both.windows.map((w) => [w.key, w.account])).toEqual([["seven_day", "codex"], ["seven_day@codex:work", "codex:work"]]);
+    expect(both.rows[0].snapshots.get("seven_day@codex:work")).toEqual([work]);
   });
 });

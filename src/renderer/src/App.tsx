@@ -3,6 +3,7 @@ import { autoReadAllowed } from "@shared/attention";
 import { ASSISTANT_ORDER, foldedMacs, linkedNeeds, draftsKey, machines, macSection, ordered, remoteClient, searchMacs, sectionNeeds, useLayout, withAssistantOrder } from "./sidebarLayout";
 import { PrivateThreads } from "./PrivateThreads";
 import { NO_PROJECT, generalTasks } from "@shared/types";
+import { withOwnerSettings } from "@shared/pairedCalls";
 import { CodexModels, useModelDiscovery } from "./codexModels";
 import { ArrowDownWideNarrow, CalendarClock, ChevronLeft, ChevronRight, FolderPlus, Plus, Search, Settings as SettingsIcon } from "lucide-react";
 import { Profiler, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
@@ -452,7 +453,7 @@ export function App() {
       {!narrow && remoteApp && <DashboardButton needs={needs} current={atDashboard} onOpen={openDashboard} />}
       {!narrow && <ComputerStats />}
       {activitySummary}
-      <UsageMeter usage={usage} stopPercent={settings?.usageStopPercent ?? null} onOpenHistory={(provider) => setView({ kind: "usage-history", provider })} />
+      <UsageMeter usage={usage} accounts={settings?.accounts} stopPercent={settings?.usageStopPercent ?? null} onOpenHistory={(provider) => setView({ kind: "usage-history", provider })} />
     </>
   );
 
@@ -756,7 +757,7 @@ export function App() {
         {view.kind === "settings" && settings && (
           <SettingsView
             settings={settings}
-            onPlan={Object.keys(usage).length > 0}
+            onPlan={Object.values(usage).some((u) => !!u?.windows.length)}
             syncSettings={syncSettings}
             usage={usage}
             projects={registered}
@@ -772,7 +773,7 @@ export function App() {
         )}
         {view.kind === "usage-history" && (
           <FormPage title="Usage history" subtitle={HISTORY_SUBTITLES[view.provider]}>
-            <UsageHistoryView provider={view.provider} onProviderChange={(provider) => setView({ kind: "usage-history", provider })} onOpenThread={(threadId) => setView({ kind: "thread", threadId })} />
+            <UsageHistoryView accounts={settings?.accounts} provider={view.provider} onProviderChange={(provider) => setView({ kind: "usage-history", provider })} onOpenThread={(threadId) => setView({ kind: "thread", threadId })} />
           </FormPage>
         )}
       </main>
@@ -817,7 +818,7 @@ export function App() {
         openDashboard={openDashboard}
         isSeen={isSeen}
         settings={settings}
-        threadSettings={peerThread?.page ? settings && { ...settings, ...peerThread.page.settings } : settings}
+        threadSettings={peerThread?.page ? settings && withOwnerSettings(settings, peerThread.page.settings) : settings}
         defaultProjectId={view.kind === "peer" ? null : defaultProjectId}
         openThread={(threadId) => setView({ kind: "thread", threadId })}
         newThread={newHere}

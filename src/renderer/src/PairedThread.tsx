@@ -6,7 +6,7 @@ import { type ReactNode, type RefObject, useCallback, useContext, useEffect, use
 import { toast } from "sonner";
 import { autoReadAllowed } from "@shared/attention";
 import type { DesktopDirectory, DesktopState } from "@shared/desktop";
-import type { ComputerSettings } from "@shared/pairedCalls";
+import { type ComputerSettings, withOwnerSettings } from "@shared/pairedCalls";
 import type { PromptTemplate } from "@shared/templates";
 import { type ProviderUsage, type Settings, type Thread, type Workspace } from "@shared/types";
 import { Owner } from "./decisionOwner";
@@ -114,7 +114,7 @@ export function PairedThread({ id, focus, settings, attentionSettings, loadRemot
 
   // How it runs is up to its own computer; how it looks here is up to this one.
   const owner = page?.settings;
-  const merged = useMemo(() => (settings && owner ? { ...settings, ...owner } : null), [settings, owner]);
+  const merged = useMemo(() => (settings && owner ? withOwnerSettings(settings, owner) : null), [settings, owner]);
   const project = directory.projects.find((p) => p.id === thread?.projectId);
   const listed = directory.threads.find((t) => t.id === id);
   const familyKey = listed ? JSON.stringify(threadFamily(directory.threads, listed)) : "";
@@ -213,7 +213,7 @@ export function PairedNewThread({ projectId, fork, request, workspace, settings,
         templatesLoaded
         syncTemplate={async () => {}}
         projects={directory.projects}
-        settings={{ ...settings, ...owner.settings }}
+        settings={withOwnerSettings(settings, owner.settings)}
         usage={owner.usage}
         machine={host.name}
         held={host.blocked || !!unconfirmed}

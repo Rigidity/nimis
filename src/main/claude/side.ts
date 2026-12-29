@@ -5,6 +5,8 @@ import { resolve, sep } from "node:path";
 import { realPath } from "../git";
 import { withinFolder } from "../insideFolder";
 import type { SideHooks, SideRequest } from "../sideChat";
+import { accountEnv } from "../accounts";
+import { accountSettings, confirmed } from "./account";
 import { liveClaudeEvents } from "./events";
 import { spawnClaudeCode, type StderrTail, withStderr } from "./runner";
 
@@ -46,7 +48,7 @@ export function sideOptions(request: SideRequest) {
     mcpServers: {},
     strictMcpConfig: true,
     settingSources: ["user" as const],
-    settings: { disableAllHooks: true, disableSkillShellExecution: true },
+    settings: { disableAllHooks: true, disableSkillShellExecution: true, ...accountSettings(request.account) },
     // As every version of Claude Code takes them. Nothing in them is secret.
     settingsDelivery: "argv" as const,
     extraArgs: { "disable-slash-commands": null },
@@ -81,12 +83,12 @@ export async function askClaudeSide(request: SideRequest, hooks: SideHooks): Pro
   const stderr: StderrTail = { tail: "" };
   let exited: Promise<void> = Promise.resolve();
   try {
-    const q = query({
-      prompt: request.prompt,
+    const q = confirmed(request.account, request.prompt, (prompt) => query({
+      prompt,
       options: {
         ...sideOptions(request),
         abortController,
-        spawnClaudeCodeProcess: (options) => spawnClaudeCode(options, stderr, (child) => {
+        spawnClaudeCodeProcess: (options) => spawnClaudeCode({ ...options, env: { ...options.env, ...accountEnv(request.account) } }, stderr, (child) => {
           exited = new Promise((done) => {
             child.once("exit", done);
             // One that couldn't be started never exits. Stopping one that did is an error too, before it has exited.
@@ -95,7 +97,7 @@ export async function askClaudeSide(request: SideRequest, hooks: SideHooks): Pro
           hooks.track?.(child);
         }),
       },
-    });
+    }));
     const events = liveClaudeEvents();
     for await (const message of q) for (const event of events(message)) hooks.onEvent(event);
   } catch (err) {

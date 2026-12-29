@@ -6,6 +6,7 @@ import {
   chooseWorkerModel,
   DEFAULT_WORKER_MODELS,
   nextChoice,
+  providerUnavailable,
   turnedOn,
   weighChoice,
   windowCountsFor,
@@ -387,4 +388,14 @@ describe("checkWorkerModels", () => {
     expect(checkWorkerModels({ ...rules, enabled: false, minEffort: "x" }, false)).toEqual(DEFAULT_WORKER_MODELS);
     expect(checkWorkerModels(DEFAULT_WORKER_MODELS)).toEqual(DEFAULT_WORKER_MODELS);
   });
+});
+
+it("says why a provider can't start work: it's off, not here, or has no account that can", () => {
+  const why = (over: Partial<Parameters<typeof providerUnavailable>[1]>) => providerUnavailable("claude", { providers: ["claude"], halted: null, ...over });
+  expect(why({})).toBeNull();
+  expect(why({ providers: [], halted: { why: "Stopped.", stopped: true } })).toBe("Claude Code is turned off");
+  expect(why({ installed: () => false })).toBe("Claude Code isn't installed");
+  expect(why({ halted: { why: "Every account is stopped.", stopped: true } })).toBe("Claude Code's work is stopped at its usage limit");
+  expect(why({ halted: { why: "Work is stopped.", stopped: true, name: "Claude Code (Work)" } })).toBe("Claude Code (Work)'s work is stopped at its usage limit");
+  expect(why({ halted: { why: "Claude Code (Work) is turned off.", stopped: false } })).toBe("Claude Code (Work) is turned off");
 });

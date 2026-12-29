@@ -504,6 +504,42 @@ it("shares only the settings the page needs, and the project's own templates", a
   expect(await names(other.id)).toEqual(["Everywhere"]);
 });
 
+it("tells nothing of its accounts, and gives each thread the usage it goes by", async () => {
+  const { b, target, x, fetch, send, start } = await linked();
+  await b.backend.updateSettings({ providers: ["claude", "codex"], usageStopPercent: 80 });
+  const spare = b.backend.addAccount("claude", "Heron");
+  const work = b.backend.addAccount("claude", "Heron two");
+  for (const key of [spare, work]) {
+    await b.backend.checkAccount(key);
+    b.backend.updateAccount(key, { automatic: true });
+  }
+  const used = (weekly: number, resets: number) => ({ windows: [{ id: "seven_day", utilization: weekly, resetsAt: Date.now() + resets * 3600_000, status: "allowed" }] });
+  const report = (key: string, weekly: number, resets: number) => b.backend["recordPlanUsage"](key as never, used(weekly, resets) as never, true);
+  // Its turn reports some of its own.
+  const id = await start({ account: work });
+  report("claude", 0.9, 9);
+  report(spare, 0.3, 5);
+  report(work, 0.6, 7);
+  const weekly = (usage: unknown) => Object.entries(usage as Record<string, { windows: { utilization: number }[] }>).map(([key, { windows }]) => [key, windows[0]!.utilization]);
+  const read = await x.ui({ op: "thread", ...target(), request: { kind: "read", id, after: 0 } });
+  expect(weekly(read.conversation!.page!.usage)).toEqual([["claude", 0.6]]);
+  // A new thread would go to one that isn't stopped, and with all of them stopped, to the first that starts again.
+  expect(weekly(await fetch(b.project.id, "getUsage"))).toEqual([["claude", 0.3]]);
+  report(spare, 0.95, 5);
+  report(work, 0.85, 3);
+  expect(weekly(await fetch(b.project.id, "getUsage"))).toEqual([["claude", 0.85]]);
+  const settings = await fetch(b.project.id, "getSettings");
+  const preview = await fetch(id, "previewProviderSwitch", "codex");
+  expect(b.backend.previewProviderSwitch(id, "codex")).toHaveProperty("account", "codex");
+  expect(preview).not.toHaveProperty("account");
+  // Why something can't be done says which provider it is.
+  b.backend.updateAccount(work, { off: true });
+  const { outcome } = await send(id, "sendMessage", ["go on"]);
+  expect(outcome).toMatchObject({ state: "failed", error: expect.stringMatching(/^Claude Code is turned off\./) });
+  const after = await x.ui({ op: "thread", ...target(), request: { kind: "read", id, after: 0 } });
+  expect(JSON.stringify([read, settings, preview, outcome, after, x.state().directory])).not.toMatch(/Heron|claude:/);
+});
+
 it("does a call once, and finds out how it went when the answer was lost", async () => {
   const { b, x, y, fetch, send, start, target } = await linked();
   const id = await start();

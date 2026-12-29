@@ -59,7 +59,7 @@ export interface DashboardHost {
   /** Settles the thread if only its question kept it from settling. */
   autoSettle(threadId: string): void;
   /** Starts a thread on this message, which can be `hidden` from linked desktops. Reports it through `delivered`. */
-  createThread(projectId: string, text: string, title: string, answers: DashboardReply[], hidden: boolean): Promise<Thread>;
+  createThread(projectId: string, text: string, title: string, answers: DashboardReply[], hidden: boolean, creator: string): Promise<Thread>;
   /** Starts the thread an agent suggested (see DashboardNotes.start). */
   startSuggestion(id: string): Promise<Thread>;
 }
@@ -270,7 +270,7 @@ export class Dashboard {
       const project = this.store.getProject(item.projectId)?.assistant ? NO_PROJECT : item.projectId;
       // Its title could repeat a question from a hidden or deleted thread.
       const thread = await this.host.createThread(project, answersMessage([this.told(item, answer, "it's gone")]), item.body.question, [this.reply(item, answer)],
-        this.store.hasHiddenThreads());
+        this.store.hasHiddenThreads(), dashboard.author(id));
       dashboard.takeOut(id);
       return thread;
     } catch (err) {

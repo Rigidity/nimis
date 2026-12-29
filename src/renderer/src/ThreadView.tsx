@@ -1,6 +1,6 @@
 import { CLEANUP_QUEUED, NO_PROJECT, queueHeld, TURN_BOUNDARY_KINDS } from "@shared/types";
 import { useCodexModels } from "./codexModels";
-import { AlarmClock, AlarmClockOff, ArrowRightLeft, Bot, ChevronDown, CircleCheck, Cpu, Ellipsis, FileDiff, GitBranch, GitFork, GitPullRequestArrow, Globe, HardDrive, Images, MessageCircleQuestion, MessageSquare, Monitor, Pencil, Sparkles, Trash2, TriangleAlert, Undo2 } from "lucide-react";
+import { AlarmClock, AlarmClockOff, ArrowRightLeft, Bot, ChevronDown, CircleCheck, Cpu, Ellipsis, FileDiff, GitBranch, GitFork, GitPullRequestArrow, Globe, HardDrive, Images, MessageCircleQuestion, MessageSquare, Monitor, Pencil, Sparkles, Trash2, TriangleAlert, Undo2, UserRound } from "lucide-react";
 import { memo, Profiler, type ReactNode, type RefObject, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
 import { useAsked } from "./dashboardItems";
 import { toast } from "sonner";
@@ -44,6 +44,7 @@ import { Label } from "@/components/ui/label";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { cn } from "@/lib/utils";
+import { accountLabel, accountsOf, isExisting, threadAccount } from "@shared/accounts";
 import { agentName, capabilities, type ProviderId, providerLabel } from "@shared/providers";
 import { AlreadyShown, errorText, NoAnswer, showError } from "./errors";
 import { Lockable } from "./Lockable";
@@ -529,8 +530,15 @@ export const ThreadView = memo(function ThreadView({
                 {modelLabel(thread.activeSettings ? thread.activeSettings.model ?? "Default" : thread.model, codexModels)}
               </span>
             )}
+            {accountsOf(thread.provider, settings?.accounts).length > 1 && (
+              <span className="flex min-w-0 items-center gap-1.5" title={`${providerLabel(thread.provider)} account. ${isExisting(threadAccount(thread)) ? `Whoever ${agentName(thread.provider)} is signed in as in your terminal.` : "A thread stays on its account."}`}>
+                <UserRound className="shrink-0" />
+                <span className="sr-only">{providerLabel(thread.provider)} account:</span>
+                <span className="max-w-40 truncate">{accountLabel(threadAccount(thread), settings?.accounts)}</span>
+              </span>
+            )}
             {/* On a plan, usage is measured against limits rather than in dollars. */}
-            {!usage[thread.provider] && thread.costUsd > 0 && <span className="tabular-nums">${thread.costUsd.toFixed(2)}</span>}
+            {!usage[threadAccount(thread)]?.windows.length && thread.costUsd > 0 && <span className="tabular-nums">${thread.costUsd.toFixed(2)}</span>}
             {/* What an assistant remembers and follows is only on its own computer. */}
             {thread.assistantId && offered(thread.id, "getAssistantMemory") && <AssistantMemory key={thread.id} assistantId={thread.assistantId} threadId={thread.id} openThread={onOpenThread} />}
             {thread.assistant && offered(thread.id, "getAssistantTracking") && <AssistantTracking thread={thread} />}
@@ -650,7 +658,7 @@ export const ThreadView = memo(function ThreadView({
             <LinksContext.Provider value={linksContext}>
             <QueuePanel key={thread.id} locked={locked} codex={thread.provider === "codex"} threadId={thread.id} load={queueLoad} busy={busy || settingUp} waiting={thread.resumeWait && resumeWaitText(thread.resumeWait, host?.name)} canSend={canSend} onError={showError} />
             </LinksContext.Provider>
-            <UsageStopBanner provider={thread.provider} usage={usage} stopPercent={settings?.usageStopPercent ?? null} machine={host?.name} />
+            <UsageStopBanner provider={thread.provider} account={threadAccount(thread)} accounts={settings?.accounts} usage={usage} stopPercent={settings?.usageStopPercent ?? null} machine={host?.name} />
             {showIdleCompactNotice(thread.provider, thread.assistant, settings?.assistantHandoff) && (
               <CompactNotice threadId={thread.id} events={events} show={capabilities(thread.provider).compact && !busy && !compacting && canSend && thread.settledAt === null} />
             )}

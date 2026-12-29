@@ -1,4 +1,6 @@
+import { type AccountKey, accountProvider } from "@shared/accounts";
 import { ownWords } from "@shared/messageRefs";
+import { type ProviderId, providerLabel, providerOfModel } from "@shared/providers";
 import { statSync } from "node:fs";
 import type { RequestedFollowUp } from "./scheduleTools";
 import { isOrdinary } from "@shared/privacy";
@@ -54,6 +56,12 @@ function sender(owner: string) {
 
 type Delegation = { owner: string; ceiling: PermissionMode };
 
+/** What settles the account of a schedule's new threads. */
+export type StartsThreads = Pick<Schedule, "creatorId" | "model"> & Pick<ScheduleInput, "threadId" | "route">;
+
+/** Whether each run starts a new thread. */
+export const startsThreads = (s: Pick<ScheduleInput, "threadId" | "route">): boolean => (s.route ? s.route.delivery === "worker" : s.threadId === null);
+
 /** What the scheduler needs from the backend to run a schedule. */
 export interface ScheduleHost {
   now(): number;
@@ -62,8 +70,14 @@ export interface ScheduleHost {
   createThread(input: CreateThreadInput, scheduled: ScheduledInput, owner?: string, recheck?: () => void, creatorId?: string, action?: "run"): Promise<Thread>;
   /** False waits for transient work, an exception pauses for user review. */
   followUpReady(thread: Thread, requireIdle: boolean, queuedId?: string, continuing?: string): boolean;
-  /** Whether the thread can't work until its usage limit resets. */
-  usageStopped(thread: Thread): boolean;
+  /** Throws unless new threads can run with the model on the account. */
+  checkAccount(account: AccountKey, model: string): void;
+  /** The account a thread's work on the provider has to stay on, if there is one. */
+  keptAccount(threadId: string | undefined, provider: ProviderId): AccountKey | undefined;
+  /** The account a schedule's new threads have to stay on, like other work of the thread that set it up, if there is one. */
+  staysOn(schedule: StartsThreads): AccountKey | undefined;
+  /** Whether the thread, or a worker it starts for `worker`, can't work until a usage limit resets. Throws when its account can't be used, which the user has to change. */
+  usageStopped(thread: Thread, worker?: Schedule): boolean;
   recovering(id: string): boolean;
   followUpInput(request: RequestedFollowUp): ScheduleInput;
   inbound?(id: string): boolean;
@@ -297,7 +311,7 @@ export class Scheduler {
     if (userRequested && !(d && d.owner === owner && !d.edited)) {
       const s = this.requestedSchedule(id, owner, expected);
       if (s.projectId !== request.projectId) throw new Error("Cannot change project.");
-      const input = this.requested(request);
+      const input = this.keepAccount(owner, s, this.requested(request));
       const caller = this.owner(owner, s.projectId);
       if (!input.route) {
         this.authorize(owner, caller.permissionMode, input, true);
@@ -310,9 +324,28 @@ export class Scheduler {
     }
     const { s, ceiling } = this.managed(id, owner, expected, USER_HINT);
     if (s.projectId !== request.projectId) throw new Error("Cannot change project.");
-    const input = this.requested(request);
+    const input = this.keepAccount(owner, s, this.requested(request));
     if (!input.route) this.authorize(owner, ceiling, input);
     return this.update(id, input, true, userRequested);
+  }
+
+  /**
+   * An agent can't pick a schedule's account, nor make a change that the user's pick wouldn't outlast. One whose
+   * own work stays on an account can't write what another one is sent, nor have what a schedule sends go to
+   * another one, as it may have written that in an earlier change.
+   */
+  private keepAccount(caller: string, s: Schedule, input: ScheduleInput): ScheduleInput {
+    const provider = providerOfModel(input.model);
+    const next = { ...s, route: undefined, ...input };
+    const redirected = !startsThreads(s) || provider !== providerOfModel(s.model);
+    const own = startsThreads(next) && (redirected || input.prompt.trim() !== s.prompt) ? this.host.keptAccount(caller, provider) : undefined;
+    if (own && own !== (s.account ?? this.host.staysOn(next))) {
+      throw new Error("This thread's work stays on its account, and this schedule doesn't. Ask the user to make this change in Schedules.");
+    }
+    if (s.account && (input.threadId !== null || provider !== accountProvider(s.account))) {
+      throw new Error(`The user picked a ${providerLabel(accountProvider(s.account))} account for this schedule's new threads. Ask them to make this change in Schedules.`);
+    }
+    return { ...input, account: s.account };
   }
 
   /** `userRequested` extends this to every schedule. */
@@ -351,6 +384,14 @@ export class Scheduler {
 
   preview(when: ScheduleInput["when"]): number {
     return this.nextFrom({ when }, this.host.now());
+  }
+
+  /** What the user sees: each with the account it stays on, if nobody picked that. */
+  shown(): Schedule[] {
+    return this.list().map((s) => {
+      const staysOn = s.account ? undefined : this.host.staysOn(s);
+      return staysOn ? { ...s, staysOn } : s;
+    });
   }
 
   list(): Schedule[] {
@@ -522,8 +563,10 @@ export class Scheduler {
     if (startsWithCompact(prompt)) throw new Error("Cannot schedule compaction.");
     const name = input.name.trim() || ownWords(prompt).trim().split("\n")[0].slice(0, 60);
     const { projectId, threadId, workspace, permissionMode, effort } = input;
+    const account = threadId === null && !route ? input.account : undefined;
+    if (account !== undefined && (account !== previous?.account || input.model.trim() !== previous?.model)) this.host.checkAccount(account, input.model.trim());
     const checked: Omit<ScheduleInput, "route"> & Pick<Schedule, "route"> = {
-      ...(route && { route }), projectId, threadId, workspace: projectId === NO_PROJECT ? "local" : workspace, permissionMode: binding?.owner.permissionMode ?? permissionMode, effort, name, prompt, when, model: input.model.trim(),
+      ...(route && { route }), projectId, threadId, workspace: projectId === NO_PROJECT ? "local" : workspace, permissionMode: binding?.owner.permissionMode ?? permissionMode, effort, name, prompt, when, model: input.model.trim(), account,
     };
     return { checked, role: binding?.role };
   }
@@ -586,6 +629,7 @@ export class Scheduler {
     const missed = !current.route && current.paused && current.when.kind === "cron" && nextRun(current.when, current.updatedAt);
     const schedule: Schedule = { ...current, ...checked, nextRunAt,
       ...(!current.skippedAt && missed && missed <= now ? { skippedAt: missed } : {}),
+      ...((current.account !== checked.account || current.model !== checked.model) && { lastError: null }),
       ...(changedTask && { skippedAt: undefined, lastError: null, lastRunAt: null, lastThreadId: null }),
       updatedAt: Math.max(now, current.updatedAt + 1) };
     if (delegated) this.unique(checked, id, current.creatorId);
@@ -645,13 +689,13 @@ export class Scheduler {
   }
 
   private ready(owner: Thread | undefined, target: Thread | null, s: Schedule, continuing?: string, queuedId?: string) {
-    // Whose usage it runs on: a worker has its owner's provider.
+    // Whose usage it runs on. A worker is a new thread, with its owner's provider.
     const runs = owner && s.route?.delivery !== "thread" ? owner : target;
     const idle = s.when.kind === "idle";
     return (!owner || this.host.followUpReady(owner, idle, queuedId, continuing)) && (!target || (this.host.followUpReady(target, idle, queuedId, continuing) &&
       (s.route?.condition !== "attention" || needsAttention(target)))) &&
       // It resets by itself, so the follow-up waits rather than pausing for the user.
-      !(runs && this.host.usageStopped(runs));
+      !(runs && this.host.usageStopped(runs, startsThreads(s) ? s : undefined));
   }
 
   /** Claimed worker launches that can't have started one yet (see checkReady), and when they were claimed. */
@@ -871,7 +915,7 @@ export class Scheduler {
     if (delegation) recheck();
     const prompt = delegation && delegation.owner !== s.threadId ? withSenderNote(s.prompt, sender(delegation.owner)) : s.prompt;
     if (s.threadId === null) {
-      return this.host.createThread({ projectId: s.projectId, prompt, workspace: s.workspace, model: s.model, permissionMode: s.permissionMode, effort: s.effort }, scheduledInput(s), delegation?.owner, delegation ? recheck : undefined, s.creatorId, action);
+      return this.host.createThread({ projectId: s.projectId, prompt, workspace: s.workspace, model: s.model, permissionMode: s.permissionMode, effort: s.effort, account: s.account }, scheduledInput(s), delegation?.owner, delegation ? recheck : undefined, s.creatorId, action);
     }
     const thread = this.host.getThread(s.threadId);
     if (!thread) throw new ThreadGoneError();
@@ -927,7 +971,7 @@ export class Scheduler {
 
   /** Tells the UI, and sets the timer for the next run. Also after something else removed schedules (a project). */
   changed(): void {
-    this.emit({ type: "schedules-changed", schedules: this.list() });
+    this.emit({ type: "schedules-changed", schedules: this.shown() });
     this.arm();
   }
 

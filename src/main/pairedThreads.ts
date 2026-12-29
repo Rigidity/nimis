@@ -112,7 +112,6 @@ export class PairedThreads {
     if (!thread) return;
     const all = b.getSettings();
     const side = this.control ? b.sideChats.get(thread.id) : [];
-    const usage = this.control ? b.getUsage()[thread.provider] : undefined;
     return {
       platform: process.platform,
       compacting: b.compactingThreads().includes(thread.id),
@@ -121,7 +120,7 @@ export class PairedThreads {
       sideChat: side.length ? revision(side) : null,
       browser,
       settings: this.control ? computerSettings(all) : computerSettings(all, VIEW_SETTINGS),
-      usage: usage ? { [thread.provider]: usage } : {},
+      usage: this.control ? b.usageForLinked(thread) : {},
     };
   }
 

@@ -70,6 +70,7 @@ Start with the [public guides](site/pages/start.md), [parallel work walkthrough]
 The [documentation index](docs/README.md) lists every page:
 
 - [The dashboard](docs/dashboard.md): what waits for you and what's ready to look at
+- [Several accounts](docs/accounts.md): adding a second Claude Code or Codex subscription and choosing what runs on it
 - [Conversations](docs/conversations.md): importing terminal sessions, switching providers, rolling back, side chats and threads without a project
 - [The assistant](docs/assistant.md): memory, preferences, handoffs and wake-up alarms
 - [Voice](docs/voice.md): hands-free conversations, read aloud and Even G2 glasses
