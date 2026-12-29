@@ -47,9 +47,15 @@ export function ComposerSend({ turnBoundary, queue, keepStop, threadId, busy, jo
       <TooltipContent>{queueLabel}<span className="hidden pointer-fine:inline"> ({QUEUE_LATER_KEYS})</span></TooltipContent>
     </Tooltip>
   );
+  const sendButton = (
+    <PromptInputSubmit className="rounded-full" size={choices ? "sm" : undefined} disabled={!canSend || !hasDraft} aria-label={sendLabel} title={busy ? sendLabel : undefined}>
+      {choices && !joinsTurn ? <ListPlus /> : <ArrowUp />}
+      {choices && (joinsTurn ? "Steer" : "Queue")}
+    </PromptInputSubmit>
+  );
   return (
     <>
-      {/* A double-click mustn't press Stop, which takes the buttons' place once the message is sent. So the queue button isn't next to Send, and the wider ones of a linked thread stay where they are, after Stop. */}
+      {/* A double-click mustn't press Stop, which takes the buttons' place once the message is sent. So the queue button isn't next to Send, and the wider ones of a linked thread stay where they are, after Stop, and only wrap together. */}
       {!choices && queueButton}
       {busy && (
         <div className="flex items-center">
@@ -91,13 +97,7 @@ export function ComposerSend({ turnBoundary, queue, keepStop, threadId, busy, jo
           </DropdownMenu>
         </div>
       )}
-      {choices && queueButton}
-      {showSend && (
-        <PromptInputSubmit className="rounded-full" size={choices ? "sm" : undefined} disabled={!canSend || !hasDraft} aria-label={sendLabel} title={busy ? sendLabel : undefined}>
-          {choices && !joinsTurn ? <ListPlus /> : <ArrowUp />}
-          {choices && (joinsTurn ? "Steer" : "Queue")}
-        </PromptInputSubmit>
-      )}
+      {choices ? <div className="flex items-center">{queueButton}{sendButton}</div> : showSend && sendButton}
     </>
   );
 }

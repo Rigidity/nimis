@@ -49,6 +49,8 @@ it("keeps the queue button clear of where Stop shows once the message is sent, f
       return shown.slice(shown.indexOf("Stop options")).replaceAll(' disabled=""', "").replace(/[\s\S]*?<\/button>/, "").replace(/ id="[^"]*"/g, "");
     });
     expect(after[0]).toContain(joins ? "Steer" : "Queue");
+    // On a narrow page neither wraps without the other, which would leave Stop where Queue was.
+    expect(after[0]).toMatch(/^<\/div><div class="flex items-center"><button[^>]*queue-later[\s\S]*(Steer|Queue)<\/button><\/div>/);
     expect(new Set(after).size).toBe(1);
   }
 });
