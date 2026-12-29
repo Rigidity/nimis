@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { accountLabel, accountsOf } from "@shared/accounts";
 import { providerLabel, type ProviderId } from "@shared/providers";
 import { permissionModeLabel, type EffortLevel, type ProviderSwitchPreview, type Settings, type Thread } from "@shared/types";
 import { Button } from "@/components/ui/button";
@@ -86,6 +87,12 @@ export function SwitchProviderView({ thread, to, settings, preview, missing, mod
           <div className="grid grid-cols-[auto_minmax(0,1fr)] items-center gap-x-4 gap-y-3 text-sm">
             <span className="text-muted-foreground">Model</span>
             <ModelSelect value={model ?? preview.model} onChange={onModel} providers={[to]} />
+            {preview.account && accountsOf(to, settings.accounts).length > 1 && (
+              <>
+                <span className="text-muted-foreground">Account</span>
+                <span className="min-w-0 truncate">{accountLabel(preview.account, settings.accounts)}</span>
+              </>
+            )}
             <span className="text-muted-foreground">Effort</span>
             <EffortSelect value={effort ?? thread.effort} onChange={onEffort} />
             <span className="self-start text-muted-foreground">Permissions</span>

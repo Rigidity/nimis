@@ -126,9 +126,9 @@ export interface WatchDeliveryHost {
   markAsNews(messageId: string): void;
   /** Throws if there's no such thread or it can't be sent a message now. A usage stop isn't checked (see usageStopped). */
   checkCanSend(id: string): void;
-  /** Whether the thread's provider is stopped at the user's weekly usage limit. */
+  /** Whether the thread's account is stopped at the user's weekly usage limit, or can't be used. */
   usageStopped(id: string): boolean;
-  /** Pauses the thread's queue for that stop, until it's resumed. */
+  /** Pauses the thread's queue for that, until it's resumed. */
   pauseForUsage(id: string): void;
   /** Whether all this news belongs to what the thread's running turn is on, and can go into it now. */
   joinsTurn(id: string, items: WatchItem[]): boolean;

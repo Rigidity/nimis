@@ -16,6 +16,7 @@ import { inputOrigin, inspectionTools, MESSAGE_GUIDANCE, unreadMarks } from "./m
 import { randomUUID } from "node:crypto";
 import { z } from "zod";
 import { type EffortLevel, formatPercent, isBusy, leastPermissive, PERMISSION_VALUES, PROVIDER_PERMISSION_HELP, permissionModeLabel, type PermissionMode, permissionWithin, type PlanUsage, providerLabel, replyText, type StoredEvent, type Thread, type ThreadLink, usageAt, USAGE_REFRESH_NOTES, usageWindowLabel } from "@shared/types";
+import { accountName, threadAccount } from "@shared/accounts";
 import { allModels, providerOfModel, PROVIDER_IDS, type ProviderId } from "@shared/providers";
 import { choiceStateLabel, PACE_SLACK, type TaskComplexity } from "@shared/workerModels";
 import { questionsIn } from "@shared/questions";
@@ -27,6 +28,7 @@ import { queueTools } from "./mcpQueue";
 import { outcomeSummary, outcomeTools } from "./prOutcomes";
 import { slotTools } from "./mcpSlots";
 import { dashboardAgentTools } from "./dashboardAgents";
+import { withoutAccountNames } from "./desktopView";
 import { settingsChangeShape } from "./settingsTool";
 import { themeTools } from "./themeTool";
 import { DEFAULT_LOG_COMMITS, DEFAULT_READ_LINES, MAX_LOG_COMMITS, MAX_READ_LINES } from "./codeLookup";
@@ -187,7 +189,7 @@ export function receiveSchedule(backend: Backend, self: string, name: string, ar
   if (name !== "list_schedules") return result;
   const listed = result as { schedules: ReturnType<Backend["scheduleTools"]["listFor"]> };
   return { ...listed, schedules: listed.schedules.filter(s => !view.hidesSchedule(s))
-    .map(s => ({ ...s, prompt: view.quotes(s.prompt), lastThreadId: view.hidden(s.lastThreadId) ? null : s.lastThreadId })) };
+    .map(s => ({ ...s, prompt: view.quotes(s.prompt), lastError: s.lastError && withoutAccountNames(s.lastError), lastThreadId: view.hidden(s.lastThreadId) ? null : s.lastThreadId })) };
 }
 
 function scheduleCall(name: string, d: ToolDef<z.ZodRawShape>, caller: Caller, args: Record<string, unknown>) {
@@ -851,7 +853,7 @@ const TOOLS = {
       const stopAt = backend.getSettings().usageStopPercent;
       const now = backend.now();
       const plan = (usage: PlanUsage | undefined) => ({
-        limits: usage
+        limits: usage?.windows.length
           ? usageAt(usage, now).windows.map((w) => ({
               limit: usageWindowLabel(w.id),
               used: formatPercent(w.utilization),
@@ -859,17 +861,19 @@ const TOOLS = {
               ...(w.status === "rejected" ? { reached: true } : {}),
             }))
           : "None reported yet (an API key login has none).",
-        ...(usage ? { reportedAt: new Date(usage.at).toISOString(), ageMinutes: Math.max(0, Math.round((now - usage.at) / 60_000)) } : {}),
+        ...(usage?.windows.length ? { reportedAt: new Date(usage.at).toISOString(), ageMinutes: Math.max(0, Math.round((now - usage.at) / 60_000)) } : {}),
         ...(usage?.notRefreshed ? { betweenTurns: USAGE_REFRESH_NOTES[usage.notRefreshed] } : {}),
       });
-      // The calling thread's provider first, then any other that has reported usage.
-      const providers = [thread.provider, ...(Object.keys(all) as (keyof typeof all)[]).filter((p) => p !== thread.provider)];
+      // The calling thread's account first, then any other of its own that has reported usage.
+      const own = threadAccount(thread);
+      const { accounts } = backend.getSettings();
+      const reported = backend.accountsFor(thread).filter((a) => a === own || all[a]);
       return {
-        plans: Object.fromEntries(providers.map((p) => [providerLabel(p), plan(all[p])])),
+        plans: Object.fromEntries(reported.map((a) => [accountName(a, accounts), plan(all[a])])),
         ...(stopAt !== null ? { stopsProviderAtWeekly: `${stopAt}%` } : {}),
-        ...workerModelRules(backend),
+        ...workerModelRules(backend, self),
         ...outcomeSummary(backend),
-        thisThreadProvider: providerLabel(thread.provider),
+        thisThreadProvider: accountName(own, accounts),
         thisThreadCostUsd: usd(thread.costUsd),
       };
     },
@@ -1276,12 +1280,12 @@ function usd(n: number): number {
  * The user's worker model rules for get_usage: each task's ranked choices with where each stands, and
  * what create_thread would choose now and why; nothing while they're off.
  */
-function workerModelRules(backend: Backend) {
+function workerModelRules(backend: Backend, self: string) {
   const rules = backend.getSettings().workerModels;
   if (!rules.enabled) return {};
   const tier = (complexity: TaskComplexity) => {
     // With no override, the decision weighs the task's choices in order.
-    const decision = backend.workerModel({ complexity });
+    const decision = backend.workerModel({ complexity }, false, self);
     return {
       choices: decision.weighed.map((w) => ({ model: w.model, effort: w.effort, status: `${choiceStateLabel(w.state)}: ${w.state.why}` })),
       now: decision.ok ? { model: decision.model, effort: decision.effort, why: decision.why } : { none: decision.why },
@@ -1316,7 +1320,7 @@ export async function startWorker(backend: Backend, lead: { thread: string; perm
   const defaults = backend.newThreadDefaults(project.id);
   const permissionMode = childPermissionMode(args.permissionMode, lead.permissionMode, workerRole?.permissionMode ?? defaults.defaultPermissionMode);
   if (workerRole?.permissionMode && !permissionWithin(permissionMode, workerRole.permissionMode)) throw new Error("Permission mode exceeds the role limit.");
-  const worker = await workerModel(backend, args, {
+  const worker = await workerModel(backend, args, lead.paired ? undefined : lead.thread, {
     provider: args.provider,
     model: workerRole?.model ?? args.model,
     effort: workerRole?.effort ?? args.effort,
@@ -1373,15 +1377,16 @@ function checkPairedText(text: string, error = "Messages to a paired desktop are
 async function workerModel(
   backend: Backend,
   args: { complexity?: TaskComplexity; reason?: string; overrideUsageStop?: boolean },
+  lead: string | undefined,
   requested: { provider?: ProviderId; model?: string; effort?: EffortLevel; from?: string },
 ): Promise<{ provider?: ProviderId; model?: string; effort?: EffortLevel; modelChoice?: { complexity: TaskComplexity; reason: string; choice: string; decision: string } }> {
   if (!backend.getSettings().workerModels.enabled) return { provider: requested.provider, model: requested.model, effort: requested.effort };
   if (!args.complexity || !args.reason?.trim()) throw new Error("The user's worker model rules are on: pass complexity (simple or complex) and a one-sentence reason.");
   await backend.freshUsage();
   const request = { complexity: args.complexity, model: requested.model, effort: requested.effort, provider: requested.provider, from: requested.from };
-  const choice = backend.workerModel(request, args.overrideUsageStop === true);
+  const choice = backend.workerModel(request, args.overrideUsageStop === true, lead);
   if (!choice.ok) {
-    const override = !args.overrideUsageStop && backend.workerModel(request, true).ok ? " If the user asks to start one turn anyway, pass overrideUsageStop." : "";
+    const override = !args.overrideUsageStop && backend.workerModel(request, true, lead).ok ? " If the user asks to start one turn anyway, pass overrideUsageStop." : "";
     throw new Error(choice.fixable ? choice.why : `${choice.why} Don't work around the rules: end your turn and tell the user.${override}`);
   }
   const which = choice.rank === null ? "an override" : `${args.complexity} choice ${choice.rank} of ${backend.getSettings().workerModels[args.complexity].length}`;

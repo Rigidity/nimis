@@ -1,4 +1,6 @@
+import { type AccountKey, accountProvider } from "@shared/accounts";
 import { ownWords } from "@shared/messageRefs";
+import { providerLabel, providerOfModel } from "@shared/providers";
 import { statSync } from "node:fs";
 import type { RequestedFollowUp } from "./scheduleTools";
 import { isOrdinary } from "@shared/privacy";
@@ -62,8 +64,10 @@ export interface ScheduleHost {
   createThread(input: CreateThreadInput, scheduled: ScheduledInput, owner?: string, recheck?: () => void, creatorId?: string, action?: "run"): Promise<Thread>;
   /** False waits for transient work, an exception pauses for user review. */
   followUpReady(thread: Thread, requireIdle: boolean, queuedId?: string, continuing?: string): boolean;
-  /** Whether the thread can't work until its usage limit resets. */
-  usageStopped(thread: Thread): boolean;
+  /** Throws unless new threads can run with the model on the account. */
+  checkAccount(account: AccountKey, model: string): void;
+  /** Whether the thread, or with `starts` a worker it starts, can't work until a usage limit resets. Throws when its account can't be used, which the user has to change. */
+  usageStopped(thread: Thread, starts: boolean): boolean;
   recovering(id: string): boolean;
   followUpInput(request: RequestedFollowUp): ScheduleInput;
   inbound?(id: string): boolean;
@@ -297,7 +301,7 @@ export class Scheduler {
     if (userRequested && !(d && d.owner === owner && !d.edited)) {
       const s = this.requestedSchedule(id, owner, expected);
       if (s.projectId !== request.projectId) throw new Error("Cannot change project.");
-      const input = this.requested(request);
+      const input = this.keepAccount(s, this.requested(request));
       const caller = this.owner(owner, s.projectId);
       if (!input.route) {
         this.authorize(owner, caller.permissionMode, input, true);
@@ -310,9 +314,17 @@ export class Scheduler {
     }
     const { s, ceiling } = this.managed(id, owner, expected, USER_HINT);
     if (s.projectId !== request.projectId) throw new Error("Cannot change project.");
-    const input = this.requested(request);
+    const input = this.keepAccount(s, this.requested(request));
     if (!input.route) this.authorize(owner, ceiling, input);
     return this.update(id, input, true, userRequested);
+  }
+
+  /** An agent can't pick a schedule's account, nor make a change that the user's pick wouldn't outlast. */
+  private keepAccount(s: Schedule, input: ScheduleInput): ScheduleInput {
+    if (s.account && (input.threadId !== null || providerOfModel(input.model) !== accountProvider(s.account))) {
+      throw new Error(`The user picked a ${providerLabel(accountProvider(s.account))} account for this schedule's new threads. Ask them to make this change in Schedules.`);
+    }
+    return { ...input, account: s.account };
   }
 
   /** `userRequested` extends this to every schedule. */
@@ -522,8 +534,10 @@ export class Scheduler {
     if (startsWithCompact(prompt)) throw new Error("Cannot schedule compaction.");
     const name = input.name.trim() || ownWords(prompt).trim().split("\n")[0].slice(0, 60);
     const { projectId, threadId, workspace, permissionMode, effort } = input;
+    const account = threadId === null && !route ? input.account : undefined;
+    if (account !== undefined && (account !== previous?.account || input.model.trim() !== previous?.model)) this.host.checkAccount(account, input.model.trim());
     const checked: Omit<ScheduleInput, "route"> & Pick<Schedule, "route"> = {
-      ...(route && { route }), projectId, threadId, workspace: projectId === NO_PROJECT ? "local" : workspace, permissionMode: binding?.owner.permissionMode ?? permissionMode, effort, name, prompt, when, model: input.model.trim(),
+      ...(route && { route }), projectId, threadId, workspace: projectId === NO_PROJECT ? "local" : workspace, permissionMode: binding?.owner.permissionMode ?? permissionMode, effort, name, prompt, when, model: input.model.trim(), account,
     };
     return { checked, role: binding?.role };
   }
@@ -645,13 +659,14 @@ export class Scheduler {
   }
 
   private ready(owner: Thread | undefined, target: Thread | null, s: Schedule, continuing?: string, queuedId?: string) {
-    // Whose usage it runs on: a worker has its owner's provider.
+    // Whose usage it runs on. A worker is a new thread, with its owner's provider.
+    const starts = s.route?.delivery === "worker";
     const runs = owner && s.route?.delivery !== "thread" ? owner : target;
     const idle = s.when.kind === "idle";
     return (!owner || this.host.followUpReady(owner, idle, queuedId, continuing)) && (!target || (this.host.followUpReady(target, idle, queuedId, continuing) &&
       (s.route?.condition !== "attention" || needsAttention(target)))) &&
       // It resets by itself, so the follow-up waits rather than pausing for the user.
-      !(runs && this.host.usageStopped(runs));
+      !(runs && this.host.usageStopped(runs, starts));
   }
 
   /** Claimed worker launches that can't have started one yet (see checkReady), and when they were claimed. */
@@ -871,7 +886,7 @@ export class Scheduler {
     if (delegation) recheck();
     const prompt = delegation && delegation.owner !== s.threadId ? withSenderNote(s.prompt, sender(delegation.owner)) : s.prompt;
     if (s.threadId === null) {
-      return this.host.createThread({ projectId: s.projectId, prompt, workspace: s.workspace, model: s.model, permissionMode: s.permissionMode, effort: s.effort }, scheduledInput(s), delegation?.owner, delegation ? recheck : undefined, s.creatorId, action);
+      return this.host.createThread({ projectId: s.projectId, prompt, workspace: s.workspace, model: s.model, permissionMode: s.permissionMode, effort: s.effort, account: s.account }, scheduledInput(s), delegation?.owner, delegation ? recheck : undefined, s.creatorId, action);
     }
     const thread = this.host.getThread(s.threadId);
     if (!thread) throw new ThreadGoneError();

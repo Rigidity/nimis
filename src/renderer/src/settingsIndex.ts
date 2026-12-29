@@ -44,8 +44,8 @@ export const SETTINGS_SECTIONS = [
     id: "general", label: "General", icon: SlidersHorizontal, words: "defaults basics",
     description: "Providers, new threads, questions, apps, startup, names and folders.",
     settings: [
-      { row: "Claude Code", words: "provider agent anthropic subscription account login log sign api key out" },
-      { row: "Codex", words: "provider agent openai chatgpt gpt subscription account login log sign api key out" },
+      { row: "Claude Code", words: "provider agent anthropic subscription account accounts second multiple automatic login log sign api key out" },
+      { row: "Codex", words: "provider agent openai chatgpt gpt subscription account accounts second multiple automatic login log sign api key out" },
       { row: "Model", label: "Model for new threads", words: "default ai opus sonnet haiku fable gpt cheaper" },
       { row: "Reasoning effort", label: "Reasoning effort for new threads", words: "default thinking intelligence speed smarter faster level" },
       { row: "Permissions", label: "Permissions for new threads", words: "default permission mode bypass plan auto approve allow ask yolo safety skip asking everything" },

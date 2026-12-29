@@ -5,6 +5,7 @@ import { useEffect, useState } from "react";
 import { toast } from "sonner";
 import { describeCron, WEEKDAYS } from "@shared/schedule";
 import type { Project, Schedule, Settings, Thread } from "@shared/types";
+import { accountName, automaticBlocked, pickedFor, unusable, type ProviderAccount } from "@shared/accounts";
 import { providerLabel, type ProviderId } from "@shared/providers";
 import {
   AlertDialog,
@@ -22,13 +23,14 @@ import { Card } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
+import { cn } from "@/lib/utils";
 import { drafts, openDraftKey, scheduleDraftKey, useDraft } from "./drafts";
 import { errorText, showError } from "./errors";
 import { useKeptForm } from "./keptForm";
 import { LoadFailure } from "./LoadFailure";
-import { EffortSelect, FormPage, IconButton, ModelSelect, PermissionSelect, SettingRow } from "./FormParts";
+import { AccountSelect, EffortSelect, FormPage, IconButton, ModelSelect, PermissionSelect, SettingRow } from "./FormParts";
 import { OptionSelect } from "./OptionSelect";
-import { draftFrom, draftInput, draftNextRun, draftRouteError, dropBriefings, moveDraft, NEW_THREAD, newDraft, REPEATS, type ScheduleDraft } from "./scheduleDraft";
+import { draftAccount, draftFrom, draftInput, draftNextRun, draftRouteError, dropBriefings, moveDraft, NEW_THREAD, newDraft, REPEATS, type ScheduleDraft } from "./scheduleDraft";
 import { clockTime, timeAgoPhrase, timeUntil, useMinuteTick } from "./time";
 
 /** Every schedule, kept current from the backend's schedules-changed events, and why they couldn't be loaded. */
@@ -178,7 +180,7 @@ export function SchedulesView({
       {schedules?.map(
         (s) =>
           s.id !== editing?.id && (
-            <ScheduleCard roleLabel={roleLabel(s)} key={s.id} schedule={s} projects={projects} threads={threads} onEdit={() => setOpen(s.id)} openThread={openThread} />
+            <ScheduleCard roleLabel={roleLabel(s)} key={s.id} schedule={s} projects={projects} threads={threads} accounts={settings.accounts} onEdit={() => setOpen(s.id)} openThread={openThread} />
           ),
       )}
     </FormPage>
@@ -190,6 +192,7 @@ export function ScheduleCard({
   schedule: s,
   projects,
   threads,
+  accounts,
   onEdit,
   openThread,
 }: {
@@ -197,6 +200,7 @@ export function ScheduleCard({
   schedule: Schedule;
   projects: Project[];
   threads: Thread[];
+  accounts?: ProviderAccount[];
   onEdit: () => void;
   openThread: (threadId: string) => void;
 }) {
@@ -209,6 +213,11 @@ export function ScheduleCard({
   const idle = s.when.kind === "idle";
   const owner = s.route && threads.find(t => t.id === s.route?.primaryId && t.assistantId === s.route?.assistantId);
   const checksReadiness = idle || !!s.route;
+  // The one its new threads run on, if that's settled, and what's wrong with it, or with Automatic.
+  const accountKey = s.account ?? s.staysOn;
+  const account = accounts?.find((a) => a.key === accountKey);
+  const accountProblem = accountKey ? (account ? unusable(account)?.toLowerCase() : "")
+    : s.threadId === null && !s.route && automaticBlocked(providerOfModel(s.model), accounts, () => null) ? "no account is ready" : null;
   const done = (!!s.route || s.when.kind !== "cron") && s.nextRunAt === null && !s.paused;
 
   const unconfirmed = checksReadiness && s.lastError?.startsWith("Delivery unconfirmed.");
@@ -252,6 +261,7 @@ export function ScheduleCard({
             ) : (
               s.route && s.route.delivery !== "thread" ? "watching a deleted thread" : "to a deleted thread"
             )}
+            {(accountKey || accountProblem) && <> · <span className={cn(accountProblem != null && "text-warning")}>{[accountKey ? accountName(accountKey, accounts) : "Automatic", accountProblem].filter(Boolean).join(": ")}{accountProblem != null && ", so this won't run"}</span></>}
           </p>
         </div>
         <div className="flex shrink-0 items-center gap-0.5">
@@ -478,7 +488,7 @@ function ScheduleEditor({
         </SettingRow>}
       </>}
       {(worker || (!route && draft.target === NEW_THREAD)) && (
-        <SettingRow title="New thread" description={worker ? "Where the worker runs." : "Where it runs, and its model, permission mode and reasoning effort. Tool approvals can pause a scheduled run."}>
+        <SettingRow title="New thread" description={worker ? "Where the worker runs." : "Where it runs, and its model, account, permission mode and reasoning effort. Tool approvals can pause a scheduled run."}>
           <div className="flex flex-col gap-2">
             {draft.projectId === NO_PROJECT ? <p className="text-xs">Each new thread runs in its own folder without Git.</p> : <ToggleGroup type="single" variant="outline" size="sm" value={draft.workspace} onValueChange={(v) => v && set("workspace", v as ScheduleDraft["workspace"])} aria-label="Where the thread runs">
               <ToggleGroupItem value="worktree" className="gap-1.5 text-xs">
@@ -490,6 +500,7 @@ function ScheduleEditor({
             </ToggleGroup>}
             {!worker && <>
             <ModelSelect value={draft.model} onChange={(v) => set("model", v)} providers={providers} />
+            <AccountSelect provider={providerOfModel(draft.model)} accounts={settings.accounts} staysOn={pickedFor(providerOfModel(draft.model), current?.staysOn)} value={draftAccount(draft)} onChange={(v) => set("account", v)} />
             <PermissionSelect provider={providerOfModel(draft.model)} value={draft.permissionMode} onChange={(v) => set("permissionMode", v)} />
             <EffortSelect value={draft.effort} onChange={(v) => set("effort", v)} />
             </>}

@@ -6,6 +6,7 @@ import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { makeRepo, sh, tempDir } from "../../test/helpers";
 import type { AgentEvent } from "../runner";
 import { FakeCodexServer } from "./fakeServer";
+import { type AccountLogin, identityOf } from "../accounts";
 import type { CodexLaunch } from "./rpc";
 import { askCodexSide, OLD_CODEX, sideLaunch } from "./side";
 import { installedCodex } from "../../test/sideCodex";
@@ -48,7 +49,7 @@ describe("askCodexSide", () => {
     const { done, events, transport, track } = ask(s, cwd);
     await done;
     const { permissions } = s.last("thread/fork") as { permissions: string };
-    expect(transport).toHaveBeenCalledWith(cwd, track, await sideLaunch(cwd, permissions, process.execPath));
+    expect(transport).toHaveBeenCalledWith(cwd, track, await sideLaunch(cwd, permissions, process.execPath), {});
     expect(replies(events)).toEqual(["It's teal."]);
     expect(s.last("thread/fork")).toMatchObject({ threadId: "original", cwd, ephemeral: true, excludeTurns: true, approvalPolicy: "never", model: "gpt-6-luna" });
     const { config } = s.last("thread/fork") as { config: Record<string, unknown> };
@@ -145,6 +146,41 @@ describe("askCodexSide", () => {
     await vi.waitFor(() => expect(gone.count("turn/start")).toBe(1));
     gone.crash(new Error("It crashed."));
     await expect(other).rejects.toThrow("It crashed.");
+  });
+});
+
+describe("on an added account", () => {
+  const login: AccountLogin = { key: "codex:work", provider: "codex", label: "Work", home: "/accounts/codex-work", identity: identityOf("user-1", "space-1") };
+  const run = async (userId: string) => {
+    const cwd = tempDir();
+    vi.stubEnv("NIMIS_CODEX", process.execPath);
+    onTestFinished(() => void vi.unstubAllEnvs());
+    const s = new FakeCodexServer({
+      initialize: () => ({ userAgent: "nimis/0.180.0 (Mac OS)", codexHome: login.home }),
+      "config/read": () => ({ config: { cli_auth_credentials_store: "file" } }),
+      "account/read": () => ({ account: { type: "chatgpt", email: "me@example.com" }, requiresOpenaiAuth: true, userId, workspaceRouting: { chatgptAccountId: "space-1" } }),
+    });
+    const transport = vi.fn((_cwd: string, _track?: unknown, _launch?: CodexLaunch, _env?: unknown) => s);
+    // It gets no further than the copy, which this server doesn't make.
+    const failed = await askCodexSide({ provider: "codex", cwd, sessionId: "original", model: null, effort: "low", prompt: "hi", account: login, accountsRoot: "/accounts" }, { signal: new AbortController().signal, onEvent: () => {}, track: () => {} }, transport).catch((err: Error) => err.message);
+    return { s, failed, launch: transport.mock.calls[0][2]!, env: transport.mock.calls[0][3] };
+  };
+
+  it("runs in its folder, which its own commands can't read, nor any other account's", async () => {
+    const { s, launch, env } = await run("user-1");
+    expect(env).toMatchObject({ CODEX_HOME: login.home });
+    expect(launch.args[1]).toContain('"/accounts"="deny"');
+    expect(launch.args[1]).not.toContain(login.home);
+    expect(s.count("thread/fork")).toBe(1);
+    // Asked for the folder it works in, whose settings count too.
+    const reads = s.requests.filter((r) => r.method === "config/read").map((r) => (r.params as { cwd?: string }).cwd);
+    expect(reads).toEqual([expect.any(String), expect.any(String)]);
+  });
+
+  it("asks nothing of whoever else is signed in there", async () => {
+    const { s, failed } = await run("user-2");
+    expect(failed).toMatch(/Someone else/);
+    expect(s.count("thread/fork")).toBe(0);
   });
 });
 

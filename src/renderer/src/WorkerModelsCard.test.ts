@@ -2,6 +2,7 @@ import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { expect, it } from "vitest";
 import { TooltipProvider } from "@/components/ui/tooltip";
+import { existingAccount, type ProviderAccount } from "@shared/accounts";
 import type { PlanUsage, ProviderUsage } from "@shared/types";
 import { DEFAULT_WORKER_MODELS, MAX_WORKER_CHOICES, type WorkerModels } from "@shared/workerModels";
 import { WorkerModelsCard } from "./WorkerModelsCard";
@@ -16,8 +17,8 @@ const plan = (used: number, elapsed = 0.5, fiveHour?: number): PlanUsage => {
   const weekly = { id: "seven_day", utilization: used, resetsAt: now + (1 - elapsed) * WEEK, status: "allowed" as const };
   return { windows: fiveHour === undefined ? [weekly] : [{ id: "five_hour", utilization: fiveHour, resetsAt: now + 3_600_000, status: "allowed" }, weekly], at: now };
 };
-const render = (r: WorkerModels, usage: ProviderUsage, providers: ("claude" | "codex")[] = ["claude", "codex"], stopPercent: number | null = null) =>
-  renderToStaticMarkup(createElement(TooltipProvider, { children: createElement(WorkerModelsCard, { rules: r, providers, usage, stopPercent, onChange: () => {} }) }));
+const render = (r: WorkerModels, usage: ProviderUsage, providers: ("claude" | "codex")[] = ["claude", "codex"], stopPercent: number | null = null, accounts?: ProviderAccount[]) =>
+  renderToStaticMarkup(createElement(TooltipProvider, { children: createElement(WorkerModelsCard, { rules: r, providers, accounts, usage, stopPercent, onChange: () => {} }) }));
 /** Each complex-task row's text, in order. */
 const rows = (html: string) => {
   const list = html.slice(html.indexOf('aria-label="Complex tasks choices, in order"'));
@@ -64,6 +65,11 @@ it("still picks one when every choice is over, and none when none can run", () =
   );
   expect(rows(stopped)).toEqual(["1 Can't run Claude Code's work is stopped at its usage limit", "2 Can't run Codex's work is stopped at its usage limit"]);
   expect(stopped).toMatch(/Right now: <\/span>No worker can start/);
+});
+
+it("says when it's the account that can't be used, not a usage stop", () => {
+  const accounts: ProviderAccount[] = [{ ...existingAccount("claude"), off: true }, existingAccount("codex")];
+  expect(rows(render(rules, {}, undefined, 90, accounts))[0]).toBe("1 Can't run Claude Code is turned off. Turn it on in Settings → General on the computer Nimis runs on");
 });
 
 it("shows a choice on a provider that's off as unable to run", () => {

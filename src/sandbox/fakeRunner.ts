@@ -330,9 +330,10 @@ export class FakeRunner implements AgentRunner {
       w.used += step;
       return { utilization: w.used, resetsAt: w.resetsAt, status: "allowed" };
     };
+    const { fiveHour, weekly } = fakeUsage(this.hooks.account?.key);
     this.emit({
       type: "rate_limit_event",
-      rate_limit_info: { status: "allowed", unifiedWindows: { five_hour: window(fakeUsage.fiveHour), seven_day: window(fakeUsage.weekly, burn ? 0.3 : undefined) } },
+      rate_limit_info: { status: "allowed", unifiedWindows: { five_hour: window(fiveHour), seven_day: window(weekly, burn ? 0.3 : undefined) } },
     });
   }
 
@@ -1370,27 +1371,40 @@ type PrOutcome = { text: string; failed: boolean; changed?: FakeItem };
 /** A tool result's content: plain text, or content blocks as MCP tools return. */
 type ToolOutput = string | Record<string, unknown>[];
 
-/** The fake account's plan usage, shared by every fake session like a real account's is. */
+/** The fake account's plan usage, shared by every fake session on it like a real account's is. */
 interface FakeWindow {
   used: number;
   perTurn: number;
   resetsAt: number;
   periodSeconds: number;
 }
-const fakeUsage = { fiveHour: {} as FakeWindow, weekly: {} as FakeWindow };
+/** Each added account's, and the existing sign-ins' under "". */
+const fakeUsages = new Map<string, { fiveHour: FakeWindow; weekly: FakeWindow }>();
 
-/** Puts the fake account's usage back where it starts: 42% of the 5-hour limit halfway through it (in reserve, and over pace after three turns), 15% of the weekly one. */
+/** 42% of the 5-hour limit halfway through it (in reserve, and over pace after three turns), 15% of the weekly one. Added accounts start lower. */
+function fakeUsage(account = "") {
+  let usage = fakeUsages.get(account);
+  if (!usage) {
+    const now = Date.now() / 1000;
+    usage = {
+      fiveHour: { used: account ? 0.1 : 0.42, perTurn: 0.04, resetsAt: now + (account ? 4 : 2.5) * 3600, periodSeconds: 5 * 3600 },
+      weekly: { used: account ? 0.05 : 0.15, perTurn: 0.01, resetsAt: now + (account ? 5.5 : 3.2) * 86400, periodSeconds: 7 * 86400 },
+    };
+    fakeUsages.set(account, usage);
+  }
+  return usage;
+}
+
+/** Puts every fake account's usage back where it starts. */
 export function resetFakeUsage(): void {
-  const now = Date.now() / 1000;
-  fakeUsage.fiveHour = { used: 0.42, perTurn: 0.04, resetsAt: now + 2.5 * 3600, periodSeconds: 5 * 3600 };
-  fakeUsage.weekly = { used: 0.15, perTurn: 0.01, resetsAt: now + 3.2 * 86400, periodSeconds: 7 * 86400 };
+  fakeUsages.clear();
 }
 /** Sets how much of the fake account's limits the next turn reports as used, after its step (for tests). */
-export function setFakeUsage(used: { fiveHour?: number; weekly?: number }): void {
-  if (used.fiveHour !== undefined) fakeUsage.fiveHour.used = used.fiveHour - fakeUsage.fiveHour.perTurn;
-  if (used.weekly !== undefined) fakeUsage.weekly.used = used.weekly - fakeUsage.weekly.perTurn;
+export function setFakeUsage(used: { fiveHour?: number; weekly?: number }, account?: string): void {
+  const { fiveHour, weekly } = fakeUsage(account);
+  if (used.fiveHour !== undefined) fiveHour.used = used.fiveHour - fiveHour.perTurn;
+  if (used.weekly !== undefined) weekly.used = used.weekly - weekly.perTurn;
 }
-resetFakeUsage();
 
 /** A long, markdown-heavy reply for checking rendering and scrolling. */
 const LONG_REPLY = [

@@ -86,7 +86,7 @@ describe("local-only conversations", () => {
     const { seq } = store.appendEvent(t.id, { kind: "user", text: secret });
     for (const thread of [t, row]) {
       store.insertCodexRequest(thread.id, { turnId: "turn", input: 1, output: 1, cached: 0, reasoning: 0, cumulative: 2 }, 1);
-      store.insertTurnUsage({ threadId: thread.id, projectId: thread.projectId, threadTitle: thread.title, provider: thread.provider, at: 1, costUsd: 1, shares: null });
+      store.insertTurnUsage({ threadId: thread.id, projectId: thread.projectId, threadTitle: thread.title, provider: thread.provider, account: thread.provider, at: 1, costUsd: 1, shares: null });
     }
     expect(store.rotateAssistant(t.id, "s", seq, secret)).toBe(true);
     store["db"].close();

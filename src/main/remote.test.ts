@@ -394,6 +394,7 @@ describe("RemoteAccess", () => {
     const cookie = await paired(env);
     const localOnly = [
       "inspectReplyMemory", "placeBrowser", "listPrivateThreads", "keepPrivateThread",
+      "addAccount", "updateAccount", "removeAccount", "accountSignIn", "checkAccount",
     ];
     // Neither are the desktop-only form answer and the event subscription.
     for (const name of [...localOnly, "privateThreads", "setAssistantIntegrationGrants", "connectAssistantCalendar", "onEvent", "answerServerForm", "constructor", "__proto__", "nothing"]) {
@@ -1619,8 +1620,10 @@ it("never starts a private thread for a paired device, nor asks it about the one
   for (const bad of [null, "x", 1, ...["private", "incognito", "unknown", null].map(privacy => ({ ...input, privacy }))]) {
     expect((await call(env, "createThread", [bad], cookie)).ok).toBe(false);
   }
-  for (const good of [{ ...input, privacy: "ordinary" }, input]) expect((await call(env, "createThread", [good], cookie)).ok).toBe(true);
-  expect(env.calls.createThread).toHaveBeenCalledTimes(2);
+  for (const good of [{ ...input, privacy: "ordinary" }, input, { ...input, account: "claude:work" }]) expect((await call(env, "createThread", [good], cookie)).ok).toBe(true);
+  expect(env.calls.createThread).toHaveBeenCalledTimes(3);
+  // A phone may pick an account, though not change any.
+  expect(env.calls.createThread).toHaveBeenLastCalledWith(expect.objectContaining({ account: "claude:work" }));
   const table = env.calls as unknown as Record<string, ReturnType<typeof vi.fn>>;
   for (const name of ["listPrivateThreads", "keepPrivateThread"]) {
     table[name] = vi.fn();

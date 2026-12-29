@@ -1,6 +1,7 @@
 import { type ReactNode, useMemo, useState } from "react";
 import { ChevronRight } from "lucide-react";
 import { type CodexHistory, formatPercent, usageWindowLabel } from "@shared/types";
+import { accountLabel, accountsOf, isExisting, type ProviderAccount } from "@shared/accounts";
 import { Card } from "@/components/ui/card";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { codexDays, dayStart } from "./usageHistory";
@@ -11,6 +12,7 @@ const rowClass = "grid grid-cols-[4rem_1fr_auto] items-center gap-3 py-2 text-xs
 const listClass = "mt-3 max-h-72 overflow-y-auto divide-y border-t";
 
 interface CodexHistoryProps {
+  accounts?: ProviderAccount[];
   onOpenThread: (id: string) => void;
   history: CodexHistory;
   days: number;
@@ -18,10 +20,12 @@ interface CodexHistoryProps {
   onChoose: (key: string) => void;
 }
 
-export function CodexHistoryView({ history, days, chosen, onChoose, onOpenThread }: CodexHistoryProps) {
+export function CodexHistoryView({ accounts, history, days, chosen, onChoose, onOpenThread }: CodexHistoryProps) {
   const today = dayStart(Date.now());
   const { rows, windows } = useMemo(() => codexDays(history, days, today), [history, days, today]);
   const selected = windows.find((w) => w.key === chosen) ?? windows[0];
+  // Each account's readings are of its own limits.
+  const several = accountsOf("codex", accounts).length > 1 || windows.some((w) => !isExisting(w.account));
   const input = rows.reduce((sum, row) => sum + row.input, 0);
   const output = rows.reduce((sum, row) => sum + row.output, 0);
   const max = Math.max(...rows.map((row) => row.input + row.output));
@@ -30,7 +34,7 @@ export function CodexHistoryView({ history, days, chosen, onChoose, onOpenThread
   return (
     <>
       <Card className="gap-0 px-4 py-4">
-        <h2 className="text-sm font-medium">Token activity</h2>
+        <h2 className="text-sm font-medium">Token activity{several && ", all accounts"}</h2>
         {max ? (
           <>
             <div className="mt-1 text-2xl font-semibold tabular-nums">{(input + output).toLocaleString()} tokens</div>
@@ -66,8 +70,8 @@ export function CodexHistoryView({ history, days, chosen, onChoose, onOpenThread
             <Select value={selected.key} onValueChange={onChoose}>
               <SelectTrigger size="sm" aria-label="Plan window"><SelectValue /></SelectTrigger>
               <SelectContent>
-                {windows.map(({ key, id, summary }) => (
-                  <SelectItem key={key} value={key}>{usageWindowLabel(id)} {summary ? "summaries" : "limit"}</SelectItem>
+                {windows.map(({ key, id, summary, account }) => (
+                  <SelectItem key={key} value={key}>{usageWindowLabel(id)} {summary ? "summaries" : "limit"}{several && ` · ${accountLabel(account, accounts)}`}</SelectItem>
                 ))}
               </SelectContent>
             </Select>

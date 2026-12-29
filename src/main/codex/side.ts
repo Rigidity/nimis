@@ -13,7 +13,9 @@ import { git, realPath } from "../git";
 import type { SideHooks, SideRequest } from "../sideChat";
 import { CodexEvents, codexInput, isObj, type Json } from "./events";
 import { type CodexLaunch, CodexConnection, CodexRpcError, findCodex, processTransport, supportsProfile, type TransportFactory } from "./rpc";
-import { checkFork } from "./runner";
+import { accountEnv } from "../accounts";
+import { confirmCodexAccount } from "./account";
+import { checkFork, hiddenSignIns } from "./runner";
 
 /**
  * A name for the copy's permission profile, new each time: Codex merges a profile given at launch with
@@ -37,7 +39,7 @@ function codexFolder(binary: string): string {
 }
 
 /** How the copy's app server is started: with a permission profile called `profile`, which reads the thread's folder and what commands and Git need, and writes nothing. */
-export async function sideLaunch(cwd: string, profile: string, codex = findCodex()): Promise<CodexLaunch | undefined> {
+export async function sideLaunch(cwd: string, profile: string, codex = findCodex(), accountsRoot?: string): Promise<CodexLaunch | undefined> {
   if (!codex) return undefined;
   const binary = realpathSync(codex);
   const home = homedir();
@@ -59,8 +61,8 @@ export async function sideLaunch(cwd: string, profile: string, codex = findCodex
     // The minimal system files come with macOS's shared temporary folders, which every command could write to.
     // On Linux, the sandbox has none of the computer's own.
     ...(process.platform === "darwin" ? [`"/private/tmp"="deny"`, `"/private/var/tmp"="deny"`] : []),
-    // Codex's sign-in, which no answer needs. The profile is checked with this in it, so keep it.
-    `${JSON.stringify(join(process.env.CODEX_HOME || join(home, ".codex"), "auth.json"))}="deny"`,
+    // Codex's sign-ins, which no answer needs. The profile is checked with these in it, so keep them.
+    ...Object.entries(hiddenSignIns(accountsRoot)).map(([path, access]) => `${JSON.stringify(path)}="${access}"`),
   ];
   return { binary, args: ["-c", `permissions.${profile}={filesystem={${entries.join(",")}}}`, "-c", `default_permissions="${profile}"`,
     // The user's own program for finished turns, which would run outside the sandbox and be sent the answer.
@@ -70,9 +72,9 @@ export async function sideLaunch(cwd: string, profile: string, codex = findCodex
 export async function askCodexSide(request: SideRequest, hooks: SideHooks, transport: TransportFactory = processTransport): Promise<void> {
   const { cwd, model } = request;
   const profile = sideProfile();
-  const launch = await sideLaunch(cwd, profile);
+  const launch = await sideLaunch(cwd, profile, undefined, request.accountsRoot);
   if (hooks.signal.aborted) return;
-  const conn = new CodexConnection(transport(cwd, hooks.track, launch));
+  const conn = new CodexConnection(transport(cwd, hooks.track, launch, accountEnv(request.account)));
   const events = new CodexEvents();
   let threadId: string | null = null;
   let finish!: () => void;
@@ -97,7 +99,9 @@ export async function askCodexSide(request: SideRequest, hooks: SideHooks, trans
     // @endprompt
   });
   const ask = async () => {
-    if (!supportsProfile(await conn.initialize(), "side")) throw new Error(OLD_CODEX);
+    const server = await conn.initialize();
+    if (!supportsProfile(server, "side")) throw new Error(OLD_CODEX);
+    await confirmCodexAccount(conn, server, request.account, cwd);
     // The user's MCP servers can act, so each is turned off by name.
     const current = await conn.request<Json>("config/read", { cwd, includeLayers: false });
     if (!isObj(current) || !isObj(current.config)) throw new Error(OLD_CODEX);

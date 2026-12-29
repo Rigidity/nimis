@@ -8,6 +8,7 @@ import { DatabaseSync } from "node:sqlite";
 import { promisify } from "node:util";
 import type { RelaunchInfo, RelaunchState } from "@shared/types";
 import { signsBuild } from "@shared/packageSeal";
+import { ownEnv } from "./accounts";
 import { APPLIED_MIGRATIONS_KEY, migrationHash } from "./db";
 import { confirmCliRelaunch } from "./confirmCliRelaunch";
 import { findCommand } from "./commands";
@@ -100,7 +101,7 @@ export interface BuildOptions {
 
 /**
  * What Claude Code and Codex set for one session's commands. Not the user's own settings for them, such
- * as CLAUDE_CONFIG_DIR and CODEX_HOME.
+ * as CLAUDE_CONFIG_DIR and CODEX_HOME, which are put back if Nimis set them for the session's account (see ownEnv).
  */
 const SESSION_ENV = /^(AI_AGENT$|CLAUDECODE$|CLAUDE_(EFFORT|PID|AGENT_SDK_VERSION)$|CLAUDE_CODE_((SESSION|CHILD|MESSAGING|STARTER)_|(ENTRYPOINT|EXECPATH)$)|CODEX_(THREAD_ID|CI)$|CODEX_SANDBOX)/;
 /** What they set under names the user may set too, so only these values go, and only in a session: they keep commands from opening an editor or a pager. */
@@ -113,7 +114,7 @@ const SESSION_VALUES: Record<string, string> = { GIT_EDITOR: "true", COREPACK_EN
  * which every thread of the new nimis would take as its own.
  */
 export function cleanEnv(): NodeJS.ProcessEnv {
-  const env = { ...process.env };
+  const env = ownEnv(process.env);
   const inSession = !!(env.CLAUDECODE || env.CODEX_CI || env.CODEX_THREAD_ID);
   for (const key of Object.keys(env)) {
     if (inSession && key in SESSION_VALUES && env[key] === SESSION_VALUES[key]) delete env[key];

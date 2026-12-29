@@ -5,6 +5,7 @@ import { rollbackPoints } from "@shared/rollback";
 import type { EventsAnswer } from "@shared/types";
 import { timelinePage } from "../test/timelinePage";
 import { commit, sh, waitFor } from "../test/helpers";
+import { fakeSignIn } from "../sandbox/fakeSignIn";
 import { realPath } from "./git";
 import { nimisMcp } from "./mcp";
 import { LIMITS, MAX_FILE_BYTES } from "./turnSnapshots";
@@ -33,7 +34,7 @@ describe("rolling a thread back", { timeout: 90_000 }, () => {
 
     expect([read(cwd, "a.txt"), read(cwd, "b.txt")]).toEqual(["one\n", null]);
     expect(sh(cwd, "rev-parse", "HEAD")).toBe(head);
-    expect(t.forkSession).toHaveBeenCalledExactlyOnceWith(provider, cwd, expect.objectContaining({ sessionId: before.sessionId, uuid: point.uuid }));
+    expect(t.forkSession).toHaveBeenCalledExactlyOnceWith(provider, cwd, expect.objectContaining({ sessionId: before.sessionId, uuid: point.uuid }), undefined);
     const after = t.thread(id)!;
     expect(after).toMatchObject({ provider, model: before.model, status: "idle", costUsd: 0, title: before.title, branch: before.branch });
     expect(after.sessionId).toBe(await t.forkSession.mock.results[0].value);
@@ -239,7 +240,7 @@ describe("rolling a thread back", { timeout: 90_000 }, () => {
     expect(t.points(id).map((p) => p.seq)).toContain(middle.seq);
     await t.rollBack(id, middle.seq);
     expect(read(t.cwd(id), "a.txt")).toBe("two\n");
-    expect(t.forkSession).toHaveBeenLastCalledWith("claude", expect.anything(), expect.objectContaining({ sessionId: second }));
+    expect(t.forkSession).toHaveBeenLastCalledWith("claude", expect.anything(), expect.objectContaining({ sessionId: second }), undefined);
   });
 
   it("changes nothing if the conversation can't go back", async () => {
@@ -505,7 +506,7 @@ describe("rolling a thread back", { timeout: 90_000 }, () => {
     expect(await t.preview(id, point.seq)).toMatchObject({ returnsTo: "claude" });
     await t.rollBack(id, point.seq);
     expect(t.thread(id)).toMatchObject({ provider: "claude", model: MODELS.claude });
-    expect(t.forkSession).toHaveBeenCalledWith("claude", expect.anything(), expect.objectContaining({ sessionId: claude.sessionId }));
+    expect(t.forkSession).toHaveBeenCalledWith("claude", expect.anything(), expect.objectContaining({ sessionId: claude.sessionId }), undefined);
     expect(t.rolledBack(id)[0]).toMatchObject({ from: { provider: "codex", model: MODELS.codex }, provider: "claude", model: MODELS.claude });
     // So it has that model if it's switched again.
     expect(t.store.lastModelOn(id, "codex")).toBe(MODELS.codex);
@@ -778,4 +779,40 @@ describe("a rollback is refused", { timeout: 90_000 }, () => {
     expect((await t.preview(id, point.seq)).blocked).toMatch(/Commit & PR is running/);
     expect(read(cwd, "a.txt")).toBe("two\n");
   });
+});
+
+it("stays on the thread's account, through an undo and across providers", async () => {
+  const t = await setup({ backend: { checkSignIn: fakeSignIn } });
+  const work = t.backend.addAccount("claude", "Work");
+  await t.backend.checkAccount(work);
+  const { id } = await t.backend.createThread({ projectId: t.backend.listProjects()[0].id, prompt: "first", workspace: "local", provider: "claude", model: MODELS.claude, permissionMode: "bypassPermissions", fromUser: true, account: work });
+  await t.idle(id, 1);
+  t.store.updateThread(id, { model: MODELS.claude });
+  const onWork = { provider: "claude", account: work, accountPinned: true };
+  // Left before any work there, the thread goes straight back to the session it had.
+  await t.backend.switchProvider(id, { provider: "codex", model: MODELS.codex });
+  expect(t.thread(id)!.account).toBeUndefined();
+  await t.backend.switchProvider(id, { provider: "claude", model: MODELS.claude });
+  expect(t.thread(id)).toMatchObject(onWork);
+
+  await t.turn(id, write("a.txt", "two\n"));
+  const [point] = t.points(id);
+  await t.rollBack(id, point.seq);
+  expect(t.thread(id)).toMatchObject(onWork);
+  // The copy is made in that account's folder.
+  expect(t.forkSession.mock.calls.at(-1)![3]).toMatchObject({ key: work, home: expect.stringContaining(work.split(":")[1]) });
+  await t.undo(id);
+  expect(t.thread(id)).toMatchObject(onWork);
+  await t.backend.switchProvider(id, { provider: "codex", model: MODELS.codex });
+  await t.turn(id, write("a.txt", "three\n"));
+  await t.rollBack(id, point.seq);
+  expect(t.thread(id)).toMatchObject(onWork);
+  await t.undo(id);
+  expect(t.thread(id)).toMatchObject({ provider: "codex" });
+  expect(t.thread(id)!.account).toBeUndefined();
+  // Nothing is copied there while it can't be used.
+  const copies = t.forkSession.mock.calls.length;
+  t.backend.updateAccount(work, { off: true });
+  await expect(t.rollBack(id, point.seq)).rejects.toThrow(/turned off/);
+  expect(t.forkSession.mock.calls).toHaveLength(copies);
 });

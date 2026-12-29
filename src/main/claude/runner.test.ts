@@ -7,6 +7,7 @@ import { ASSISTANT_INSTRUCTIONS } from "../assistant";
 import { questionGuidance } from "@shared/questionGuidance";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
 import type { Thread } from "@shared/types";
+import { type AccountLogin, identityOf } from "../accounts";
 import type { NimisMcp } from "../mcp";
 import { ASSISTANT_DASHBOARD, ASSISTANT_ROUTING, DASHBOARD_NOTES, INTERFACE_NOTES, REPORT_NOTES, type RunnerHooks } from "../runner";
 import type { StderrTail } from "./runner";
@@ -25,6 +26,7 @@ const session = vi.hoisted(() => ({
   applyFlagSettings: vi.fn(async () => {}),
   stopTask: vi.fn(async () => {}),
   backgroundTasks: vi.fn(async () => true),
+  accountInfo: vi.fn(async (): Promise<Record<string, unknown>> => ({})),
 }));
 
 vi.mock("@anthropic-ai/claude-agent-sdk", async (importOriginal) => ({
@@ -49,6 +51,7 @@ vi.mock("@anthropic-ai/claude-agent-sdk", async (importOriginal) => ({
       applyFlagSettings: session.applyFlagSettings,
       stopTask: session.stopTask,
       backgroundTasks: session.backgroundTasks,
+      accountInfo: session.accountInfo,
       close,
     };
   },
@@ -121,6 +124,66 @@ it("allows ordinary Plan results through canUseTool but keeps explicit asks and 
     t.backend.resolveApproval(card.id, false);
     expect(await pending).toMatchObject({ behavior: "deny" });
   }
+});
+
+describe("on an added account", () => {
+  const account: AccountLogin = { key: "claude:work", provider: "claude", label: "Work", home: "/accounts/claude-work", identity: identityOf("me@example.com", null) };
+  const start = (hooks: Partial<RunnerHooks> = {}) => {
+    const onExit = vi.fn();
+    const nimis: NimisMcp = { server: () => ({ name: "nimis", instructions: "", tools: [] }), call: async () => ({ content: [] }) };
+    const runner = new ClaudeRunner(thread, { onEvent: () => {}, onExit, requestApproval: vi.fn(), nimis, account, ...hooks });
+    onTestFinished(() => runner.stop());
+    runner.send({ text: "Water the ferns", images: [] }, "m");
+    /** What the session is sent next, or "nothing" after a moment. */
+    const next = session.prompt![Symbol.asyncIterator]().next();
+    const sent = () => Promise.race([next.then(({ value }) => (value as { message: { content: unknown } }).message.content), new Promise((resolve) => setTimeout(() => resolve("nothing"), 20))]);
+    return { onExit, sent };
+  };
+
+  it("sends nothing until the session says it's signed in as that account", async () => {
+    let answer!: (info: Record<string, unknown>) => void;
+    session.accountInfo.mockReturnValueOnce(new Promise((resolve) => (answer = resolve)));
+    const { sent, onExit } = start();
+    expect(await sent()).toBe("nothing");
+    answer({ email: "me@example.com", subscriptionType: "max", tokenSource: "claude.ai", apiProvider: "firstParty" });
+    await vi.waitFor(async () => expect(JSON.stringify(await sent())).toContain("Water the ferns"));
+    expect(onExit).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["someone else", { email: "you@example.com", subscriptionType: "max", apiProvider: "firstParty" }, /\(Work\): Someone else is signed in now/],
+    ["an API key, which may be the project's", { email: "me@example.com", subscriptionType: "max", apiProvider: "firstParty", apiKeySource: "apiKeyHelper" }, /billed to the key.*This project's settings/],
+  ])("ends the session unsent when it's %s", async (who, info, why) => {
+    session.accountInfo.mockResolvedValueOnce(info);
+    const refused = vi.fn();
+    const { sent, onExit } = start({ account: { ...account, refused } });
+    await vi.waitFor(() => expect(onExit).toHaveBeenCalled());
+    expect(onExit.mock.calls).toEqual([[expect.objectContaining({ message: expect.stringMatching(why) })]]);
+    expect(await sent()).toBe("nothing");
+    // Only the first says something about the account, whose other work then stops.
+    expect(refused).toHaveBeenCalledTimes(who === "someone else" ? 1 : 0);
+  });
+
+  it("points Claude Code at its folder, whatever else the environment adds", async () => {
+    session.accountInfo.mockReturnValueOnce(new Promise(() => {}));
+    start({ env: { CLAUDE_CONFIG_DIR: "/elsewhere", CARGO_BUILD_JOBS: "3" } });
+    const spawn = session.options!.spawnClaudeCodeProcess as (options: Record<string, unknown>) => ChildProcess;
+    const child = spawn({ command: process.execPath, args: ["-e", "console.log(process.env.CLAUDE_CONFIG_DIR, process.env.CARGO_BUILD_JOBS)"], cwd: tmpdir(), env: { PATH: process.env.PATH, CLAUDE_CONFIG_DIR: "/existing" }, signal: new AbortController().signal });
+    let out = "";
+    child.stdout!.on("data", (chunk) => (out += chunk));
+    await new Promise((exited) => child.once("close", exited));
+    expect(out.trim()).toBe("/accounts/claude-work 3");
+    // Neither the account's settings nor a repository's can send its sign-in to another server, replace it with a header or read it from another folder.
+    expect(session.options!.settings).toEqual({ customHeadersHelper: "", env: { ANTHROPIC_BASE_URL: "https://api.anthropic.com", ANTHROPIC_CUSTOM_HEADERS: "", CLAUDE_CONFIG_DIR: "/accounts/claude-work", CLAUDE_SECURESTORAGE_CONFIG_DIR: "/accounts/claude-work" } });
+  });
+
+  it("isn't asked on the existing sign-in", async () => {
+    session.accountInfo.mockClear();
+    const { sent } = start({ account: undefined });
+    expect(JSON.stringify(await sent())).toContain("Water the ferns");
+    expect(session.accountInfo).not.toHaveBeenCalled();
+    expect(session.options).not.toHaveProperty("settings");
+  });
 });
 
 it("adds what nimis has to tell the agent to its next tool result, failed or not", async () => {

@@ -1,5 +1,5 @@
 import { modelPickerOpen, useCodexModels } from "./codexModels";
-import { Brain, Info, Shield, TriangleAlert } from "lucide-react";
+import { Brain, Info, Shield, TriangleAlert, UserRound } from "lucide-react";
 import type { ReactNode } from "react";
 import { cn } from "@/lib/utils";
 import { EFFORT_LEVELS, type EffortLevel, modelOptions, permissionModes, type PermissionMode } from "@shared/types";
@@ -7,7 +7,8 @@ import { Button } from "@/components/ui/button";
 import { Label } from "@/components/ui/label";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
-import type { ProviderId } from "@shared/providers";
+import { accountLabel, type AccountKey, accountsOf, automaticChoices, problemOf, type ProviderAccount, usable } from "@shared/accounts";
+import { type ProviderId, providerLabel } from "@shared/providers";
 import { OptionSelect, type PendingOption } from "./OptionSelect";
 
 // Form pieces and buttons shared by the new-thread page, Settings, the sidebar and Schedules.
@@ -23,6 +24,42 @@ export function EffortSelect(props: { value: EffortLevel; onChange: (effort: Eff
 /** The models of `providers` (the ones the user has turned on), by provider when there's more than one. */
 export function ModelSelect({ label = "Model", providers, ...props }: { value: string; onChange: (model: string) => void; label?: string; providers: readonly ProviderId[] }) {
   return <OptionSelect onOpenChange={providers.includes("codex") ? modelPickerOpen : undefined} label={label} options={modelOptions(props.value, providers, useCodexModels())} {...props} />;
+}
+
+/** Which account of a provider runs a new thread: Automatic, or one of its own. Nothing while there's only one. */
+export function AccountSelect({ provider, accounts, stopped = () => false, staysOn, value, onChange, ...props }: {
+  provider: ProviderId;
+  accounts: readonly ProviderAccount[] | undefined;
+  /** Whether the user's own usage limit has stopped an account, for work that starts now. */
+  stopped?: (account: AccountKey) => boolean;
+  /** The account it stays on unless the user picks one (see Schedule.staysOn). */
+  staysOn?: AccountKey;
+  value: AccountKey | undefined;
+  onChange: (account: AccountKey | undefined) => void;
+  pill?: boolean;
+  disabled?: boolean;
+}) {
+  const own = accountsOf(provider, accounts);
+  if (own.length < 2 && !value) return null;
+  const ticked = automaticChoices(own).filter((a) => !stopped(a.key)).map((a) => a.label);
+  return (
+    <OptionSelect<AccountKey | "automatic">
+      {...props}
+      explain
+      icon={<UserRound className="size-3.5" />}
+      label={`${providerLabel(provider)} account`}
+      options={[
+        { value: "automatic", label: "Automatic account", description: staysOn ? `Stays on ${accountLabel(staysOn, accounts)}, like other work of the thread that set this up.`
+          : !ticked.length ? `None is ready now.${own.some((a) => !problemOf(a, stopped(a.key))) ? " Pick an account." : ""}`
+          : ticked.length === 1 ? `Uses ${ticked[0]}, the only one it can use now. The thread then stays on it.`
+          : `Picks the one with the fewest threads working, of: ${ticked.join(", ")}. The thread then stays on it.` },
+        ...own.map((a) => ({ value: a.key, label: a.label, description: problemOf(a, stopped(a.key)) ?? "The thread, and the ones it starts, stay on this account.", disabled: !usable(a) })),
+        ...(value && !own.some((a) => a.key === value) ? [{ value, label: accountLabel(value, accounts), disabled: true }] : []),
+      ]}
+      value={value ?? "automatic"}
+      onChange={(v) => onChange(v === "automatic" ? undefined : v)}
+    />
+  );
 }
 
 export function FormPage({ title, subtitle, children }: { title: string; subtitle: ReactNode; children: ReactNode }) {

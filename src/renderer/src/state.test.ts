@@ -453,7 +453,7 @@ it("ignores previous reconnects and protects current activity, usage, queues and
   emit({ type: "thread-titling", threadId: "t", titling: true });
   emit({ type: "thread-compacting", threadId: "t", compacting: false });
   emit({ type: "tasks-changed", threadId: "t", taskIds: ["a"], subagents: 1, otherTasks: 0 });
-  emit({ type: "usage-updated", provider: "claude", usage: 3 });
+  emit({ type: "usage-updated", account: "claude", usage: 3 });
   emit({ type: "queue-updated", queue: { threadId: "t" } });
   activity.resolve({ gone: { subagents: 3 }, t: { subagents: 2 } });
   await drain();

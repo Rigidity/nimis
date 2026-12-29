@@ -8,11 +8,16 @@ import { join } from "node:path";
 import { expect, it, onTestFinished, vi } from "vitest";
 import { makeProject, makeRepo, tempDir, waitFor } from "../../test/helpers";
 import { CodexConnection, findCodex, processTransport } from "./rpc";
-import { CodexRunner } from "./runner";
-import { askCodexSide } from "./side";
 import { installedCodex } from "../../test/sideCodex";
 
 const MODEL = "gpt-6-luna";
+
+// An added account here is signed in to nothing, so its session isn't asked who it is (see account.test.ts for that).
+vi.mock("./account", async (importOriginal) => ({ ...(await importOriginal<typeof import("./account")>()), confirmCodexAccount: async () => {} }));
+// The test setup file already loaded the real modules through the test helpers.
+vi.resetModules();
+const { CodexRunner } = await import("./runner");
+const { askCodexSide } = await import("./side");
 
 async function fakeModel() {
   /** What the model runs, one command each time it's asked, then it's done. */
@@ -106,18 +111,19 @@ async function codexProject(settings: string[] = []) {
   const home = join(t.dir, "codex");
   const { url, commands, requests } = await fakeModel();
   mkdirSync(join(home, "rules"), { recursive: true });
-  writeFileSync(join(home, "config.toml"), [
+  const config = [
     'model_provider = "fake"', "[model_providers.fake]", 'name = "fake"', 'wire_api = "responses"',
     `base_url = "${url}/v1"`, "supports_websockets = false",
     `[projects.${JSON.stringify(repo)}]`, 'trust_level = "trusted"', ...settings,
-  ].join("\n"));
+  ].join("\n");
+  writeFileSync(join(home, "config.toml"), config);
   vi.stubEnv("NIMIS_CODEX", findCodex()!);
   vi.stubEnv("HOME", t.dir);
   vi.stubEnv("CODEX_HOME", home);
   onTestFinished(() => void vi.unstubAllEnvs());
   await t.backend.updateSettings({ providers: ["claude", "codex"] });
   const results = () => requests.slice(1).map(body => JSON.parse(JSON.parse(body).input.at(-1).output.at(-1).text));
-  return { t, repo, home, commands, requests, results };
+  return { t, repo, home, config, commands, requests, results };
 }
 
 /** Lists the session's MCP servers, which reloads its config as a turn does after config.toml changes. */
@@ -189,5 +195,31 @@ it.skipIf(!planned).each([false, true])("keeps saved and trusted project command
   }
   expect(t.runnerThreads).toHaveLength(paused ? 1 : 2);
   if (!paused) expect(t.runnerThreads[1].sessionId).toBe(t.thread(id)!.sessionId);
+  await t.backend.shutdown();
+}, 60_000);
+
+it.skipIf(!planned).each(["added", "existing"])("hides every account's sign-in from Plan on the %s one", async (on) => {
+  const { t, home, config, commands, results } = await codexProject();
+  const [own, other] = await Promise.all(["Own", "Other"].map(async (label) => {
+    const key = t.backend.addAccount("codex", label);
+    await t.backend.checkAccount(key);
+    return { key, folder: t.backend["accounts"].readable(key)! };
+  }));
+  writeFileSync(join(own.folder, "config.toml"), 'cli_auth_credentials_store = "file"\n' + config);
+  for (const folder of [home, own.folder, other.folder]) {
+    writeFileSync(join(folder, "auth.json"), JSON.stringify({ OPENAI_API_KEY: "hunter2" }));
+    writeFileSync(join(folder, "notes.md"), "notes");
+  }
+  const files = [own.folder, home, other.folder].flatMap((folder) => [join(folder, "notes.md"), join(folder, "auth.json")]);
+  commands.push(...files.map((file) => `cat ${file}`));
+  const { id } = await t.backend.createThread({ projectId: t.project.id, prompt: "inspect", workspace: "local", provider: "codex", model: MODEL, permissionMode: "plan", account: on === "added" ? own.key : "codex" });
+  await waitFor(() => t.statusOf(id) === "idle", "the turn", 30_000);
+  expect(t.backend.getEvents(id).at(-1)!.event).toMatchObject({ ok: true });
+  const read = results().map((r: { exit_code: number }) => r.exit_code === 0);
+  // Each may read what else is in its own folder, but of another added account's, nothing.
+  expect(Object.fromEntries(files.map((file, i) => [file, read[i]]))).toEqual({
+    [files[0]]: on === "added", [files[1]]: false, [files[2]]: true, [files[3]]: false, [files[4]]: false, [files[5]]: false,
+  });
+  expect(JSON.stringify(results())).not.toContain("hunter2");
   await t.backend.shutdown();
 }, 60_000);

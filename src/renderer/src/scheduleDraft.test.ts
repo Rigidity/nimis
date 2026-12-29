@@ -27,6 +27,15 @@ const schedule = (when: Schedule["when"], threadId: string | null = null): Sched
 });
 
 describe("schedule drafts", () => {
+  it("keeps a picked account for its own provider's models, and only for new threads", () => {
+    const saved = { ...schedule({ kind: "cron", cron: "0 9 * * *" }), account: "claude:work" as const };
+    const draft = draftFrom(saved, now);
+    expect(draftInput(draft)?.account).toBe("claude:work");
+    expect(draftInput({ ...draft, model: "gpt-6-luna" })).not.toHaveProperty("account");
+    expect(draftInput({ ...draft, target: "some-thread" })).not.toHaveProperty("account");
+    expect(draftInput(draftFrom(schedule(saved.when), now))).not.toHaveProperty("account");
+  });
+
   it("blocks saving changed assistant access and wider thread permissions within the owner limit", () => {
     const route = { assistantId: "home", primaryId: "primary", provider: "claude", delivery: "thread", condition: "ready", accessRevision: "0:0:home", targetMode: "plan" } as const;
     const current = { ...schedule({ kind: "idle" }, "worker"), route, permissionMode: "auto" } as const;

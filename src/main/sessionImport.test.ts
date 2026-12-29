@@ -78,6 +78,11 @@ it("makes an idle thread on a copy, with the history, and starts a turn only whe
 
 it("offers a session once, and never Nimis's own", async () => {
   const t = await fixture();
+  // Automatic would use the other account, where the session isn't.
+  const work = t.backend.addAccount("claude", "Work");
+  await t.backend.checkAccount(work);
+  t.backend.updateAccount(work, { automatic: true });
+  t.backend.updateAccount("claude", { automatic: false });
   const { id } = claude.write(t.repo, chat);
   const [first, second] = await Promise.allSettled([t.imports.import(t.project.id, id), t.imports.import(t.project.id, id)]);
   expect([first.status, second.status].sort()).toEqual(["fulfilled", "rejected"]);
@@ -85,6 +90,7 @@ it("offers a session once, and never Nimis's own", async () => {
   await expect(t.imports.import(t.project.id, id)).rejects.toThrow("can't be imported");
   // The copy is a session `claude --resume` lists too, and stays Nimis's once its thread is gone.
   const thread = t.backend.listThreads().find((x) => x.sessionId)!;
+  expect(thread).not.toHaveProperty("account");
   expect(readdirSync(claude.folder(t.repo))).toHaveLength(2);
   await t.backend.deleteThread(thread.id, false);
   expect(await t.offered()).toEqual([id]);

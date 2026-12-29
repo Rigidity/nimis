@@ -26,7 +26,10 @@ import { type AgentInput, type AgentRunner, type AgentToolCall, type ApprovalDec
 import { settingsProposal } from "../assistantPreferences";
 import { NIMIS_SERVER, strictActions, unsupportedActionField } from "../mcp";
 import { settingsChangeRequest } from "../settingsTool";
+import { accountEnv } from "../accounts";
+import { accountSettings, confirmClaudeAccount } from "./account";
 import { liveClaudeEvents } from "./events";
+import { homeSessions } from "./homeSessions";
 import { LOOKUP_AGENT, lookupAgent } from "../assistant";
 
 /** A push-based async iterable used as the streaming prompt for a Claude Code session. */
@@ -69,10 +72,10 @@ class MessageQueue implements AsyncIterable<SDKUserMessage> {
  * latest message back, which stops at a compaction: the summary that starts the chain stands in for
  * everything before it.
  */
-export async function readClaudeTranscript(sessionId: string, cwd: string): Promise<Transcript> {
+export async function readClaudeTranscript(sessionId: string, cwd: string, home?: string): Promise<Transcript> {
   const received = new Set<string>();
   let compactedAt: number | null = null;
-  for (const m of await getSessionMessages(sessionId, { dir: cwd })) {
+  for (const m of await getSessionMessages(sessionId, { dir: cwd, ...(home && { sessionStore: homeSessions(home) }) })) {
     if (m.type !== "user") continue;
     const row = m as { isCompactSummary?: boolean; timestamp?: string };
     // The chain starts at the latest compaction's summary. Without a time, count it as recent.
@@ -284,8 +287,17 @@ export class ClaudeRunner implements AgentRunner {
         return additionalContext ? { hookSpecificOutput: { hookEventName: input.hook_event_name, additionalContext } } : {};
       }],
     };
+    const { account } = hooks;
+    // On an added account nothing is sent until the session says it's signed in as that account.
+    let confirmed!: () => void;
+    const ready = new Promise<void>((resolve) => (confirmed = resolve));
+    const { queue } = this;
+    async function* confirmedOnly() {
+      await ready;
+      yield* queue;
+    }
     const q = query({
-      prompt: this.queue,
+      prompt: account ? confirmedOnly() : this.queue,
       options: {
         cwd: thread.cwd,
         resume: thread.sessionId ?? fork?.sessionId ?? undefined,
@@ -293,6 +305,7 @@ export class ClaudeRunner implements AgentRunner {
         model: thread.model ?? undefined,
         permissionMode: thread.permissionMode,
         effort: thread.effort,
+        ...(account && { settings: accountSettings(account) }),
         // Lets the user switch a live session into bypass mode later; it does not enable it.
         allowDangerouslySkipPermissions: true,
         // The assistant is told how it works, and a fork, whose conversation is full of its parent's paths, where it works now.
@@ -348,7 +361,7 @@ export class ClaudeRunner implements AgentRunner {
         },
         // Started by nimis rather than the SDK, in a process group of its own and recorded, so it and
         // what it runs are stopped with nimis (see sessionProcesses.ts).
-        spawnClaudeCodeProcess: (options) => spawnClaudeCode({ ...options, env: { ...options.env, ...hooks.env } }, this.stderr, hooks.track),
+        spawnClaudeCodeProcess: (options) => spawnClaudeCode({ ...options, env: { ...options.env, ...hooks.env, ...accountEnv(account) } }, this.stderr, hooks.track),
         canUseTool: (toolName, input, options) => {
           const { signal, decisionReason, toolUseID, agentID } = options;
           const safety = safetyCheckOf(options);
@@ -358,6 +371,15 @@ export class ClaudeRunner implements AgentRunner {
       },
     });
     this.q = q;
+    let refused: Error | null = null;
+    if (account) {
+      confirmClaudeAccount(q, account, true).then(confirmed, (err: unknown) => {
+        if (this.stopped) return;
+        refused = err instanceof Error ? err : new Error(String(err));
+        this.queue.close();
+        q.close();
+      });
+    }
 
     this.exited = (async () => {
       try {
@@ -366,9 +388,9 @@ export class ClaudeRunner implements AgentRunner {
           for (const event of claudeEvents(message)) hooks.onEvent(event);
           this.noteTaken(message);
         }
-        hooks.onExit(null);
+        hooks.onExit(this.stopped ? null : refused);
       } catch (err) {
-        const error = this.stopped ? null : await withStderr(err instanceof Error ? err : new Error(String(err)), this.stderr);
+        const error = this.stopped ? null : refused ?? await withStderr(err instanceof Error ? err : new Error(String(err)), this.stderr);
         // It can also be stopped during that wait.
         hooks.onExit(this.stopped ? null : error);
       }
