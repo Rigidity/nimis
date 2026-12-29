@@ -50,7 +50,7 @@ function hostOf({ peer, directory, error }: Omit<There, "open">, failed: string 
   const offline = !peer.online || !!error || !!failed;
   const viewOnly = !directory.control;
   // Why it can't be read, unless it's only that it's away.
-  const reason = failed && peer.online && !failed.startsWith("Offline.") ? ` ${failed}` : "";
+  const reason = failed && peer.online && !failed.startsWith("Offline.") ? ` ${failed.replace(/[^.!?]$/, "$&.")}` : "";
   return {
     name, offline, viewOnly,
     blocked: offline || viewOnly,

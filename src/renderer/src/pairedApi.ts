@@ -5,7 +5,7 @@
 
 import type { DesktopRequest, DesktopResponse, DesktopState } from "@shared/desktop";
 import { type PAIRED_CALLS, PAIRED_CALLS_FEATURE, PAIRED_CHUNK_BYTES, pairedRule, type PairedCall, type PairedFetch } from "@shared/pairedCalls";
-import type { AttachmentInput, BackendEvent, NimisApi, Thread } from "@shared/types";
+import type { AttachmentInput, BackendEvent, NimisApi, QueuedMessagePatch, Thread } from "@shared/types";
 import { blobBase64 } from "./attachmentFiles";
 import { AlreadyShown, errorText, NoAnswer } from "./errors";
 import { pairedId, pairedPart, pairedRef, type PairedRef } from "./pairedId";
@@ -40,23 +40,65 @@ export const takesCalls = (peer: Pick<DesktopState, "features"> | undefined): bo
 /** Sessions kept for going back to a thread, besides the ones on screen. */
 const KEPT = 5;
 
-/**
- * Queued messages whose editor's last change isn't settled, by message and editor. One whose editor closed while its computer couldn't
- * be told is `owed` a release, or it would be held for good. An error doesn't say whether that computer refused or was just gone, so
- * it's asked `tries` more times, and again after it was away. Only the `latest` change decides, whichever is answered last: an editor
- * opened again stays open, and one closed for good (`closing`) lets go.
- */
-const edits = new Map<string, { message: string; editor: string; tries: number; owed: boolean; closing: boolean; latest: number; busy: boolean }>();
+/** A queued message's editor here, while its changes are on their way to the message's computer (see changeQueued). */
+interface QueuedEdit {
+  message: string;
+  editor: string;
+  /** Its computer may hold the message for the editor. */
+  held: boolean;
+  /** The editor is open. If it isn't, a held message is let go of, or it would be held for good. */
+  open: boolean;
+  /** How many more times it's asked to let go, and again once it was away: an error doesn't say whether it refused or was just gone. */
+  tries: number;
+  /** How many times it was opened or closed. */
+  turns: number;
+  /** Changes not answered yet. */
+  waiting: number;
+  /** Settles with the last change. */
+  last: Promise<void>;
+}
+const edits = new Map<string, QueuedEdit>();
 const TRIES = 3;
 /** When it's asked again if nothing else has the app look at the linked computers. */
 const RELEASE_RETRY_MS = 2500;
 function release(): void {
   for (const [key, edit] of edits) {
-    if (edit.busy) continue;
+    if (edit.waiting) continue;
     const { trustId } = pairedRef(edit.message)!;
     if (!peerOf(trustId)) edits.delete(key);
     else if (!reachable(trustId)) edit.tries = TRIES;
-    else if (edit.tries > 0) void window.nimis.updateQueuedMessage(edit.message, { editor: edit.editor, editing: false }).catch(() => {});
+    else if (edit.tries > 0) void changeQueued(pairedRef(edit.message)!, edit.message, { editor: edit.editor, editing: false }, edit.tries - 1).catch(() => {});
+  }
+}
+
+/** Opens or closes a queued message's editor, or saves it, which closes it. One change at a time, as they could arrive in any order. */
+async function changeQueued(ref: PairedRef, message: string, patch: QueuedMessagePatch, tries = TRIES): Promise<void> {
+  const { editor, editing } = patch;
+  const key = `${message} ${editor}`;
+  const edit = edits.get(key) ?? { message, editor, held: !editing, open: true, tries, turns: 0, waiting: 0, last: Promise.resolve() };
+  edits.set(key, edit);
+  if (editing !== undefined) Object.assign(edit, { open: editing, tries, turns: edit.turns + 1 });
+  const turn = edit.turns;
+  const earlier = edit.last;
+  let settled!: () => void;
+  edit.last = new Promise((done) => (settled = done));
+  edit.waiting++;
+  await earlier;
+  try {
+    // It was opened or closed again while this waited, which is all that counts.
+    if (editing !== undefined && edit.turns !== turn) return;
+    await act(ref, "updateQueuedMessage", [ref.part, { ...patch, ...(patch.attachments && { attachments: ownFiles(ref, patch.attachments) }) }]);
+    edit.held = !!editing;
+  } catch (error) {
+    if (editing && error instanceof NoAnswer) edit.held = true;
+    if (editing && edit.turns === turn) edit.open = false;
+    throw error;
+  } finally {
+    settled();
+    if (!--edit.waiting) {
+      if (edit.held && !edit.open) setTimeout(release, RELEASE_RETRY_MS);
+      else edits.delete(key);
+    }
   }
 }
 
@@ -288,39 +330,8 @@ async function route(name: string, ref: PairedRef, given: unknown[]): Promise<un
     }
     case "resendMessage":
       return act(ref, call, args, { once: message(ref) });
-    case "updateQueuedMessage": {
-      const patch = args[1] as Parameters<NimisApi["updateQueuedMessage"]>[1];
-      const message = given[0] as string;
-      const key = `${message} ${patch.editor}`;
-      const edit = edits.get(key) ?? { message, editor: patch.editor, tries: TRIES + 1, owed: false, closing: false, latest: 0, busy: false };
-      edits.set(key, edit);
-      const mine = ++edit.latest;
-      edit.busy = true;
-      edit.closing = patch.editing === false;
-      edit.owed ||= edit.closing;
-      try {
-        const done = await act(ref, call, [ref.part, { ...patch, ...(patch.attachments && { attachments: ownFiles(ref, patch.attachments) }) }]);
-        if (mine === edit.latest) edits.delete(key);
-        // It may have arrived after the change that closed the editor, and hold the message again.
-        else if (patch.editing && edit.closing) void window.nimis.updateQueuedMessage(message, { editor: patch.editor, editing: false }).catch(() => {});
-        return done;
-      } catch (error) {
-        if (mine !== edit.latest) {
-          // What an opening or closing would have done is up to the later one, so its error isn't the editor's any more.
-          if (patch.editing !== undefined) return;
-          throw error;
-        }
-        edit.busy = false;
-        const lost = error instanceof NoAnswer;
-        // One that was to be opened isn't, though its computer may have been told.
-        if (patch.editing && lost) edit.owed = true;
-        if (lost) edit.tries = TRIES;
-        else if (patch.editing === false) edit.tries--;
-        if (edit.owed) setTimeout(release, RELEASE_RETRY_MS);
-        else edits.delete(key);
-        throw error;
-      }
-    }
+    case "updateQueuedMessage":
+      return changeQueued(ref, given[0] as string, args[1] as QueuedMessagePatch);
     case "reorderQueue":
       return act(ref, call, [(args[0] as string[]).map((id) => ownPart(ref, id))]);
     case "draftCommitPr":

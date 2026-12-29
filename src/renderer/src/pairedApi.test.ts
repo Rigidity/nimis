@@ -295,72 +295,69 @@ it("lets go of a queued message by itself when that's found to have failed only 
   }
 });
 
-it("leaves a queued message's editor open when it was opened again before an earlier release turned out to have failed", async () => {
+it("never leaves a queued message held without its editor, nor lets go of one that's open", async () => {
   vi.useFakeTimers();
   try {
-    const q = pairedPart(ID, "q1");
-    const told = () => asked.flatMap((r) => (r.kind === "call" ? [(r.args[1] as { editing: boolean }).editing] : []));
-    const change = (editing: boolean) => api.updateQueuedMessage(q, { editor: "e", editing });
-    /** Lets the editor's release hang, does `meanwhile`, and only then has the release fail. */
-    const late = async (meanwhile: () => Promise<unknown>) => {
+    type Change = "open" | "close" | "save";
+    /** Its computer does it, refuses it, or does it but its answer is lost. */
+    type Way = "done" | "refused" | "lost";
+    const each = <T, R>(choices: readonly T[], then: (choice: T) => R[]): R[] => choices.flatMap(then);
+    const ways: Way[] = ["done", "refused", "lost"];
+    const cases = each<Change, [Change[], Way[], number[]]>(["close", "save"], (first) => each([["open"], ["open", "close"], ["open", "save"]] as Change[][], (rest) => {
+      const changes: Change[] = ["open", first, ...rest];
+      const all = <T>(choices: readonly T[], n: number): T[][] => (n ? each(choices, (c) => all(choices, n - 1).map((more) => [c, ...more])) : [[]]);
+      return each(all(ways, changes.length), (answers) => all(changes.length > 3 ? [10, 700] : [10, 700, 2700], changes.length - 1).map((waits) => [changes, answers, waits] as [Change[], Way[], number[]]));
+    }));
+    expect(cases.length).toBeGreaterThan(2000);
+    for (const [changes, answers, waits] of cases) {
+      const name = JSON.stringify([changes, answers, waits]);
+      let held = false, open: number | null = null;
+      const told: [editing: boolean | undefined, way: Way][] = [];
+      const left = [...answers];
       asked = [];
-      let fail!: () => void;
-      answer = () => new Promise((_, reject) => (fail = () => reject(new Error("The other computer didn't get this. Try again."))));
-      // It was reopened, so there's nothing to tell.
-      const closing = expect(change(false)).resolves.toBeUndefined();
-      await vi.advanceTimersByTimeAsync(0);
-      answer = () => ({ outcome: { state: "done" } });
-      await meanwhile();
-      fail();
-      await closing;
-      answer = () => ({ outcome: { state: "done" } });
-      await vi.advanceTimersByTimeAsync(20_000);
-      return told();
-    };
-    expect(await late(() => change(true))).toEqual([false, true]);
-    // Not opened after all, it's still held.
-    expect(await late(() => {
-      answer = () => { throw new Error("The other computer didn't get this. Try again."); };
-      return expect(change(true)).rejects.toThrow(/didn't get this/);
-    })).toEqual([false, true, false]);
+      answer = async (request) => {
+        // An earlier one takes longer, so one that didn't wait for it would arrive first.
+        await new Promise((done) => setTimeout(done, Math.max(100, 400 - 100 * asked.length)));
+        const way = left.shift() ?? "done";
+        const { editing } = (request as unknown as { args: [string, { editing?: boolean }] }).args[1];
+        told.push([editing, way]);
+        if (way === "refused" || (editing === undefined && !held)) throw new Error("The other computer didn't get this. Try again.");
+        held = !!editing;
+        return (way === "lost" ? { unconfirmed: true } : { outcome: { state: "done" } }) as never;
+      };
+      const q = pairedPart(ID, "q1");
+      // As the queue's panel does it.
+      const make = (change: Change, i: number) => {
+        // It only offers to open what isn't open, and to close or save what is.
+        if ((change === "open") !== (open === null)) return;
+        const edit = change === "open" ? i : open;
+        if (change === "open") open = i;
+        if (change === "close") open = null;
+        const patch = change === "save" ? { text: "x" } : { editing: change === "open" };
+        void api.updateQueuedMessage(q, { editor: "e", ...patch }).then(() => { if (change === "save" && open === edit) open = null; }, () => { if (change === "open" && open === edit) open = null; });
+      };
+      for (const [i, change] of changes.entries()) {
+        make(change, i);
+        // The next is made before this is answered, once it was, or as Nimis asks again to let go of the message.
+        await vi.advanceTimersByTimeAsync(waits[i] ?? 0);
+      }
+      await vi.advanceTimersByTimeAsync(15_000);
+      if (held) expect(open, name).not.toBeNull();
+      // Nothing comes after an opening that worked, if that was the last change.
+      const opened = told.findLastIndex(([editing]) => editing);
+      if (open !== null && told[opened]![1] === "done" && !told.some(([editing]) => editing === undefined)) expect([held, told.length], name).toEqual([true, opened + 1]);
+    }
   } finally {
     vi.useRealTimers();
   }
 });
 
-it("goes by the last of a queued message's overlapping changes, however the earlier ones are answered", async () => {
-  vi.useFakeTimers();
-  try {
-    const FAILED = new Error("The other computer didn't get this. Try again."), DONE = { outcome: { state: "done" } }, LOST = { unconfirmed: true };
-    /** Makes the changes before any is answered, then answers them in `order`. What's told after that is done. */
-    const overlap = async (changes: object[], order: [change: number, answered: object][]) => {
-      asked = [];
-      const waiting: ((answered: object) => void)[] = [];
-      answer = () => new Promise<never>((done, fail) => waiting.push((answered) => (answered instanceof Error ? fail(answered) : done(answered as never))));
-      const made = changes.map((patch) => api.updateQueuedMessage(pairedPart(ID, "q1"), { editor: "e", ...patch }).then(() => "done", (error: Error) => error.message));
-      await vi.advanceTimersByTimeAsync(0);
-      expect(waiting).toHaveLength(changes.length);
-      answer = () => DONE as never;
-      for (const [change, answered] of order) {
-        waiting[change]!(answered);
-        await vi.advanceTimersByTimeAsync(0);
-      }
-      await vi.advanceTimersByTimeAsync(20_000);
-      return { told: asked.flatMap((r) => (r.kind === "call" ? [(r.args[1] as { editing?: boolean }).editing] : [])), said: await Promise.all(made) };
-    };
-    const [open, close] = [{ editing: true }, { editing: false }];
-    // The editor that's open now stays so, without an error about an earlier one.
-    expect(await overlap([close, open], [[0, FAILED], [1, DONE]])).toEqual({ told: [false, true], said: ["done", "done"] });
-    expect(await overlap([open, close, open], [[2, DONE], [0, FAILED], [1, DONE]])).toEqual({ told: [true, false, true], said: ["done", "done", "done"] });
-    expect(await overlap([open, close, open], [[2, DONE], [1, DONE], [0, DONE]])).toMatchObject({ told: [true, false, true] });
-    // One that may be held with no editor open is let go of.
-    expect(await overlap([close, open], [[0, DONE], [1, LOST]])).toMatchObject({ told: [false, true, false], said: ["done", expect.stringMatching(/may or may not/)] });
-    expect(await overlap([open, close], [[1, DONE], [0, DONE]])).toMatchObject({ told: [true, false, false] });
-    // Text that wasn't saved is always said.
-    expect(await overlap([{ text: "x" }, close], [[0, FAILED], [1, DONE]])).toEqual({ told: [undefined, false], said: [FAILED.message, "done"] });
-  } finally {
-    vi.useRealTimers();
-  }
+it("doesn't close a queued message's editor for a moment when it was closed and opened again before that could be told", async () => {
+  const change = (editing: boolean) => api.updateQueuedMessage(pairedPart(ID, "q1"), { editor: "e", editing });
+  const first = change(true);
+  await vi.waitFor(() => expect(asked).toHaveLength(1));
+  await Promise.all([first, change(false), change(true)]);
+  expect(asked.map((r) => (r.kind === "call" ? r.args[1] : null))).toEqual([{ editor: "e", editing: true }, { editor: "e", editing: true }]);
 });
 
 it("doesn't use up its tries at letting go when the app only renders again", async () => {
@@ -548,7 +545,7 @@ it("passes on what runs in the thread, its changes, browser and side chat, and l
     await vi.advanceTimersByTimeAsync(2000);
     expect(chats()).toEqual(["first", "second", "third"]);
     const settled = reads();
-    await vi.advanceTimersByTimeAsync(5000);
+    await vi.advanceTimersByTimeAsync(15_000);
     expect(reads()).toBe(settled);
     close();
   } finally {

@@ -88,12 +88,16 @@ export function QueuePanel({ threadId, load: { queue, missing }, codex, busy, wa
   if (!queue || !hasQueueActions(queue)) return null;
 
   const run = (p: Promise<unknown>) => void p.catch(onError);
+  /** The last edit begun. A late error about an earlier one is no news, and mustn't close this one. */
+  const begun = useRef<string>(undefined);
   const startEditing = (m: QueuedMessage) => {
     // One editor at a time: opening another lets the first go as it was.
     if (editing && editing.id !== m.id) run(release(editing.id));
-    setEditing({ id: m.id, opening: crypto.randomUUID(), item: m, ...(queueEdits.find(m) ?? queueDraft(m)), attachments: m.attachments, claimed: false, openedWith: queue });
+    const opening = (begun.current = crypto.randomUUID());
+    setEditing({ id: m.id, opening, item: m, ...(queueEdits.find(m) ?? queueDraft(m)), attachments: m.attachments, claimed: false, openedWith: queue });
     window.nimis.updateQueuedMessage(m.id, { editor, editing: true }).catch((err: unknown) => {
-      setEditing((e) => (e?.id === m.id ? null : e));
+      if (begun.current !== opening) return;
+      setEditing((e) => (e?.opening === opening ? null : e));
       onError(err);
     });
   };
