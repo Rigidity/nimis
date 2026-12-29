@@ -88,6 +88,13 @@ it("shows user edits to dashboard messages but leaves unedited answer wrappers o
     { kind: "user", text: "My edit", directEdit: true, dashboardAnswers }))).toEqual(["My edit"]);
 });
 
+it("keeps the next turn after a background report crashes without closing any inputs", () => {
+  const error = { kind: "error" as const, text: "Session exited" };
+  expect(turns(stored({ kind: "reply", blocks: [{ type: "text", text: "Background report" }] },
+    error, user("next"), end(["next"])))).toEqual(["next"]);
+  expect(turns(stored(user("pending"), error, user("steer"), end()))).toEqual(["pending"]);
+});
+
 it("counts visible link labels, formatted phrases and code without indexing a hidden link destination", () => {
   const items = buildItems(stored({ kind: "reply", blocks: [{ type: "text",
     text: "[API](https://api.example) then API. Deploy **now**. Use `a.*b`." }] }));

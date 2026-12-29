@@ -31,6 +31,8 @@ export function turnStarts(events: readonly StoredEvent[]): Set<string> {
         break;
       case "error":
         if (event.during === "setup" || event.cutOff || event.closes) finish(event.closes, event.during === "setup");
+        // A crashed background report has no input IDs to close. Drop its placeholder only.
+        else if (pending.length === 1 && !pending[0].key && !pending[0].uuid) pending = [];
         break;
       case "reply":
         // A session can start its own turn to report a background task. A later steer
