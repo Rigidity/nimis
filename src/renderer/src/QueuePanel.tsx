@@ -34,6 +34,8 @@ export function QueuePanel({ threadId, load: { queue, missing }, codex, busy, wa
   const [editor] = useState(() => crypto.randomUUID());
   /** The message open in this panel's editor, with its draft and the message as it was when the editor opened (`item`). `opening` tells apart two edits of one message. The message it replies to (`quote`) is kept apart from its text. */
   const [editing, setEditing] = useState<(OpenEdit & QueueEdit & { opening: string; item: QueuedMessage; attachments: AttachmentInput[] }) | null>(null);
+  /** The last edit begun. A late error about an earlier one is no news, and mustn't close this one. */
+  const begun = useRef<string>(undefined);
   const [dragging, setDragging] = useState<string | null>(null);
   const [drop, setDrop] = useState<{ id: string; place: DropPlace } | null>(null);
   const items = queue?.items ?? [];
@@ -88,8 +90,6 @@ export function QueuePanel({ threadId, load: { queue, missing }, codex, busy, wa
   if (!queue || !hasQueueActions(queue)) return null;
 
   const run = (p: Promise<unknown>) => void p.catch(onError);
-  /** The last edit begun. A late error about an earlier one is no news, and mustn't close this one. */
-  const begun = useRef<string>(undefined);
   const startEditing = (m: QueuedMessage) => {
     // One editor at a time: opening another lets the first go as it was.
     if (editing && editing.id !== m.id) run(release(editing.id));

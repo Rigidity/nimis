@@ -1,7 +1,7 @@
 // Opening a queued message's editor again before the first opening turned out to have failed. State is kept between renders here.
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { expect, it, vi } from "vitest";
+import { beforeEach, expect, it, vi } from "vitest";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { QueuePanel } from "./QueuePanel";
 
@@ -24,8 +24,27 @@ vi.mock("@/components/ui/button", () => ({ Button: (props: { "aria-label"?: stri
   return null;
 } }));
 
+const item = { id: "q", threadId: "t", text: "Later", attachments: [], createdAt: 1, position: 0, editor: null, sending: false };
+beforeEach(() => void ([kept.values, kept.refs] = [[], []]));
+
+it("uses the same state whether or not anything is queued, as React needs", () => {
+  const uses = (queue: object | null) => {
+    const Counted = () => {
+      [kept.on, kept.at, kept.refAt] = [true, 0, 0];
+      const shown = QueuePanel({ threadId: "t", load: { queue, missing: null }, codex: false, busy: true, canSend: true, onError() {} } as never);
+      kept.on = false;
+      return shown;
+    };
+    renderToStaticMarkup(createElement(TooltipProvider, null, createElement(Counted)));
+    return [kept.at, kept.refAt];
+  };
+  const none = uses(null);
+  expect(none[0]).toBeGreaterThan(0);
+  expect(uses({ threadId: "t", paused: null, items: [] })).toEqual(none);
+  expect(uses({ threadId: "t", paused: null, items: [item] })).toEqual(none);
+});
+
 it("keeps the editor that was opened last when an earlier opening fails late", async () => {
-  const item = { id: "q", threadId: "t", text: "Later", attachments: [], createdAt: 1, position: 0, editor: null, sending: false };
   const openings: ((failed: Error) => void)[] = [], onError = vi.fn();
   vi.stubGlobal("window", { clearTimeout, setTimeout, nimis: { updateQueuedMessage: (_: string, { editing }: { editing: boolean }) => (editing ? new Promise((_done, fail) => openings.push(fail)) : Promise.resolve()) } });
   const Kept = () => {
