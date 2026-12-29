@@ -1441,7 +1441,7 @@ private hear(item: DashboardItem): void {
 return {
   note: "Agents wrote these. Only `userSaid` is the user's answer. Without it there's none, which is never a yes.",
   ...(linkedReady.length && { linkedReady }),
-  items: wanted.slice(0, MAX_LISTED).map((i) => this.listed(self, i)),
+  items: wanted.slice(0, MAX_LISTED).map((i) => this.listed(self, i, stackBlocker)),
   ...(wanted.length > MAX_LISTED && { more: wanted.length - MAX_LISTED }),
 };
 ~~~~
@@ -2241,7 +2241,7 @@ Your commitments without a thread. Check after handoff.
 
 ### list_dashboard
 
-Questions, choices made for now and notes on the user's dashboard for this computer: yours and those of threads you coordinate, or all. All also lists ready PRs on online linked computers sharing control. notListed says why a marked PR isn't listed as ready, besides those below it. Look before asking something a worker may already have asked.
+Questions, choices made for now and notes on the user's dashboard for this computer: yours and those of threads you coordinate, or all. All also lists ready PRs on online linked computers sharing control. notListed says why a marked PR isn't listed as ready, including a PR below it in the stack. Look before asking something a worker may already have asked.
 
 - `scope` — Default mine.
 - `closed` — Closed ones instead, with what the user said.
@@ -2290,7 +2290,7 @@ Only on explicit request (userRequested), except the model or effort of an idle 
 
 ### mark_ready
 
-Record that clean independent review covers a PR's current changes, even while CI runs. The user's dashboard lists it as ready once GitHub shows that the reviewed commit's checks passed. Substantive fixes need fresh independent review. If review stops without a clean result, still publish as requested and call this with notReady explaining why. Mark each qualifying PR of a stack. One is listed only while those below it are ready too, each linked to a visible open worker on this or a linked computer. GitHub calls a stacked PR mergeable even if it conflicts with the default branch, so check that yourself. Only marked PRs appear in Ready. They stay listed whatever their threads do next, until a new commit or until GitHub shows something left to do, like a failing check or an unresolved comment. After any push, including a rebase or conflict fix, call this again with the new commit once review covers it, as long as list_dashboard still lists its note and the user hasn't asked to hold it. notListed in the result says what a PR still waits for, besides those below it. If you go back to work on it or it stops being ready, call this again with notReady. It approves nothing.
+Record that clean independent review covers a PR's current changes, even while CI runs. The user's dashboard lists it as ready once GitHub shows that the reviewed commit's checks passed. Substantive fixes need fresh independent review. If review stops without a clean result, still publish as requested and call this with notReady explaining why. Mark each qualifying PR of a stack. One is listed only while those below it are ready too, each linked to a visible open worker on this or a linked computer. GitHub calls a stacked PR mergeable even if it conflicts with the default branch, so check that yourself. Only marked PRs appear in Ready. They stay listed whatever their threads do next, until a new commit or until GitHub shows something left to do, like a failing check or an unresolved comment. After any push, including a rebase or conflict fix, call this again with the new commit once review covers it, as long as list_dashboard still lists its note and the user hasn't asked to hold it. notListed in the result says what a PR still waits for, including a PR below it in the stack. If you go back to work on it or it stops being ready, call this again with notReady. It approves nothing.
 
 - `pr` — The pull request: a URL, owner/repo#12, or #12 in your project.
 - `changed` — What the whole PR changes, for a user who has seen none of it yet, in a sentence or two. Not what your latest step did.
