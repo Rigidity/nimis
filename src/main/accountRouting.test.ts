@@ -10,7 +10,7 @@ import type { CreateThreadInput, ScheduleInput } from "@shared/types";
 import { type FakeRunner, readFakeTranscript, resetFakeUsage, setFakeUsage } from "../sandbox/fakeRunner";
 import { fakeSignIn } from "../sandbox/fakeSignIn";
 import { FakeTitler } from "../sandbox/fakeTitler";
-import { type BackendTestOptions, makeBackend, makeProject, makeRepo, waitFor } from "../test/helpers";
+import { type BackendTestOptions, holdNextTurn, makeBackend, makeProject, makeRepo, waitFor } from "../test/helpers";
 import { identityOf } from "./accounts";
 import type { Backend, BackendOptions } from "./backend";
 import { MIGRATIONS } from "./db";
@@ -313,6 +313,56 @@ describe("a provider that refuses more work", () => {
 
 describe("an account's own state", () => {
   beforeEach(resetFakeUsage);
+
+  it.each(["reaches the user's limit", "is turned off"] as const)("leaves what joined its threads' turns unread when it %s, and not what joined another's", async (how) => {
+    const t = await setup();
+    const work = await t.add("claude", "Work");
+    const name = "Claude Code (Work)";
+    await t.backend.updateSettings({ usageStopPercent: 40 });
+    const news = (id: string, source: string) => t.backend["watchDelivery"].deliverWatchNews(id, [{ checks: true, event: "finished", source, key: source, line: `Checks passed on ${source}.`, urgent: false }] as never);
+    const say = (id: string, text: string) => t.backend.sendUserMessage(id, text, undefined, false, undefined, true);
+    const unread = (id: string) => [...t.backend.unreadMessages(id, 0).values()].map(({ event }) => event.text);
+    const working = async (account: AccountKey) => {
+      const id = await t.finished("claude", { account });
+      const release = holdNextTurn(t.runners.at(-1)!);
+      t.backend.sendUserMessage(id, "quiet: the task");
+      say(id, "use tabs");
+      news(id, "main");
+      expect(t.backend.getQueue(id)).toMatchObject({ paused: null, items: [] });
+      return { id, release };
+    };
+    const own = await working("claude");
+    const held = await working(work);
+
+    if (how === "is turned off") t.backend.updateAccount(work, { off: true });
+    else t.backend["recordPlanUsage"](work, { complete: false, windows: [{ id: "seven_day", utilization: 0.5, resetsAt: Date.now() + 60_000, status: "allowed" }] });
+    const pause = how === "is turned off" ? `${name} couldn't be used. Resume to send these once it can.` : `Nimis stopped ${name}'s threads at the weekly usage limit set in Settings.`;
+    await waitFor(() => t.statusOf(held.id) === "idle", "its thread to stop");
+    expect(unread(held.id)).toEqual(["use tabs", expect.stringContaining("Checks passed on main.")]);
+    expect(t.backend.getQueue(held.id)).toMatchObject({ paused: pause, items: [{ text: expect.stringContaining("Checks passed on main.") }] });
+    // What comes now waits for the account, or is refused by its name.
+    news(held.id, "dev");
+    expect(t.backend.getQueue(held.id)).toMatchObject({ paused: pause, items: [{ text: expect.stringMatching(/on main\.[^]*on dev\./) }] });
+    expect(() => say(held.id, "and lint")).toThrow(name);
+    const [uuid] = t.backend.unreadMessages(held.id, 0).keys();
+    expect(() => t.backend.resendMessage(held.id, uuid)).toThrow(name);
+
+    // The other account's turn goes on, and still takes more in.
+    expect(t.statusOf(own.id)).toBe("running");
+    say(own.id, "and lint");
+    expect(t.backend.getQueue(own.id)).toMatchObject({ paused: null, items: [] });
+    own.release();
+    await waitFor(() => t.statusOf(own.id) === "idle", "the other account's turn");
+    expect(unread(own.id)).toEqual([]);
+
+    // Sent again once it can be, it's on the account it was meant for.
+    if (how === "is turned off") t.backend.updateAccount(work, { off: false });
+    else await t.backend.updateSettings({ usageStopPercent: 90 });
+    const { length } = t.sessions();
+    t.backend.resendMessage(held.id, uuid);
+    await waitFor(() => t.sessions().length > length && t.statusOf(held.id) === "idle", "it to be sent again");
+    expect(t.sessions().slice(length)).toEqual([work]);
+  });
 
   it("ends its work when it's turned off, which can be turned on again", async () => {
     const t = await setup();
