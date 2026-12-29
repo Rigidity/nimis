@@ -49,8 +49,14 @@ describe("a withheld private thread", () => {
     expect(await own.call("get_thread", { threadId: ordinary.id })).toMatchObject({ content: [{ text: "Thread unavailable." }] });
     const other = nimisMcp(backend, ordinary.id);
     expect(JSON.stringify(await other.call("list_threads", {}))).not.toContain(hidden.id);
+    // A mixed request fails validation before the target lookup, even for a withheld thread.
+    const mixed = { title: "x", events: ["finished"] };
+    const invalid = await other.call("rename_thread", { threadId: hidden.id, ...mixed });
+    expect(invalid).toMatchObject({ isError: true, content: [{ text: expect.stringContaining("Unrecognized key") }] });
+    expect(invalid).toEqual(await other.call("rename_thread", { threadId: ordinary.id, ...mixed }));
     for (const name of ["get_thread", "get_events", "send_message", "watch_thread", "rename_thread", "settle_thread", "answer_approval", "answer_question", "interrupt_thread"] as const) {
       const args = name === "interrupt_thread" ? { pauseQueue: true } : name === "send_message" ? { text: "x" } : name === "watch_thread" ? { events: ["finished"] }
+        : name === "rename_thread" ? { title: "x" }
         : { text: "x", title: "x", events: ["finished"], approvalId: "a", allow: true, answers: {} };
       expect(await other.call(name, { threadId: hidden.id, ...args }))
         .toMatchObject({ isError: true, content: [{ text: name === "get_events" ? THREAD_UNAVAILABLE : "Thread unavailable." }] });
