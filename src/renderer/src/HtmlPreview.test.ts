@@ -9,7 +9,7 @@ afterEach(() => vi.unstubAllGlobals());
 
 it("rebuilds a gallery inside a fixed scriptless frame without disclosing its source to the browser parser", () => {
   const text = `<!doctype html><meta charset="utf-8"><style>.set{display:grid}</style>
-    <body><h1>Cave study</h1><nav><a href="#blue">First</a></nav>
+    <body class="gallery" style="background:navy" onload="alert(1)"><h1>Cave study</h1><nav><a href="#blue">First</a></nav>
     <section class="set" id="blue"><figure><a href="blue.png"><img src="./renders/blue.png" alt="Blue"></a>
     <figcaption>Blue lighting</figcaption></figure></section>`;
   const frame = renderToStaticMarkup(createElement(HtmlPreview, { ...gallery, text }));
@@ -17,7 +17,9 @@ it("rebuilds a gallery inside a fixed scriptless frame without disclosing its so
   expect(frame).toContain("default-src &#x27;none&#x27;");
   expect(frame).toContain("img-src data:");
   expect(frame).not.toMatch(/Cave study|blue.png|file:/);
-  const preview = renderToStaticMarkup(htmlContent(text, gallery));
+  const { attributes, content } = htmlContent(text, gallery);
+  expect(attributes).toEqual({ class: "gallery", style: "background:navy" });
+  const preview = renderToStaticMarkup(content);
   expect(preview).toContain("<style>.set{display:grid}</style>");
   expect(preview).toContain("<h1>Cave study</h1>");
   expect(preview).toContain('role="link"');
@@ -33,7 +35,7 @@ it("drops active elements, navigation and alternate image sources, even when rem
     <iframe srcdoc="nested"></iframe><svg><image href="file:///x.png"></image></svg>
     <a href="https://example.org" ping="/log" onclick="alert(2)">Link</a>
     <picture><source srcset="other.png"><img src="https://example.org" srcset="other.png" onerror="alert(3)"></picture>`;
-  const preview = renderToStaticMarkup(htmlContent(text, gallery));
+  const preview = renderToStaticMarkup(htmlContent(text, gallery).content);
   expect(preview).toContain("Image unavailable");
   expect(preview).not.toMatch(/alert|example|file:|src|href|other.png|ping|<iframe|<script|<svg|<meta|<base|<link/);
 });

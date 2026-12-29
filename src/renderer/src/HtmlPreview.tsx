@@ -1,4 +1,4 @@
-import { parseFragment, type DefaultTreeAdapterTypes } from "parse5";
+import { parse, type DefaultTreeAdapterTypes } from "parse5";
 import { createElement, type ReactNode, useEffect, useLayoutEffect, useMemo, useState } from "react";
 import { createPortal } from "react-dom";
 import { canPreviewLocalImage, localImageSource } from "@shared/localLink";
@@ -24,7 +24,13 @@ type Gallery = { url: string; threadId: string };
 
 export function HtmlPreview({ text, url, threadId }: Gallery & { text: string }) {
   const [body, setBody] = useState<HTMLElement>();
-  const content = useMemo(() => htmlContent(text, { url, threadId }), [text, url, threadId]);
+  const { attributes, content } = useMemo(() => htmlContent(text, { url, threadId }), [text, url, threadId]);
+  useLayoutEffect(() => {
+    if (!body) return;
+    body.className = attributes.class ?? "";
+    body.id = attributes.id ?? "";
+    body.style.cssText = attributes.style ?? "";
+  }, [body, attributes]);
   return <>
     <iframe title="HTML preview" className="h-[65dvh] w-full rounded-md border" sandbox="allow-same-origin" srcDoc={FRAME}
       onLoad={event => setBody(event.currentTarget.contentDocument?.body)} />
@@ -60,7 +66,17 @@ export function htmlContent(text: string, gallery: Gallery) {
     if (tag === "td" || tag === "th") return createElement(tag, { ...props, key, colSpan: attrs.colspan, rowSpan: attrs.rowspan }, children);
     return createElement(tag, { ...props, key }, children);
   }
-  return parseFragment(text).childNodes.map((node, i) => render(node, i, 0));
+  // A fragment would lose the body's layout class and inline colors. Keep head styles, too.
+  const html = parse(text).childNodes.find(node => "tagName" in node);
+  const parts = html?.childNodes.filter(node => "tagName" in node) ?? [];
+  const body = parts.find(node => node.tagName === "body");
+  const head = parts.find(node => node.tagName === "head");
+  const styles = head?.childNodes.filter(node => node.nodeName === "style") ?? [];
+  const attributes = Object.fromEntries((body?.attrs ?? [])
+    .filter(({ name }) => ["id", "class", "style"].includes(name))
+    .map(({ name, value }) => [name, value]));
+  const content = [...styles, ...(body?.childNodes ?? [])].map((node, i) => render(node, i, 0));
+  return { attributes, content };
 }
 
 function GalleryImage({ linked, threadId, alt, attrs }: { linked: string; threadId: string; alt: string; attrs: Record<string, string> }) {
