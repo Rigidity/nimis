@@ -4,7 +4,7 @@ import { askedBy, externalApproval } from "./askedBy";
 import {Owner, useDecisionOwner} from "./decisionOwner";
 import { useCodexModels } from "./codexModels";
 import { AlertCircle, ArrowRightLeft, Bot, ChevronRight, CircleStop, Clock, FilePen, FileText, FoldVertical, FolderGit2, GitFork, Globe, HardDrive, ListTodo, LoaderCircle, MessageCircleQuestion, RotateCcw, Search, ShieldAlert, ShieldCheck, ShieldX, SquareTerminal, Undo2, XCircle, type LucideIcon } from "lucide-react";
-import { type ComponentProps, memo, type ReactNode, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { type ComponentProps, createContext, memo, type ReactNode, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal, flushSync } from "react-dom";
 import { withoutMentions } from "@shared/mentions";
 import { agentName, modelLabel, providerLabel } from "@shared/providers";
@@ -126,6 +126,10 @@ function bashCommand(name: string, input: unknown): string | undefined {
   return name === "Bash" && typeof command === "string" ? command : undefined;
 }
 
+// Paging can move the same approval between its tool and a standalone form.
+// Keep unsent reasons only in the owning timeline, until the request goes away.
+const DenialDrafts = createContext<Map<string, string> | null>(null);
+
 /** Allow/Deny controls for a pending tool call. `who` makes the call: Claude, or one of its sub-agents. `listed` is as in PendingApproval. */
 function Approval({ request, who = "Claude", listed }: { request: ApprovalRequest; who?: string; listed?: boolean }) {
   const api = useDecisionOwner();
@@ -134,7 +138,8 @@ function Approval({ request, who = "Claude", listed }: { request: ApprovalReques
   const missing = (request.toolName === "Bash" && !bashCommand(request.toolName, request.input)?.trim())
     || (request.toolName === PATCH_TOOL && (!Array.isArray(changes) || !changes.length
       || changes.some(c => !c?.path || (!c.diff && c.kind === "update" && !c.movePath))));
-  const [reason, setReason] = useState("");
+  const drafts = useContext(DenialDrafts);
+  const [reason, setReason] = useState(() => drafts?.get(request.id) ?? "");
   const [sending, setSending] = useState(false);
   async function decide(allow: boolean) {
     setSending(true);
@@ -156,7 +161,10 @@ function Approval({ request, who = "Claude", listed }: { request: ApprovalReques
       {request.reason && <div className="-mt-1 text-xs text-muted-foreground">{request.reason}</div>}
       <div className="flex items-center gap-2">
         {!externalApproval(request) && (
-          <Input className="h-8 flex-1 bg-background" placeholder="Reason for denying (optional)" value={reason} onChange={(e) => setReason(e.target.value)} />
+          <Input className="h-8 flex-1 bg-background" placeholder="Reason for denying (optional)" value={reason} onChange={(e) => {
+            drafts?.set(request.id, e.target.value);
+            setReason(e.target.value);
+          }} />
         )}
         <Button size="sm" variant="outline" className="text-destructive" disabled={sending} onClick={() => decide(false)}>
           Deny
@@ -178,7 +186,7 @@ export function PendingApproval({ request, who, listed }: { request: ApprovalReq
     : <AssistantSettingsReview key={request.id} id={request.id} />;
   if (request.roleProposal) return owner ? <p>Review this role on the computer that owns this thread or a phone paired with it.</p>
     : <RoleReview key={request.id} id={request.id} proposal={request.roleProposal} />;
-  const form = questions ? <QuestionForm request={request} questions={questions} who={who} listed={listed} /> : <Approval request={request} who={who} listed={listed} />;
+  const form = questions ? <QuestionForm request={request} questions={questions} who={who} listed={listed} /> : <Approval key={request.id} request={request} who={who} listed={listed} />;
   return owner ? <fieldset className="min-w-0" disabled={owner.disabled}>{form}</fieldset> : form;
 }
 
@@ -329,11 +337,19 @@ const FOCUS_RING = ["rounded-lg", "ring-2", "ring-info/50", "ring-offset-4", "ri
  * Scrolls the timeline to the message `focus` names and rings it for a moment, after ScrollMemory
  * has put the thread back where it was. Its first block, when it has several; nothing if it's gone.
  */
-function ScrollToMessage({ focus }: { focus: MessageFocus | undefined }) {
+function ScrollToMessage({ focus, absent = false }: { focus: MessageFocus | undefined; absent?: boolean }) {
+  // The Range is tied to the old DOM nodes. On return, highlight the new
+  // nodes without bringing the reader back to the selected match.
+  const evicted = useRef<MessageFocus>(undefined);
   const { scrollRef, moveTo } = useConversation();
   useLayoutEffect(() => {
     const scroller = scrollRef.current;
     if (!scroller || !focus) return;
+    if (absent) {
+      evicted.current = focus;
+      return;
+    }
+    const returning = evicted.current === focus;
     const block = focus.source?.reveal ? focus.source.key : focus.match?.key.includes(".") ? focus.match.key : null;
     const el = scroller.querySelector<HTMLElement>(block
       ? `[data-source="${block}"]` : `[data-seq="${focus.seq}"]`);
@@ -341,6 +357,8 @@ function ScrollToMessage({ focus }: { focus: MessageFocus | undefined }) {
     const place = () => {
       const range = focus.match && matchRange(el, focus.match);
       if (range && CSS.highlights) CSS.highlights.set("chat-match", new Highlight(range));
+      const code = range?.startContainer.parentElement?.closest('[data-streamdown="code-block"]');
+      if (returning) return code;
       // Wide code and tables can scroll independently of the conversation.
       for (let pane = range?.startContainer.parentElement; range && pane && pane !== el; pane = pane.parentElement) {
         if (pane.scrollWidth <= pane.clientWidth || !["auto", "scroll"].includes(getComputedStyle(pane).overflowX)) continue;
@@ -355,7 +373,7 @@ function ScrollToMessage({ focus }: { focus: MessageFocus | undefined }) {
       // Centred, or its top a little below the top when it's taller than the view.
       const offset = box.height > view.height - 48 ? 24 : (view.height - box.height) / 2;
       moveTo(scroller.scrollTop + box.top - view.top - offset);
-      return range?.startContainer.parentElement?.closest('[data-streamdown="code-block"]');
+      return code;
     };
     const code = place();
     // Streamdown replaces the initial code text when its lazy highlighter loads.
@@ -376,7 +394,7 @@ function ScrollToMessage({ focus }: { focus: MessageFocus | undefined }) {
     // The bubble, not the row: a user's message is narrower than the row it's in, and its text comes
     // after any attachments. Not a reply's forks, which come after its text.
     const ringed = focus.source ? el : el.querySelector(":scope > [data-quotable]") ?? [...el.children].findLast((child) => !child.hasAttribute("data-unringed")) ?? el;
-    ringed.classList.add(...FOCUS_RING);
+    if (!returning) ringed.classList.add(...FOCUS_RING);
     const timer = setTimeout(() => ringed.classList.remove(...FOCUS_RING), 2000);
     return () => {
       observer?.disconnect();
@@ -385,7 +403,7 @@ function ScrollToMessage({ focus }: { focus: MessageFocus | undefined }) {
       if (focus.match) CSS.highlights?.delete("chat-match");
       ringed.classList.remove(...FOCUS_RING);
     };
-  }, [focus, scrollRef, moveTo]);
+  }, [focus, absent, scrollRef, moveTo]);
   return null;
 }
 
@@ -544,6 +562,10 @@ export const Timeline = memo(function Timeline({
   /** Where the open sub-agent's header and chat go, once its panel is on screen. */
   agentPanel: SubagentPanelTargets | null;
 }) {
+  const denials = useMemo(() => new Map<string, string>(), [threadId]);
+  useEffect(() => {
+    for (const id of denials.keys()) if (!approvals.some(a => a.id === id)) denials.delete(id);
+  }, [approvals, denials]);
   const localTasks = useLiveTasks(paired ? null : threadId);
   const liveTasks = paired?.tasks ?? localTasks;
   const remote = !!paired;
@@ -708,6 +730,7 @@ export const Timeline = memo(function Timeline({
   const shown = openAgent ? timeline.agents.get(openAgent) : undefined;
 
   return (
+    <DenialDrafts.Provider value={denials}>
     <div className="flex min-h-0 flex-1 flex-col">
       {gallery && !remote && <ImageGallery threadId={threadId} timeline={timeline} running={running} shown={cards?.shown}
         problem={missing ?? gaps?.reason} retry={onRetry} close={() => gallery()} jump={source => {
@@ -772,7 +795,7 @@ export const Timeline = memo(function Timeline({
           </ConversationContent>
           {/* These place the history once, as they mount, so they wait for it. */}
           {historyIn && <ScrollMemory threadId={threadId} range={range} />}
-          {(historyIn || focus?.source) && <ScrollToMessage focus={focus} />}
+          {(historyIn || focus?.source) && <ScrollToMessage focus={focus} absent={!!focus?.match && (focusRow < from || focusRow >= (to ?? Infinity))} />}
           <ShowRollback last={events.at(-1)} latest={latest} />
           <ConversationScrollButton onClick={to === undefined ? undefined : () => flushSync(latest)} />
         </Conversation>
@@ -803,6 +826,7 @@ export const Timeline = memo(function Timeline({
         )}
       {shown && agentPanel && createPortal(<SubagentChat key={shown.toolUseId} agent={shown} ctx={ctx} focus={target?.source?.agent === shown.toolUseId ? target : undefined} />, agentPanel.body)}
     </div>
+    </DenialDrafts.Provider>
   );
 });
 

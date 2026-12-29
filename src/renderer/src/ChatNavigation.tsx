@@ -15,7 +15,7 @@ import { OVERLAY, SIDE_CHAT } from "./typeToFocus";
 
 /** A jump from elsewhere (sidebar, quote) replaces the last local jump and its search. */
 export function useChatNavigation(items: Item[], external: MessageFocus | undefined, openAgent: string | null) {
-  const [local, setLocal] = useState<{ external?: MessageFocus; focus?: MessageFocus; query?: string; index?: number }>();
+  const [local, setLocal] = useState<{ external?: MessageFocus; focus?: MessageFocus; query?: string; index?: number; steps?: number }>();
   const child = local?.focus?.source?.agent;
   const reset = local && (local.external !== external || (child && child !== openAgent));
   const query = local?.query ?? "";
@@ -35,7 +35,10 @@ export function useChatNavigation(items: Item[], external: MessageFocus | undefi
   const results = useMemo(() => findInChat(items, ready ? term : "", replies), [items, ready, term, replies]);
   const { count } = results;
   // Start at the newest match. Keep that selection as new replies arrive.
-  const index = Math.min(local?.index ?? count - 1, count - 1);
+  // Enter can arrive before the first search completes. Apply those steps
+  // to the newest match of this query only.
+  const newest = count ? (count - 1 + (local?.steps ?? 0) % count + count) % count : -1;
+  const index = Math.min(local?.index ?? newest, count - 1);
   if (reset) setLocal(undefined);
   else if (count && index !== local?.index) setLocal({ external, query, index });
   const match = results.at(index);
@@ -53,7 +56,8 @@ export function useChatNavigation(items: Item[], external: MessageFocus | undefi
     prepare: () => start(true),
     change: (query: string) => { start(true); setLocal({ external, query }); },
     step: (delta: number) => {
-      if (count) setLocal({ external, query, index: (index + delta + count) % count });
+      if (pending) setLocal(previous => ({ external, query, steps: (previous?.steps ?? 0) + delta }));
+      else if (count) setLocal({ external, query, index: (index + delta + count) % count });
     },
   };
 }

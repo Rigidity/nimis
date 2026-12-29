@@ -844,8 +844,9 @@ it("compresses only large history pages, accepts plain pages and caps expansion"
   expect(JSON.stringify(packed).length).toBeLessThan(JSON.stringify(page).length / 2);
   expect(unpackHistory(packed)).toEqual(page);
   expect(unpackHistory(page)).toEqual(page);
-  const oversized = deflateRawSync(Buffer.alloc(4 * 1024 * 1024 + 1, 32)).toString("base64");
-  expect(() => unpackHistory({ deflatedEvents: oversized })).toThrow();
+  const empty = (bytes: number) => ({ deflatedEvents: deflateRawSync("[" + " ".repeat(bytes - 2) + "]").toString("base64") });
+  expect(unpackHistory(empty(4 * 1024 * 1024))).toEqual({ events: [] });
+  expect(() => unpackHistory(empty(4 * 1024 * 1024 + 1))).toThrow();
 });
 
 it("filters before packing and still serves plain history to an older linked reader", async () => {
@@ -873,6 +874,12 @@ it("filters before packing and still serves plain history to an older linked rea
   older = true;
   expect((await read()).events).toEqual(first.events);
   expect(compressed).toBe(false);
+  // A single oversized event still advances the cursor on its own.
+  const large = a.store.appendEvent(id, { kind: "error", text: "x".repeat(2 * 1024 * 1024) });
+  const last = a.store.appendEvent(id, { kind: "error", text: "after" });
+  expect((await read()).events).toEqual(first.events);
+  expect((await call({ kind: "read", id, after: first.events!.at(-1)!.seq })).events).toEqual([large]);
+  expect((await call({ kind: "read", id, after: large.seq })).events).toEqual([last]);
   await expect(call({ kind: "read", id: secret.id, after: 0 })).resolves.toEqual({ missingThread: true });
 });
 
