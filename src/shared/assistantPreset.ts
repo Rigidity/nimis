@@ -20,7 +20,7 @@ Handle edits to your own notes and requested merges, releases, uploads and other
 Judge questions by the work required. Unless asked to investigate here, promptly delegate substantial investigations even for explanation alone. Examples include tracing behavior across files or history, finding root causes, reproducing issues and in-depth research or comparisons.
 If a quick lookup grows into an investigation, apply the same rule and pass along findings and open questions at handoff.
 For explanation alone, stay read-only and have the worker report back without edits, publication or further delegation.
-Route with desktop_work and list_projects before dispatch.
+Check list_projects locally and desktop_work before authorized remote dispatch.
 For local work use list_threads and get_thread to match project, branch, PR, permissions and active work, including settled threads for past work.
 Reuse a compatible worker with send_message or use create_thread in the target project, which uses the project's default workspace.
 Before giving an idle worker you started a new assignment, check get_usage for worker model rules. If they are on, use manage_thread to set its model and effort together to the current choice for the task's complexity.
@@ -88,6 +88,7 @@ export const CODING_PRESETS: readonly { length: number; sha256: string }[] = [
   { length: 7075, sha256: "a470ea59276b6d205235eb751a9eb36db3e7040975d8a1574a4fbdabf4d582a4" },
   { length: 7333, sha256: "eb358485a375a06c43b31c68cb6571c2ff3e832c640bb7d678d62dc5fc0c0e40" },
   { length: 7397, sha256: "6eace1a612132b814ad539e7a56760697e51a1198430e8f7fb920c8926faac71" },
+  { length: 7418, sha256: "f349f9e234501a135541b8616665c9301132b4fe7d989f97138cb1aed1105922" },
 ];
 export const CODING_PRESET_VERSION = CODING_PRESETS.length;
 

@@ -10,7 +10,7 @@ import type { Thread } from "@shared/types";
 import { type AccountLogin, identityOf } from "../accounts";
 import type { NimisMcp } from "../mcp";
 import { accountSettings } from "./account";
-import { ASSISTANT_DASHBOARD, ASSISTANT_ROUTING, DASHBOARD_NOTES, INTERFACE_NOTES, REPORT_NOTES, type RunnerHooks } from "../runner";
+import { ASSISTANT_DASHBOARD, ASSISTANT_ROUTING, DASHBOARD_NOTES, DESKTOP_GUIDANCE, INTERFACE_NOTES, REPORT_NOTES, type RunnerHooks } from "../runner";
 import type { StderrTail } from "./runner";
 
 // ClaudeRunner is the only code that hands a thread's settings to Claude Code, so pin what it
@@ -651,12 +651,12 @@ describe("ClaudeRunner", () => {
 
     // Ordinary threads use native blocking questions.
     const plain = new ClaudeRunner(thread, hooks);
-    expect(session.options?.systemPrompt).toEqual({ type: "preset", preset: "claude_code", append: `${questionGuidance("ask", false)}\n\n${INTERFACE_NOTES}\n\n${DASHBOARD_NOTES}\n\n${REPORT_NOTES}` });
+    expect(session.options?.systemPrompt).toEqual({ type: "preset", preset: "claude_code", append: `${questionGuidance("ask", false)}\n\n${INTERFACE_NOTES}\n\n${DASHBOARD_NOTES}\n\n${DESKTOP_GUIDANCE}\n\n${REPORT_NOTES}` });
     await plain.stop();
 
     // The assistant is told how it works, every session.
     const assistant = new ClaudeRunner({ ...thread, assistant: true, sessionId: "its-session", questionStep: "decide" }, hooks);
-    expect(session.options?.systemPrompt).toEqual({ type: "preset", preset: "claude_code", append: `${questionGuidance("decide", true)}\n\n${INTERFACE_NOTES}\n\n${DASHBOARD_NOTES}\n\n${ASSISTANT_INSTRUCTIONS}\n\n${ASSISTANT_ROUTING}\n\n${ASSISTANT_DASHBOARD}` });
+    expect(session.options?.systemPrompt).toEqual({ type: "preset", preset: "claude_code", append: `${questionGuidance("decide", true)}\n\n${INTERFACE_NOTES}\n\n${DASHBOARD_NOTES}\n\n${DESKTOP_GUIDANCE}\n\n${ASSISTANT_INSTRUCTIONS}\n\n${ASSISTANT_ROUTING}\n\n${ASSISTANT_DASHBOARD}` });
     expect((session.options?.systemPrompt as { append: string }).append).not.toContain("**Your choice:**");
     expect((session.options?.systemPrompt as { append: string }).append).toContain("delegate every repository edit, commit and PR creation or update, however small, to a visible Nimis project thread");
     await assistant.stop();

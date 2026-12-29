@@ -9,7 +9,7 @@ import { replyHeadline } from "@shared/headline";
 import { replyText } from "@shared/types";
 import { ASSISTANT_BRIEFING, ASSISTANT_INSTRUCTIONS, FIRST_BRIEFING, GLASSES_PUSH_TITLE, glassesReply, refreshBriefing } from "./assistant";
 import { questionGuidance } from "@shared/questionGuidance";
-import { ASSISTANT_DASHBOARD, ASSISTANT_ROUTING, DASHBOARD_NOTES, INTERFACE_NOTES, sessionPrompt } from "./runner";
+import { ASSISTANT_DASHBOARD, ASSISTANT_ROUTING, DASHBOARD_NOTES, DESKTOP_GUIDANCE, INTERFACE_NOTES, sessionPrompt } from "./runner";
 import { nimisMcp } from "./mcp";
 import { ASSISTANT_MESSAGES_ONLY } from "./mcpInspection";
 
@@ -117,6 +117,24 @@ describe("assistant guidance", () => {
     expect(guidance).toContain("use manage_thread to set its model and effort together to the current choice for the task's complexity");
     expect(guidance).toContain("Change neither for corrections, answers or CI and review follow-ups, or when the user or its role picked them");
     expect(guidance).toContain("Watch finished, failed, stopped and needs-input, adding pr for PR work");
+  });
+
+  it("keeps new work local across roles and presets unless the user authorizes another computer", () => {
+    const thread = { cwd: "/work", branch: null, forkedFrom: null };
+    for (const role of [
+      { assistant: false },
+      { assistant: true },
+      { assistant: true, assistantInstructions: "" },
+      { assistant: true, assistantInstructions: "Custom instructions" },
+    ]) {
+      const prompt = sessionPrompt({ ...thread, ...role });
+      expect(prompt).toContain("Default new work to this computer");
+      expect(prompt).toContain("If the user chose a computer or authorized automatic selection for this task or as a standing rule, follow that instruction without asking again");
+      expect(prompt).toContain("Otherwise, ask and wait for approval before using another computer for new work, including create_thread with device or manage_desktop_work start");
+      expect(prompt).toContain("Routing suggestions, unrelated past use, capacity and convenience grant no permission");
+    }
+    expect(guidance).toContain("desktop_work before authorized remote dispatch");
+    expect(guidance).not.toContain("Route with desktop_work and list_projects before dispatch");
   });
 
   it("ends the handoff turn and resumes remote work on updates by default", () => {
@@ -369,7 +387,7 @@ describe("the assistant", () => {
     expect(t.backend.getAssistantPreferences().items).toEqual([]);
     t.backend.sendMessage(blank.id, "plan the garden");
     await waitFor(() => t.results(blank.id).length === 1 && t.idle(blank.id), "first message");
-    expect(sessionPrompt(t.runnerThreads.at(-1)!).trim()).toBe(`${questionGuidance("decide", true)}\n\n${INTERFACE_NOTES}\n\n${DASHBOARD_NOTES}\n\n${ASSISTANT_ROUTING}\n\n${ASSISTANT_DASHBOARD}`);
+    expect(sessionPrompt(t.runnerThreads.at(-1)!).trim()).toBe(`${questionGuidance("decide", true)}\n\n${INTERFACE_NOTES}\n\n${DASHBOARD_NOTES}\n\n${DESKTOP_GUIDANCE}\n\n${ASSISTANT_ROUTING}\n\n${ASSISTANT_DASHBOARD}`);
     const view = await t.call(first.id, "get_thread", { threadId: blank.id });
     expect(JSON.parse(view.text).recentMessages[0]).toMatchObject({ from: "unattributed", text: "plan the garden" });
     t.store.appendEvent(blank.id, { kind: "reply", blocks: [{ type: "text", text: "Garden report. ".repeat(700) }] });
@@ -409,7 +427,7 @@ describe("the assistant", () => {
     expect(next.results(blank.id)).toHaveLength(4);
     await next.backend.startNewSession(blank.id, undefined, "");
     await waitFor(() => next.results(blank.id).length === 6, "restore blank");
-    expect(sessionPrompt(next.runnerThreads.at(-1)!).trim()).toBe(`${questionGuidance("decide", true)}\n\n${INTERFACE_NOTES}\n\n${DASHBOARD_NOTES}\n\n${ASSISTANT_ROUTING}\n\n${ASSISTANT_DASHBOARD}`);
+    expect(sessionPrompt(next.runnerThreads.at(-1)!).trim()).toBe(`${questionGuidance("decide", true)}\n\n${INTERFACE_NOTES}\n\n${DASHBOARD_NOTES}\n\n${DESKTOP_GUIDANCE}\n\n${ASSISTANT_ROUTING}\n\n${ASSISTANT_DASHBOARD}`);
     await next.backend.shutdown();
   });
 

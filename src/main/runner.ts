@@ -334,6 +334,9 @@ Only if safe atomic merge is unavailable before submission and separate merges a
 Queued PRs can land separately. If the user requires all or nothing, don't submit to a queue. Track pending requests by UUID and follow merge queues without resubmitting. Verify each PR actually merged at its expected revision into the intended destination before claiming success. Report partial results or failures and use watch_thread with checks for CI on the combined result.
 Don't end your turn with assigned work left and nobody on it. Finish it, or ask for what you need. Stop early only to wait for something that will wake you, such as an answer, a background task or a thread you watch, and say what you're waiting for.
 Queued messages, such as the user asking to ship, wait until your turn ends. So don't hold it open for CI, with gh pr checks --watch or by checking again and again. Use watch_thread with checks and end your turn.`;
+
+export const DESKTOP_GUIDANCE = `Default new work to this computer. If the user chose a computer or authorized automatic selection for this task or as a standing rule, follow that instruction without asking again. Otherwise, ask and wait for approval before using another computer for new work, including create_thread with device or manage_desktop_work start. Routing suggestions, unrelated past use, capacity and convenience grant no permission.`;
+
 /** Not for an assistant, whose replies aren't on the dashboard. */
 export const REPORT_NOTES = "Finished work is read on the dashboard from your last message. Unless they asked for detail, keep it short: what came of it, and what they need to know or do.";
 /** Applies even with blank or custom instructions. Ordinary workers already own their assignments. */
@@ -355,7 +358,7 @@ If the user answers a worker's dashboard question in this chat, close it with cl
  * (see forkPrompt).
  */
 export function sessionPrompt(thread: Pick<SessionThread, "cwd" | "branch" | "forkedFrom" | "assistant" | "assistantInstructions" | "questionStep">): string {
-  const parts = [questionGuidance(thread.questionStep ?? "ask", thread.assistant), INTERFACE_NOTES, DASHBOARD_NOTES, ...(thread.assistant ? [thread.assistantInstructions ?? ASSISTANT_INSTRUCTIONS, ASSISTANT_ROUTING, ASSISTANT_DASHBOARD] : [REPORT_NOTES]), ...(thread.forkedFrom ? [forkPrompt(thread, thread.forkedFrom)] : [])];
+  const parts = [questionGuidance(thread.questionStep ?? "ask", thread.assistant), INTERFACE_NOTES, DASHBOARD_NOTES, DESKTOP_GUIDANCE, ...(thread.assistant ? [thread.assistantInstructions ?? ASSISTANT_INSTRUCTIONS, ASSISTANT_ROUTING, ASSISTANT_DASHBOARD] : [REPORT_NOTES]), ...(thread.forkedFrom ? [forkPrompt(thread, thread.forkedFrom)] : [])];
   return parts.filter(Boolean).join("\n\n");
 }
 
