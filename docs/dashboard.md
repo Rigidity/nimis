@@ -107,7 +107,7 @@ Ship is for the whole listed stack. If only some pull requests are blocked, the 
 
 For a GitHub stack, the agent merges the requested PRs with one atomic request. In a direct merge they all land together or none do. The list must start at the lowest unmerged PR and have no gaps. If another PR is required, the agent asks first. Each PR still needs its own tests, review, approvals and passing checks.
 
-Right before merging, the agent checks on GitHub that the stack still holds exactly those PRs at their tested commits, and stops if anything changed or is unclear. GitHub’s [async merge API](https://docs.github.com/en/rest/pulls/pulls#merge-a-pull-request-asynchronously) can pin only the top requested PR’s commit, so a push to a lower PR in the moment after that check could still be merged. The agent goes ahead with the single request anyway. To rule that out, hold off pushes to the stack while it ships.
+Right before merging, the agent checks on GitHub that the stack still holds exactly those PRs at their tested commits, and stops if anything changed or is unclear. GitHub’s [async merge API](https://docs.github.com/en/rest/pulls/pulls#merge-a-pull-request-asynchronously) can pin only the top requested PR’s commit, so avoid pushing to the stack while it ships.
 
 The agent merges PRs separately only if GitHub can’t merge them as a stack, such as PRs that depend on each other but aren’t in a GitHub stack, and only if your instructions allow it. It explains why first. It never splits a failed or uncertain attempt. GitHub’s merge queue can land PRs separately, so the agent checks each result and follows the combined checks. If you need all or nothing, say so and it won’t use a queue.
 

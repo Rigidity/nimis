@@ -174,11 +174,13 @@ describe("assistant guidance", () => {
 
     it("sends one atomic request even without locks on the lower PRs", () => {
       expectRules(
-        "For a GitHub stack, merge with one atomic request through the highest authorized PR. That's the normal path even though GitHub can't lock the lower heads or the stack's membership",
+        "For a GitHub stack, the normal path is one atomic request through the highest authorized PR",
+        "GitHub can't lock the lower heads or the stack's membership. That's no reason to merge separately or hold the stack back",
         "repos/{owner}/{repo}/pulls/{pr}/merge-async -f sha=TESTED_HEAD, naming the highest authorized PR and its tested head",
-        "It takes every open PR below that one and none above. The sha pins only that PR, so your recheck covers the rest. Use stronger locks if GitHub offers them",
-        "Prefer this to gh stack merge, which in version 0.2.1 sends no expected SHA and reads a bare number as a stack number first",
-        "Missing locks on lower heads or membership are no reason to merge a stack separately or hold it back",
+        "It takes every open PR below that one and none above",
+        "The sha pins only that PR, so your recheck covers the rest. Use stronger locks if GitHub offers them",
+        "For a direct merge add -f merge_method with the allowed method the repository usually uses",
+        "Don't use gh stack merge 0.2.1, which sends no expected SHA, reads a bare number as a stack number first and can merge the whole stack",
       );
       // What made a verified stack merge one PR at a time, with a rebase and CI run for each.
       expect(prompt).not.toMatch(/only if GitHub locks|Require GitHub to enforce|safe atomic merge is unavailable|Merge stacks from the bottom up/);
@@ -186,7 +188,7 @@ describe("assistant guidance", () => {
 
     it("stops when the scope or a member changed", () => {
       expectRules(
-        "Verify the live repository, stack membership, order and destination on GitHub via the Stacks API. Require exactly the authorized contiguous PRs from the lowest unmerged one. Ask before including any missing dependency. Never include later additions",
+        "Verify the live repository, stack membership, order and destination on GitHub via the Stacks API. Require exactly the authorized contiguous PRs from the lowest unmerged one. Ask before including any missing dependency. Never include later additions or infer a GitHub stack from branch names",
         "Immediately before submitting a stack, recheck scope, limits, cancellation and every member's base, exact tested head, independent review, passing configured CI, required approvals, unresolved threads, conflicts and MERGEABLE and CLEAN",
         "Stop on any blocker or change and revalidate the whole group before proceeding. If the exact scope is uncertain, don't submit. Never bypass protections",
       );
@@ -194,19 +196,21 @@ describe("assistant guidance", () => {
 
     it("merges separately only without atomic stack merging, never after a failure", () => {
       expectRules(
-        "Merge separately only if an atomic stack merge is genuinely unavailable before submission, as for ordinary dependency chains outside GitHub stacks or a repository without that API, and separate merges are allowed",
-        "Confirm each merge and recheck the new base and remaining PRs",
-        "Never split a failed or uncertain request. After a confirmed failure, check that nothing landed, fix what's in scope, revalidate the whole group and submit it together again",
-        "If the outcome is uncertain or a request is already pending, follow that one instead of submitting another",
+        "Merge separately only if an atomic stack merge is genuinely unavailable before submission, as for ordinary dependency chains outside GitHub stacks or a repository without that API, and separate merges are allowed. Then explain why and merge one verified bottom PR at a time with the same safeguards",
+        "Confirm each merge and recheck the new base and remaining PRs before continuing. If unsafe, stop and report",
+        "Never split a failed or uncertain request. Only after a direct merge is confirmed failed with nothing landed, fix what's in scope, revalidate the whole group and submit it together again",
+        "If any PR landed or a queue removed one, stop and report",
+        "If the outcome is uncertain or a request is already pending, don't submit another. Follow it if its expected head and options match yours. Otherwise check each PR's state, stop and report",
       );
     });
 
     it("follows queues and verifies each result", () => {
       expectRules(
+        "By default it uses the base branch's merge queue if there is one, so check first",
         "Queued PRs can land separately. If the user requires all or nothing, don't submit to a queue",
         "Track pending requests by UUID and follow merge queues without resubmitting",
         "Verify each PR actually merged at its expected revision into the intended destination",
-        "watch_thread with checks for CI on the combined result",
+        "Report partial results or failures and use watch_thread with checks for CI on the combined result",
       );
     });
   });

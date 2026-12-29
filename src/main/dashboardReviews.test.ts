@@ -133,7 +133,7 @@ it.each(["Ship it", "Ship the stack"])("quotes a whole stack to its bottom threa
   const send = vi.spyOn(runners[0], "send");
   const target = { stack: [bottom, top] };
   api.dashboardReply(ids[0], { target, text });
-  expect(send.mock.calls[0][0].sent).toContain("Merge a GitHub stack with one atomic request limited to the requested PRs in the quote, even though GitHub can't lock the lower heads or membership. Check every member before submitting and never split a failed or uncertain request");
+  expect(send.mock.calls[0][0].sent).toContain("Merge a GitHub stack with one atomic request limited to the requested PRs in the quote. Check every member before submitting and never split a failed or uncertain request");
   const lines = said(ids[0]).reply!.text.split("\n");
   expect(lines).toEqual(["A stack of PRs, bottom first:", expect.stringContaining(ref(1)), expect.stringMatching(new RegExp(`^${ref(2)} .*“fix-2” → “fix-1” · worked on in thread ${ids[1]}$`))]);
   await idle(ids[0]);
