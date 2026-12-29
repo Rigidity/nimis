@@ -184,7 +184,13 @@ export const offered = (threadId: string, call: keyof typeof PAIRED_CALLS): bool
 async function ask(ref: Pick<PairedRef, "trustId">, request: DesktopRequest): Promise<DesktopResponse> {
   const peer = peerOf(ref.trustId);
   if (!host || !peer?.online || !peer.directory) throw new Error(`${machineName(peer)} is offline.`);
-  return host.desktop({ op: "thread", device: peer.device!, trustId: ref.trustId, grant: peer.directory.grant, request });
+  try {
+    return await host.desktop({ op: "thread", device: peer.device!, trustId: ref.trustId, grant: peer.directory.grant, request });
+  } catch (err) {
+    const [text, name] = [errorText(err), machineName(peer)];
+    // It says these as if to someone in front of it.
+    throw /\bSettings\b|computer (?:Nimis runs on|running Nimis)/.test(text) && !text.includes(name) ? new Error(`On ${name}: ${text}`) : err;
+  }
 }
 
 export function pairedSession(threadId: string): PairedSession {

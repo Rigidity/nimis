@@ -539,7 +539,7 @@ it("tells nothing of its accounts, and gives each thread the usage it goes by", 
   expect(preview).not.toHaveProperty("account");
   // Why something can't be done says which provider it is.
   b.backend.updateAccount(work, { off: true });
-  await expect(send(id, "sendMessage", ["go on"])).rejects.toThrow(/^Claude Code is turned off\./);
+  await expect(send(id, "sendMessage", ["go on"])).rejects.toThrow(/^The Claude Code account this uses is turned off\./);
   // Commit & PR answers why nothing was written for it.
   writeFileSync(join(b.repo, "fern.txt"), "green\n");
   for (const args of [["switch", "-q", "-c", "fern"], ["remote", "add", "origin", "https://github.com/o/r.git"], ["update-ref", "refs/remotes/origin/main", "HEAD"], ["symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main"]])
@@ -548,7 +548,7 @@ it("tells nothing of its accounts, and gives each thread the usage it goes by", 
   Object.assign(b.backend["titler"], { complete: async () => { throw new Error("unused"); } });
   expect((await b.backend.draftCommitPr(id)).note).toContain("Heron two");
   const draft = await act(id, "draftCommitPr");
-  expect(draft).toMatchObject({ note: expect.stringMatching(/thread's title\. Claude Code is turned off\./) });
+  expect(draft).toMatchObject({ note: expect.stringMatching(/thread's title\. The Claude Code account this uses is turned off\./) });
   // Nor how many it has, when a new thread has none to go to.
   const refused = await act(b.project.id, "createThread", { prompt: "x", provider: "claude", model: b.backend.getThread(id)!.model }).then(() => "", (e: Error) => e.message);
   expect(refused).toMatch(/^Claude Code is stopped, as Settings on the computer it runs on say to at 80%/);

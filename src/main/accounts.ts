@@ -8,7 +8,7 @@ import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import {
   ACCOUNT_LABEL_MAX, accountBlocked, type AccountCheck, type AccountKey, accountProvider, accountsOf, existingAccount,
-  isExisting, type ProviderAccount,
+  isExisting, labelledAccount, type ProviderAccount,
 } from "@shared/accounts";
 import { agentName, isProviderId, PROVIDER_IDS, type ProviderId, providerLabel } from "@shared/providers";
 import { findCodex } from "./codex/rpc";
@@ -105,7 +105,7 @@ export function ownEnv(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
  * be theirs, and says nothing about the account.
  */
 export async function confirmAccount(login: AccountLogin, ask: () => Promise<SignedIn>, inProject = false): Promise<void> {
-  const name = `${providerLabel(login.provider)} (${login.label})`;
+  const name = labelledAccount(login.provider, login.label);
   const refuse = (why: string): never => {
     const text = `${name}: ${why} Check its sign-in in Settings → General on the computer Nimis runs on.`;
     login.refused?.(text);
@@ -284,7 +284,7 @@ export class Accounts {
       this.refuse(key, why);
       throw new Error(why);
     };
-    const name = (label: string) => `${providerLabel(account.provider)} (${label})`;
+    const name = (label: string) => labelledAccount(account.provider, label);
     if (before.identity && !sameIdentity(before.identity, identity)) refuse(`${name(before.label)} is now signed in to another account than the one you added. Sign in to that one again.${same === undefined ? " To use this one too, add it as an account of its own." : ""} If the first sign-in was a mistake, remove this account and add it again.`);
     if (same !== undefined) refuse(`This is the same account as ${name(same)}. Sign in to a different one. Your browser may still be signed in to that one, so sign out there first or use a private window.`);
     this.save(saved.map((a) => (a.key === key ? { ...a, identity, recheck: undefined } : a)));

@@ -16,7 +16,7 @@ import { showError } from "./errors";
 import { selectedWithin } from "./messageQuotes";
 import { findThread, ThreadNavContext } from "./ThreadRefs";
 
-const UNAVAILABLE = "This message was deleted, or isn't on this computer";
+const UNAVAILABLE = "This message was deleted, or can't be opened from this computer";
 const writer = (ref: MessageRef) => (ref.author === USER_AUTHOR ? "You" : ref.author.charAt(0).toUpperCase() + ref.author.slice(1));
 const tooltip = (ref: MessageRef, title: string, problem?: string) => [problem, `${writer(ref)} in "${title}", ${ref.sent}`, ref.text].filter(Boolean).join("\n");
 

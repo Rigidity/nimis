@@ -218,11 +218,7 @@ export class PairedCalls {
         return run(...args);
       case "previewLocalImage": {
         const [src] = args as Parameters<Handlers["previewLocalImage"]>;
-        if (typeof src !== "string") {
-          this.checkPath(id, localLinkPath(src.linked) ?? undefined);
-          return run(src, id);
-        }
-        const at = localImageSource(src);
+        const at = localImageSource(typeof src === "string" ? src : src.linked);
         const root = at?.base === "thread" ? this.b.getThread(id)?.cwd : at?.base === "home" ? homedir() : "";
         this.checkPath(id, at && root !== undefined ? root + at.path : undefined);
         return run(src, id);

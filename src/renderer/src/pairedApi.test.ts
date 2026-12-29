@@ -122,6 +122,15 @@ it("copies files ahead in pieces the other computer can take, and drops them whe
   await expect(api.sendMessage(ID, "look", [{ kind: "upload", name: "a", mediaType: "", data: "AAAA" }])).rejects.toThrow(/Attach this file again/);
 });
 
+it("says whose Settings a refusal is about", async () => {
+  const refuse = (text: string) => { answer = () => { throw new Error(text); }; return api.renameThread(ID, "x"); };
+  await expect(refuse("Error invoking remote method 'nimis:desktop': Error: Set the terminal command in Settings first.")).rejects.toThrow(/^On Studio: Set the terminal command in Settings first\.$/);
+  await expect(refuse("Can't find this file on the computer running Nimis.")).rejects.toThrow(/^On Studio: Can't/);
+  // One that says so already, or that isn't about them, stays.
+  await expect(refuse("Turn it on in Settings on Studio.")).rejects.toThrow(/^Turn it on/);
+  await expect(refuse("Refused.")).rejects.toThrow(/^Refused\.$/);
+});
+
 it("sends what's too long for a request ahead in pieces, as a whole file marked viewed is", async () => {
   const events: BackendEvent[] = [];
   api.onEvent((e) => events.push(e));

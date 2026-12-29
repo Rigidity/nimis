@@ -62,13 +62,22 @@ function withoutOutcomes(text: string): string {
   }
 }
 
-/** What Nimis calls an account, by the name the user gave it, whose provider's name is all another computer is told. */
-const ACCOUNT_NAME = /\b(Claude Code|Codex) \((?:(?:[^()]|\([^()]*\)){1,60}\)|.{1,60}?\)(?=[\s.,:;']|$))/g;
-/** Why Automatic has none to pick (see automaticBlocked), which goes through them one by one. */
-const EACH_STOPPED = /Every (Claude Code|Codex) account that Automatic can use is stopped, as Settings say to at (\d+)% of the weekly limit\..*? New work can start when one resets, or when you raise or turn off that setting\.(?: You can also start a thread on another account\.)?/gs;
-export const withoutAccountNames = (text: string): string => text
-  .replace(EACH_STOPPED, "$1 is stopped, as Settings on the computer it runs on say to at $2% of the weekly limit. New work can start when the limit resets, or when you raise or turn off that setting.")
-  .replace(ACCOUNT_NAME, "$1");
+/** What Nimis calls an account (see labelledAccount), whose provider's name is all another computer is told. */
+const ACCOUNT = String.raw`\b(Claude Code|Codex) \((?:[^()]|\([^()]*\)){0,60}\)`;
+/**
+ * What says something else without the name, or of how many accounts there are and how each is doing: the texts of
+ * automaticBlocked, accountBlocked and describeUsageStop. The rest only lose the name.
+ */
+const UNNAMED: [RegExp, string][] = [
+  [/Every (Claude Code|Codex) account that Automatic can use is stopped, as Settings say to at (\d+)% of the weekly limit\..*? New work can start when one resets, or when you raise or turn off that setting\.(?: You can also start a thread on another account\.)?/gs,
+    "$1 is stopped, as Settings on the computer it runs on say to at $2% of the weekly limit. New work can start when the limit resets, or when you raise or turn off that setting."],
+  [/(?:Automatic has no (?=.{1,20} account that's)|No (?=.{1,20} account can be used))(Claude Code|Codex) account .*? in Settings → General on the computer Nimis runs on\./g,
+    "$1 has no sign-in ready for new threads. Check Settings → General on the computer Nimis runs on."],
+  [new RegExp(`${ACCOUNT} (is turned off|needs its sign-in checked)`, "g"), "The $1 account this uses $2"],
+  [new RegExp(`Nimis stopped ${ACCOUNT}'s threads: its`, "g"), "Threads using this $1 plan are stopped: its"],
+  [new RegExp(ACCOUNT, "g"), "$1"],
+];
+export const withoutAccountNames = (text: string): string => UNNAMED.reduce((said, [named, unnamed]) => said.replace(named, unnamed), text);
 const unnamedRow = (row: WatchDisplay): WatchDisplay => "github" in row ? row : { ...row, body: withoutAccountNames(row.body), ...(row.error && { error: withoutAccountNames(row.error) }) };
 
 export class DesktopView {

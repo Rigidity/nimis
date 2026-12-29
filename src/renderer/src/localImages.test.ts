@@ -1,5 +1,8 @@
 import { afterEach, expect, it, vi } from "vitest";
-import { watchLocalImage } from "./localImages";
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import { Owner } from "./decisionOwner";
+import { useImageRetry, watchLocalImage } from "./localImages";
 
 afterEach(() => vi.unstubAllGlobals());
 
@@ -69,4 +72,16 @@ it("retries a failed thumbnail even while the original chat subscriber is mounte
   chat();
   await vi.waitFor(() => expect(notify).toHaveBeenCalledWith({ url: "online" }));
   retry();
+});
+
+it("reads an image that couldn't be shown again once its computer is back", () => {
+  const retry = (held: boolean, url?: string) => {
+    let value: boolean | undefined;
+    const Image = () => ((value = useImageRetry(url)), null);
+    renderToStaticMarkup(createElement(Owner.Provider, { value: { device: "d", trustId: "t", held } }, createElement(Image)));
+    return value;
+  };
+  // The effect that reads it runs again when this changes, and one that's shown stays.
+  expect(retry(true)).not.toBe(retry(false));
+  expect(retry(true, "data:")).toBe(retry(false, "data:"));
 });

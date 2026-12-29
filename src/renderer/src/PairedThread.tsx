@@ -2,7 +2,7 @@
 // go to that computer by the thread's id (see pairedApi.ts). Computers on an older version get the simpler
 // page in PairedConversation.tsx.
 
-import { type ReactNode, type RefObject, useCallback, useContext, useEffect, useMemo, useState, useSyncExternalStore } from "react";
+import { type ReactNode, type RefObject, useCallback, useContext, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { toast } from "sonner";
 import { autoReadAllowed } from "@shared/attention";
 import type { DesktopDirectory, DesktopState } from "@shared/desktop";
@@ -174,9 +174,12 @@ export function PairedNewThread({ projectId, fork, request, workspace, settings,
   const project = directory.projects.find((p) => p.id === projectId);
   const shown = useMemo(() => project && { ...project, id: about }, [project, about]);
   const [owner, setOwner] = useState<{ settings: ComputerSettings; usage: ProviderUsage; templates: PromptTemplate[] }>();
+  const latest = useRef(0);
   const load = async () => {
+    const asked = ++latest.current;
     const [settings, usage, templates] = await Promise.all([fetchThere(about, "getSettings"), fetchThere(about, "getUsage"), fetchThere(about, "listTemplates")]);
-    setOwner({ settings, usage, templates });
+    // One asked for later has come already.
+    if (asked === latest.current) setOwner({ settings, usage, templates });
   };
   const missing = useLoadOnce(load);
   // One that couldn't be asked for is, once the computer is back.

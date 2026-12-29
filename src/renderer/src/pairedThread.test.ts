@@ -140,6 +140,20 @@ it("says a thread is gone once it was deleted or hidden there", async () => {
   close();
 });
 
+it("asks for a new thread's settings there again once the user is back", () => {
+  page.loaded = { settings: {}, usage: {}, templates: [] };
+  const asks = (focused: boolean, online = true) => {
+    [page.focused, page.effects, asked] = [focused, [], []];
+    renderToStaticMarkup(createElement(PairedNewThread, { peer: { ...peer, online }, directory, error: "", open, projectId: "p", request: 0, settings } as never));
+    asked = [];
+    page.effects.forEach((effect) => effect());
+    return asked.map((r) => r.call);
+  };
+  expect(asks(true)).toEqual(["getSettings", "getUsage", "listTemplates"]);
+  expect(asks(false)).toEqual([]);
+  expect(asks(true, false)).toEqual([]);
+});
+
 it("opens a thread started there by the id its computer knows, and holds another while one is unsure", async () => {
   const start = (there: object = {}) => {
     page.props = {};
