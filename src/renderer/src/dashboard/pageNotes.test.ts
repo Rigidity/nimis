@@ -146,7 +146,7 @@ it("claims nothing before the saved items load, and offers to try again when the
   expect(page(null)).toContain("Loading…");
   failed = "Disconnected.";
   const without = page(null, []);
-  expect(without).toContain("Couldn&#x27;t load agents&#x27; latest questions, notes, results and suggestions. Pull requests marked ready are in In progress. Disconnected.");
+  expect(without).toContain("Couldn&#x27;t load agents&#x27; latest questions, notes, results and suggestions. Pull requests marked ready are in In progress or Not ready yet. Disconnected.");
   expect(without).toContain("Couldn&#x27;t check for finished work.");
   expect(without).not.toMatch(/caught up|Nothing needs you/);
   for (const [i, which] of [retry.live, retry.saved].entries()) {
@@ -194,6 +194,14 @@ it("shows a stack that isn't ready apart from Ready, with why, its order and an 
   const alone = renderToStaticMarkup(createElement(Ready, { setReading: vi.fn(), context, nameOf: () => "web", reviews: [], items: [], held: [rest], stuck: [], outcomes: [], threads: stack, reading: rest.prs[0].id }));
   expect(alone).toMatch(/Totals.*Waiting for #1 below it to be ready · not in your Ship request.*Ask anything…/s);
   expect(alone).not.toMatch(/>Ship<|fix it|stopped/);
+  // Several keep the whole stack's name, though each has the one it was marked with.
+  const three = [{ ...stack[0], links: [...stack[0].links, { ...stack[0].links[1], ref: "acme/web#3", pr: { ...stack[0].links[1].pr!, below: 2 } }] }] as Thread[];
+  const old = { stack: { title: "Old name", at: 1 } };
+  const { held: more } = dashboard({ projects, threads: three, waiting: [], tasks: {}, live, actions: [request],
+    notes: notesByPr([note({ stack: { title: "Receipts", at: 2 } }), { ...note(old), id: "two", pr: "acme/web#2" }, { ...note(old), id: "three", pr: "acme/web#3" }]) });
+  const several = renderToStaticMarkup(createElement(Ready, { setReading: vi.fn(), context, nameOf: () => "web", reviews: [], items: [], held: more, stuck: [], outcomes: [], threads: three, reading: null }));
+  expect(several).toMatch(/Receipts <span[^>]*>rest of stack, 2 PRs</);
+  expect(several).not.toMatch(/>Ship<|Old name/);
 });
 
 it("offers a reply to an idle report listed in In progress", () => {

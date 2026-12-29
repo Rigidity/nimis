@@ -1466,11 +1466,11 @@ describe("PR conflicts", () => {
       await t.backend.shutdown();
     });
 
-    it("allows another try if the resumed turn reports a transient failure", async () => {
+    it.each([[null, [false, true, true]], ["untested", [false, false, false]]] as const)("allows another try if the resumed turn reports a transient failure, with its PR held as %s", async (notReady, told) => {
       const first = await attempting();
       await first.backend.shutdown();
       const t = await restart(first);
-      t.store.dashboard.add({ body: { kind: "ready", changed: "It", tested: "Tests", lookClosely: null, notReady: null },
+      t.store.dashboard.add({ body: { kind: "ready", changed: null, tested: null, lookClosely: null, notReady },
         threadId: first.id, leadId: null, threadTitle: "Work", projectId: null, projectName: "app", pr: first.ref }, Date.now());
       vi.spyOn(FakeRunner.prototype, "send").mockImplementationOnce(function (this: FakeRunner, ...args) {
         vi.mocked(FakeRunner.prototype.send).mockRestore();
@@ -1484,8 +1484,8 @@ describe("PR conflicts", () => {
       await waitFor(() => state(t, first.id)?.attempts === 3 && t.statusOf(first.id) === "idle", "the other attempts");
       const attempts = t.backend.getEvents(first.id).flatMap(({ event }) => event.kind === "user" ? event.text.match(/Attempt \d/) ?? [] : []);
       expect(attempts).toEqual(["Attempt 1", "Attempt 2", "Attempt 3"]);
-      // It wasn't marked ready at the first, so there was nothing to mark again.
-      expect(t.backend.getEvents(first.id).flatMap(({ event }) => event.kind === "user" && event.text.includes("Attempt ") ? [event.text.includes("call mark_ready again")] : [])).toEqual([false, true, true]);
+      // Only a PR that's marked ready is to be marked again, which it wasn't at the first.
+      expect(t.backend.getEvents(first.id).flatMap(({ event }) => event.kind === "user" && event.text.includes("Attempt ") ? [event.text.includes("call mark_ready again")] : [])).toEqual(told);
       await t.backend.shutdown();
     });
 

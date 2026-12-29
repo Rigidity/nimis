@@ -233,7 +233,7 @@ export function dashboardNoteTools(define: DefineTool, mustProject: (backend: Ba
         "Mark each qualifying PR of a stack. One is listed only while those below it are ready too, each linked to a visible open worker on this or a linked computer. " +
         "GitHub calls a stacked PR mergeable even if it conflicts with the default branch, so check that yourself. " +
         "Only marked PRs appear in Ready. They stay listed whatever their threads do next, until a new commit or until GitHub shows something left to do, like a failing check or an unresolved comment. " +
-        "After any push, including a rebase or conflict fix, call this again with the new commit once review covers it, unless the user asked to hold it or took it off the list, which list_dashboard with closed shows. notListed in the result says what a PR still waits for, besides those below it. " +
+        "After any push, including a rebase or conflict fix, call this again with the new commit once review covers it, as long as list_dashboard still lists its note and the user hasn't asked to hold it. notListed in the result says what a PR still waits for, besides those below it. " +
         "If you go back to work on it or it stops being ready, call this again with notReady. It approves nothing.",
       shape: readyShape,
       run: async ({ backend, self }, args) => {
