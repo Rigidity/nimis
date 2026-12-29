@@ -105,9 +105,8 @@ function keepLeft(): void {
   }
 }
 
-/** Takes back a save of a linked thread's queued message. False if it's on its way already. */
+/** Takes back a save of a linked thread's queued message that waits to be sent. False if it's on its way, as one here always is. */
 export function withdrawSave(message: string, editor: string): boolean {
-  if (!pairedRef(message)) return true;
   const edit = edits.get(editKey(message, editor));
   const waiting = !!edit?.unsent.size;
   edit?.unsent.clear();

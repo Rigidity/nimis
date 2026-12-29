@@ -390,7 +390,9 @@ it("lets go of a queued message whose window closed before its computer had answ
   vi.stubGlobal("addEventListener", (name: string, listener: () => void) => void (on[name] ??= []).push(listener));
   vi.stubGlobal("localStorage", { getItem: (key: string) => storage.get(key) ?? null, setItem: (key: string, value: string) => void storage.set(key, value), removeItem: (key: string) => void storage.delete(key) });
   try {
-    const q = pairedPart(ID, "q1"), told = () => asked.flatMap((r) => (r.kind === "call" ? [r.args[1]] : []));
+    const q = pairedPart(ID, "left"), told = () => asked.flatMap((r) => (r.kind === "call" && r.args[0] === "left" ? [r.args[1]] : []));
+    // Another window closed the same way before.
+    storage.set("nimis.leftQueueEdits", JSON.stringify([[pairedPart(ID, "other"), "f"]]));
     const change = (patch: object) => void api.updateQueuedMessage(q, { editor: "e", ...patch }).catch(() => {});
     api = withPairedThreads(here as unknown as NimisApi);
     answer = () => new Promise(() => {});
@@ -419,6 +421,7 @@ it("lets go of a queued message whose window closed before its computer had answ
     next.setPairedPeers([peer]);
     await vi.advanceTimersByTimeAsync(20_000);
     expect(told()).toEqual([{ editor: "e", editing: false }]);
+    expect(asked).toContainEqual(expect.objectContaining({ args: ["other", { editor: "f", editing: false }] }));
     expect(storage.size).toBe(0);
   } finally {
     vi.useRealTimers();

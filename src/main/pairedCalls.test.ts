@@ -229,14 +229,14 @@ it("keeps which names are plain text when a queued message is edited from the ot
   hold.b = true;
   const id = await start();
   await waitFor(() => b.statusOf(id) === "running", "turn");
-  await act(id, "sendMessage", "Use $lint on $HOME", [], false, [13]);
+  await act(id, "sendMessage", "Use $lint on $HOME", [], false, [13], true);
   const shown = async () => (await x.ui({ op: "thread", ...target(), request: { kind: "read", id, after: 0 } })).conversation!.queue.items[0]!;
   const draft = queueDraft(await shown());
   expect(draft).toEqual({ quote: "", text: "Use $lint on $HOME", plainNames: [13] });
   await act(id, "updateQueuedMessage", (await shown()).id, { editor: "e", text: "Use $lint on $HOME.", plainNames: draft.plainNames });
   expect(b.backend.getQueue(id).items[0]).toMatchObject({ text: "Use $lint on $HOME.", origin: { plainNames: [13] } });
   // One nobody marked has none, rather than all of them.
-  await act(id, "sendMessage", "Use $lint");
+  await act(id, "sendMessage", "Use $lint", [], false, [], true);
   expect(queueDraft(b.backend.desktopView.queue(b.backend.getQueue(id)).items[1]!).plainNames).toEqual([]);
 });
 

@@ -131,8 +131,8 @@ export class DraftStore {
     }
   }
 
-  /** An answer from the timeline or side chat, ready to add to the editable draft. */
-  withAnswer(key: string, answer: string): MessageText {
+  /** An answer from the timeline or side chat, or the user's own words, ready to add to the editable draft. */
+  withAnswer(key: string, answer: string | MessageText): MessageText {
     return joinMessage([this.message(key), answer], "\n");
   }
 
@@ -229,9 +229,9 @@ export class DraftStore {
     });
   }
 
-  /** Drops a thread's unsaved queue edits whose messages have left the queue: sent as they were, or removed. Returns what they held. */
-  pruneQueueEdits(threadId: string, messageIds: readonly string[]): string[] {
-    const kept = new Set(messageIds.map((id) => queueEditKey(threadId, id)));
+  /** Drops a thread's unsaved queue edits whose messages have left the queue: sent as they were, or removed. `except` some keys. Returns what they held. */
+  pruneQueueEdits(threadId: string, messageIds: readonly string[], except: readonly string[] = []): string[] {
+    const kept = new Set([...messageIds.map((id) => queueEditKey(threadId, id)), ...except]);
     const stale = (key: string) => key.startsWith(queueEditKey(threadId, "")) && !kept.has(key);
     const dropped = [...new Set([...this.memory.keys(), ...this.keys()])].filter(stale).map((key) => this.get(key)).filter(Boolean);
     this.discard(stale);

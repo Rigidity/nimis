@@ -7,12 +7,14 @@ import type { DesktopAction, DesktopState } from "@shared/desktop";
 import { PAIRED_CALLS, PAIRED_CALLS_FEATURE } from "@shared/pairedCalls";
 import type { BackendEvent, NimisApi, ThreadQueue } from "@shared/types";
 import { pairedSession, setPairedPeers, withPairedThreads } from "./pairedApi";
+import { toast } from "sonner";
 import { drafts, threadDraftKey } from "./drafts";
 import { pairedId, pairedPart } from "./pairedId";
 import { QueuePanel } from "./QueuePanel";
 import { queueEdits } from "./queueEdits";
 
-const kept = vi.hoisted(() => ({ on: false, changed: false, at: 0, values: [] as unknown[], refs: [] as { current: unknown }[], refAt: 0, effects: [] as { run: () => unknown; deps?: unknown[]; due: boolean; clean?: unknown }[], effectAt: 0, buttons: {} as Record<string, () => void>, type: (_: string) => {} }));
+const kept = vi.hoisted(() => ({ on: false, changed: false, at: 0, values: [] as unknown[], refs: [] as { current: unknown }[], refAt: 0, effects: [] as { run: () => unknown; deps?: unknown[]; due: boolean; clean?: unknown }[], effectAt: 0, buttons: {} as Record<string, () => void>, type: (_: string) => {}, paste: (_: File) => {} }));
+vi.mock("sonner", () => ({ toast: { info: vi.fn(), error: vi.fn() } }));
 vi.mock("react", async (original) => {
   const real = await original<typeof import("react")>();
   return {
@@ -40,14 +42,18 @@ vi.mock("@/components/ui/button", () => ({ Button: (props: { "aria-label"?: stri
   return null;
 } }));
 
-vi.mock("@/components/ui/textarea", () => ({ Textarea: ({ value, onChange }: { value: string; onChange: (e: unknown) => void }) => {
+vi.mock("@/components/ui/textarea", () => ({ Textarea: ({ value, onChange, onPaste }: { value: string; onChange: (e: unknown) => void; onPaste: (e: unknown) => void }) => {
+  kept.paste = (file) => onPaste({ clipboardData: { files: [file] }, preventDefault() {} });
   kept.type = (text) => onChange({ target: { value: text, selectionStart: text.length } });
   return createElement("textarea", { value, readOnly: true });
 } }));
 
 const item = { id: "q", threadId: "t", text: "Later", attachments: [], createdAt: 1, position: 0, editor: null, sending: false };
 const begin = () => void ([kept.on, kept.at, kept.refAt, kept.effectAt] = [true, 0, 0, 0]);
-beforeEach(() => void ([kept.values, kept.refs, kept.effects] = [[], [], []]));
+beforeEach(() => {
+  vi.mocked(toast.info).mockClear();
+  [kept.values, kept.refs, kept.effects] = [[], [], []];
+});
 
 it("uses the same state whether or not anything is queued, as React needs", () => {
   const uses = (queue: object | null) => {
@@ -111,25 +117,32 @@ async function linked(way: number[]) {
   [kept.values, kept.refs, kept.effects] = [[], [], []];
   const delays = [...way], onError = vi.fn();
   /** What its computer has: the message, or none once it was sent. */
-  const there = { text: "Later", held: null as string | null, sent: false, starts: false, saves: [] as string[], answersLate: 0 };
+  const there = { text: "Later", held: null as string | null, sent: false, starts: false, saves: [] as string[], attached: [] as string[], staged: [] as string[][], refuses: "", away: false, answersLate: 0 };
   let queue: ThreadQueue | null = null;
   const travel = () => new Promise((done) => setTimeout(done, (delays.push(delays.shift()!), delays.at(-1))));
   const nimis = {
     ...Object.fromEntries(Object.keys(PAIRED_CALLS).map((name) => [name, async () => ({})])),
     onEvent: () => () => {},
     desktop: async (action: DesktopAction) => {
-      const { request } = action as unknown as { request: { kind: string; args: [string, { editor: string; editing?: boolean; text?: string }] } };
+      const { request } = action as unknown as { request: { kind: string; call?: string; args: [string, { editor: string; editing?: boolean; text?: string; attachments?: { kind: string; name: string }[] }] } };
       await travel();
       let answer: object = { outcome: { state: "done" } }, refused = "";
-      if (request.kind === "read") answer = { events: [], conversation: { thread: { id: "t", status: "running", links: [] }, approvals: [], partial: null, turns: [], more: false, revision: "r", queue: { threadId: "t", paused: null, items: there.sent ? [] : [{ ...item, text: there.text, editor: there.held }] }, page: { sideChat: null, browser: null, tasks: null, totals: null } } };
-      else {
-        const { editor, editing, text } = request.args[1];
+      if (request.kind === "read") answer = { events: [], conversation: { thread: { id: "t", status: "running", links: [] }, approvals: [], partial: null, turns: [], more: false, revision: "r", queue: { threadId: "t", paused: null, items: there.sent ? [] : [{ ...item, text: there.text, attachments: there.attached.map((name) => ({ kind: "file", name, path: `/there/${name}`, size: 1 })), editor: there.held }] }, page: { sideChat: null, browser: null, tasks: null, totals: null } } };
+      else if (request.call === "startUpload") answer = { outcome: { state: "done", value: `up${++uploads}` } };
+      else if (request.call === "updateQueuedMessage") {
+        const { editor, editing, text, attachments } = request.args[1];
         if (there.sent) refused = "That message isn't queued any more; it may have been sent.";
+        else if (text !== undefined && there.refuses) [refused, there.refuses] = [there.refuses, ""];
         else if (editing) there.held = editor;
         else if (there.held === null || there.held === editor) {
           there.held = null;
           if (text !== undefined) {
             there.saves.push((there.text = text));
+            // One staged there is used up once it's attached, and one it has goes by its path.
+            if (attachments) {
+              there.staged.push(attachments.filter((file) => file.kind === "staged").map((file) => file.name));
+              there.attached = attachments.map((file) => file.name);
+            }
             there.sent = there.starts;
             await new Promise((done) => setTimeout(done, there.answersLate));
           }
@@ -137,16 +150,19 @@ async function linked(way: number[]) {
       }
       await travel();
       if (refused) throw new Error(refused);
-      return answer;
+      // Nothing that comes over a connection is the same object twice.
+      return structuredClone(answer);
     },
   };
   setPairedPeers([]);
+  const on: Record<string, () => void> = {};
+  let left = false, uploads = 0;
   const api = withPairedThreads(nimis as unknown as NimisApi);
-  vi.stubGlobal("window", { addEventListener() {}, removeEventListener() {}, clearTimeout, setTimeout, nimis: api });
+  vi.stubGlobal("window", { addEventListener: (name: string, listener: () => void) => void (on[name] = listener), removeEventListener: (name: string) => void delete on[name], matchMedia: () => ({ matches: false }), clearTimeout, setTimeout, nimis: api });
   setPairedPeers([peer]);
   const Kept = () => {
     begin();
-    const shown = QueuePanel({ threadId: ID, load: { queue, missing: null }, codex: false, busy: true, canSend: true, onError } as never);
+    const shown = QueuePanel({ threadId: ID, locked: there.away, load: { queue, missing: null }, codex: false, busy: true, canSend: true, onError } as never);
     kept.on = false;
     return shown;
   };
@@ -163,7 +179,7 @@ async function linked(way: number[]) {
     return kept.changed ? render() : html;
   };
   api.onEvent((event: BackendEvent) => {
-    if (event.type !== "queue-updated") return;
+    if (event.type !== "queue-updated" || left) return;
     queue = event.queue;
     render();
   });
@@ -171,12 +187,12 @@ async function linked(way: number[]) {
   await vi.advanceTimersByTimeAsync(3000);
   queue ??= pairedSession(ID).get().conversation!.queue;
   return {
-    there, onError, render,
+    there, onError, render, on,
     open: () => render().includes("<textarea"),
     pass: async (ms: number, step = 10) => {
       for (let at = 0; at < ms; at += step) {
         await vi.advanceTimersByTimeAsync(step);
-        if (kept.changed) render();
+        if (kept.changed && !left) render();
       }
     },
     press: (name: string) => {
@@ -184,7 +200,15 @@ async function linked(way: number[]) {
       kept.buttons[name]?.();
       render();
     },
-    leave: () => kept.effects.forEach((effect) => (effect.clean as (() => void) | undefined)?.()),
+    leave: () => {
+      left = true;
+      kept.effects.forEach((effect) => (effect.clean as (() => void) | undefined)?.());
+    },
+    paste: async (name: string) => {
+      render();
+      kept.paste(new File(["x"], name));
+      await vi.advanceTimersByTimeAsync(3000);
+    },
     type: (text: string) => {
       render();
       kept.type(text);
@@ -239,6 +263,54 @@ describe("on a slow linked computer", () => {
     await end();
   });
 
+  it("closes on a quick Save, however late the message is seen held", async () => {
+    const wrong: string[] = [];
+    for (const way of [[10], [40], [150], [400]]) for (const trips of [0, 0.5, 1, 1.5, 2, 3]) {
+      const { there, press, pass, type, open, end } = await linked(way);
+      press("Edit");
+      type("One");
+      await pass(trips * way[0]! * 2);
+      press("Save");
+      await pass(6000, 50);
+      if (there.held || open() || there.saves.join() !== "One") wrong.push(JSON.stringify({ way, trips, saves: there.saves, held: !!there.held, open: open() }));
+      await end();
+    }
+    expect(wrong).toEqual([]);
+  });
+
+  it("keeps the text to save again, or for the message box, when it couldn't be saved", async () => {
+    // Refused while the message waits on.
+    const again = await linked([200]);
+    again.there.refuses = "No room there.";
+    again.press("Edit");
+    again.type("One");
+    again.press("Save");
+    await again.pass(3000, 50);
+    expect(again.onError.mock.calls.map(([e]) => (e as Error).message)).toEqual(["No room there."]);
+    expect([again.there.saves, !!again.there.held, again.render().includes("One</textarea>")]).toEqual([[], true, true]);
+    again.press("Save");
+    await again.pass(3000, 50);
+    expect([again.there.saves, again.there.held, again.open()]).toEqual([["One"], null, false]);
+    await again.end();
+    // The message goes before it's held, whether the text was saved, saved and gone on with, or only typed.
+    for (const typed of [["One"], ["One", "One, two"], [null, "One"]]) {
+      const { there, press, pass, type, open, onError, end } = await linked([600]);
+      drafts.set(threadDraftKey(ID), "");
+      vi.mocked(toast.info).mockClear();
+      press("Edit");
+      if (typed[0]) {
+        type(typed[0]);
+        press("Save");
+      }
+      if (typed[1]) type(typed[1]);
+      there.sent = true;
+      await pass(6000, 50);
+      expect([there.saves, open(), drafts.get(threadDraftKey(ID))], `${typed}`).toEqual([[], false, typed.at(-1)]);
+      expect([vi.mocked(toast.info).mock.calls.length, onError.mock.calls.length]).toEqual([1, 0]);
+      await end();
+    }
+  });
+
   it("goes on with what's typed after Save", async () => {
     for (const typedAt of [100, 900, 1500]) {
       const { there, press, pass, type, render, open, end } = await linked([400]);
@@ -291,8 +363,53 @@ describe("on a slow linked computer", () => {
     }
   });
 
+  it("attaches a file once, however often it's saved with", async () => {
+    for (const late of [0, 4000]) {
+      const { there, press, pass, type, paste, end } = await linked([200]);
+      there.answersLate = late;
+      press("Edit");
+      await pass(1500, 50);
+      await paste("a.txt");
+      press("Save");
+      await pass(300, 50);
+      type("Later, too");
+      await pass(8000, 50);
+      expect(there.attached).toEqual(["a.txt"]);
+      await paste("b.txt");
+      press("Save");
+      await pass(8000, 50);
+      expect([there.attached, there.staged, there.text]).toEqual([["a.txt", "b.txt"], [["a.txt"], ["b.txt"]], "Later, too"]);
+      await end();
+    }
+  });
+
+  it("lets go when the window closes, and says so when that has to wait for the computer to be back", async () => {
+    const closing = await linked([200]);
+    closing.press("Edit");
+    await closing.pass(1500, 50);
+    expect(closing.there.held).toBeTruthy();
+    closing.on.beforeunload!();
+    await closing.pass(1500, 50);
+    expect(closing.there.held).toBeNull();
+    await closing.end();
+    const { there, press, pass, render, onError, end } = await linked([200]);
+    press("Edit");
+    await pass(1500, 50);
+    there.away = true;
+    setPairedPeers([{ ...peer, online: false }]);
+    expect(render()).toContain("You can save once Studio is back.");
+    press("Cancel");
+    await pass(1500, 50);
+    expect([vi.mocked(toast.info).mock.calls, onError.mock.calls, !!there.held]).toEqual([[["Studio will let this message go once it's back in contact."]], [], true]);
+    there.away = false;
+    setPairedPeers([peer]);
+    await pass(8000, 50);
+    expect(there.held).toBeNull();
+    await end();
+  });
+
   it("takes a save back on Cancel until it's on its way", async () => {
-    for (const [cancelAt, saves] of [[100, []], [1200, ["One"]]] as const) {
+    for (const [cancelAt, saves, told] of [[100, [], []], [1200, ["One"], [["Your change was already on its way, so it may still be saved."]]]] as const) {
       const { there, press, pass, type, open, end } = await linked([400]);
       press("Edit");
       type("One");
@@ -301,6 +418,8 @@ describe("on a slow linked computer", () => {
       press("Cancel");
       await pass(4000, 50);
       expect([there.saves, there.held, open()], `${cancelAt}`).toEqual([saves, null, false]);
+      expect(vi.mocked(toast.info).mock.calls).toEqual(told);
+      vi.mocked(toast.info).mockClear();
       await end();
     }
   });

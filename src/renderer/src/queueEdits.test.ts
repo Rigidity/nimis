@@ -54,7 +54,7 @@ describe("an unsaved queue edit", () => {
     for (const text of ["hi", "hi there"]) expect(edits.find(item({ text }))).toEqual(typed("hi there, all"));
     expect(edits.find(item({ text: "hello" }))).toBeNull();
     expect(edits.prune("t", ["m"])).toEqual([]);
-    expect(edits.prune("t", [])).toEqual(["hi there, all"]);
+    expect(edits.prune("t", [])).toEqual([{ quote: "", message: { text: "hi there, all", plainNames: [] } }]);
     expect(edits.prune("t", [])).toEqual([]);
     // Saved after all, though that wasn't known.
     edits.keep(item(), { ...typed("hi there"), sent: "hi there" });
@@ -66,6 +66,22 @@ describe("an unsaved queue edit", () => {
     edits.keep(item({ id: "unsaved" }), typed("hi all"));
     store.save(queueEditKey("t", "broken"), { text: "x" });
     expect(edits.prune("t", ["m"])).toEqual([]);
+  });
+
+  it("is handed over with its quote and plain names when it couldn't be held or saved, once that's known", async () => {
+    const { edits } = setUp();
+    const text = "use $review here";
+    let refuse!: (error: Error) => void;
+    const answer = edits.answered(quoted, new Promise((_, fail) => (refuse = fail)));
+    edits.keep(quoted, { quote, text, plainNames: [4], sent: `${quote}\n\n${text}` });
+    expect([edits.waits(quoted), edits.prune("t", [])]).toEqual([true, []]);
+    refuse(new Error("Gone."));
+    await expect(answer).rejects.toThrow("Gone.");
+    edits.refused(quoted);
+    expect([edits.waits(quoted), edits.prune("t", [])]).toEqual([false, [{ quote, message: { text, plainNames: [4] } }]]);
+    // With nothing typed there's nothing to keep.
+    edits.refused(quoted);
+    expect(edits.prune("t", [])).toEqual([]);
   });
 
   it("goes once saved, unless more was typed while the save was on its way", () => {

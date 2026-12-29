@@ -11,7 +11,7 @@ import { cn } from "@/lib/utils";
 import { cancelStaged, inlineBytesOf, pendingUploads, totalProgress, type UploadProgress, uploadsFor } from "./attachmentFiles";
 import { UploadProgressLine, useOpenRef } from "./ComposerAttachments";
 import { AttachmentList } from "./Attachments";
-import { drafts, threadDraftKey } from "./drafts";
+import { drafts, replyDraftKey, threadDraftKey } from "./drafts";
 import { machineOf, withdrawSave } from "./pairedApi";
 import { pairedRef } from "./pairedId";
 import { showError } from "./errors";
@@ -21,6 +21,7 @@ import { type DropPlace, moveId } from "./reorder";
 import type { useQueueLoad } from "./state";
 import { LoadFailure } from "./LoadFailure";
 import { toggleQueue } from "./threadActions";
+import { touchScreen } from "./narrow";
 import { splitReply } from "@shared/messageRefs";
 import { editedNames, joinMessage } from "@shared/plainNames";
 import { ReplyQuote, TextWithRefs } from "./MessageRefs";
@@ -47,13 +48,20 @@ export function QueuePanel({ threadId, load: { queue, missing }, codex, busy, wa
   useEffect(() => {
     if (editing) queueEdits.keep(editing.item, editing);
   }, [editing]);
-  useEffect(() => {
-    if (!queue) return;
-    for (const text of queueEdits.prune(threadId, queue.items.map((m) => m.id))) {
-      drafts.save(threadDraftKey(threadId), drafts.withAnswer(threadDraftKey(threadId), text));
-      toast.info("That message went before what you typed after saving it. Your newer text is in the message box.");
+  /** Moves what messages that have left the queue went without to the message box, and says whether there was any. */
+  const collect = (): boolean => {
+    if (!queueRef.current) return false;
+    const left = queueEdits.prune(threadId, queueRef.current.items.map((m) => m.id));
+    for (const { quote, message } of left) {
+      const replying = !!drafts.get(replyDraftKey(threadId));
+      if (quote && !replying) drafts.set(replyDraftKey(threadId), quote);
+      const box = threadDraftKey(threadId);
+      drafts.save(box, drafts.withAnswer(box, replying ? joinMessage([quote, message]) : message));
+      toast.info("That message has gone, perhaps without your last change. Your text is in the message box.");
     }
-  }, [threadId, queue]);
+    return left.length > 0;
+  };
+  useEffect(() => void collect(), [threadId, queue]);
 
   // The editor holds its message back; leaving the thread or closing the window lets it go as it was.
   const editingRef = useRef(editing);
@@ -66,14 +74,16 @@ export function QueuePanel({ threadId, load: { queue, missing }, codex, busy, wa
     return () => {
       window.removeEventListener("beforeunload", onUnload);
       onUnload();
-      // A save answered from now on has no editor to go on with.
+      // What's answered from now on has no editor or queue here to go on with.
       editingRef.current = null;
+      queueRef.current = null;
     };
   }, []);
   // Saving lets go of the hold before the save call returns, so a let-go hold closes quietly.
   const { claimed, closed, takenOver } = editHold(editing, queue, editor);
   useEffect(() => {
-    if (!claimed || !editing || editing.claimed) return;
+    // Not while a save is on its way: `sent` is its text then, and its answer looks for changes made since.
+    if (!claimed || !editing || editing.claimed || editing.saving) return;
     // Opened again after a save, whose files the message has by now: they can't be attached twice.
     const now = items.find((m) => m.id === editing.id)?.attachments ?? [];
     const saved = editing.item.attachments as AttachmentInput[];
@@ -118,12 +128,15 @@ export function QueuePanel({ threadId, load: { queue, missing }, codex, busy, wa
   const openEditor = (m: QueuedMessage, draft: QueueEdit & { attachments: AttachmentInput[] }) => {
     const opening = (begun.current = crypto.randomUUID());
     setEditing({ id: m.id, opening, item: m, ...draft, answered: false, claimed: false, openedWith: queueRef.current });
-    window.nimis.updateQueuedMessage(m.id, { editor, editing: true }).then(
+    queueEdits.answered(m, window.nimis.updateQueuedMessage(m.id, { editor, editing: true })).then(
       () => setEditing((e) => (e?.opening === opening ? { ...e, answered: true } : e)),
       (err: unknown) => {
         if (begun.current !== opening) return;
         setEditing((e) => (e?.opening === opening ? null : e));
-        onError(err);
+        // A save that followed says how it went.
+        if (queueEdits.waits(m)) return;
+        queueEdits.refused(m);
+        if (!collect()) onError(err);
       },
     );
   };
@@ -135,7 +148,11 @@ export function QueuePanel({ threadId, load: { queue, missing }, codex, busy, wa
       if (withdrawSave(editing.id, editor)) cancelStaged(uploadsFor(threadId), editing.attachments);
       else toast.info("Your change was already on its way, so it may still be saved.");
     }
-    run(release(editing.id));
+    // A linked computer is asked again by itself (see changeQueued).
+    release(editing.id).catch((err: unknown) => {
+      if (!machine) onError(err);
+      else if (locked) toast.info(`${machine} will let this message go once it's back in contact.`);
+    });
     setEditing(null);
   };
   // Closes once saved, unless more was typed meanwhile. If the save fails (an attachment couldn't be written), the edit stays open to retry or cancel.
@@ -143,23 +160,24 @@ export function QueuePanel({ threadId, load: { queue, missing }, codex, busy, wa
     if (!editing || (!editing.text.trim() && !editing.attachments.length)) return;
     const { id, opening, item, attachments } = editing;
     const message = joinMessage([editing.quote, editing]);
-    const saved = { ...editing, sent: message.text, saving: true };
+    const saved = { ...editing, sent: message.text, refused: false, saving: true };
     setEditing(saved);
     // Files the message got from an earlier save stay as they are.
     const files = editing.sent !== undefined && attachments === item.attachments ? {} : { attachments };
-    window.nimis.updateQueuedMessage(id, { editor, text: message.text, plainNames: message.plainNames ?? [], ...files }).then(
+    queueEdits.answered(item, window.nimis.updateQueuedMessage(id, { editor, text: message.text, plainNames: message.plainNames ?? [], ...files })).then(
       () => {
         queueEdits.saved(item, saved);
         // The queue's own update can close this editor first, and the user can have opened it again by now.
         const now = editingRef.current;
-        if (now?.opening !== opening) return;
+        if (now?.opening !== opening) return void collect();
         if (now.text === saved.text && now.quote === saved.quote && now.attachments === attachments) return setEditing(null);
         const { quote, text, plainNames, sent } = now;
         openEditor({ ...item, text: message.text, attachments: attachments as QueuedMessage["attachments"] }, { quote, text, plainNames, sent, attachments: now.attachments });
       },
       (err: unknown) => {
-        setEditing((e) => (e?.opening === opening ? { ...e, saving: false } : e));
-        onError(err);
+        queueEdits.refused(item);
+        setEditing((e) => (e?.opening === opening ? { ...e, saving: false, refused: true } : e));
+        if (!collect()) onError(err);
       },
     );
   };
@@ -273,7 +291,7 @@ export function QueuePanel({ threadId, load: { queue, missing }, codex, busy, wa
                 onAttachmentsChange={(update) => setEditing((e) => (e?.id === editing.id ? { ...e, attachments: update(e.attachments) } : e))}
                 locked={locked}
                 saving={saving}
-                status={saving ? `Saving${machine ? ` on ${machine}` : ""}…` : machine && !editing.answered ? `Asking ${machine} to hold it…` : "Held until you save or cancel."}
+                status={machine && locked ? `You can save once ${machine} is back.` : saving ? `Saving${machine ? ` on ${machine}` : ""}…` : machine && !editing.answered ? `Asking ${machine} to hold it…` : "Held until you save or cancel."}
                 onSave={saveEditing}
                 onCancel={cancelEditing}
               />
@@ -531,6 +549,12 @@ function QueueEditor({
     e.stopPropagation();
     add(Array.from(e.dataTransfer.files));
   };
+  const box = useRef<HTMLTextAreaElement>(null);
+  const save = () => {
+    // Its button can't be pressed meanwhile, which would leave the keys going to the message box.
+    if (!touchScreen()) box.current?.focus();
+    onSave();
+  };
   const onKeyDown = (e: KeyboardEvent<HTMLTextAreaElement>) => {
     if (e.key === "Escape") {
       e.preventDefault();
@@ -546,6 +570,7 @@ function QueueEditor({
       <AttachmentList threadId={threadId} attachments={attachments} className="pt-1.5" onRemove={remove} />
       {progress && <UploadProgressLine progress={progress} />}
       <Textarea
+        ref={box}
         autoFocus
         className="max-h-24 min-h-14 bg-background text-sm md:max-h-60"
         value={text}
@@ -574,7 +599,7 @@ function QueueEditor({
         <Button size="xs" variant="ghost" onClick={onCancel}>
           Cancel
         </Button>
-        <Button size="xs" disabled={!canSave} onClick={onSave}>
+        <Button size="xs" disabled={!canSave} onClick={save}>
           Save
         </Button>
       </div>
