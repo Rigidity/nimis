@@ -155,7 +155,7 @@ export function NewThread({
   upsertThread: (response: Promise<Thread>) => Promise<Thread | null>;
   /** With whether a page for its draft is open: it may have been left while the thread's files copied. */
   onCreated: (t: Thread, stillHere: boolean) => void;
-  /** The linked computer the project is on, whose templates and sessions are managed there. */
+  /** What the linked computer the project is on is called. */
   machine?: string;
   /** It can be typed in but not started yet. */
   held?: boolean;

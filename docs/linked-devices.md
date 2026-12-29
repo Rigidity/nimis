@@ -70,7 +70,7 @@ Click a linked computer's thread to open it. It looks and works like a thread on
 
 Some things still differ:
 
-- **On the other computer's screen:** **Open in…** says which computer it opens the folder on. A web page the thread has open is drawn there. Here you can see its address, go to another and close it. A development server's port opens there too.
+- **On the other computer's screen:** **Open in…** says which computer it opens the folder on. A web page the thread has open is drawn there. Here you can see its address, go to another and close it. A development server's port opens there too, and a link to `localhost` in a reply doesn't open here.
 - **Only on the thread's own computer:** answering a form from one of Codex's MCP servers, the cards in a chat for [dashboard questions](dashboard.md#linked-computers), an assistant's memory and tracking, reviewing settings and worker roles an agent proposes, choosing what a thread does **When it has a question**, [importing a session](conversations.md#importing-a-claude-code-session), managing templates, clearing build output, and [hiding a thread](#hide-threads-from-other-computers).
 - **After you reload Nimis,** it opens on the dashboard instead of the linked thread you had open.
 

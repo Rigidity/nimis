@@ -280,6 +280,8 @@ it("says what's on the other computer rather than opening it here", async () => 
     await Promise.all([import("./DevServers"), import("./Attachments"), import("./threadActions"), import("./BrowserPanel"), import("@shared/pairedCalls")]);
   const link = (markdown: string) => renderToStaticMarkup(createElement(LinksContext.Provider, { value: { repo: null, links: [], jiraSites: [], threadId: there } }, createElement(MessageResponse, { components: RESPONSE_COMPONENTS }, markdown)));
   expect(link("[notes](file:///x/a.md)")).toContain("<button");
+  expect(link("[the app](http://localhost:5173/a)")).toMatch(/^(?!.*(?:<button|href=)).*the app.*\(on Studio\)/s);
+  expect(link("[docs](https://example.com/localhost)")).toContain("href=");
   expect(link("[app](file:///x/a.zip)")).toMatch(/^(?!.*(?:<button|href=)).*\(on Studio\)/s);
   const group = (id: string) => paletteGroups({
     page: null, search: "", projects: [], threads: [], currentThread: { ...base, id }, view: null, titling: new Set(), compacting: new Set(), attention: [], settings: { ...settings, editor: "vscode" },

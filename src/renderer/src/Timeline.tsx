@@ -196,6 +196,8 @@ function ToolCall({ item, approval, live, ctx, grouped = false }: { grouped?: bo
   const leftOut = item.result?.leftOut;
   const output = item.result && !item.result.isError ? item.result.text.slice(0, OUTPUT_LIMIT) || (images.length ? undefined : "(no output)") : undefined;
   const truncated = (item.result?.text.length ?? 0) > OUTPUT_LIMIT;
+  const locked = useLocked();
+  const machine = machineOf(ctx.threadId);
   const urls = useMemo(() => item.name === "Bash" && output ? localUrls(output, truncated) : [], [item.name, output, truncated]);
   // The thread one of nimis's own tools read, messaged, started or changed, unless it's this one.
   const named = toolThreadId(item.name, item.input, item.result?.text, item.result?.isError);
@@ -221,8 +223,8 @@ function ToolCall({ item, approval, live, ctx, grouped = false }: { grouped?: bo
       {!ctx.remote && urls.length > 0 && (
         <div className="flex flex-wrap gap-1 px-3 pb-2">
           {urls.map((url) => (
-            <Button key={url} variant="secondary" size="xs" className="max-w-full" title={`Open ${url} in this thread’s browser`} onClick={() => ctx.onOpenLocal(url)}>
-              <Globe /> Open <span className="truncate font-mono">{url}</span>
+            <Button key={url} variant="secondary" size="xs" className="max-w-full" disabled={locked} title={`Open ${url} in this thread’s browser${machine ? `, on ${machine}` : ""}`} onClick={() => ctx.onOpenLocal(url)}>
+              <Globe /> Open <span className="truncate font-mono">{url}</span>{machine && ` on ${machine}`}
             </Button>
           ))}
         </div>

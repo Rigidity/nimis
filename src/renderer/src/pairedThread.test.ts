@@ -1,4 +1,4 @@
-// What PairedThread.tsx does besides rendering: its effects run here after each render, and the page it gives
+// What PairedThread.tsx does besides rendering: all of its effects run here after each render, and the page it gives
 // everything to is replaced by one that keeps what it was given. How that page looks is in pairedPage.test.ts.
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
@@ -52,11 +52,11 @@ beforeEach(() => {
   setPairedPeers([peer]);
 });
 
-function show(there: Partial<DesktopState> = {}) {
+function show(there: Partial<DesktopState> = {}, props: object = {}) {
   page.effects = [];
   page.props = {};
   const html = renderToStaticMarkup(createElement(PairedThread, {
-    id: "t1", peer: { ...peer, ...there }, directory, error: "", open, onOpenReading() {}, settings, attentionSettings: settings, loadRemoteImages: false, commands: { current: null }, onStatus() {}, onFork() {},
+    id: "t1", peer: { ...peer, ...there }, directory, error: "", open, onOpenReading() {}, settings, attentionSettings: settings, loadRemoteImages: false, commands: { current: null }, onStatus() {}, onFork() {}, ...props,
   } as never));
   const undo = page.effects.map((effect) => effect()).filter((f): f is () => void => typeof f === "function");
   return { html, props: page.props, close: () => undo.forEach((f) => f()) };
@@ -88,6 +88,17 @@ it("lets another message go once the user has checked on an unsure one", async (
   before.close();
 });
 
+it("forks the thread its computer knows, and goes by that computer's settings", async () => {
+  read = { ...read, conversation: { ...(read as { conversation: object }).conversation, page: { settings: { bypassAsks: "approve" }, usage: {} } } };
+  await pairedSession(ID).load();
+  const onFork = vi.fn();
+  const { props, close } = show({}, { onFork, settings: { ...settings, bypassAsks: "ask" } });
+  expect(props.settings).toMatchObject({ voice: {}, bypassAsks: "approve" });
+  (props.onFork as (...args: unknown[]) => void)("p", ID, 3);
+  expect(onFork).toHaveBeenCalledWith("p", "t1", 3);
+  close();
+});
+
 it("reads replies aloud only once what came before has been shown", async () => {
   const session = pairedSession(ID);
   await session.load();
@@ -113,15 +124,20 @@ it("says a thread is gone once it was deleted or hidden there", async () => {
 });
 
 it("opens a thread started there by the id its computer knows, and holds another while one is unsure", async () => {
-  const start = () => {
+  const start = (there: object = {}) => {
     page.props = {};
-    return renderToStaticMarkup(createElement(PairedNewThread, { peer, directory, error: "", open, projectId: "p", request: 0, settings } as never));
+    return renderToStaticMarkup(createElement(PairedNewThread, { peer, directory, error: "", open, projectId: "p", request: 0, settings, ...there } as never));
   };
-  page.loaded = { settings: {}, usage: {}, templates: [] };
+  page.loaded = { settings: { branchPrefix: "there/" }, usage: { claude: "theirs" }, templates: [{ id: "x" }] };
   start();
-  expect(page.props.held).toBe(false);
+  expect(page.props).toMatchObject({ held: false, machine: "Studio", settings: { voice: {}, branchPrefix: "there/" }, usage: { claude: "theirs" }, templates: [{ id: "x" }] });
   (page.props.onCreated as (thread: unknown, here: boolean) => void)({ id: pairedId("trust", "t2"), title: "New" }, true);
   expect(open).toHaveBeenCalledWith("t2");
+  // The user has gone elsewhere meanwhile, so it's only mentioned.
+  (page.props.onCreated as (thread: unknown, here: boolean) => void)({ id: pairedId("trust", "t3"), title: "Other" }, false);
+  expect(open).toHaveBeenCalledTimes(1);
+  start({ peer: { ...peer, online: false } });
+  expect(page.props.held).toBe(true);
   unsure.set(startKey(pairedId("trust", "p")), "It may not have started.");
   expect(start()).toContain("It may not have started.");
   expect(page.props.held).toBe(true);

@@ -553,13 +553,16 @@ function UrlChip({ item, text }: { item: UrlItem; text?: ReactNode }) {
 const DefaultLink = defaultComponents.a;
 const InsideLink = createContext(false);
 
+/** Whether the address is on the computer that opens it. */
+const isLoopback = (href: string) => URL.canParse(href) && /^(localhost|.+\.localhost|127\.[\d.]+|0\.0\.0\.0|\[::1?\])$/.test(new URL(href).hostname);
+
 /** Streamdown's link: GitHub issue/PR and Jira ticket URLs as chips, anything else as usual. */
 function ResponseLink(props: ComponentProps<"a"> & ExtraProps) {
   const { jiraSites, paired, threadId } = useContext(LinksContext);
+  const machine = machineOf(threadId);
   const local = localLinkTarget(props.href);
   if (local) {
     if (paired) return <span title={local.path}>{props.children} (on the paired computer)</span>;
-    const machine = machineOf(threadId);
     // The file is over there, so nothing here can show or open the path. Its computer can still send its contents.
     if (machine) {
       if (canPreviewLocalText(local.path) || canPreviewLocalImage(local.path)) return <LocalFileLink url={local.url} path={local.path}>{props.children}</LocalFileLink>;
@@ -590,6 +593,8 @@ function ResponseLink(props: ComponentProps<"a"> & ExtraProps) {
       </button>
     );
   }
+  // Here, it would open whatever this computer has at that port.
+  if (machine && props.href && isLoopback(props.href)) return <span title={props.href}>{props.children} <span className="text-muted-foreground">(on {machine})</span></span>;
   const item = urlItem(props.href, jiraSites);
   if (!item) return <DefaultLink {...props} />;
   const plain = plainText(props.children);

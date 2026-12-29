@@ -386,6 +386,13 @@ it("answers nothing about a thread hidden while it was working on it", async () 
   const brief = await start();
   vi.spyOn(b.backend, "getBrowser").mockImplementationOnce((async () => (await b.backend.deleteThread(brief, false), null)) as never);
   expect(await x.ui({ op: "thread", ...target(), request: { kind: "read", id: brief, after: 0 } })).toEqual({ missingThread: true });
+  // Nor why something failed, which can say what's in it.
+  b.backend.setHideFromComputers(id, false);
+  vi.spyOn(b.backend, "getChanges").mockImplementationOnce(async () => {
+    b.backend.setHideFromComputers(id, true);
+    throw new Error("The hook says: secret heron");
+  });
+  await expect(fetch(id, "getChanges")).rejects.toThrow("Thread unavailable on the owning computer.");
   // How an earlier call went isn't told either.
   b.backend.setHideFromComputers(id, false);
   const owner = new PairedThreads(b.backend, b.store, true);
@@ -418,6 +425,9 @@ it("limits what it starts, removes and downloads to what linked computers may ha
   await expect(send(NO_PROJECT, "createThread", [{ prompt: "x", workspace: "worktree" }])).rejects.toThrow(/Choose a project/);
   vi.spyOn(b.backend.desktopView, "hidden").mockImplementation((it) => it === "private");
   await expect(send("private", "createThread", [{ prompt: "x" }])).rejects.toThrow(/Project unavailable/);
+  const templates = vi.spyOn(b.backend.handlers!, "listTemplates").mockReturnValue([{ name: "Secret", projectId: "private" }, { name: "Everywhere", projectId: null }] as never);
+  expect(await fetch("private", "listTemplates").catch(() => [])).not.toContainEqual(expect.objectContaining({ name: "Secret" }));
+  templates.mockRestore();
   expect(await fetch(id, "getStorage")).toMatchObject({ threads: [expect.anything()] });
   const get = b.backend.getThread.bind(b.backend);
   const thread = vi.spyOn(b.backend, "getThread").mockImplementation((it) => ({ ...get(it)!, assistant: true }));
@@ -435,7 +445,9 @@ it("shares only the settings the page needs, and the project's own templates", a
   b.backend.createTemplate({ ...base, name: "Everywhere", projectId: null });
   b.backend.createTemplate({ ...base, name: "Here", projectId: b.project.id });
   const settings = await fetch(b.project.id, "getSettings") as Settings;
-  expect(settings.providers).toEqual(b.backend.getSettings().providers);
+  // What the page says a thread there may do goes by them too.
+  const { providers, bypassAsks } = b.backend.getSettings();
+  expect(settings).toMatchObject({ providers, bypassAsks });
   expect(settings).not.toHaveProperty("voiceVocabulary");
   expect(settings).not.toHaveProperty("hideFromComputers");
   const names = async (about: string) => (await fetch(about, "listTemplates") as { name: string }[]).map((t) => t.name).sort();
@@ -472,6 +484,9 @@ it("does a call once, and finds out how it went when the answer was lost", async
   const mine = randomUUID();
   await owner.handle({ kind: "call", id, operation: mine, call: "renameThread", args: ["Mine"] }, () => {});
   await expect(owner.handle({ kind: "outcome", id: other, operation: mine }, () => {})).rejects.toThrow(/Already attempted/);
+  // It's still known after another call.
+  await owner.handle({ kind: "call", id, operation: randomUUID(), call: "renameThread", args: ["Next"] }, () => {});
+  expect(await owner.handle({ kind: "outcome", id, operation: mine }, () => {})).toEqual({ outcome: { state: "done" } });
 });
 
 it("says again that a call never arrived when that answer was lost too", async () => {

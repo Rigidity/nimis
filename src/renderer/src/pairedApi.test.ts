@@ -272,6 +272,34 @@ it("asks again to let go of a queued message only when that may help", async () 
   expect(asked.at(-1)).toMatchObject({ args: ["q1", { editor: "e", editing: false }] });
 });
 
+it("lets go of a queued message by itself when that's found to have failed only after its computer was back", async () => {
+  vi.useFakeTimers();
+  try {
+    const q = pairedPart(ID, "q1");
+    const told = () => asked.flatMap((r) => (r.kind === "call" ? [(r.args[1] as { editor: string }).editor] : []));
+    let failing = true;
+    answer = () => { if (failing) throw new Error("The other computer didn't get this. Try again."); return { outcome: { state: "done" } }; };
+    await expect(api.updateQueuedMessage(q, { editor: "e", editing: false })).rejects.toThrow(/didn't get this/);
+    // Opening it again fails too, which mustn't forget that it's still held, nor another window's.
+    await expect(api.updateQueuedMessage(q, { editor: "e", editing: true })).rejects.toThrow(/didn't get this/);
+    await expect(api.updateQueuedMessage(q, { editor: "f", editing: false })).rejects.toThrow(/didn't get this/);
+    failing = false;
+    asked = [];
+    // Nothing else has the app look at the linked computers.
+    await vi.advanceTimersByTimeAsync(2500);
+    expect(told().sort()).toEqual(["e", "f"]);
+    await vi.advanceTimersByTimeAsync(20_000);
+    expect(told()).toHaveLength(2);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it("answers a paused queue with ids this computer can act on", async () => {
+  answer = () => ({ outcome: { state: "done", value: { threadId: "t1", paused: "user", items: [{ id: "q1", threadId: "t1", text: "later" }] } } });
+  expect(await api.pauseQueue(ID)).toMatchObject({ threadId: ID, items: [{ id: pairedPart(ID, "q1"), threadId: ID }] });
+});
+
 it("keeps a closed page's conversation only while its thread is shared", async () => {
   const session = pairedSession(ID);
   await session.load();

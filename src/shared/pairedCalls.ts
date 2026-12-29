@@ -270,9 +270,17 @@ export type CallOutcome =
   | { state: "running" }
   | { state: "unknown" };
 
-/** The settings of a thread's computer that its page goes by. How things look is up to the computer showing them. */
-export const COMPUTER_SETTINGS = ["providers", "usageStopPercent", "assistantHandoff", "autoSettleMerged", "cleanUpAfterHours",
+/** The settings of a thread's computer that its page goes by. */
+export const COMPUTER_SETTINGS = ["providers", "usageStopPercent", "assistantHandoff", "autoSettleMerged", "cleanUpAfterHours", "bypassAsks",
   "jiraSite", "editor", "terminal", "branchPrefix", "defaultModel", "defaultEffort", "defaultPermissionMode"] as const satisfies readonly (keyof Settings)[];
 export type ComputerSettings = Pick<Settings, (typeof COMPUTER_SETTINGS)[number]>;
+/** The rest: how things look and sound is up to the computer showing them, and the page has no use for the others. */
+type OwnSettings = "collapseToolCalls" | "intermediateText" | "loadRemoteImages" | "snoozeMinutes" | "voiceModel" | "voiceVocabulary" | "readAloud"
+  | "alertPreview" | "alertSound" | "alertNotify" | "wakeAlarms" | "routineUpdates" | "ntfyTopic" | "ntfyToken" | "phoneQuietHours" | "glassesPhoneReplies"
+  | "worktreesDir" | "clonesDir" | "utilityModel" | "relaunchPolicy" | "autoTitle" | "clearBuildAfterHours" | "resumeOnLaunch" | "autoLink" | "questionModes"
+  | "suggestReplies" | "hideFromComputers" | "notifyPrActivity" | "resolveConflicts" | "editorCommand" | "terminalCommand" | "commitInstructions" | "buildSlots"
+  | "workerModels" | "assistantProfiles";
+/** Fails to compile while a setting is in neither list, as a linked thread's page would silently use this computer's. */
+export const EVERY_SETTING_DECIDED: [Exclude<keyof Settings, keyof ComputerSettings | OwnSettings>] extends [never] ? true : never = true;
 /** The ones a page that only shows the thread has a use for. */
 export const VIEW_SETTINGS = ["autoSettleMerged", "cleanUpAfterHours"] as const satisfies readonly (keyof ComputerSettings)[];

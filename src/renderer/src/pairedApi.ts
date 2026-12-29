@@ -40,21 +40,26 @@ export const takesCalls = (peer: Pick<DesktopState, "features"> | undefined): bo
 const KEPT = 5;
 
 /**
- * Queued messages whose editor closed while their computer couldn't be told, which would hold them for good. By message.
+ * Queued messages whose editor closed while their computer couldn't be told, which would hold them for good. By message and editor.
  * An error doesn't say whether that computer refused or was just gone, so it's asked `tries` more times, and again after it was away.
  */
-const releases = new Map<string, { editor: string; tries: number }>();
+const releases = new Map<string, { message: string; editor: string; tries: number }>();
 const TRIES = 3;
+/** When it's asked again if nothing else has the app look at the linked computers. */
+const RELEASE_RETRY_MS = 2500;
+function release(): void {
+  for (const [key, entry] of releases) {
+    const { trustId } = pairedRef(entry.message)!;
+    if (!peerOf(trustId)) releases.delete(key);
+    else if (!reachable(trustId)) entry.tries = TRIES;
+    else if (entry.tries > 0) void window.nimis.updateQueuedMessage(entry.message, { editor: entry.editor, editing: false }).catch(() => {});
+  }
+}
 
 /** The linked computers as they were last heard from. Reads and calls go by these. */
 export function setPairedPeers(next: readonly DesktopState[]): void {
   peers = next;
-  for (const [message, release] of releases) {
-    const { trustId } = pairedRef(message)!;
-    if (!peerOf(trustId)) releases.delete(message);
-    else if (!reachable(trustId)) release.tries = TRIES;
-    else if (release.tries > 0) void window.nimis.updateQueuedMessage(message, { editor: release.editor, editing: false }).catch(() => {});
-  }
+  release();
   for (const [thread, session] of sessions) {
     const { trustId, id } = pairedRef(thread)!;
     const peer = peerOf(trustId);
@@ -249,7 +254,8 @@ async function fromPage(name: string, ref: PairedRef): Promise<unknown> {
   const conversation = session.get().conversation!;
   if (name === "getQueue") return conversation.queue;
   if (name === "turnChanges") return conversation.turns ?? [];
-  return conversation.page?.browser ?? null;
+  if (name === "getBrowser") return conversation.page?.browser ?? null;
+  throw new Error("This isn't available for a thread on another computer.");
 }
 
 async function route(name: string, ref: PairedRef, given: unknown[]): Promise<unknown> {
@@ -278,12 +284,16 @@ async function route(name: string, ref: PairedRef, given: unknown[]): Promise<un
     case "updateQueuedMessage": {
       const patch = args[1] as Parameters<NimisApi["updateQueuedMessage"]>[1];
       const message = given[0] as string;
-      const before = releases.get(message);
-      releases.delete(message);
+      const key = `${message} ${patch.editor}`;
+      const before = releases.get(key);
+      releases.delete(key);
       return act(ref, call, [ref.part, { ...patch, ...(patch.attachments && { attachments: ownFiles(ref, patch.attachments) }) }]).catch((error: unknown) => {
         // One that was to be opened isn't, though its computer may have been told.
         const unsure = error instanceof NoAnswer;
-        if (patch.editing === false || (patch.editing && unsure)) releases.set(message, { editor: patch.editor, tries: unsure || !before ? TRIES : before.tries - 1 });
+        if (patch.editing === false || (patch.editing && unsure)) {
+          releases.set(key, { message, editor: patch.editor, tries: unsure || !before ? TRIES : before.tries - 1 });
+          setTimeout(release, RELEASE_RETRY_MS);
+        } else if (before) releases.set(key, before);
         throw error;
       });
     }

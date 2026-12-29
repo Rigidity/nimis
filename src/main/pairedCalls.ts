@@ -164,6 +164,7 @@ export class PairedCalls {
       if (call !== "deleteThread") about();
       return this.shown(id, call, value);
     } catch (error) {
+      if (ofThread(call) && this.b.desktopView.hidden(id)) throw new Error(UNAVAILABLE);
       throw new Error(this.b.desktopView.problem(error instanceof Error ? error.message : String(error)));
     }
   }
