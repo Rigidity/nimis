@@ -275,6 +275,29 @@ describe("from a device without the Mac's screen", () => {
     await expect(handlers.previewLocalFile(link(join(cwd, "notes.md")))).resolves.toEqual({ text: "# worktree notes", truncated: false });
   });
 
+  it("checks gallery images like linked text files and still verifies image bytes", async () => {
+    const t = await makeProject();
+    const handlers = createHandlers(t.backend, { pickDirectory: async () => null, openPath: vi.fn(async () => {}), launch: vi.fn(async () => {}), speech: new FakeSpeech(() => {}) });
+    const repo = realpathSync(t.repo);
+    const path = (name: string) => pathToFileURL(join(repo, name)).href;
+    const image = (name: string) => handlers.previewLocalImage({ linked: path(name) }, "");
+    const html = '<h1>Study</h1><img src="frames/first%20view.gif">';
+    writeFileSync(join(repo, "index.htm"), html);
+    mkdirSync(join(repo, "frames"));
+    const bytes = Buffer.from("GIF89a");
+    writeFileSync(join(repo, "frames/first view.gif"), bytes);
+    await expect(handlers.previewLocalFile(path("index.htm"))).resolves.toEqual({ text: html, truncated: false });
+    await expect(image("frames/first view.gif")).resolves.toBe(`data:image/gif;base64,${bytes.toString("base64")}`);
+    writeFileSync(join(repo, "fake.png"), "<svg></svg>");
+    await expect(image("fake.png")).rejects.toThrow("It isn't a PNG");
+    writeFileSync(join(repo, ".hidden.gif"), bytes);
+    writeFileSync(join(repo, "run.gif"), bytes, { mode: 0o755 });
+    symlinkSync(join(repo, "frames"), join(repo, "alias"));
+    for (const file of [".hidden.gif", "run.gif", "alias/first view.gif", "gone.png"]) {
+      await expect(image(file)).rejects.toThrow("missing or can't be read");
+    }
+  });
+
   it("resolves the same image name in each thread's own worktree", async () => {
     const t = await makeProject();
     await t.backend.updateSettings({ worktreesDir: join(realpathSync(t.dir), "worktrees") });

@@ -67,3 +67,31 @@ it("has no folder button anywhere else", async () => {
   expect(html).not.toContain("Show in folder");
   await expect(preview.read()).resolves.toEqual({ text: "# a", truncated: false });
 });
+
+it.each(["html", "HTM"])("offers a static preview only for linked .%s files on this computer", async ext => {
+  const url = "file:///home/u/gallery/index." + ext;
+  const { preview } = link(url);
+  expect(preview.kind).toBe("code");
+  expect(preview.html).toEqual({ url, threadId: "t" });
+  expect(nimis.previewLocalFile).not.toHaveBeenCalled();
+  await preview.read();
+  expect(nimis.previewLocalFile).toHaveBeenCalledWith(url);
+  expect(nimis.previewLocalImage).not.toHaveBeenCalled();
+  const paired = renderToStaticMarkup(createElement(LinksContext.Provider, { value: { repo: null, links: [], jiraSites: [], paired: true } },
+    createElement(MessageResponse, { components: RESPONSE_COMPONENTS }, `[gallery](${url})`)));
+  expect(paired).toContain("on the paired computer");
+  expect(paired).not.toMatch(/button|iframe|href=/);
+  expect(link(url + ".ts").preview.html).toBeUndefined();
+});
+
+it("uses the same local HTML preview in dashboard outcomes as in chat", async () => {
+  const { ReportText } = await import("./dashboard/Report");
+  const url = "file:///home/u/gallery/index.html";
+  const { preview } = link(url);
+  dialogs.previews.length = 0;
+  renderToStaticMarkup(createElement(ReportText, {
+    text: `[gallery](${url})`, at: 1, threadId: "t", projectId: null,
+    context: { jiraSite: "", loadRemoteImages: true, repoOf: () => null, onOpen: () => {} },
+  }));
+  expect(dialogs.previews).toMatchObject([{ html: preview.html, kind: "code" }]);
+});

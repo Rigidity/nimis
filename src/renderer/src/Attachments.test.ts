@@ -60,6 +60,13 @@ it("downloads the whole file instead on a paired device", async () => {
   expect(big.open).toBeUndefined();
 });
 
+it("keeps attached HTML as source without local file access", () => {
+  const preview = attachmentPreview(file("index.html"), "t", true)!;
+  expect(preview.kind).toBe("code");
+  expect(preview.html).toBeUndefined();
+  expect(composerFilePreview("gallery.htm", new Blob(["<img>"]))?.html).toBeUndefined();
+});
+
 it("keeps unknown types and staged uploads as they were", () => {
   expect(attachmentPreview(file("archive.zip"), "t", true)).toBeUndefined();
   expect(attachmentPreview({ kind: "staged", name: "clip.mp4", upload: "u", size: 1 }, "t", false)).toBeUndefined();

@@ -597,7 +597,10 @@ function LocalFileLink({ url, path, children }: { url: string; path: string; chi
   const Icon = image ? ImageIcon : FileText;
   const preview: FilePreview = image
     ? { kind: "image", read: () => readLocalImage(url, threadId), reveal }
-    : { kind: previewKind(path) ?? "text", read: () => window.nimis.previewLocalFile(url), renderMarkdown: renderPreviewMarkdown, reveal };
+    : {
+        kind: previewKind(path) ?? "text", read: () => window.nimis.previewLocalFile(url), reveal,
+        renderMarkdown: renderPreviewMarkdown, html: /\.html?$/i.test(path) ? { url, threadId } : undefined,
+      };
   return (
     <FilePreviewDialog title={path.slice(path.lastIndexOf("/") + 1)} detail={path} preview={preview}>
       <button type="button" className="cursor-pointer text-left" title={path}>
