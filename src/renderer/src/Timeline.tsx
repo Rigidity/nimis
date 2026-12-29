@@ -46,7 +46,7 @@ import { NoticeCard, ThreadNews } from "./ThreadNews";
 import { threadNews } from "./parseThreadNews";
 import { SenderLine, ThreadChip, ToolThreadLine } from "./ThreadRefs";
 import { useLiveTasks, useThreadPartial } from "./state";
-import { EARLIER_ROWS, firstShownRow, rowOfMessage } from "./timelineWindow";
+import { EARLIER_ROWS, firstShownRow, rowOfMessage, searchWindowStart } from "./timelineWindow";
 import { formatElapsed, SubagentControls, SubagentList, SubagentPanelHead, type SubagentPanelTargets, SubagentStats, SubagentStatusBadge, subagentKind, subagentName } from "./Subagents";
 import {
   type Activity,
@@ -668,7 +668,8 @@ export const Timeline = memo(function Timeline({
   }
   // Until the history is in, the few rows that arrived live all show.
   const windowFrom = historyIn ? pinnedFrom ?? firstShownRow(timeline.items.length, savedScroll.get(threadId)) : 0;
-  const from = focusRow >= 0 ? Math.min(windowFrom, focusRow) : windowFrom;
+  const start = focus?.match && intermediateText !== "show" ? searchWindowStart(timeline.items, focusRow) : focusRow;
+  const from = start >= 0 ? Math.min(windowFrom, start) : windowFrom;
   if (historyIn && pinnedFrom !== from) setPinnedFrom(from);
   const showEarlier = useCallback(() => setPinnedFrom((f) => Math.max(0, (f ?? 0) - EARLIER_ROWS)), []);
 

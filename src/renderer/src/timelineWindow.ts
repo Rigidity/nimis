@@ -1,3 +1,5 @@
+import type { Item } from "./timelineItems";
+
 /** How many of a thread's latest timeline rows are mounted when it opens. */
 export const FIRST_ROWS = 40;
 /** How many earlier rows are mounted each time the reader scrolls up near the first one shown. */
@@ -18,4 +20,12 @@ export function firstShownRow(rows: number, saved: "bottom" | { from: number } |
  */
 export function rowOfMessage(items: readonly { key: string }[], seq: number): number {
   return items.findIndex((item) => Number.parseInt(item.key, 10) === seq);
+}
+
+/** A folded activity is keyed by its first entry. Mount the possible group together
+ * so prepending an earlier page won't replace the matched text and its Range. */
+export function searchWindowStart(items: readonly Item[], row: number): number {
+  if (items[row]?.kind !== "assistant-text") return row;
+  while (row > 0 && ["assistant-text", "reasoning", "tools"].includes(items[row - 1].kind)) row--;
+  return row;
 }
