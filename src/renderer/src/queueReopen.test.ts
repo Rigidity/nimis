@@ -178,7 +178,7 @@ async function linked(way: number[]) {
     }
     return kept.changed ? render() : html;
   };
-  api.onEvent((event: BackendEvent) => {
+  const off = api.onEvent((event: BackendEvent) => {
     if (event.type !== "queue-updated" || left) return;
     queue = event.queue;
     render();
@@ -215,6 +215,7 @@ async function linked(way: number[]) {
       render();
     },
     end: async () => {
+      off();
       close();
       setPairedPeers([]);
       await vi.advanceTimersByTimeAsync(3000);
@@ -347,15 +348,16 @@ describe("on a slow linked computer", () => {
   });
 
   it("puts what was typed after Save in the message box when the message has gone without it", async () => {
-    for (const newer of ["One, two", "One"]) {
+    for (const late of [0, 2000]) for (const newer of ["One, two", "One"]) {
       const { there, press, pass, type, open, onError, end } = await linked([400]);
+      there.answersLate = late;
       drafts.set(threadDraftKey(ID), "Before");
       there.starts = true;
       press("Edit");
       type("One");
       press("Save");
       type(newer);
-      await pass(5000, 50);
+      await pass(7000, 50);
       expect([there.saves, open()]).toEqual([["One"], false]);
       expect(drafts.get(threadDraftKey(ID))).toBe(newer === "One" ? "Before" : "Before\nOne, two");
       expect(onError.mock.calls.length).toBeLessThan(2);
@@ -422,6 +424,36 @@ describe("on a slow linked computer", () => {
       vi.mocked(toast.info).mockClear();
       await end();
     }
+  });
+
+  it("doesn't attach a file again when it's saved twice in quick succession", async () => {
+    const { there, press, pass, type, paste, render, end } = await linked([400]);
+    press("Edit");
+    await paste("a.txt");
+    press("Save");
+    type("Later, too");
+    // The save is answered, but the message isn't seen held again yet.
+    while (render().includes("Saving on")) await pass(20);
+    press("Save");
+    await pass(6000, 50);
+    expect([there.saves, there.staged, there.attached]).toEqual([["Later", "Later, too"], [["a.txt"]], ["a.txt"]]);
+    await end();
+  });
+
+  it("leaves other unsaved edits alone when a save is refused after the thread was left", async () => {
+    const { there, press, type, leave, end } = await linked([400]);
+    const other = { ...item, id: pairedPart(ID, "new"), threadId: ID } as never;
+    press("Edit");
+    type("One");
+    press("Save");
+    leave();
+    there.sent = true;
+    queueEdits.keep(other, { quote: "", text: "Queued since", plainNames: [] });
+    await vi.advanceTimersByTimeAsync(6000);
+    expect(queueEdits.find(other)?.text).toBe("Queued since");
+    // The refused one is there for the message box when the thread is opened again.
+    expect(queueEdits.prune(ID, [pairedPart(ID, "new")])).toMatchObject([{ message: { text: "One" } }]);
+    await end();
   });
 
   it("still saves when the thread is left meanwhile, and keeps what was typed since for coming back", async () => {
