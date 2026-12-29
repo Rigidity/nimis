@@ -363,7 +363,6 @@ function ScrollToMessage({ focus, absent = false }: { focus: MessageFocus | unde
       const range = focus.match && matchRange(el, focus.match);
       if (range && CSS.highlights) CSS.highlights.set("chat-match", new Highlight(range));
       const code = range?.startContainer.parentElement?.closest('[data-streamdown="code-block"]');
-      if (returning) return code;
       // Wide code and tables can scroll independently of the conversation.
       for (let pane = range?.startContainer.parentElement; range && pane && pane !== el; pane = pane.parentElement) {
         if (pane.scrollWidth <= pane.clientWidth || !["auto", "scroll"].includes(getComputedStyle(pane).overflowX)) continue;
@@ -373,6 +372,7 @@ function ScrollToMessage({ focus, absent = false }: { focus: MessageFocus | unde
           pane.scrollLeft += hit.left - bounds.left - Math.max(0, (pane.clientWidth - hit.width) / 2);
         }
       }
+      if (returning) return code;
       const box = (range ?? el).getBoundingClientRect();
       const view = scroller.getBoundingClientRect();
       // Centred, or its top a little below the top when it's taller than the view.
