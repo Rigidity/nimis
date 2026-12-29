@@ -145,6 +145,7 @@ export class CodexRunner implements AgentRunner {
   private startingInput?: string;
   private previewTurn?: string;
   private dashboardImages = new DashboardImages();
+  private pathOnlyViews = false;
   private queue: Queued[] = [];
   private stopped = false;
   private exited = false;
@@ -256,6 +257,7 @@ export class CodexRunner implements AgentRunner {
     const resume = this.thread.sessionId && !refresh;
     const fork = this.thread.sessionId || refresh ? null : forkedFrom;
     let result: Json;
+    this.pathOnlyViews = !!(resume || fork); // Only thread/start accepts experimentalRawEvents.
     if (resume) {
       result = await conn.request<Json>("thread/resume", { threadId: this.thread.sessionId, ...common });
     } else if (fork) {
@@ -700,13 +702,15 @@ export class CodexRunner implements AgentRunner {
       const capture = !replay && !this.held && params.threadId === this.threadId && params.turnId === this.turnId;
       this.emitInOrder(params.threadId, () => {
         const events = this.events.notification(method, params, capture);
-        // A nested screenshot needn't have been forwarded. Without the raw
-        // wrapper stream (resume/fork), even its position is unknowable.
-        if (capture && isObj(params.item) && typeof params.item.id === "string" && params.item.id.startsWith("exec-")) {
+        // Never substitute a later screenshot for a missing direct view or
+        // count nested screenshots that the wrapper may not have forwarded.
+        const nested = isObj(params.item) && typeof params.item.id === "string" && params.item.id.startsWith("exec-");
+        if (capture && (nested || this.pathOnlyViews)) {
           for (const event of events) {
             if (event.type !== "record" || event.event.kind !== "tool-results") continue;
-            event.lateImages = true;
-            if (!this.dashboardImages.hasWrapper && (event.viewedImage || event.event.results.some(r => r.images?.length)))
+            if (nested) event.lateImages = true;
+            const missing = nested ? !this.dashboardImages.hasWrapper : this.pathOnlyViews;
+            if (missing && (event.viewedImage || (nested && event.event.results.some(r => r.images?.length))))
               this.hooks.previewToolImage?.(null);
           }
         }

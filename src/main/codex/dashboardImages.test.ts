@@ -157,7 +157,7 @@ it("attaches the first wrapped view immediately and pins only selected model out
   expect(await (await call(phone, "toolImage", [id, "../" + file], cookie)).json()).toBeNull();
 });
 
-it("never substitutes nested screenshots for a missing wrapper output on a resumed connection", async () => {
+it.each(["direct", "wrapped"])("rejects uncertain positions after a missing %s image on resume", async kind => {
   const server = new FakeCodexServer();
   const ctx = { threadId: "resumed", turnId: "continued" };
   server.handle("turn/start", () => ({ turn: { id: ctx.turnId } }));
@@ -175,13 +175,22 @@ it("never substitutes nested screenshots for a missing wrapper output on a resum
   const shot = (id: string, data: string) => server.notify("item/completed", { ...ctx, item: {
     type: "dynamicToolCall", id, contentItems: [{ type: "inputImage", imageUrl: image(data).image_url }],
   } });
-  shot("direct", png);
-  expect(backend.questionImage(id, "tool", 1)).toBe(imageName("image/png", png));
-  // The model sees only the second nested screenshot. No raw output tells us which.
-  shot("exec-hidden", Buffer.concat([Buffer.from(png, "base64"), Buffer.from("hidden")]).toString("base64"));
-  shot("exec-shown", png);
+  if (kind === "direct") {
+    server.notify("item/completed", { ...ctx, item: { type: "imageView", id: "view", path: "only-a-path.png" } });
+  } else {
+    shot("direct", png);
+    expect(backend.questionImage(id, "tool", 1)).toBe(imageName("image/png", png));
+    // The model sees only the second nested screenshot. No raw output tells us which.
+    shot("exec-hidden", Buffer.concat([Buffer.from(png, "base64"), Buffer.from("hidden")]).toString("base64"));
+    shot("exec-shown", png);
+  }
   shot("later", png);
-  expect(() => backend.questionImage(id, "tool", 2)).toThrow(/numbers are uncertain/);
+  const { result } = await server.request("item/tool/call", {
+    ...ctx, callId: "ask", namespace: "nimis", tool: "ask_user",
+    arguments: { ...question, image: { ...preview, number: kind === "direct" ? 1 : 2 } },
+  }).answer;
+  expect(result).toMatchObject({ success: false, contentItems: [{ text: expect.stringMatching(/numbers are uncertain/) }] });
+  expect(backend.getDashboard().items).toHaveLength(0);
   server.notify("turn/completed", { ...ctx, turn: { id: ctx.turnId, status: "completed" } });
   await waitFor(() => statusOf(id) === "idle", "finish");
 });
