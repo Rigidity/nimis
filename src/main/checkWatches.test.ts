@@ -536,21 +536,37 @@ describe("alongside linked PRs", () => {
     expect(s.github.queries).toEqual([expect.objectContaining({ numbers: [7], commits: [MAIN] })]);
   });
 
-  it.each([false, true])("rechecks a merge first seen after a failed report (another watch pending: %s)", async another => {
+  async function endUnsuccessfully(s: Awaited<ReturnType<typeof setUp>>, stop: boolean) {
+    s.t.backend.sendMessage(s.self, stop ? "slow" : "fail");
+    if (stop) await s.t.backend.interruptThread(s.self);
+    await waitFor(() => s.t.statusOf(s.self) === (stop ? "idle" : "error"), "earlier turn ended");
+  }
+
+  function silenceReport(s: Awaited<ReturnType<typeof setUp>>) {
+    const runner = s.t.runners[0];
+    const send = runner.send.bind(runner);
+    vi.spyOn(runner, "send").mockImplementationOnce((input, uuid) => send({ ...input, text: "silent" }, uuid));
+  }
+
+  it.each(["warning", "warning then pass", "stop", "error", "both pass", "silent"])("rechecks a merge first seen after a report (%s)", async outcome => {
     const s = await setUp();
     s.github.put("acme/app", { kind: "github-pr", number: 7, title: "Seven", state: "open" });
     await s.call("link", { target: "acme/app#7" });
     await s.look();
     await s.call("watch_thread", { checks: "main" });
+    const another = outcome !== "warning";
     if (another) {
       s.checks(B, { oid: B });
       await s.call("watch_thread", { checks: B });
     }
-    s.checks(MAIN, FAILED);
+    if (outcome === "stop" || outcome === "error") await endUnsuccessfully(s, outcome === "stop");
+    if (outcome === "silent") silenceReport(s);
+    const warning = outcome.startsWith("warning");
+    s.checks(MAIN, warning ? FAILED : PASSED);
     await s.looks(2);
     await s.idle();
-    expect(s.reports()[0]).toMatch(/Checks failed/);
-    expect(s.t.store.finalReply(s.self, s.t.store.lastSuccessfulEnd(s.self))).toBeTruthy();
+    expect(s.reports()[0]).toMatch(warning ? /Checks failed/ : /Checks passed/);
+    expect(!!s.t.store.finalReply(s.self, s.t.store.lastSuccessfulEnd(s.self))).toBe(outcome !== "silent");
     s.github.setState("acme/app", 7, "merged");
     await s.look();
     expect(s.t.thread(s.self)!.links).toMatchObject([{ state: "merged" }]);
@@ -560,7 +576,7 @@ describe("alongside linked PRs", () => {
       await s.idle();
       expect(s.reports()[1]).toMatch(/Checks passed/);
     }
-    expect(s.t.thread(s.self)!.settledAt).toBeNull();
+    expect(s.t.thread(s.self)!.settledAt !== null).toBe(outcome === "both pass");
   });
 
   it.each(["pass", "fail", "cancel", "new input", "opt out", "default off", "same poll failure", "restart", "no reply", "prior failure", "prior stop", "restart after stop"])(
@@ -571,10 +587,7 @@ describe("alongside linked PRs", () => {
       await s.look();
       await s.call("watch_thread", { checks: "main" });
       if (outcome === "prior failure" || outcome === "prior stop" || outcome === "restart after stop") {
-        const stop = outcome !== "prior failure";
-        s.t.backend.sendMessage(s.self, stop ? "slow" : "fail");
-        if (stop) await s.t.backend.interruptThread(s.self);
-        await waitFor(() => s.t.statusOf(s.self) === (stop ? "idle" : "error"), "earlier turn ended");
+        await endUnsuccessfully(s, outcome !== "prior failure");
       }
       if (outcome === "restart after stop") {
         await s.restart();
@@ -598,11 +611,7 @@ describe("alongside linked PRs", () => {
         await s.t.backend.updateSettings({ autoSettleMerged: false });
         await s.t.backend.updateSettings({ autoSettleMerged: true });
       }
-      if (outcome === "no reply") {
-        const runner = s.t.runners[0];
-        const send = runner.send.bind(runner);
-        vi.spyOn(runner, "send").mockImplementationOnce((input, uuid) => send({ ...input, text: "silent" }, uuid));
-      }
+      if (outcome === "no reply") silenceReport(s);
       if (outcome === "new input") {
         s.t.backend.sendMessage(s.self, "Another assignment");
         await s.idle();
