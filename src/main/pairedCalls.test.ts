@@ -534,10 +534,9 @@ it("tells nothing of its accounts, and gives each thread the usage it goes by", 
   expect(preview).not.toHaveProperty("account");
   // Why something can't be done says which provider it is.
   b.backend.updateAccount(work, { off: true });
-  const { outcome } = await send(id, "sendMessage", ["go on"]);
-  expect(outcome).toMatchObject({ state: "failed", error: expect.stringMatching(/^Claude Code is turned off\./) });
+  await expect(send(id, "sendMessage", ["go on"])).rejects.toThrow(/^Claude Code is turned off\./);
   const after = await x.ui({ op: "thread", ...target(), request: { kind: "read", id, after: 0 } });
-  expect(JSON.stringify([read, settings, preview, outcome, after, x.state().directory])).not.toMatch(/Heron|claude:/);
+  expect(JSON.stringify([read, settings, preview, after, x.state().directory])).not.toMatch(/Heron|claude:/);
 });
 
 it("does a call once, and finds out how it went when the answer was lost", async () => {
