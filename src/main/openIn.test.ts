@@ -265,14 +265,14 @@ describe("from a device without the Mac's screen", () => {
     writeFileSync(join(cwd, ".github", "notes.md"), "hidden");
     const elsewhere = join(tempDir(), "elsewhere.md");
     writeFileSync(elsewhere, "outside");
-    await expect(handlers.previewLocalFile(link(join(cwd, "notes.md")))).resolves.toEqual({ text: "# worktree notes", truncated: false });
-    await expect(handlers.previewLocalFile(link(join(t.repo, "plan.md")))).resolves.toEqual({ text: "# plan", truncated: false });
+    await expect(handlers.previewLocalFile(link(join(cwd, "notes.md")), null)).resolves.toEqual({ text: "# worktree notes", truncated: false });
+    await expect(handlers.previewLocalFile(link(join(t.repo, "plan.md")), null)).resolves.toEqual({ text: "# plan", truncated: false });
     for (const file of [join(cwd, ".env"), join(cwd, ".github", "notes.md"), elsewhere]) {
-      await expect(handlers.previewLocalFile(link(file)), file).rejects.toThrow(/can't be previewed/);
+      await expect(handlers.previewLocalFile(link(file), null), file).rejects.toThrow(/can't be previewed/);
     }
     // A thread's folder stays readable after the worktrees folder moves elsewhere.
     await t.backend.updateSettings({ worktreesDir: tempDir() });
-    await expect(handlers.previewLocalFile(link(join(cwd, "notes.md")))).resolves.toEqual({ text: "# worktree notes", truncated: false });
+    await expect(handlers.previewLocalFile(link(join(cwd, "notes.md")), null)).resolves.toEqual({ text: "# worktree notes", truncated: false });
   });
 
   it("checks gallery images like linked text files and still verifies image bytes", async () => {
@@ -286,7 +286,7 @@ describe("from a device without the Mac's screen", () => {
     mkdirSync(join(repo, "frames"));
     const bytes = Buffer.from("GIF89a");
     writeFileSync(join(repo, "frames/first view.gif"), bytes);
-    await expect(handlers.previewLocalFile(path("index.htm"))).resolves.toEqual({ text: html, truncated: false });
+    await expect(handlers.previewLocalFile(path("index.htm"), "")).resolves.toEqual({ text: html, truncated: false });
     await expect(image("frames/first view.gif")).resolves.toBe(`data:image/gif;base64,${bytes.toString("base64")}`);
     writeFileSync(join(repo, "fake.png"), "<svg></svg>");
     await expect(image("fake.png")).rejects.toThrow("It isn't a PNG");

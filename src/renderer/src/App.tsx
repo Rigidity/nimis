@@ -3,6 +3,7 @@ import { autoReadAllowed } from "@shared/attention";
 import { ASSISTANT_ORDER, foldedMacs, linkedNeeds, draftsKey, machines, macSection, ordered, remoteClient, searchMacs, sectionNeeds, useLayout, withAssistantOrder } from "./sidebarLayout";
 import { PrivateThreads } from "./PrivateThreads";
 import { NO_PROJECT, generalTasks } from "@shared/types";
+import { withOwnerSettings } from "@shared/pairedCalls";
 import { CodexModels, useModelDiscovery } from "./codexModels";
 import { ArrowDownWideNarrow, CalendarClock, ChevronLeft, ChevronRight, FolderPlus, Plus, Search, Settings as SettingsIcon } from "lucide-react";
 import { Profiler, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
@@ -10,6 +11,7 @@ import { toast } from "sonner";
 import {
   type Project,
   type Settings,
+  type TaskCounts,
   type Thread,
   type Workspace,
   isBusy,
@@ -38,7 +40,7 @@ import { CommandPalette, type ThreadCommands } from "./CommandPalette";
 import { isMac, shortcutFor, shortcutLabel } from "./shortcuts";
 import { issuePrompt } from "@shared/issues";
 import { ActivitySummary } from "./ActivitySummary";
-import { afterDeletion, reopened, START } from "./startView";
+import { afterDeletion, projectBeside, reopened, START } from "./startView";
 import { DashboardButton, DashboardRow } from "./dashboard/DashboardButton";
 import { linkedQuestions } from "./dashboard/LinkedQuestions";
 import { DashboardPage } from "./dashboard/DashboardPage";
@@ -58,6 +60,10 @@ import { useDiskWarning } from "./BuildOutput";
 import { useFailedUpdateNotice } from "./failedUpdate";
 import { ProjectStorageCard } from "./Storage";
 import { QuestionDrafts } from "./Question";
+import type { DesktopDirectory, DesktopState } from "@shared/desktop";
+import { machineName, pairedSession, setPairedPeers, takesCalls, unsure } from "./pairedApi";
+import { isPaired, pairedId, pairedRef, pairedThread } from "./pairedId";
+import { PairedNewThread, PairedThread } from "./PairedThread";
 import { PairedConversation, RunOn, sharedProject, type PeerView } from "./PairedConversation";
 import { LimitedThread, MacStatus, peerRoute, useDesktops } from "./Desktops";
 import { SidebarResizeHandle, useSidebarWidth } from "./SidebarResizeHandle";
@@ -121,6 +127,8 @@ export type View =
 /** Where the open thread is kept for the tab (sessionStorage), to open it again after a reload. */
 const OPEN_THREAD_KEY = "nimis:open-thread";
 
+const NO_PEERS: DesktopState[] = [];
+
 /** The 64×64 pixel art logo. Shown at 32 or 64 CSS pixels so it scales by whole pixels on 1× and 2× screens. */
 function Logo({ className }: { className?: string }) {
   return <img src={logoUrl} alt="" draggable={false} className={cn("size-8 shrink-0 [image-rendering:pixelated]", className)} />;
@@ -139,7 +147,6 @@ export function App() {
   const codexModels = useModelDiscovery(settings?.providers.includes("codex") ?? false);
   // refreshUsage is a new function each render but always does the same, so the first one is enough.
   useEffect(() => recheckUsageOnFocus(refreshUsage), []);
-  useReadAloudCleanup(threads, attentionSettings);
   const sidebar = useSidebarWidth();
   const [recentFirst, setRecentFirst] = useState(() => localStorage.getItem("nimis.threadOrder") === "recent");
   const threadList = useRef<HTMLElement>(null);
@@ -211,13 +218,18 @@ export function App() {
     }
   };
 
+  // Leave a linked computer's thread once it was deleted from here.
+  useEffect(() => window.nimis.onEvent((e) => {
+    if (e.type === "thread-deleted") setView((view) => (view.kind === "peer" && !view.create && pairedId(view.trustId, view.id) === e.threadId ? afterDeletion(view) : view));
+  }), []);
+
   // A notification the user clicked (desktop app only).
   useEffect(
     () =>
       window.nimis.onEvent((e) => {
         if (e.type !== "open-thread") return;
-        const [prefix, trustId, id] = e.threadId.split("/");
-        if (prefix === "paired") setView({ kind: "peer", trustId, id });
+        const ref = pairedRef(e.threadId);
+        if (ref) setView({ kind: "peer", trustId: ref.trustId, id: ref.id });
         else setView({ kind: "thread", threadId: e.threadId });
       }),
     [],
@@ -226,14 +238,32 @@ export function App() {
   const currentThread = view.kind === "thread" ? threads.find((t) => t.id === view.threadId) : undefined;
   const focused = useWindowFocused();
   useAttentionAlerts(currentThread, settings, focused,
-    view.kind === "peer" && !view.create ? "paired/" + view.trustId + "/" + view.id : undefined);
+    view.kind === "peer" && !view.create ? pairedId(view.trustId, view.id) : undefined);
   /** The thread in front of the user: it doesn't wait on them, whatever it last did. */
   const isSeen = (t: Thread) => focused && currentThread?.id === t.id;
 
   const openThreadId = view.kind === "thread" ? view.threadId : null;
   const pair = useDesktops({ folded: foldedMacs(layout.flags), open: view.kind === "peer" ? view.trustId : undefined, thread: view.kind === "peer" ? view.id : undefined });
   const remoteApp = remoteClient(pair.state);
-  const peers = pair.state?.peers ?? [];
+  const peers = pair.state?.peers ?? NO_PEERS;
+  // Before the pages below render, as their calls go by it.
+  setPairedPeers(peers);
+  useEffect(() => {
+    if (!pair.state) return;
+    const linked = new Set(peers.map((p) => p.trustId!));
+    drafts.pruneUnlinked(linked);
+    unsure.pruneUnlinked(linked);
+  }, [!pair.state, peers.map((p) => p.trustId).join()]);
+  /** Each linked computer's threads by the ids this one knows them by, kept while it can't be reached. */
+  const listed = useRef(new Map<string, Thread[]>());
+  /** Every thread that can be opened. */
+  const readable = useMemo(() => {
+    const before = listed.current;
+    listed.current = new Map(peers.map((p) => [p.trustId!, p.directory?.threads.map((t) =>
+      ({ ...pairedThread(p.trustId!, t), parentId: t.parentId && pairedId(p.trustId!, t.parentId) })) ?? (p.peerSharing === "off" ? [] : before.get(p.trustId!) ?? [])]));
+    return [...threads, ...[...listed.current.values()].flat()];
+  }, [threads, peers]);
+  useReadAloudCleanup(readable, attentionSettings);
   const peer = view.kind === "peer" ? peers.find(p => p.trustId === view.trustId) : undefined;
   const directory = peer?.directory;
   // Each peer's in-memory drafts and uncertain sends survive navigation, and that computer restarting.
@@ -252,11 +282,26 @@ export function App() {
   const { drafts: pairedDrafts, questions: pairedQuestions } = bufferFor(draftsKey(peer));
   const peerKey = view.kind === "peer" ? [view.trustId, view.id, view.create].join("/") : "";
   const openedAt = useMemo(() => Date.now(), [peerKey]);
-  const route = view.kind === "peer" ? peerRoute(pair, view, openedAt) : undefined;
+  // What the open thread's computer last shared, for while it can't be reached.
+  const lastShared = useRef<{ trustId: string; directory: DesktopDirectory }>(undefined);
+  if (view.kind !== "peer" || !takesCalls(peer)) lastShared.current = undefined;
+  else if (directory) lastShared.current = { trustId: view.trustId, directory };
+  const route = view.kind === "peer" ? peerRoute(pair, view, openedAt, lastShared.current) : undefined;
   const [livePeer, setLivePeer] = useState<Pick<Thread, "id" | "status" | "attentionAt">>();
   const connected = peers.filter(p => p.online && p.directory);
   const showPeer = (id: string, create = false, trustId = peer!.trustId!) =>
-    setView({ kind: "peer", id, create, trustId });
+    setView({ kind: "peer", id, create, trustId, ...(create && { request: ++newThreadRequests.current }) });
+  const peerTrust = view.kind === "peer" ? view.trustId : "";
+  const openBeside = useCallback((id: string, seq?: number) => setView({ kind: "peer", trustId: peerTrust, id, ...(seq !== undefined && { at: { seq } }) }), [peerTrust]);
+  const forkBeside = useCallback((projectId: string, threadId: string, seq: number) =>
+    setView({ kind: "peer", trustId: peerTrust, id: projectId, create: true, request: ++newThreadRequests.current, fork: { threadId, seq } }), [peerTrust]);
+  /** The linked computer on screen takes the calls of this computer's own pages. */
+  const sharedPages = route?.kind === "full" && takesCalls(route.peer);
+  const peerId = view.kind === "peer" && sharedPages ? pairedId(view.trustId, view.id) : undefined;
+  const peerModels = useModelDiscovery(!!peerId && !!directory?.control && !!peer?.online, peerId);
+  // For the palette, which rendering this again brings up to date as it opens. Nothing can be done to the thread while it can't be reached.
+  const peerPage = view.kind === "peer" && !view.create && peerId && paletteOpen ? pairedSession(peerId).get() : undefined;
+  const peerThread = directory?.control && peer?.online && !peerPage?.error ? peerPage?.conversation : undefined;
   const macs = machines(peers, layout.orders.macs);
   const localMatches = found?.query === search.trim() ? found.results : null;
   const matchesByMac = searching ? searchMacs(macs, search, allProjects, threads, localMatches ?? []) : [];
@@ -287,7 +332,12 @@ export function App() {
       setView({ kind: "new-thread", projectId, workspace: "worktree", request: ++newThreadRequests.current, fork: { threadId, seq } }),
     [],
   );
-  const openThreadAt = useCallback((threadId: string, seq?: number) => setView({ kind: "thread", threadId, ...(seq === undefined ? {} : { at: { seq } }) }), []);
+  const openThreadAt = useCallback((threadId: string, seq?: number) => {
+    const at = seq === undefined ? {} : { at: { seq } };
+    // Read aloud plays linked computers' threads too, wherever the user goes.
+    const ref = pairedRef(threadId);
+    setView(ref ? { kind: "peer", trustId: ref.trustId, id: ref.id, ...at } : { kind: "thread", threadId, ...at });
+  }, []);
   // The open thread's parent and forks. Keyed by their JSON, so it stays the same object while other
   // threads update, and the memoized thread view and timeline don't re-render for them.
   const familyKey = currentThread ? JSON.stringify(threadFamily(threads, currentThread)) : "";
@@ -340,9 +390,10 @@ export function App() {
     if (shortcut === "sidebar") sidebarHidden.toggle();
     else if (shortcut === "settings") setView({ kind: "settings" });
     else if (shortcut === "dashboard") openDashboard();
-    else if (view.kind === "peer" && directory?.control) {
-      const project = view.create ? view.id : directory.threads.find(t => t.id === view.id)?.projectId;
-      if (project && directory.projects.some(p => p.id === project && !p.assistant)) showPeer(project, true, view.trustId);
+    // As last shared while its computer can't be reached, or this would start one on another computer instead.
+    else if (view.kind === "peer" && route?.kind === "full") {
+      const project = projectBeside(view, route.directory);
+      if (project) showPeer(project, true, view.trustId);
       else newThread(defaultProjectId);
     } else if ((currentThread && !currentThread.assistant) || currentProject) newHere(defaultProjectId);
     else newThread(defaultProjectId);
@@ -355,7 +406,7 @@ export function App() {
 
   // Settling a thread that started others offers to settle them too.
   const threadsRef = useRef(threads);
-  threadsRef.current = threads;
+  threadsRef.current = readable;
   useEffect(
     () =>
       onSettleRequest((threadId) => {
@@ -375,7 +426,7 @@ export function App() {
 
   // Agents on linked Macs send messages and answers here, and the assistant watches threads there, so
   // both name them. Kept while what's shown stays the same, as each pairing poll brings new objects.
-  const linked = useMemo(() => linkedThreads(peers, pair.limited, (id, trustId) => setView({ kind: "peer", id, trustId })), [peers, pair.limited]);
+  const linked = useMemo(() => linkedThreads(peers, pair.limited, (id, trustId, seq) => setView({ kind: "peer", id, trustId, ...(seq !== undefined && { at: { seq } }) })), [peers, pair.limited]);
   const elsewhere = useMemo(() => linked.elsewhere, [linked.key]);
   const threadNav = useMemo(() => ({ threads, tasks, projects: allProjects, open: openThreadAt, elsewhere }), [threads, tasks, allProjects, openThreadAt, elsewhere]);
 
@@ -558,7 +609,7 @@ export function App() {
       </aside>
       </Profiler>
 
-      <CodexModels.Provider value={codexModels}>
+      <CodexModels.Provider value={peerId ? peerModels : codexModels}>
       <ThreadNavContext.Provider value={threadNav}>
       <Profiler id="main" onRender={onProfilerRender}>
       <main ref={main} className={cn("relative flex min-w-0 flex-1 flex-col", !welcome && "page-panel", !showMain && "hidden")}>
@@ -624,12 +675,22 @@ export function App() {
         {!!connected.length && view.kind === "new-thread" && !view.fork && !view.issue && !view.templateId &&
           <RunOn peers={connected} local={projects} localId={view.projectId} here={newHere} there={(id, trust) => showPeer(id, true, trust)} />}
         {view.kind === "peer" && (route?.kind === "full" ? <>
-          {view.create && <RunOn peers={connected} local={projects} remoteId={view.id} trustId={view.trustId} here={newHere} there={(id, trust) => showPeer(id, true, trust)} />}
+          {view.create && !view.fork && <RunOn peers={connected.includes(route.peer) ? connected : [...connected, { ...route.peer, directory: route.directory }]} local={projects} remoteId={view.id} trustId={view.trustId} here={newHere} there={(id, trust) => showPeer(id, true, trust)} />}
           <QuestionDrafts.Provider value={pairedQuestions}>
+            {!sharedPages ? <>
+            {route.peer.online && <p role="status" className="mx-auto max-w-3xl px-5 pt-4 text-center text-xs text-muted-foreground md:pt-10">{machineName(route.peer)} runs an older Nimis, so this page is simpler than on this computer. To use everything from here, update it under Settings → Devices → Versions and updates.</p>}
             <PairedConversation key={[route.peer.trustId, route.directory.grant, view.create, view.id].join("/")}
               collapseToolCalls={settings?.collapseToolCalls}
               intermediateText={settings?.intermediateText}
               view={view} state={route.peer} drafts={pairedDrafts} directory={route.directory} open={showPeer} error={pair.error} onStatus={setLivePeer} />
+            </> : view.create ? settings && (
+              <PairedNewThread key={[route.peer.trustId, view.id].join("/")} peer={route.peer} directory={route.directory} error={pair.error} open={openBeside}
+                projectId={view.id} fork={view.fork} request={view.request ?? 0} settings={settings} />
+            ) : (
+              <PairedThread key={[route.peer.trustId, view.id].join("/")} peer={route.peer} directory={route.directory} error={pair.error} open={openBeside}
+                id={view.id} focus={view.at} settings={settings} attentionSettings={attentionSettings} loadRemoteImages={loadRemoteImages}
+                commands={threadCommands} onStatus={setLivePeer} onFork={forkBeside} onOpenReading={openThreadAt} />
+            )}
           </QuestionDrafts.Provider>
         </> : route?.kind === "limited" ? (
           <QuestionDrafts.Provider value={pairedQuestions}>
@@ -638,7 +699,7 @@ export function App() {
           </QuestionDrafts.Provider>
         ) : route?.kind === "loading"
           ? <p role="status" className="m-auto p-5 text-sm text-muted-foreground">Loading thread…</p>
-          : <p role="status" className="m-auto p-5 text-sm">Paired thread unavailable. Check the connection and thread access on the owning computer.</p>)}
+          : <p role="status" className="m-auto max-w-md p-5 text-center text-sm">{peer && !peer.online ? view.create ? `Can’t reach ${machineName(peer)}. You can start a thread there once it’s back. What you typed is kept until then.` : `Can’t reach ${machineName(peer)}, where this thread is. It opens once that computer is back.` : "Paired thread unavailable. Check the connection and thread access on the owning computer."}</p>)}
         {view.kind === "new-thread" && settings && currentProject && (
           <NewThread
             key={newThreadKey}
@@ -718,7 +779,7 @@ export function App() {
       </main>
       </Profiler>
       </ThreadNavContext.Provider>
-      <SettleChildrenDialog tasks={tasks} request={settleAsk} onSettle={answerSettle} onCancel={() => setSettleAsk(null)} />
+      <SettleChildrenDialog tasks={settleAsk && isPaired(settleAsk.thread.id) ? pairedTasks(peers) : tasks} request={settleAsk} onSettle={answerSettle} onCancel={() => setSettleAsk(null)} />
 
       {/*
         Drag strip across the top of the window (Electron). Last in the page on purpose: Electron
@@ -748,15 +809,16 @@ export function App() {
         onOpenChange={setPaletteOpen}
         projects={projects}
         threads={threads}
-        currentThread={currentThread}
+        currentThread={currentThread ?? peerThread?.thread}
         threadCommands={threadCommands}
-        titling={titling}
-        compacting={compacting}
+        titling={peerThread && view.kind === "peer" && directory?.sidebar?.titling.includes(view.id) ? new Set([peerThread.thread.id]) : titling}
+        compacting={peerThread?.page?.compacting ? new Set([peerThread.thread.id]) : compacting}
         tasks={tasks}
         attention={paletteOpen ? waiting.map((w) => w.thread) : []}
         openDashboard={openDashboard}
         isSeen={isSeen}
         settings={settings}
+        threadSettings={peerThread?.page ? settings && withOwnerSettings(settings, peerThread.page.settings) : settings}
         defaultProjectId={view.kind === "peer" ? null : defaultProjectId}
         openThread={(threadId) => setView({ kind: "thread", threadId })}
         newThread={newHere}
@@ -775,6 +837,10 @@ export function App() {
     </div>
   );
 }
+
+/** What linked computers' threads are running, by the ids this one knows them by. */
+const pairedTasks = (peers: readonly DesktopState[]): Record<string, TaskCounts> =>
+  Object.fromEntries(peers.flatMap((p) => Object.entries(p.directory?.tasks ?? {}).map(([id, tasks]) => [pairedId(p.trustId!, id), tasks])));
 
 const projectEdits = new Map<string, Autosave<Project>>();
 

@@ -18,6 +18,7 @@ import { insertIntoDraft, VoiceInput } from "./VoiceInput";
 import { useInConversation, VoiceConversationControl } from "./VoiceConversation";
 import { AutoReadButton } from "./ReadAloud";
 import { setModel } from "./threadActions";
+import { Lockable } from "./Lockable";
 
 export const composerClass = "rounded-xl bg-card shadow-lg [&_[data-slot=input-group]]:rounded-xl";
 
@@ -34,9 +35,12 @@ export const Composer = memo(function Composer({
   effort,
   busy,
   joinsTurn,
+  linked = false,
   settingUp,
   waiting,
   canSend,
+  held = false,
+  locked = false,
   placeholder,
   suggestion,
   textareaRef,
@@ -58,10 +62,16 @@ export const Composer = memo(function Composer({
   busy: boolean;
   /** A message sent now goes into the running turn. */
   joinsTurn: boolean;
+  /** The thread is on a linked computer, where Steer and Queue are buttons of their own. */
+  linked?: boolean;
   settingUp: boolean;
   /** Whether the thread is waiting on the user: an approval or a question. */
   waiting: boolean;
   canSend: boolean;
+  /** It can be typed in but not sent yet. */
+  held?: boolean;
+  /** Nothing else can be done to the thread now either, like stopping it. */
+  locked?: boolean;
   placeholder: string;
   suggestion?: string;
   textareaRef: RefObject<HTMLTextAreaElement | null>;
@@ -83,8 +93,10 @@ export const Composer = memo(function Composer({
   /** In a hands-free conversation with the assistant, which takes the microphone from dictation meanwhile. */
   const conversing = useInConversation(threadId);
 
+  const joinsNow = joinsTurn && (quotes.length > 0 || !!reply || !isSlashCommand(draft.trim()));
+
   // Rejects when it fails, so the composer keeps the attachments to try again.
-  const send = async (files: PromptInputMessage["files"], later: boolean) => {
+  const send = async (files: PromptInputMessage["files"], later: boolean | undefined) => {
     try {
       const key = threadDraftKey(threadId);
       const body = joinMessage([...quotes.map(quoteBlock), trimMessage(readDraft(snapshot))]);
@@ -95,7 +107,7 @@ export const Composer = memo(function Composer({
       const signal = guard.signal();
       try {
         checkCommand(text, provider, !!sessionId, files.length > 0);
-        await sendWithComposerFiles(files, { onProgress: guard.onProgress, signal, commit: guard.commit }, (uploads) => window.nimis.sendMessage(threadId, text, uploads, settingUp, plainNames, later));
+        await sendWithComposerFiles(files, { about: threadId, onProgress: guard.onProgress, signal, commit: guard.commit }, (uploads) => window.nimis.sendMessage(threadId, text, uploads, settingUp, plainNames, later));
       } catch (err) {
         // The text and quotes are still in the draft to send again.
         showSendFailure(err, signal, files, open);
@@ -113,7 +125,13 @@ export const Composer = memo(function Composer({
   return (
     <>
       {quoteCheck.dialog}
-      <PromptInput className={composerClass} onSubmitCapture={guard.onSubmitCapture} onSubmit={(message, event) => send(message.files, queuesForLater(event.nativeEvent))} {...COMPOSER_ATTACHMENT_PROPS}>
+      <PromptInput
+        className={composerClass}
+        onSubmitCapture={guard.onSubmitCapture}
+        // What's sent by a button that says Queue mustn't steer a linked turn that takes messages by the time it arrives. Nor does a plain Send choose Steer.
+        onSubmit={(message, event) => send(message.files, queuesForLater(event.nativeEvent) || (linked ? (busy ? !joinsNow : undefined) : false))}
+        {...COMPOSER_ATTACHMENT_PROPS}
+      >
         <ComposerDropZone zone={dropZone} disabled={!canSend || guard.sending} />
         <ComposerAttachments progress={guard.progress} cancelState={guard.cancelState} onCancel={guard.cancel} />
         {reply && <ReplyQuote reply={reply} className="px-3 pt-3 pb-1" onRemove={guard.sending ? undefined : () => setReplyDraft("")} />}
@@ -136,13 +154,15 @@ export const Composer = memo(function Composer({
         </PromptInputBody>
         {/* The buttons take a second row when the settings' labels wouldn't fit beside them. */}
         <PromptInputFooter className="@container/composer flex-wrap">
-          <ComposerOptions model={model} activeSettings={activeSettings} permissionChange={permissionChange} provider={provider} threadId={threadId} permissionMode={permissionMode} effort={effort} />
+          <Lockable locked={locked}>
+            <ComposerOptions model={model} activeSettings={activeSettings} permissionChange={permissionChange} provider={provider} threadId={threadId} permissionMode={permissionMode} effort={effort} />
+          </Lockable>
           <div className="ml-auto flex min-w-0 flex-wrap justify-end items-center gap-1">
             {readAloud && !conversing && <AutoReadButton />}
-            {assistant && voice && <VoiceConversationControl threadId={threadId} busy={busy} waiting={waiting} readAloud={readAloud} disabled={!canSend} />}
+            {assistant && voice && <VoiceConversationControl threadId={threadId} busy={busy} waiting={waiting} readAloud={readAloud} disabled={!canSend} held={held} />}
             <VoiceInput assistant={assistant} enabled={voice && !conversing} disabled={!canSend || guard.sending} context={{ threadId }} draftKey={threadDraftKey(threadId)} onText={insertIntoDraft(textareaRef, draft, setDraft)} />
             <AttachButton disabled={!canSend || guard.sending} />
-            <ComposerSend key={turn} turnBoundary={turnBoundary} queue={queue} keepStop={!!activeSettings && activeSettings.permissionMode !== permissionMode} threadId={threadId} busy={busy} joinsTurn={joinsTurn && (quotes.length > 0 || !!reply || !isSlashCommand(draft.trim()))} sending={guard.sending} canSend={canSend && !guard.sending} hasText={!!draft.trim() || quotes.length > 0} />
+            <Lockable locked={locked}><ComposerSend key={turn} turnBoundary={turnBoundary} queue={queue} keepStop={!!activeSettings && activeSettings.permissionMode !== permissionMode} threadId={threadId} busy={busy} joinsTurn={joinsNow} linked={linked} sending={guard.sending} canSend={canSend && !guard.sending && !held} hasText={!!draft.trim() || quotes.length > 0} /></Lockable>
           </div>
         </PromptInputFooter>
       </PromptInput>

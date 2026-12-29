@@ -34,6 +34,8 @@ export function CommandPalette(props: {
   attention: Thread[];
   isSeen: (t: Thread) => boolean;
   settings: Settings | null;
+  /** The settings the thread on screen goes by, which are its own computer's. */
+  threadSettings: Settings | null;
   /** The project ⌘N starts a thread in. */
   defaultProjectId: string | null;
   openThread: (threadId: string) => void;
@@ -83,6 +85,7 @@ export function CommandPalette(props: {
     compacting: props.compacting,
     attention: props.attention,
     settings: props.settings,
+    threadSettings: props.threadSettings,
     defaultProjectId: props.defaultProjectId,
     openThread: props.openThread,
     newThread: props.newThread,

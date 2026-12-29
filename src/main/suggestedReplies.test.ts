@@ -53,8 +53,13 @@ it("shows a turn's suggestion until the user's next message", async () => {
   expect(updates().at(-1)).toBe(SUGGESTION);
   expect(t.backend.listThreads().find((x) => x.id === id)?.suggestedReply).toBe(SUGGESTION);
   expect(t.store.getThread(id)?.suggestedReply).toBeUndefined();
-  // Linked desktops don't offer it.
-  expect(t.backend.desktopView.thread(t.backend.getThread(id)!).suggestedReply).toBeUndefined();
+  // Linked desktops offer it too, unless it names a thread hidden from them.
+  const linked = (suggestedReply: string) => t.backend.desktopView.thread({ ...t.backend.getThread(id)!, suggestedReply }).suggestedReply;
+  expect(linked(SUGGESTION)).toBe(SUGGESTION);
+  const secret = await t.start();
+  t.backend.setHideFromComputers(secret, true);
+  expect(linked(SUGGESTION)).toBe(SUGGESTION);
+  expect(linked(`Ask thread ${secret} about it`)).toBeUndefined();
 
   await t.backend.sendMessage(id, "slow");
   expect(t.shown(id)).toBeUndefined();

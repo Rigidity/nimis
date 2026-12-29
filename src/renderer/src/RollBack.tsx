@@ -11,6 +11,7 @@ import { count } from "./activity";
 import { ChangeCounts } from "./ChangeCounts";
 import { errorText } from "./errors";
 import { SettingWarning } from "./FormParts";
+import { machineOf } from "./pairedApi";
 import { watchPreview } from "./rollbackPreview";
 import { useThreadQueue } from "./state";
 import { Timestamp } from "./Timestamp";
@@ -43,7 +44,7 @@ export function RollBackDialog({ thread, seq, undo, onClose }: { thread: Thread;
   };
 
   return (
-    <RollBackView undo={undo} local={thread.workspace === "local"} preview={preview} ports={thread.listeningPorts ?? []} queued={useThreadQueue(thread.id)?.items.length ?? 0}
+    <RollBackView machine={machineOf(thread.id)} undo={undo} local={thread.workspace === "local"} preview={preview} ports={thread.listeningPorts ?? []} queued={useThreadQueue(thread.id)?.items.length ?? 0}
       error={error} working={working} onSubmit={() => void submit()} onClose={onClose} />
   );
 }
@@ -51,7 +52,9 @@ export function RollBackDialog({ thread, seq, undo, onClose }: { thread: Thread;
 const VERBS: Record<FileChange["status"], string> = { added: "Bring back", deleted: "Delete", modified: "Change back", renamed: "Rename back" };
 const total = (files: FileChange[], key: "added" | "removed") => files.reduce((sum, f) => sum + (f[key] ?? 0), 0);
 
-export function RollBackView({ undo, local, preview, ports, queued, error, working, onSubmit, onClose }: {
+export function RollBackView({ machine, undo, local, preview, ports, queued, error, working, onSubmit, onClose }: {
+  /** The linked computer the thread is on. */
+  machine?: string | null;
   undo: boolean; local: boolean; preview: RollbackPreview | null; ports: number[]; queued: number;
   error: string | null; working: boolean; onSubmit: () => void; onClose: () => void;
 }) {
@@ -60,14 +63,15 @@ export function RollBackView({ undo, local, preview, ports, queued, error, worki
   const failed = error && error !== blocked ? `Last try: ${error}` : null;
   const ready = preview?.blocked === null ? preview : null;
   const action = undo ? "Undo rollback" : "Roll back";
+  const on = machine ? ` on ${machine}` : "";
   return (
     <Dialog open onOpenChange={(open) => !open && !working && onClose()}>
       <DialogContent className="sm:max-w-lg">
         <DialogTitle>{undo ? "Undo the rollback" : "Roll back to this reply"}</DialogTitle>
         <DialogDescription>
           {undo
-            ? "Puts the files and the conversation back to how they were just before the rollback."
-            : `Puts the files in ${local ? "the folder this thread works in" : "this thread's worktree"} and the conversation back to how they were after this reply. Later turns stay in the timeline, marked by a line beside them. You can undo this until the thread's next turn or rollback.`}
+            ? `Puts the files and the conversation${on} back to how they were just before the rollback.`
+            : `Puts the files in ${local ? "the folder this thread works in" : "this thread's worktree"}${on} and the conversation back to how they were after this reply. Later turns stay in the timeline, marked by a line beside them. You can undo this until the thread's next turn or rollback.`}
         </DialogDescription>
         {!preview && <p className="text-sm text-muted-foreground">Checking the files…</p>}
         {ready && (

@@ -2,7 +2,7 @@ import { parse, type DefaultTreeAdapterTypes } from "parse5";
 import { createElement, type ReactNode, useEffect, useLayoutEffect, useMemo, useState } from "react";
 import { createPortal } from "react-dom";
 import { canPreviewLocalImage, localImageSource } from "@shared/localLink";
-import { type LocalImage, watchHtmlImage } from "./localImages";
+import { type LocalImage, useImageRetry, watchHtmlImage } from "./localImages";
 import { ImageLightbox } from "./ToolImages";
 import { useNearby } from "./useNearby";
 
@@ -83,10 +83,11 @@ function GalleryImage({ linked, threadId, alt, attrs }: { linked: string; thread
   const { ref, near, previous } = useNearby<HTMLImageElement>();
   const [image, setImage] = useState<LocalImage>();
   const [open, setOpen] = useState(false);
+  const retry = useImageRetry(image?.url);
   useEffect(() => {
     if (near || open) return watchHtmlImage(threadId, linked, setImage);
     setImage(undefined);
-  }, [near, open, linked, threadId]);
+  }, [near, open, linked, threadId, retry]);
   // While the image is unloaded, let the measured dimensions override its inline sizing.
   const placeholder = image ? undefined : previous;
   useLayoutEffect(() => {

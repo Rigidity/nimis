@@ -35,7 +35,7 @@ describe("a sent message", () => {
   });
 
   it("keeps the excerpt and says so when the source is gone or out of reach", () => {
-    for (const [id, name, why] of [["gone", "Old name", "This message was deleted, or isn&#x27;t on this computer"], ["away", "Offline work", "On Studio, which is offline"]]) {
+    for (const [id, name, why] of [["gone", "Old name", "This message was deleted, or can&#x27;t be opened from this computer"], ["away", "Offline work", "On Studio, which is offline"]]) {
       const html = show(`${replyBlock(ref(id, "Login fails"))}\n\nSee ${referenceText(ref(id, "the logs"))}`);
       expect(words(html)).toBe(`You · unavailable Login fails See ${name} the logs unavailable`);
       expect(html).toContain(why);

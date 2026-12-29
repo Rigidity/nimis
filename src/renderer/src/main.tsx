@@ -6,14 +6,16 @@ import { App } from "./App";
 import { ErrorBoundary } from "./ErrorBoundary";
 import { syncAnimationPhases } from "./animationSync";
 import { startAppearance } from "./appearance";
-import { installHttpBridge } from "./httpBridge";
+import { httpBridge } from "./httpBridge";
+import { withPairedThreads } from "./pairedApi";
 import { installPerfMonitor, onProfilerRender } from "./perfMonitor";
 import { Toaster } from "@/components/ui/sonner";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import "./styles.css";
 
-// In Electron the preload script provides window.nimis; in the browser sandbox it goes over HTTP.
-if (!window.nimis) installHttpBridge();
+// In Electron the preload script provides the backend's calls; in a browser they go over HTTP. Either way
+// the ones about linked computers' threads go to those computers.
+window.nimis = withPairedThreads(window.nimisHost ?? httpBridge());
 
 // Before the first paint, in the theme this device last showed.
 startAppearance();

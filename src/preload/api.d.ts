@@ -9,6 +9,9 @@ declare global {
     revealLocalLink?: (url: string) => Promise<void>;
     testWakeAlarm?: (start: boolean) => Promise<void>;
     setReadingMusic?: (active: boolean) => Promise<void>;
+    /** The backend's calls as the preload script exposes them, in the desktop app only. */
+    nimisHost?: NimisApi;
+    /** Those calls, with the ones about a linked computer's threads sent there (see pairedApi.ts). */
     nimis: NimisApi;
   }
 }

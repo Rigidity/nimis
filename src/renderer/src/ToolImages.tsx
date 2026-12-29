@@ -1,9 +1,10 @@
 import { ImageOff } from "lucide-react";
-import { type ReactNode, useEffect, useState } from "react";
+import { type ReactNode, useContext, useEffect, useState } from "react";
 import type { ToolImage } from "@shared/types";
 import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog";
 import { cn } from "@/lib/utils";
-import { watchSavedImage } from "./localImages";
+import { Owner } from "./decisionOwner";
+import { useImageRetry, watchSavedImage } from "./localImages";
 import { useNearby } from "./useNearby";
 
 /** The image's URL: undefined while a saved one loads, null if it's gone. */
@@ -12,10 +13,11 @@ export function useImageUrl(image: ToolImage): string | null | undefined {
   const threadId = image.kind === "file" ? image.threadId : "";
   const name = image.kind === "file" ? image.name : "";
   const [url, setUrl] = useState<{ key: string; url: string | null }>();
+  const retry = useImageRetry(inline ?? url?.url);
   useEffect(() => {
     if (inline !== undefined || !threadId) return;
     return watchSavedImage(threadId, name, image => setUrl({ key: threadId + "/" + name, url: image.url ?? null }));
-  }, [inline, threadId, name]);
+  }, [inline, threadId, name, retry]);
   return inline ?? (url?.key === threadId + "/" + name ? url.url : undefined);
 }
 
@@ -33,18 +35,20 @@ const THUMBNAIL: Record<ThumbnailSize, { loading: string; image: string }> = {
  * gone. `children` go over its corner (a remove button, say).
  */
 export function Thumbnail({ url, alt, size, onOpen, children }: { url: string | null | undefined; alt: string; size: ThumbnailSize; onOpen: (url: string) => void; children?: ReactNode }) {
+  // It loads once the computer it's on is back.
+  const held = !!useContext(Owner)?.held;
   let body: ReactNode;
   if (url === undefined) body = <div className={cn("animate-pulse rounded-md border bg-muted", THUMBNAIL[size].loading)} />;
   else if (url === null) {
     body =
       size === "small" ? (
-        <div className="flex size-16 items-center justify-center rounded-md border border-dashed text-muted-foreground" title={`${alt}: no longer available`}>
+        <div className="flex size-16 items-center justify-center rounded-md border border-dashed text-muted-foreground" title={`${alt}: ${held ? "not loaded yet" : "no longer available"}`}>
           <ImageOff className="size-4" />
         </div>
       ) : (
         <div className="flex h-9 items-center gap-1.5 rounded-md border border-dashed px-2.5 text-xs text-muted-foreground">
           <ImageOff className="size-3.5" />
-          Image no longer available
+          {held ? "Image not loaded yet" : "Image no longer available"}
         </div>
       );
   } else {

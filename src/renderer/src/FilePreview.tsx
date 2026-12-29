@@ -29,6 +29,8 @@ export interface FilePreview {
   html?: { url: string; threadId: string };
   path?: string;
   open?: () => void;
+  /** `open` saves a copy here rather than opening it in its app. */
+  downloads?: boolean;
   reveal?: () => void;
 }
 
@@ -74,7 +76,7 @@ export function FilePreviewDialog({ title, detail, preview, children }: { title:
             )}
             {preview.open && (
               <Button type="button" size="xs" variant="outline" onClick={preview.open}>
-                {viaHttp() ? <><Download /> Download</> : <><ExternalLink /> Open in default app</>}
+                {preview.downloads ? <><Download /> Download</> : <><ExternalLink /> Open in default app</>}
               </Button>
             )}
             {preview.reveal && (

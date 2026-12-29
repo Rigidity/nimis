@@ -66,12 +66,19 @@ export const pickedFor = (provider: ProviderId, picked: AccountKey | "" | undefi
 export const accountLabel = (key: AccountKey, accounts: readonly ProviderAccount[] | undefined): string =>
   accountsOf(accountProvider(key), accounts).find((a) => a.key === key)?.label ?? "Removed account";
 
+/**
+ * A provider's account by its label: "Codex (Work)". Parentheses in the label that don't pair up are left out, so
+ * that what is told to other computers can leave out the whole label (see withoutAccountNames).
+ */
+export const labelledAccount = (provider: ProviderId, label: string): string =>
+  `${providerLabel(provider)} (${/^(?:[^()]|\([^()]*\))*$/.test(label) ? label : label.replace(/[()]/g, "")})`;
+
 /** The account's name after its provider's, or just the provider's while it has only one: "Codex (Work)". */
 export function accountName(key: AccountKey, accounts: readonly ProviderAccount[] | undefined): string {
   const provider = accountProvider(key);
   const own = accountsOf(provider, accounts);
   if (own.length < 2 && isExisting(key)) return providerLabel(provider);
-  return `${providerLabel(provider)} (${own.find((a) => a.key === key)?.label ?? "removed account"})`;
+  return labelledAccount(provider, own.find((a) => a.key === key)?.label ?? "removed account");
 }
 
 /** Whether work may run on it. */

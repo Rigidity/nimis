@@ -34,7 +34,7 @@ it("keeps forms on the issuing desktop port through mount, withdrawal and replay
   const unsubscribe = listen((id, prompt) => seen.push([id, prompt]));
   const [id, prompt] = seen[0];
   expect(prompt).toMatchObject({ message: "Desktop only", thread: "t" });
-  expect(exposed.nimis).not.toHaveProperty("answerServerForm");
+  expect(exposed.nimisHost).not.toHaveProperty("answerServerForm");
   reply(id, { action: "accept", values: {} });
   reply(id, { action: "decline" });
   expect(await pending).toEqual({ action: "accept", values: {} });

@@ -66,6 +66,8 @@ it("has no folder button anywhere else", async () => {
   expect(preview.reveal).toBeUndefined();
   expect(html).not.toContain("Show in folder");
   await expect(preview.read()).resolves.toEqual({ text: "# a", truncated: false });
+  // By its thread, whose computer has the file.
+  expect(nimis.previewLocalFile).toHaveBeenCalledWith("file:///home/u/a.md", "t");
 });
 
 it.each(["html", "HTM"])("offers a static preview only for linked .%s files on this computer", async ext => {
@@ -75,7 +77,7 @@ it.each(["html", "HTM"])("offers a static preview only for linked .%s files on t
   expect(preview.html).toEqual({ url, threadId: "t" });
   expect(nimis.previewLocalFile).not.toHaveBeenCalled();
   await preview.read();
-  expect(nimis.previewLocalFile).toHaveBeenCalledWith(url);
+  expect(nimis.previewLocalFile).toHaveBeenCalledWith(url, "t");
   expect(nimis.previewLocalImage).not.toHaveBeenCalled();
   const paired = renderToStaticMarkup(createElement(LinksContext.Provider, { value: { repo: null, links: [], jiraSites: [], paired: true } },
     createElement(MessageResponse, { components: RESPONSE_COMPONENTS }, `[gallery](${url})`)));

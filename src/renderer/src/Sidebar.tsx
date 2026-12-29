@@ -32,6 +32,7 @@ import { providerLabel } from "@shared/providers";
 import { showError } from "./errors";
 import { RowLinks } from "./Links";
 import { linksLine } from "./linkView";
+import { machineName } from "./pairedApi";
 import { count as countOf, isWorking, waitingOnUser } from "./activity";
 import { ChangeCounts } from "./ChangeCounts";
 import { useChangeTotals } from "./changeTotals";
@@ -164,6 +165,8 @@ interface LinkedRow {
   readOnly?: boolean;
   /** What it changed. */
   linkedTotals?: ChangeTotals;
+  /** That computer's name. */
+  computer?: string;
 }
 
 /** Drag-and-drop wiring for a sidebar row that can be reordered. */
@@ -296,7 +299,7 @@ function SidebarThreadRow(props: {
                 </span>
               )}
               {recentRow && counts ? <span className="hidden shrink-0 @[260px]:block">{counts}</span> : counts}
-              <RowLinks links={thread.links} repo={props.repo} />
+              <RowLinks links={thread.links} repo={props.repo} machine={props.computer ?? null} />
               {trailing}
             </span>
             {/* Until it's opened, what a thread that stopped said, in a line: often all the user needs to see. */}
@@ -498,6 +501,7 @@ const ActiveThreadRow = memo(function ActiveThreadRow({
   depth,
   readOnly,
   linkedTotals,
+  computer,
 }: LinkedRow & {
   thread: Thread;
   /** The project's GitHub repository, which links are shown relative to. */
@@ -541,12 +545,13 @@ const ActiveThreadRow = memo(function ActiveThreadRow({
       actions={actions}
       readOnly={readOnly}
       linkedTotals={linkedTotals}
+      computer={computer}
       pinned={pinned}
       icon={<ThreadStatusIcon indicator={indicator} />}
       trailing={trailing}
       attention={attention}
       preview={!recentFirst && attention && t.status === "idle" ? t.headline?.text : undefined}
-      tooltip={[t.title, t.headline?.text ?? null, indicatorLabel(t, indicator, tasks), t.status === "error" ? t.error : null, linksLine(t.links, repo)]}
+      tooltip={[t.title, t.headline?.text ?? null, indicatorLabel(t, indicator, tasks, computer), t.status === "error" ? t.error : null, linksLine(t.links, repo)]}
       menu={
         <>
           <ContextMenuItem onSelect={() => actions.rename(t.id)}>
@@ -605,6 +610,7 @@ const SnoozedThreadRow = memo(function SnoozedThreadRow({
   actions,
   readOnly,
   linkedTotals,
+  computer,
 }: LinkedRow & {
   thread: Thread;
   repo: string | null;
@@ -631,10 +637,11 @@ const SnoozedThreadRow = memo(function SnoozedThreadRow({
       actions={actions}
       readOnly={readOnly}
       linkedTotals={linkedTotals}
+      computer={computer}
       dimmed
       icon={<AlarmClock className="size-3 shrink-0 text-muted-foreground/60" />}
       trailing={wake}
-      tooltip={[t.title, t.headline?.text ?? null, `${statusLabel(t)} · ${wakeLong}`, linksLine(t.links, repo)]}
+      tooltip={[t.title, t.headline?.text ?? null, `${statusLabel(t, computer)} · ${wakeLong}`, linksLine(t.links, repo)]}
       menu={
         <>
           <ContextMenuItem onSelect={() => actions.mutate(t.id, { action: "unsnooze" })}>
@@ -675,6 +682,7 @@ const SettledThreadRow = memo(function SettledThreadRow({
   actions,
   readOnly,
   linkedTotals,
+  computer,
 }: LinkedRow & {
   thread: Thread;
   repo: string | null;
@@ -701,6 +709,7 @@ const SettledThreadRow = memo(function SettledThreadRow({
       actions={actions}
       readOnly={readOnly}
       linkedTotals={linkedTotals}
+      computer={computer}
       dimmed
       icon={blocked ? <TriangleAlert className="size-3 shrink-0 text-warning" /> : <CircleCheck className="size-3 shrink-0 text-muted-foreground/60" />}
       trailing={blocked ? null : cleanup}
@@ -867,6 +876,7 @@ export function MacRows({ mac, host, source, rows, tasks, openThreadId, live, fo
   const linkedRow = (id: string): LinkedRow | undefined => host && {
     readOnly: !host.directory?.control || !owner?.revisions?.[id],
     linkedTotals: owner?.totals[id],
+    computer: machineName(host),
   };
   const editingId = host ? editing?.id : renamingId;
   const naming = (id: string) => host ? !!owner?.titling.includes(id) : titling.has(id);

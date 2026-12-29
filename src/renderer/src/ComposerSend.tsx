@@ -25,36 +25,47 @@ function StopButton({ onClick, label, held }: { onClick: () => void; label: stri
   );
 }
 
-/** Keep Stop beside Send if the current sandbox is still in effect. */
-export function ComposerSend({ turnBoundary, queue, keepStop, threadId, busy, joinsTurn, sending, canSend, hasText }: { turnBoundary?: number; queue: ThreadQueue | null; keepStop: boolean; threadId: string; busy: boolean; joinsTurn: boolean; sending: boolean; canSend: boolean; hasText: boolean }) {
+/** Keep Stop beside Send if the current sandbox is still in effect. A `linked` computer's thread has its choices spelled out. */
+export function ComposerSend({ turnBoundary, queue, keepStop, threadId, busy, joinsTurn, linked = false, sending, canSend, hasText }: { turnBoundary?: number; queue: ThreadQueue | null; keepStop: boolean; threadId: string; busy: boolean; joinsTurn: boolean; linked?: boolean; sending: boolean; canSend: boolean; hasText: boolean }) {
   const hasAttachments = useHasAttachments();
   const hasDraft = hasText || hasAttachments;
   const held = queueHeld(queue);
-  const showSend = !busy || (hasDraft && !sending);
-  const sendLabel = !busy ? "Send" : joinsTurn ? "Send to the current turn" : held ? "Queue until you resume" : "Queue for after this turn";
+  const writing = hasDraft && !sending;
+  const choices = linked && busy;
+  const showSend = !busy || choices || writing;
+  const queueLabel = held ? "Queue until you resume" : "Queue for after this turn";
+  const sendLabel = !busy ? "Send" : !joinsTurn ? queueLabel : linked ? "Steer the current turn" : "Send to the current turn";
+  // Hidden when Send queues too, but Alt+Enter still says the message isn't about this turn.
+  const queueButton = busy && showSend && (
+    <Tooltip>
+      <TooltipTrigger asChild>
+        <PromptInputSubmit name={QUEUE_LATER} variant="ghost" size="sm" className={cn("rounded-full", !linked && "pointer-fine:px-2", !joinsTurn && "hidden")} disabled={!canSend || !hasDraft} aria-label={queueLabel}>
+          <ListPlus />
+          <span className={cn(!linked && "pointer-fine:hidden")}>Queue</span>
+        </PromptInputSubmit>
+      </TooltipTrigger>
+      <TooltipContent>{queueLabel}<span className="hidden pointer-fine:inline"> ({QUEUE_LATER_KEYS})</span></TooltipContent>
+    </Tooltip>
+  );
+  const sendButton = (
+    <PromptInputSubmit className="rounded-full" size={choices ? "sm" : undefined} disabled={!canSend || !hasDraft} aria-label={sendLabel} title={busy ? sendLabel : undefined}>
+      {choices && !joinsTurn ? <ListPlus /> : <ArrowUp />}
+      {choices && (joinsTurn ? "Steer" : "Queue")}
+    </PromptInputSubmit>
+  );
   return (
     <>
-      {/* Hidden when Send queues too, but Alt+Enter still says the message isn't about this turn. It isn't next to Send, so that a double-click doesn't press Stop, which takes these buttons' place. */}
-      {busy && showSend && (
-        <Tooltip>
-          <TooltipTrigger asChild>
-            <PromptInputSubmit name={QUEUE_LATER} variant="ghost" size="sm" className={cn("rounded-full pointer-fine:px-2", !joinsTurn && "hidden")} disabled={!canSend} aria-label="Queue for after this turn">
-              <ListPlus />
-              <span className="pointer-fine:hidden">Queue</span>
-            </PromptInputSubmit>
-          </TooltipTrigger>
-          <TooltipContent>Queue for after this turn<span className="hidden pointer-fine:inline"> ({QUEUE_LATER_KEYS})</span></TooltipContent>
-        </Tooltip>
-      )}
+      {/* A double-click mustn't press Stop, which takes the buttons' place once the message is sent. So the queue button isn't next to Send, and the wider ones of a linked thread stay where they are, after Stop, and only wrap together. */}
+      {!choices && queueButton}
       {busy && (
         <div className="flex items-center">
-          {(!showSend || keepStop) && (
+          {(!writing || keepStop) && (
             <StopButton held={held} label={sending ? "Stop the current turn (files keep copying)" : "Stop"} onClick={() => void interruptThread(threadId, false, turnBoundary)} />
           )}
           <DropdownMenu>
             <DropdownMenuTrigger asChild>
               <Button type="button" size="icon-sm" variant="ghost" aria-label="Stop options" className="rounded-full">
-                {showSend && !keepStop ? <Square /> : <ChevronDown />}
+                {writing && !keepStop ? <Square /> : <ChevronDown />}
               </Button>
             </DropdownMenuTrigger>
             <DropdownMenuContent align="end" className="w-72">
@@ -86,11 +97,7 @@ export function ComposerSend({ turnBoundary, queue, keepStop, threadId, busy, jo
           </DropdownMenu>
         </div>
       )}
-      {showSend && (
-        <PromptInputSubmit className="rounded-full" disabled={!canSend || !hasDraft} aria-label={sendLabel} title={busy ? sendLabel : undefined}>
-          <ArrowUp />
-        </PromptInputSubmit>
-      )}
+      {choices ? <div className="flex items-center">{queueButton}{sendButton}</div> : showSend && sendButton}
     </>
   );
 }

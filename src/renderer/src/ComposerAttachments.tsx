@@ -8,7 +8,7 @@ import { Button } from "@/components/ui/button";
 import { Progress } from "@/components/ui/progress";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { PromptInputButton, PromptInputHeader, type PromptInputMessage, type PromptInputProps, usePromptInputAttachments } from "@/components/ai-elements/prompt-input";
-import { cancelStaged, fileSize, type PendingFile, pendingUploads, type SendState, sendsInFlight, sendWithUploads, type UploadProgress } from "./attachmentFiles";
+import { cancelStaged, fileSize, type PendingFile, pendingUploads, type SendState, sendsInFlight, sendWithUploads, type UploadProgress, uploadsFor } from "./attachmentFiles";
 import { AttachedFile, composerFilePreview, RemoveButton } from "./Attachments";
 import { ImageLightbox, Thumbnail } from "./ToolImages";
 
@@ -23,24 +23,26 @@ export const COMPOSER_ATTACHMENT_PROPS = {
 /**
  * Sends a message with the composer's files as uploads for `window.nimis`: big
  * files copied in pieces, reporting how far it's got, and images too big to send as images scaled
- * down. If sending fails, the copied files are deleted.
+ * down. If sending fails, the copied files are deleted. `about` is the thread or project they're for,
+ * whose computer they're copied to.
  */
 export function sendWithComposerFiles<T>(
   files: PromptInputMessage["files"],
-  { onProgress, signal, commit }: { onProgress: (progress: UploadProgress) => void; signal?: AbortSignal; commit?: () => boolean },
+  { about, onProgress, signal, commit }: { about: string; onProgress: (progress: UploadProgress) => void; signal?: AbortSignal; commit?: () => boolean },
   send: (uploads: AttachmentUpload[]) => Promise<T>,
 ): Promise<T> {
+  const api = uploadsFor(about);
   return sendWithUploads(
-    window.nimis,
+    api,
     async () => {
       // Nothing copied yet: reading files and resizing images can take a moment.
       if (files.length) onProgress({ sent: 0, total: 0 });
       // The file itself, read a piece at a time rather than whole.
       const pending = files.map((f): PendingFile => ({ blob: f.source, name: f.filename || "file", mediaType: f.mediaType || "" }));
-      const uploads = await pendingUploads(pending, { api: window.nimis, onProgress, signal });
+      const uploads = await pendingUploads(pending, { api, onProgress, signal });
       // Past here it can't be cancelled. prepareUploads checked last, so commit refuses only as a backstop.
       if (commit && !commit()) {
-        cancelStaged(window.nimis, uploads);
+        cancelStaged(api, uploads);
         throw signal?.reason ?? new DOMException("Cancelled.", "AbortError");
       }
       return uploads;

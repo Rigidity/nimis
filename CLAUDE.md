@@ -51,10 +51,11 @@ New features ship for threads on this computer first. Linked-desktop support com
 - Say in the PR and the feature's docs whether it supports linked desktops.
 - One that doesn't must refuse clearly there or not be offered, never fail oddly or act on this computer instead. Give an MCP tool with a `threadId` a `thisDesktopOnly` reason in main/mcp.ts, which refuses for it. `mcpParityPaired.test.ts` fails until a new tool that names a thread or device declares this or is listed there as supported, or as exempt with a reason. It can't tell whether a listed tool has probes, so check in review.
 - One that does works the same as for local threads, with paired probes there. Name any difference in the PR.
+- Linked threads use the same thread and new-thread pages, so what you add to those shows for them too. Decide its calls in shared/pairedCalls. A call that names no thread or project is about this computer even there, so pass its value as a prop.
 - What already works on linked desktops keeps working, with its tests. Paired phones and [MCP parity](MCP-PARITY.md) between assistants and ordinary threads are separate and unchanged.
 
 ## Conventions
 
-- Add each call to NimisApi, main/api, shared/apiCalls (bindings for both preload and httpBridge) and the separate REMOTE_CALLS policy in main/remote. Keep Electron imports out of the backend. Append SQLite migrations.
+- Add each call to NimisApi, main/api, shared/apiCalls (bindings for both preload and httpBridge) and the separate REMOTE_CALLS policy in main/remote. shared/pairedCalls says whether it goes to a linked thread's computer, which checks its arguments by ARGS in main/pairedCalls. Show a control whose call doesn't go there only if `offered()`. Keep Electron imports out of the backend. Append SQLite migrations.
 - Share renderer.vite.ts across hosts. Use Tailwind, styles.css theme tokens and existing shadcn/ui and AI Elements. Move registry additions into src/renderer/src/components, preserve existing UI files and import cn from @/lib/utils.
 - Streamdown renders replies. Only completed messages persist.

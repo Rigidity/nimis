@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import { toast } from "sonner";
-import { MAX_IMAGE_BYTES, MAX_INLINE_UPLOAD_BYTES, UPLOAD_CHUNK_BYTES } from "@shared/types";
-import { blobBase64, cancelStaged, fileSize, fitImage, inlineBytesOf, MAX_INLINE_MESSAGE_BYTES, type PendingFile, pendingUploads, prepareUploads, sendError, showSendFailure, SendsInFlight, sendWithUploads, totalProgress, type UploadApi } from "./attachmentFiles";
+import { MAX_IMAGE_BYTES, MAX_INLINE_MESSAGE_BYTES, MAX_INLINE_UPLOAD_BYTES, UPLOAD_CHUNK_BYTES } from "@shared/types";
+import { blobBase64, cancelStaged, fileSize, fitImage, inlineBytesOf, type PendingFile, pendingUploads, prepareUploads, sendError, showSendFailure, SendsInFlight, sendWithUploads, totalProgress, type UploadApi } from "./attachmentFiles";
 
 /** An UploadApi that keeps what it's sent, failing the chunk call `failAt` if given. */
 function fakeApi(failAt?: number) {

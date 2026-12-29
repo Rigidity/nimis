@@ -6,6 +6,7 @@ import { parseWatchLine } from "@shared/watchUpdate";
 import { readyStack } from "./linkedReady";
 import { desktopName, LINKED_ANSWER_UNCONFIRMED, PAIRED_TEXT_MAX, PAIRED_TURN_NEWS, type DesktopDirectory, type ThreadAccess } from "@shared/desktop";
 import { changedQuestion, linkedAnswer, linkedQuestions, LINKED_CLIENT } from "./linkedQuestions";
+import { type CallOutcome, PAIRED_CALLS_FEATURE } from "@shared/pairedCalls";
 import { PairedThreads } from "./pairedThreads";
 import { INSPECTION_UNAVAILABLE, type PAIRED_INSPECTIONS } from "./mcpInspection";
 import { wakeTimes } from "./agentTime";
@@ -253,7 +254,7 @@ function forOlder(response: DesktopResponse, features: string[]): DesktopRespons
   }) };
 }
 
-const capabilities = ["work/1", "decisions/1", "management/1", "threads/1", AGENT_FEATURE, TURN_ONLY_FEATURE, WATCH_PATHS_FEATURE, ANSWER_FEATURE, INSPECT_FEATURE, ORGANIZE_FEATURE, QUEUE_FEATURE, PR_FEATURE, CREATE_FEATURE, SCHEDULE_FEATURE, LEAD_FEATURE, WORKER_MODEL_FEATURE, PROVIDER_FEATURE, PROJECT_FEATURE, ROLLBACK_FEATURE, IMPORT_FEATURE];
+const capabilities = ["work/1", "decisions/1", "management/1", "threads/1", PAIRED_CALLS_FEATURE, AGENT_FEATURE, TURN_ONLY_FEATURE, WATCH_PATHS_FEATURE, ANSWER_FEATURE, INSPECT_FEATURE, ORGANIZE_FEATURE, QUEUE_FEATURE, PR_FEATURE, CREATE_FEATURE, SCHEDULE_FEATURE, LEAD_FEATURE, WORKER_MODEL_FEATURE, PROVIDER_FEATURE, PROJECT_FEATURE, ROLLBACK_FEATURE, IMPORT_FEATURE];
 const token = (secret: string, channel: string, to: string) =>
   createHmac("sha256", secret)
     .update(channel + "/" + to)
@@ -856,7 +857,7 @@ export class Desktops {
     const retryable = channel === "hello" || channel === "sync" ||
       (channel === "management" && request.action === "health") ||
       (channel === "human" && (request.op === "view" || request.op === "directory" || request.op === "prNews" ||
-        (request.op === "thread" && ["read", "changes", "diff"].includes(request.request?.kind ?? "")) ||
+        (request.op === "thread" && ["read", "changes", "diff", "fetch", "outcome"].includes(request.request?.kind ?? "")) ||
         (request.op === "agent" && READ_KINDS.includes(request.request?.kind ?? ""))));
     const forReceipt = (c: Command) => {
       const original = this.data.jobs.find(j => j.id === c.id)?.receiptOwner;
@@ -906,6 +907,40 @@ export class Desktops {
     if (channel === "management" && (body as { action: string }).action === "health")
       this.ownerBoot(p, response.value.update.boot);
     return response.value;
+  }
+  /** How long to keep asking how a call went once contact is lost (tests shorten it), and how often. */
+  callPatienceMs = 20_000;
+  callRetryMs = 1000;
+  /**
+   * Sends a call from a linked thread's page, and follows it until it's known how it went. An answer can be
+   * lost after the call arrived, and a long one (a push, say) outlasts a request, so both ask again how it
+   * stands. Throws why it failed or wasn't carried out. `unconfirmed` is when that can't be known.
+   */
+  private async pairedCall(p: Peer, a: Extract<DesktopAction, { op: "thread" }> & { request: { kind: "call" } }): Promise<DesktopResponse> {
+    const { id, operation, args } = a.request;
+    requireThat(Buffer.byteLength(JSON.stringify(args)) <= MAX_REQUEST_BYTES, "That's too long to send to a linked computer.");
+    let outcome: CallOutcome | undefined;
+    try {
+      outcome = (await this.send(p, "human", a)).outcome;
+    } catch (error) {
+      if (error instanceof PeerRefusal || beforeDelivery(error)) throw error;
+    }
+    let heard = Date.now();
+    while (!outcome || outcome.state === "running") {
+      try {
+        if (!outcome) await new Promise((resolve) => setTimeout(resolve, this.callRetryMs));
+        const answer: DesktopResponse = await this.send(p, "human", { ...a, request: { kind: "outcome", id, operation } });
+        outcome = answer.outcome;
+        heard = Date.now();
+      } catch (error) {
+        // It restarted, or stopped sharing: it can't say any more.
+        if (error instanceof PeerRefusal || Date.now() - heard > this.callPatienceMs) return { unconfirmed: true };
+        outcome = undefined;
+      }
+    }
+    if (outcome.state === "failed") throw new Error(outcome.error);
+    if (outcome.state === "unknown") throw new Error("The other computer didn't get this. Try again.");
+    return { outcome };
   }
   async ui(a: DesktopAction): Promise<DesktopResponse> {
     switch (a.op) {
@@ -962,7 +997,11 @@ export class Desktops {
           requireThat(p.directory?.control, "View only. Reply on the owning computer.");
           request = { ...a.request, mark: this.checkReadyRow(p, a.request.mark, a.request.id) };
         }
-        const result = await this.send(p, "human", { ...a, request });
+        if (request.kind === "fetch" || request.kind === "call")
+          requireThat(p.features.includes(PAIRED_CALLS_FEATURE), "Update Nimis on the owning computer to do this from here.");
+        if (request.kind === "call") requireThat(p.directory?.control, "View only on the owning computer.");
+        const result = request.kind === "call" ? await this.pairedCall(p, { ...a, request }) : await this.send(p, "human", { ...a, request });
+        if (result.unconfirmed) return result;
         requireThat(p.directory?.grant === a.grant, "Access changed. Check the owning computer.");
         const thread: Thread | undefined = result.conversation?.thread;
         if (thread) {
@@ -973,7 +1012,7 @@ export class Desktops {
             if (changing && thread.activeSettings?.permissionMode === thread.permissionMode) result.conversation.legacyPolicyChange = true;
           }
         }
-        if (a.request.kind === "create" && result.created) {
+        if ((a.request.kind === "create" && result.created) || (a.request.kind === "call" && a.request.call === "createThread" && result.outcome?.state === "done")) {
           const project = a.request.id;
           this.remember(p.projects.find(t => t.id === project)?.githubRepo, p.device);
         }
@@ -1289,7 +1328,7 @@ export class Desktops {
     requireThat(boot === this.boot || (channel === "management" && body.action === "health"), "Desktop access changed. Refresh after restart.");
     if (channel === "work" || (channel === "management" && body.action !== "health") ||
         (channel === "human" && !["view", "directory", "dismiss", "prNews"].includes(body.op) &&
-          !["diff", "changes", "seen", ...READ_KINDS].includes(body.request?.kind))) {
+          !["diff", "changes", "seen", "fetch", "outcome", ...READ_KINDS].includes(body.request?.kind))) {
       requireThat(!p.attempted.has(nonce), "Already attempted. Check the owning computer.");
       p.attempted.add(nonce);
     }

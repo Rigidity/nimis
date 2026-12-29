@@ -1,3 +1,4 @@
+import type { Handlers } from "@shared/apiCalls";
 import { existsSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename } from "node:path";
@@ -147,7 +148,7 @@ const noRemote = () => {
   throw new Error("Remote access isn't available here.");
 };
 
-export type Handlers = { [K in Exclude<keyof NimisApi, "onEvent">]: (...args: Parameters<NimisApi[K]>) => unknown };
+export type { Handlers };
 
 /**
  * The request handlers behind `window.nimis`, independent of transport. Electron serves them
@@ -158,7 +159,7 @@ export function createHandlers(backend: Backend, host: HostServices): Handlers {
   const perf = new LoopSampler();
   const codexModels = cachedCodexModels(host.codexModels);
   backend.discoveredCodexModels = codexModels.peek;
-  return {
+  const handlers: Handlers = {
     listProjects: () => backend.listProjects(),
     addProject: async (path?: string) => {
       // A path comes from a device that has no folder dialog to show (a phone, the sandbox's page).
@@ -431,4 +432,6 @@ export function createHandlers(backend: Backend, host: HostServices): Handlers {
       return path;
     },
   };
+  backend.handlers = handlers;
+  return handlers;
 }
