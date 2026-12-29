@@ -321,6 +321,16 @@ describe("a reply sent again, with a takeback the agent never read", () => {
     expect(input.sent).toContain("Merge a quoted PR only if they ask for it");
   });
 
+  it("can retry an unread Ship in the thread after a follow-up and push, with the takeback intact", async () => {
+    const { backend, store, id, ship, idle, links: [link], again } = await takenBack();
+    backend.sendUserMessage(id, "What else is in progress?");
+    await idle(id);
+    store.saveLink({ ...link, dismissed: false, pr: { ...link.pr!, head: sha(9) } });
+    expect(backend.getDashboard().actions).toMatchObject([{ ship: true, status: "unconfirmed" }]);
+    expect(again(ship).input.text).toContain(TAKEBACK);
+    expect(backend.getDashboard().actions).toMatchObject([{ ship: true, status: "sent" }]);
+  });
+
   it("does so again when the copy was stopped as well", async () => {
     const { again, ship, idle, id, leaveUnread } = await takenBack();
     const { copy } = again(ship);
