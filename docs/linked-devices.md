@@ -171,7 +171,7 @@ Right-click a thread and check **Hide from other computers**, or use the command
 - **Assistants can't be hidden.** You can open them from linked computers, and what they say may mention hidden threads.
 - **Going back to an old version of Nimis** that doesn't have this setting shows hidden threads on linked computers again.
 
-Hiding takes effect within seconds. A computer that's offline can show the thread's last title until it reconnects, and its conversation if it was open there. The thread keeps working, but this happens to what other computers set up for it:
+Hiding takes effect within seconds. A computer that's offline can show the thread's last title until it reconnects, and its conversation if it was open there. A queued message left half edited there stays saved on it until the link is removed. The thread keeps working, but this happens to what other computers set up for it:
 
 - Its open dashboard questions disappear from the other computer. You can still answer them on the computer running the thread. Questions from other visible threads stay shared.
 - Watches end with a note that the thread can't be reached.
