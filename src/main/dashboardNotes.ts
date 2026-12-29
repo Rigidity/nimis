@@ -114,10 +114,11 @@ export class DashboardNotes {
       l.kind === "github-pr" && l.role === "implementing" && prIdentity(l.ref) === prIdentity(item.pr));
   }
 
-  /** Why a PR marked ready isn't listed as ready, as GitHub last told any thread. Leaves out what it may be stacked on. */
-  whyNotListed({ body, pr, threadId }: DashboardItem): string | null {
+  /** Explain the PR's own blocker first, then the stack below it. */
+  whyNotListed({ body, pr, threadId }: DashboardItem, stackBlocker = this.backend.desktops.stackBlocker()): string | null {
     if (body.kind !== "ready" || body.notReady) return null;
-    const linked = openReviews(this.store.pollThreads()).get(prIdentity(pr)!);
+    const key = prIdentity(pr)!;
+    const linked = openReviews(this.store.pollThreads()).get(key);
     const owner = linked?.find((l) => l.thread.id === threadId);
     if (!linked || !owner) return "its thread no longer works on it";
     if (owner.thread.snoozedUntil !== null) return "its thread is snoozed";
@@ -125,7 +126,11 @@ export class DashboardNotes {
     const head = link.pr?.head;
     // The agent can tell a push from a mistyped commit.
     if (body.reviewedHead && head && head !== body.reviewedHead) return `GitHub shows commit ${head.slice(0, 12)}, not the reviewed one`;
-    return readyGap(body, link) ?? (link.pr?.below === undefined ? "checking GitHub" : null);
+    const gap = readyGap(body, link);
+    if (gap) return gap;
+    const below = link.pr?.below;
+    if (below === undefined) return "checking GitHub";
+    return below ? stackBlocker(key, below) : null;
   }
 
   /** The open thread here that's doing the PR's work, and its link to it. */
@@ -236,7 +241,7 @@ export function dashboardNoteTools(define: DefineTool, mustProject: (backend: Ba
         "Mark each qualifying PR of a stack. One is listed only while those below it are ready too, each linked to a visible open worker on this or a linked computer. " +
         "GitHub calls a stacked PR mergeable even if it conflicts with the default branch, so check that yourself. " +
         "Only marked PRs appear in Ready. They stay listed whatever their threads do next, until a new commit or until GitHub shows something left to do, like a failing check or an unresolved comment. " +
-        "After any push, including a rebase or conflict fix, call this again with the new commit once review covers it, as long as list_dashboard still lists its note and the user hasn't asked to hold it. notListed in the result says what a PR still waits for, besides those below it. " +
+        "After any push, including a rebase or conflict fix, call this again with the new commit once review covers it, as long as list_dashboard still lists its note and the user hasn't asked to hold it. notListed in the result says what a PR still waits for, including a PR below it in the stack. " +
         "If you go back to work on it or it stops being ready, call this again with notReady. It approves nothing.",
       shape: readyShape,
       run: async ({ backend, self }, args) => {

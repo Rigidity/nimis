@@ -306,6 +306,7 @@ it("resolves split stacks on both computers and blocks the top after dismissing 
   expect(y.state().readyPrs?.map(r => r.ref)).toEqual([ref]);
   expect(x.pairedReady().map(r => r.pr)).toEqual(["acme/app#13"]);
   await poll(); // The top's owner has now seen the base.
+  expect(b.backend.notes.whyNotListed(top.item)).toBeNull();
   const { device, trustId, readyPrs, directory } = x.state();
   const action = { op: "thread" as const, device: device!, trustId: trustId!, grant: directory!.grant };
   const { conversation } = await x.ui({ ...action, request: { kind: "read", id: top.id, after: 0 } });
@@ -319,6 +320,7 @@ it("resolves split stacks on both computers and blocks the top after dismissing 
   await poll();
   expect(x.state().readyPrs).toEqual([]);
   expect(y.state().readyPrs).toEqual([]);
+  expect(b.backend.notes.whyNotListed(top.item)).toContain("#12");
   await expect(x.ui({ op: "dismissReady", trustId: trustId!, device: device!, dismiss: readyPrs![0].dismiss! })).rejects.toThrow();
 });
 
