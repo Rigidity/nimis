@@ -369,8 +369,9 @@ export const ThreadView = memo(function ThreadView({
   }, [canCompose]);
 
   // A queued turn can replace the current one without an idle render.
-  const lastMessage = events.findLast(({ event }) => !("agent" in event && event.agent) &&
-    TURN_BOUNDARY_KINDS.includes(event.kind))?.seq ?? 0;
+  const boundary = (joins: boolean) => events.findLast(({ event }) => !("agent" in event && event.agent) &&
+    TURN_BOUNDARY_KINDS.includes(event.kind) && (joins || event.kind !== "user"))?.seq ?? 0;
+  const lastMessage = boundary(true);
   useEffect(() => {
     if (panels.shown !== "chat" || !chat.current || !composer.current) return;
     return listenForEscape(chat.current, composer.current, () => removeReply(thread.id));
@@ -618,6 +619,7 @@ export const ThreadView = memo(function ThreadView({
             <Profiler id="composer" onRender={onProfilerRender}>
             <Composer
               turnBoundary={lastMessage}
+              turn={boundary(false)}
               queue={queue}
               activeSettings={thread.activeSettings} permissionChange={thread.permissionChange}
               model={thread.model} provider={thread.provider} sessionId={thread.sessionId}

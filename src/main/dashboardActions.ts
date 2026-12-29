@@ -75,7 +75,7 @@ export function dashboardActions(store: Store, paused: (id: string) => boolean, 
       else if (latest && stopped(threadId)) status = "stopped";
       else if (latest && background(threadId)) status = "sent";
       // Others joined the same turn after it.
-      else if (ship && !edited && store.unreadMessages(threadId, sent.seq).get(message)?.resent === false) status = "stopped";
+      else if (!edited && store.unreadMessages(threadId, sent.seq).get(message)?.resent === false) status = "stopped";
       // A follow-up about a different PR isn't confirmation of this merge.
       else if (ship) status = edited ? "edited" : "unconfirmed";
       else continue;

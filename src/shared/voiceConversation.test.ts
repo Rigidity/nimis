@@ -98,7 +98,7 @@ function setup(overrides: Partial<ConversationService> = {}, speaks = true, spee
   return { conversation, input, output, sent, spoken, statuses, errors };
 }
 
-const user = (text = "Hello there."): ThreadEvent => ({ kind: "user", text });
+const user = (text = "Hello there."): ThreadEvent => ({ kind: "user", text, fromUser: true });
 const reply = (text: string, agent?: string): ThreadEvent => ({ kind: "reply", blocks: [{ type: "text", text }], ...(agent ? { agent } : {}) });
 const replyOf = (blocks: string[]): ThreadEvent => ({ kind: "reply", blocks: blocks.map((text) => ({ type: "text" as const, text })) });
 const turnEnd: ThreadEvent = { kind: "turn-end", ok: true, durationMs: 1, turns: 1, sessionCostUsd: null };
@@ -452,6 +452,35 @@ describe("VoiceConversation", () => {
     conversation.onEvent(reply("Sure, go ahead."));
     await flush();
     expect(output.played).toEqual([`wav:${first}`, "wav:Sure, go ahead."]);
+  });
+
+  it("says the reply being written if an earlier one was talked over, in brief-first mode", async () => {
+    const { conversation, input, output } = setup({ transcribe: async () => "Hang on." }, true, undefined, true);
+    await conversation.start();
+    conversation.setBusy(true);
+    conversation.onEvent(reply("The first reply."));
+    await flush();
+    conversation.onPartial("The second");
+    input.begin();
+    input.talk(0.1);
+    await flush();
+    conversation.onEvent(user("Hang on."));
+    conversation.onEvent(reply("The second reply."));
+    await flush();
+    expect(output.played.at(-1)).toBe("wav:The second reply.");
+  });
+
+  it("stays quiet for the rest of a turn that news joins", async () => {
+    const { conversation, output } = setup();
+    await conversation.start();
+    conversation.setBusy(true);
+    conversation.onEvent(reply("The first reply."));
+    await flush();
+    conversation.interrupt();
+    conversation.onEvent({ kind: "user", text: "Checks passed", fromNimis: true });
+    conversation.onEvent(reply("The checks passed."));
+    await flush();
+    expect(output.played).toEqual(["wav:The first reply."]);
   });
 
   it("says each piece of a streaming list once, as it comes to be announced and then cut short", async () => {

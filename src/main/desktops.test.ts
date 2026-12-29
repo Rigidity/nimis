@@ -660,6 +660,21 @@ it("rejects legacy optional answers on paired desktops", async () => {
   await expect(answer(choice)).rejects.toThrow();
   expect(b.backend.getEvents(choice)).toEqual(history);
 }, 30000);
+it("keeps a lead in charge of its worker's turn as news of checks comes in, which waits", async () => {
+  const { a, b, x, y } = await setup();
+  const owner = await a.backend.createThread({ projectId: a.project.id, workspace: "local", prompt: "lead" });
+  const id = randomUUID(), device = y.state().id;
+  x.submit(owner.id, { action: "start", request: id, project: b.project.id, text: "slow", reason: "only there", device });
+  await x.poll();
+  const [worker] = b.backend.listThreads();
+  await waitFor(() => b.statusOf(worker.id) === "running", "worker running");
+  b.backend["watchDelivery"].deliverWatchNews(worker.id, [{ checks: true, event: "finished", source: "checks:acme/app@main", key: "k", line: "Checks passed on acme/app@main.", urgent: false }]);
+  expect(b.backend.getQueue(worker.id).items).toHaveLength(1);
+  expect(b.backend["newsCanJoin"](worker.id)).toBe(false);
+  x.submit(owner.id, { action: "stop", request: randomUUID(), id, device });
+  await x.poll();
+  expect(x.state().jobs[0].status).toBe("stopped");
+});
 it("lets a human stop the same worker after its mode changes without granting the agent that permission", async () => {
   const { a, b, x, y } = await setup();
   const owner = await a.backend.createThread({ projectId: a.project.id, workspace: "local", prompt: "lead" });

@@ -47,6 +47,7 @@ describe("direct turns on watched threads", () => {
     const { worker, assistant } = t;
     const release = holdNextTurn(t.runners[t.runnerThreads.findLastIndex(({ id }) => id === worker)]);
     t.send("the assignment", false);
+    t.store.saveLink({ id: "pr", ref: "acme/app#1", threadId: worker, kind: "github-pr", url: null, role: "implementing", source: "agent", title: "PRIVATE title", state: "open", createdAt: 1, updatedAt: 1, dismissed: false } as never);
     t.backend.sendUserMessage(worker, "PRIVATE steer", undefined, false, undefined, true);
     const tell = (n: WatchNews) => t.backend["watchDelivery"].tellWatchers(worker, n);
     expect(tell({ kind: "question", approvalId: "a", question: "PRIVATE?" })).not.toContain(assistant);

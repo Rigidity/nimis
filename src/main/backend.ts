@@ -888,10 +888,18 @@ export class Backend {
       && this.store.listQueue(id).every(({ origin }) => !origin?.current && !origin?.dashboard);
   }
 
+  /**
+   * Whether news can too. A paired lead is in charge of its worker's turn only while its own message is the latest
+   * there (see ownsTurn in desktops.ts), so for one of those news waits.
+   */
+  private newsCanJoin(id: string): boolean {
+    return this.canJoinTurn(id) && !this.desktops.inbound(id);
+  }
+
   /** News of checks the thread asked about itself, or of CI on a PR its turn is already about. */
   private newsJoinsTurn(id: string, items: WatchItem[]): boolean {
     const about = this.turnWatchTargets(id);
-    return this.canJoinTurn(id) && !this.awaitingPrReport(id) && items.every(({ checks, event, update }) => checks
+    return this.newsCanJoin(id) && !this.awaitingPrReport(id) && items.every(({ checks, event, update }) => checks
       || (event === "pr-ci" && about.some(({ worker, pr }) => worker === update?.id && (!pr || pr === prIdentity(update.rollup?.ref ?? null)))));
   }
 
@@ -1771,10 +1779,13 @@ export class Backend {
     // Claude Code reads what's sent into a turn with its next tool results, so with none since, it didn't. A reply can
     // have been under way already, and one sent before that turn ended can have begun this one. Codex reads it at once.
     const step = events.findLast(({ event: e }) => (e.kind === "tool-results" || e.kind === "turn-end") && !e.agent)?.seq ?? 0;
+    // The first was read as the turn began, unless it joined one that the session had started by itself.
+    const began = inOwnTurn(events.slice(0, events.findIndex(({ event: e }) => e.kind === "user" && e.uuid === unanswered[0]))) ? undefined : unanswered[0];
     const unread = this.store.getThread(threadId)?.provider !== "claude" ? [] : events.flatMap(({ seq, event: e }) =>
-      e.kind === "user" && e.uuid && seq > step && e.uuid !== unanswered[0] && closes.includes(e.uuid) ? [e.uuid] : []);
+      e.kind === "user" && e.uuid && seq > step && e.uuid !== began && closes.includes(e.uuid) ? [e.uuid] : []);
     const stored = this.appendEvent(threadId, { kind: "error", text, ...(closes.length ? { closes } : {}), ...(unread.length && { unread }), ...(cutOff && { cutOff }), ...(gone && { gone }) });
     if (stored) this.turns.end(threadId, stored.seq, this.hasActiveTasks(threadId));
+    if (unread.length) this.requoteCompaction(threadId);
     this.dashboard.unread(closes);
     this.endSteeredNews(threadId, closes, unread);
   }
@@ -6328,11 +6339,11 @@ export class Backend {
 
   /**
    * Ends what the thread's turn only waits for, if a message waits for that turn to end, and tells the agent where the
-   * session can. For one that joined the turn, only a CI watch it would be read after.
+   * session can. For one that joined the turn, only a CI watch it would be read after. Attempts at a conflict finish first (see waitingMessages).
    */
   private yieldTurn(threadId: string): void {
     const waits = this.inTurn(threadId) && this.messageWaits(threadId);
-    if (!waits && !this.yields.unreadSteer(threadId)) return;
+    if (!waits && (!this.yields.unreadSteer(threadId) || this.conflicts.attempting(threadId) || this.followUps.get(threadId)?.automatic)) return;
     if (waits && this.slotWaitHoldsTurn(threadId, this.slots.asker(threadId))) this.slots.interrupt(threadId);
     const runner = this.runners.get(threadId);
     if (waits) runner?.checkNotes?.();
@@ -9874,8 +9885,8 @@ export class Backend {
       resuming: (id) => this.resumes.has(id),
       handingOff: (id) => this.handoffs.has(id),
       canTakeNote: (thread) => this.canTakeNote(thread),
-      canJoinTurn: (id) => this.canJoinTurn(id),
-      sendNote: (id, text, unread) => this.sendNimisNote(id, text, undefined, { steer: this.canJoinTurn(id), unread }),
+      canJoinTurn: (id) => this.newsCanJoin(id),
+      sendNote: (id, text, unread) => this.sendNimisNote(id, text, undefined, { steer: this.newsCanJoin(id), unread }),
       startReview: (id, text, changes) => this.startReview(id, text, changes),
       appendEvent: (id, event) => void this.appendEvent(id, event),
       emitThread: (id) => this.emitThread(id),

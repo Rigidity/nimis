@@ -28,7 +28,7 @@ export const composerClass = "rounded-xl bg-card shadow-lg [&_[data-slot=input-g
 export const Composer = memo(function Composer({
   model, provider, sessionId, activeSettings, permissionChange,
   threadId,
-  turnBoundary,
+  turnBoundary, turn,
   queue,
   permissionMode,
   effort,
@@ -52,6 +52,8 @@ export const Composer = memo(function Composer({
   sessionId: string | null;
   threadId: string;
   turnBoundary?: number;
+  /** Changes with each turn, but not as messages join one. */
+  turn?: number;
   queue: ThreadQueue | null;
   busy: boolean;
   /** A message sent now goes into the running turn. */
@@ -140,7 +142,7 @@ export const Composer = memo(function Composer({
             {assistant && voice && <VoiceConversationControl threadId={threadId} busy={busy} waiting={waiting} readAloud={readAloud} disabled={!canSend} />}
             <VoiceInput assistant={assistant} enabled={voice && !conversing} disabled={!canSend || guard.sending} context={{ threadId }} draftKey={threadDraftKey(threadId)} onText={insertIntoDraft(textareaRef, draft, setDraft)} />
             <AttachButton disabled={!canSend || guard.sending} />
-            <ComposerSend key={turnBoundary} turnBoundary={turnBoundary} queue={queue} keepStop={!!activeSettings && activeSettings.permissionMode !== permissionMode} threadId={threadId} busy={busy} joinsTurn={joinsTurn && !isSlashCommand(draft.trim())} sending={guard.sending} canSend={canSend && !guard.sending} hasText={!!draft.trim() || quotes.length > 0} />
+            <ComposerSend key={turn} turnBoundary={turnBoundary} queue={queue} keepStop={!!activeSettings && activeSettings.permissionMode !== permissionMode} threadId={threadId} busy={busy} joinsTurn={joinsTurn && !isSlashCommand(draft.trim())} sending={guard.sending} canSend={canSend && !guard.sending} hasText={!!draft.trim() || quotes.length > 0} />
           </div>
         </PromptInputFooter>
       </PromptInput>

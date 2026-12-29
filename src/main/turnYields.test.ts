@@ -836,11 +836,23 @@ describe("a command that waits for CI", () => {
     t.started("next");
     expect(move).toHaveBeenCalledTimes(1);
     result("next");
-    // Sent just before the command began.
+    // Sent just before the command began. What a sub-agent gets back isn't a step of the main agent's.
     say("and spaces");
+    feedSdk(t.backend, t.b, { type: "user", uuid: "sub-r", session_id: "s", parent_tool_use_id: "toolu_agent", message: { content: [{ type: "tool_result", tool_use_id: "sub", content: "" }] } });
     t.tool("last", "gh run watch 6");
     t.started("last");
     expect(move.mock.calls.at(-1)).toEqual(["last"]);
+    result("last");
+    // An attempt at a conflict that ends early counts as given up.
+    const attempting = vi.spyOn(t.backend["conflicts"], "attempting").mockReturnValue(true);
+    t.tool("attempt", "gh run watch 7");
+    t.started("attempt");
+    say("one more thing");
+    expect(move).toHaveBeenCalledTimes(2);
+    attempting.mockRestore();
+    // The next turn has read it.
+    feedSdk(t.backend, t.b, { type: "result", subtype: "success", is_error: false });
+    expect(t.backend["yields"].unreadSteer(t.b)).toBe(false);
     t.end();
   });
 

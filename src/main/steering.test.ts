@@ -122,6 +122,25 @@ describe("messages the user writes while a turn runs", () => {
     expect([...t.backend.unreadMessages(t.id, 0).values()]).toMatchObject([{ resent: true }]);
   });
 
+  it("say so too if the first of them joined a turn the session had started by itself", async () => {
+    const t = await busy();
+    t.store.appendEvent(t.id, { kind: "turn-end", ok: true, durationMs: 0, turns: 1, sessionCostUsd: null, answers: [t.backend["pending"].get(t.id)![0].uuid] });
+    t.backend["pending"].delete(t.id);
+    t.backend["ownTurns"].set(t.id, []);
+    t.store.appendEvent(t.id, { kind: "reply", blocks: [{ type: "text", text: "The command finished" }] } as never);
+    t.say("use tabs");
+    t.backend["stopProviderWork"]({ provider: "claude", percent: 90, window: { id: "seven_day", utilization: 95, resetsAt: null }, liftsAt: null } as never);
+    expect([...t.backend.unreadMessages(t.id, 0).values()].map(({ event }) => event.text)).toEqual(["use tabs"]);
+  });
+
+  it("aren't quoted after a compaction if a usage stop left them unread", async () => {
+    const t = await busy();
+    t.say("use tabs");
+    const requote = vi.spyOn(t.backend as unknown as { requoteCompaction(id: string): void }, "requoteCompaction");
+    t.backend["stopProviderWork"]({ provider: "claude", percent: 90, window: { id: "seven_day", utilization: 95, resetsAt: null }, liftsAt: null } as never);
+    expect(requote).toHaveBeenCalledWith(t.id);
+  });
+
   it("say so once if the session crashes before they're read", async () => {
     const t = await makeProject();
     const { id } = await t.backend.createThread({ projectId: t.project.id, prompt: "slow crash", workspace: "local" });
@@ -224,15 +243,31 @@ describe("dashboard replies while a turn runs", () => {
     expect(t.sent()).toHaveLength(1);
   });
 
-  it("say a Ship was stopped if it went unread, whatever joined after it, and can be sent once more", async () => {
+  it.each([["Ship it", true], ["Fix the tests first", false]])("say one was stopped if it went unread, whatever joined after it, and can be sent once more (%s)", async (text, isShip) => {
     const t = await onPr();
-    const ship = () => t.api.dashboardReply(t.id, { target: t.target, text: "Ship it" });
+    const ship = () => t.api.dashboardReply(t.id, { target: t.target, text });
     ship();
     t.say("use tabs");
     t.backend["stopProviderWork"]({ provider: "claude", percent: 90, window: { id: "seven_day", utilization: 95, resetsAt: null }, liftsAt: null } as never);
     expect(t.backend.unreadMessages(t.id, 0).size).toBe(2);
-    expect(t.backend.getDashboard().actions).toMatchObject([{ ship: true, status: "stopped" }]);
+    expect(t.backend.getDashboard().actions).toMatchObject([{ ...(isShip && { ship: true }), status: "stopped" }]);
     expect(ship).not.toThrow();
+  });
+
+  it("hold pushes at once, and refuse a second Ship once the turn that took the first is over", async () => {
+    const t = await onPr();
+    const reply = (text: string) => t.api.dashboardReply(t.id, { target: t.target, text });
+    reply("Ship it");
+    t.release();
+    await t.idle();
+    expect(() => reply("Ship it")).toThrow(/Already asked to ship/);
+    const hold = vi.spyOn(t.backend["conflicts"], "holdConflicts");
+    const release = holdNextTurn(t.runners.at(-1)!);
+    t.say("more work");
+    reply("do not push");
+    expect(t.queued()).toEqual([]);
+    expect(hold).toHaveBeenCalled();
+    release();
   });
 
   it("ship a whole stack, and take it back in order", async () => {
@@ -398,6 +433,21 @@ describe("CI news while a turn runs", () => {
     expect([t.notes(t.self).length, t.queued(t.self).length]).toEqual(how === "stopped" ? [2, 0] : how === "settled" ? [1, 0] : [1, 1]);
     // Read by the turn it started, so it doesn't go around again.
     expect(t.backend["steeredNews"].size).toBe(0);
+  });
+
+  it("goes back ahead of what came since, which can be later news of the same", async () => {
+    const t = await setUp(5);
+    t.backend.sendUserMessage(t.self, "slow one");
+    await waitFor(() => t.statusOf(t.self) === "running", "the turn");
+    const checks = (line: string, source = "checks:acme/app@main", more = {}) => ({ checks: true, event: "finished", source, key: line, line, urgent: false, ...more });
+    const deliver = (...items: object[]) => t.backend["watchDelivery"].deliverWatchNews(t.self, items as never);
+    deliver(checks("Checks failed on acme/app@main."));
+    expect(t.queued(t.self)).toEqual([]);
+    deliver(checks("Checks passed on acme/app@main."), checks("Another thread finished.", "turn", { checks: undefined }));
+    expect(t.queued(t.self)).toHaveLength(1);
+    await t.backend.interruptThread(t.self, { pauseQueue: true });
+    await waitFor(() => t.statusOf(t.self) === "idle", "the stop");
+    expect(t.queued(t.self)).toEqual([expect.stringMatching(/Checks failed[^]*Checks passed[^]*Another thread finished/)]);
   });
 
   it("doesn't keep a usage stop from ending the other threads if it can't be put back", async () => {

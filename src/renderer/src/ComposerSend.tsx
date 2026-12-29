@@ -18,7 +18,7 @@ function StopButton({ onClick, label, held }: { onClick: () => void; label: stri
       <TooltipTrigger asChild>
         <PromptInputSubmit status="streaming" type="button" variant="secondary" className="rounded-full bg-foreground text-background hover:bg-foreground/85" aria-label={label} onClick={onClick} />
       </TooltipTrigger>
-      <TooltipContent>{label}. {held ? "Queued messages stay paused." : "Queued messages can run next."} {UNREAD}</TooltipContent>
+      <TooltipContent className="max-w-xs">{label}. {held ? "Queued messages stay paused." : "Queued messages can run next."} {UNREAD}</TooltipContent>
     </Tooltip>
   );
 }
