@@ -12,6 +12,7 @@ import { CodeBlock } from "@/components/ai-elements/code-block";
 import { cn } from "@/lib/utils";
 import { codeLanguage } from "./codeLanguage";
 import { errorText } from "./errors";
+import { HtmlPreview } from "./HtmlPreview";
 import { viaHttp } from "./httpBridge";
 import { sizeChatImage } from "./ToolImages";
 
@@ -25,6 +26,7 @@ export interface FilePreview {
   kind: PreviewKind;
   read: () => Promise<TextPreview | Blob>;
   renderMarkdown?: (text: string) => ReactNode;
+  html?: { url: string; threadId: string };
   path?: string;
   open?: () => void;
   reveal?: () => void;
@@ -52,6 +54,8 @@ export function FilePreviewDialog({ title, detail, preview, children }: { title:
 
   const { kind } = preview;
   const text = result && !(result instanceof Error) && !(result instanceof Blob) ? result : undefined;
+  const html = text?.text && !text.truncated ? preview.html : undefined;
+  const formattedHtml = !source && html;
   const unplayableText = kind === "image" ? "This image can't be shown here." : "This file can't play here.";
   const wide = kind !== "markdown" && kind !== "text" && kind !== "audio";
   return (
@@ -61,9 +65,9 @@ export function FilePreviewDialog({ title, detail, preview, children }: { title:
         <DialogTitle className="truncate pr-6">{title}</DialogTitle>
         {detail && <p className="-mt-1.5 truncate font-mono text-xs text-muted-foreground" title={detail}>{detail}</p>}
         <div className="flex min-w-0 flex-wrap items-center justify-between gap-2">
-          <DialogDescription role="status">{unplayable ? unplayableText : previewStatus(kind, result)}</DialogDescription>
+          <DialogDescription role="status">{unplayable ? unplayableText : formattedHtml ? "Static HTML · Scripts and external content blocked" : previewStatus(kind, result)}</DialogDescription>
           <div className="flex shrink-0 gap-1.5">
-            {kind === "markdown" && preview.renderMarkdown && text?.text && (
+            {(html || (kind === "markdown" && preview.renderMarkdown && text?.text)) && (
               <Button type="button" size="xs" variant="outline" onClick={() => setSource(!source)}>
                 {source ? "Show formatted" : "Show source"}
               </Button>
@@ -80,7 +84,9 @@ export function FilePreviewDialog({ title, detail, preview, children }: { title:
             )}
           </div>
         </div>
-        {text?.text && <TextBody kind={kind} name={preview.path ?? title} text={text.text} renderMarkdown={source ? undefined : preview.renderMarkdown} />}
+        {text?.text && (formattedHtml
+          ? <HtmlPreview {...formattedHtml} text={text.text} />
+          : <TextBody kind={kind} name={preview.path ?? title} text={text.text} renderMarkdown={source ? undefined : preview.renderMarkdown} />)}
         {result instanceof Blob && !(unplayable && kind === "image") && <MediaBody kind={kind} name={title} blob={result} onError={() => setUnplayable(true)} />}
       </DialogContent>
     </Dialog>

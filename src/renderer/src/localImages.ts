@@ -28,6 +28,10 @@ export function watchLocalImage(threadId: string, path: string, listener: Listen
   return watchPreview(JSON.stringify([scope, threadId, path]), () => window.nimis.previewLocalImage(path, threadId), listener);
 }
 
+export function watchHtmlImage(threadId: string, linked: string, listener: Listener) {
+  return watchPreview(JSON.stringify(["html", threadId, linked]), () => window.nimis.previewLocalImage({ linked }, threadId), listener);
+}
+
 export function watchSavedImage(threadId: string, name: string, listener: Listener) {
   return watchPreview(JSON.stringify(["saved", threadId, name]), () => window.nimis.toolImage(threadId, name), listener);
 }

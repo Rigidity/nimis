@@ -2497,9 +2497,10 @@ export interface NimisApi {
   previewLocalFile(url: string): Promise<import("./textPreview").TextPreview>;
   /**
    * A PNG, JPEG, GIF or WebP file as a data URL, from any path the user can read, on the computer the thread is
-   * on. Relative paths use the thread's folder. Fails with why it can't be shown.
+   * on. Relative paths use the thread's folder. Images inside linked HTML use file URLs with the same
+   * location and link restrictions as previewLocalFile. Fails with why it can't be shown.
    */
-  previewLocalImage(src: string, threadId: string): Promise<string>;
+  previewLocalImage(src: string | { linked: string }, threadId: string): Promise<string>;
 
   reviewCommits(id: string): Promise<{ sha: string; title: string }[]>;
   reviewList(id: string, source: string): Promise<ReviewList>;
