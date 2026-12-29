@@ -9,7 +9,7 @@ import { OutcomeRow } from "./Outcomes";
 import { NoteLines, ReadyNote } from "./ReadyNote";
 import { SuggestionRow, Suggestions } from "./Suggestions";
 
-const item = (body: object) => ({ id: "i", body, state: "open", threadId: "t", threadTitle: "Old name", projectName: "Harbor", updatedAt: 0 }) as unknown as DashboardItem;
+const item = (body: object) => ({ id: "i", revision: 1, body, state: "open", threadId: "t", threadTitle: "Old name", projectName: "Harbor", updatedAt: 0 }) as unknown as DashboardItem;
 const idea = item({ kind: "suggestion", title: "Speed up the first run", why: "it reads every file twice", prompt: "Read each file once." }) as Suggestion;
 const suggestions = (items: Suggestion[]) => renderToStaticMarkup(createElement(Suggestions, { items, threads: [], nameOf: () => "acme/harbor", onOpen: vi.fn() }));
 const note = (body: object) => renderToStaticMarkup(createElement(ReadyNote, { note: item({ kind: "ready", changed: null, tested: null, lookClosely: null, notReady: null, ...body }) as Note, pr: "#12" }));
@@ -19,7 +19,7 @@ it("names each suggestion on its buttons, and shows nothing without any", () => 
   expect(page).toMatch(/Harbor · from .*it reads every file twice/);
   // Only what it is until it's opened.
   expect(page).not.toMatch(/Start|Put away/);
-  const row = (thread?: Thread) => renderToStaticMarkup(createElement(SuggestionRow, { item: idea, thread, project: "Harbor", open: true, onToggle: vi.fn(), onOpen: vi.fn() }));
+  const row = (thread?: Thread) => renderToStaticMarkup(createElement(SuggestionRow, { item: idea, thread, project: "Harbor", expanded: idea, onToggle: vi.fn(), onOpen: vi.fn() }));
   const open = row();
   // A reply goes to the thread that suggested it, if it's still there.
   expect(open).not.toContain("<textarea");

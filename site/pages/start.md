@@ -30,3 +30,11 @@ For a regular desktop installation, follow the [Mac signing and install steps](h
 4. Read the reply in the thread. **Dashboard** collects pending questions and unread results across projects. Review any permission request in full before allowing it.
 
 Ready to make changes? [Run two tasks side by side](parallel.md).
+
+## Find an earlier message
+
+In a thread or the Assistant, open **Turns** above the chat. Choose a message to jump to the turn it started. The list starts with your own messages, newest first. Check **Include messages from other threads** to see their requests too. Scheduled messages, automatic updates and messages without a recorded sender stay out of the list.
+
+Press **⌘F** on Mac or **Ctrl+F** elsewhere to focus **Search chat**. It searches saved messages and replies across the conversation, including earlier sessions and messages from other threads, regardless of the Turns filter. Press **Enter** for the next match, **Shift+Enter** for the previous one or **Esc** to clear. Tool output and sub-agent chats are separate.
+
+Both controls are available for threads on this computer, including from a paired phone. They work the same for threads on linked desktops, unless the other desktop has an older version or you’re on a paired phone.

@@ -1612,7 +1612,7 @@ it("takes away the note on a PR that merged after its thread settled, and starts
   await t.backend.settleThread(thread.id);
   await t.backend.refreshLinks();
   expect(t.store.dashboard.get(note)!.closed).toMatchObject({ reason: "withdrawn", note: "Its PR was merged." });
-  const { id } = await t.backend.dashboard.start(idea);
+  const { id } = await t.backend.dashboard.start(idea, 1);
   await t.settled(id);
   expect(t.thread(id)!.title).toBe("Sort the photos");
   expect(t.store.dashboard.get(idea)!.closed!.reason).toBe("started");

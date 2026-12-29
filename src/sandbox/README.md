@@ -75,6 +75,8 @@ With `--fake`, threads are also named by a fake title model (`src/sandbox/fakeTi
 
 With `--fake`, octo/demo also has a few made-up issues, three to a page, under **Project tasks** beside the demo project’s name. Run `pnpm run sandbox --fake-github` to browse them with real Claude Code sessions. Those agents can’t reach the made-up issues with `gh`.
 
+To check Escape in a running chat, send `slow` in a demo worktree thread and repeat the check in an assistant. Choose **Reply** on a message and press Escape to dismiss the quote. With focus still in the composer, press Escape twice quickly. The turn should keep running with no stop prompt. Choose **Stop** and check that the turn ends as interrupted.
+
 Side chats use a stand-in too (`src/sandbox/fakeSideChat.ts`), which quotes the question. `slow` in the question takes about 8 seconds and `fail` ends in an error.
 
 Dictation in the fake sandbox uses a stand-in model (`src/sandbox/fakeSpeech.ts`): the first recording, or the first after choosing another model, pretends to download it for two seconds, and every transcription is a fixed sentence saying how long the recording was and what it was prompted with. Start it with `pnpm run sandbox:fake --speech-fail` to make every download fail halfway, as it would offline, or `--speech-missing` to act as if whisper.cpp isn't installed. `pnpm run sandbox` runs the real whisper.cpp, with its models in the data folder. The agent browser beside a thread refuses the microphone, which shows the permission error; to record there, stand in a tone for it (`navigator.mediaDevices.getUserMedia = async () => …` returning an oscillator's `MediaStreamAudioDestinationNode` stream), or use Chrome with `--use-fake-device-for-media-stream`.

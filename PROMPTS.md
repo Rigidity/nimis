@@ -2062,7 +2062,7 @@ Click a ref, CSS selector or viewport point.
 
 ### close_item
 
-Close an item of yours, or of a thread you coordinate, on the user's dashboard. You can't answer for the user: when they've already answered in a message to you, quote it, and the thread that asked is told their words.
+Close your own dashboard item. Outside Plan you can also close PR notes and items of threads you coordinate. You can't answer for the user: when they've already answered in a message to you, quote it, and the thread that asked is told their words.
 
 - `as` — withdrawn: it no longer matters. answered-in-chat: the user answered in a message to you. done: you finished redoing a choice they changed.
 - `note` — withdrawn: why. answered-in-chat: the user's own words, one or more whole sentences copied exactly from their message. done: what you changed, and anything you couldn't undo.

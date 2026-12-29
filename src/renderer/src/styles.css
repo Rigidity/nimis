@@ -233,6 +233,10 @@
     @apply bg-background text-foreground antialiased;
     font-size: 13.5px;
   }
+  ::highlight(chat-match) {
+    background-color: var(--primary-fill);
+    color: var(--primary-foreground);
+  }
   ::selection {
     @apply bg-primary/20;
   }

@@ -29,6 +29,18 @@ A thread's permission mode sets the limits:
 
 Claude Code or Codex may still ask before a tool runs, whatever Nimis allows.
 
+In **Plan**, Claude Code and Codex skip the ordinary permission prompt for the main agent to:
+
+- Check thread status and active tasks it can already see, including on linked computers.
+- Read the dashboard, share results and suggest work. Choosing a result button sends its visible text back to that thread. Starting a suggestion creates a new thread. Posting the card does neither.
+- Update or close its own questions and choices, or withdraw its own results and suggestions. New questions still stop for your answer in the thread.
+- Read and edit its own checklist and set its own title. Clearing a title can use the naming model and still needs the usual permission.
+- Watch or stop watching CI with `checks` alone. The update can wake the same thread and spend usage. Watching a thread or delegating paid PR follow-up gets no exemption.
+
+Results, suggestions and checklists don’t sync to other desktops. A phone paired with the computer running the thread can show its dashboard and assistant checklists. Eligible questions and choices still appear on the [linked computer](dashboard.md#linked-computers) that started the thread.
+
+These Plan permissions don’t allow project edits, marking a PR ready or approving a tool. Explicit ask rules, hooks and safety checks still apply. An older Claude Code that cannot identify the built-in Nimis server still prompts.
+
 These rules hold in every mode:
 
 - **A thread can't hand out more than it has.** Threads it starts and schedules it makes run at its own permission mode or lower.
@@ -252,7 +264,7 @@ An agent can illustrate the question and each choice with one image. Tap or clic
 
 Pass `image` on the question or an option, for example `{"source":"attachment","number":1,"alt":"The blue button says Ship"}`. Only the main agent can add images. Count images from 1 in order, either those attached as images to the message that started this turn (`attachment`) or those saved from the agent's own tool results since that message (`tool`, such as browser screenshots). Attachments on follow-ups sent into a running turn, paths, URLs and images from other threads aren't accepted. Only use images safe to share on the dashboard. Keep the question and choices understandable without them. Updating a question replaces its images, so omit them to remove them.
 
-`ask_user` and `close_item` don't ask for permission first, because they only save text and references to existing thread images in Nimis and send messages between your threads. They still ask from a subagent, in Plan mode, and when a rule of yours or a safety check says so. In Plan mode, `ask_user` can only update a question that's already on the dashboard, such as to reply when you ask something back. The agent asks you anything new directly.
+`ask_user` and `close_item` don't ask for permission first, because they only save text and references to existing thread images in Nimis and send messages between your threads. The exemption excludes subagents, explicit ask rules, hooks and safety checks. In Plan, `close_item` is limited to the thread's own questions, choices, results and suggestions. In Plan mode, `ask_user` can only update a question that's already on the dashboard, such as to reply when you ask something back. The agent asks you anything new directly.
 
 Before telling you a PR is ready, an agent must make sure it's on the dashboard. For a linked worker, `list_dashboard` with scope `all` includes `linkedReady` with the computer, PR and worker ID on online control links. Only the worker or a coordinator on its computer can mark it. Ask that worker to use `mark_ready` if needed. Don't link its PR to a different thread to put it on the dashboard. A passing CI reminder requests a decision and grants no additional authority.
 

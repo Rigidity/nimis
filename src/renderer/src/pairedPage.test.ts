@@ -89,6 +89,15 @@ it("has every header and message box control of a thread here on a linked comput
   expect(page(undefined, waiting).html).toContain("Waiting to resume: this computer is low on memory");
 });
 
+it("jumps to earlier turns and searches the chat of a linked computer's thread too, except on an older one's simpler page", async () => {
+  const { Timeline } = await vi.importActual<typeof import("./Timeline")>("./Timeline");
+  happened(...DONE);
+  const shown = (extra: object) => renderToStaticMarkup(createElement(TooltipProvider, null, createElement(Timeline, {
+    threadId: pairedId("trust", "t1"), title: "", agent: "Claude", loaded: true, events, approvals: [], turns: [], forks: [], forkSeqs: new Set(), intermediateText: "show", onError() {}, ...extra } as never)));
+  for (const threadId of ["t1", pairedId("trust", "t1")]) for (const control of ["Turn timeline", "Search chat"]) expect(shown({ threadId })).toContain(`aria-label="${control}"`);
+  expect(shown({ paired: { partial: null, tasks: new Set() } })).not.toContain("Search chat");
+});
+
 it("leaves focus alone when a panel's text is clicked, so typing and scrolling stay with the panel", () => {
   [narrow, sideChat] = [false, true];
   for (const host of [undefined, studio]) {

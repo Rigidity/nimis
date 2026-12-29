@@ -2280,7 +2280,7 @@ export interface NimisApi {
   /** Undoes a close from chat, with the thread's settling, or by dismissDashboardItem. */
   reopenDashboardItem(id: string): Promise<import("./dashboard").DashboardItem>;
   /** Starts a thread for a suggestion, or for an answer with no thread left to take it. */
-  startDashboardItem(id: string): Promise<Thread>;
+  startDashboardItem(id: string, revision: number): Promise<Thread>;
   /** Sends the user's reply to a dashboard item to its thread, as their own message with the item quoted. */
   dashboardReply(threadId: string, input: import("./dashboardReview").ReplyInput): Promise<import("./dashboardReview").ReplySent>;
   /** How the thread's agent asks, or null to follow Settings.questionModes. */

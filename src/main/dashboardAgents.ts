@@ -363,11 +363,14 @@ export class DashboardAgents {
   }
 
   close(self: string, { itemId, as, note }: CloseArgs) {
-    this.backend.activeCaller(self);
+    const caller = this.backend.activeCaller(self, "personal");
     const { dashboard } = this.store;
     const item = dashboard.get(itemId);
     if (!item) throw new Error("No item on the dashboard has that itemId. list_dashboard shows yours.");
     const own = item.threadId === self;
+    if (caller.permissionMode === "plan" && (!own || item.body.kind === "ready")) {
+      throw new Error("In Plan mode you can only close your own questions, choices, results and suggestions.");
+    }
     if (!own && !this.leads(self, item)) throw new Error("Only the item's own thread or the one coordinating it can close it.");
     if (item.state === "closed") return { itemId, note: `It was already closed (${item.closed!.reason}).` };
     if (as === "answered-in-chat") return this.answeredInChat(self, item, note);
@@ -426,7 +429,7 @@ export function dashboardAgentTools(define: DefineTool) {
     }),
     close_item: define({
       description:
-        "Close an item of yours, or of a thread you coordinate, on the user's dashboard. You can't answer for the user: when they've already answered in a message to you, quote it, and the thread that asked is told their words.",
+        "Close your own dashboard item. Outside Plan you can also close PR notes and items of threads you coordinate. You can't answer for the user: when they've already answered in a message to you, quote it, and the thread that asked is told their words.",
       shape: closeShape,
       run: ({ backend, self }, args) => backend.dashboardAgents.close(self, args),
     }),

@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import type { PromptTemplate } from "@shared/templates";
 import { permissionModes, USER_PAUSE, type Project, type Settings, type Thread } from "@shared/types";
 import { type PaletteInput, pageTitle, paletteGroups, shortcutCommand, type ThreadCommands } from "./paletteCommands";
@@ -137,6 +137,16 @@ describe("the thread on screen's commands", () => {
     const currentThread = thread("a", { sessionId: "s", assistant: true });
     const settings = { assistantHandoff } as Settings;
     expect(ids(input({ currentThread, settings }), "This thread")).toContain("compact");
+  });
+
+  it.each([true, false])("stops the running turn explicitly with assistant=%s", (assistant) => {
+    const interruptThread = vi.fn().mockResolvedValue(undefined);
+    vi.stubGlobal("window", { nimis: { interruptThread } });
+    onTestFinished(() => { vi.unstubAllGlobals(); });
+    const i = input({ currentThread: thread("a", { status: "running", assistant }), view: { ...view("a"), turnBoundary: 42 } });
+    item(i, "stop")!.run!();
+    item(i, "stop-pause")!.run!();
+    expect(interruptThread.mock.calls).toEqual([["a", false, 42], ["a", true, 42]]);
   });
 
   it("follow the thread's state", () => {
