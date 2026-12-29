@@ -212,6 +212,7 @@ describe("nimis MCP server", () => {
     expect(tools.find((tool) => tool.name === "propose_worker_role")).toMatchObject({
       inputSchema: { required: ["role"] }, annotations: { readOnlyHint: false },
     });
+    expect(tools.find((tool) => tool.name === "desktop_work")?.description).toContain("A suggested route never grants permission");
     expect(tools.find((tool) => tool.name === "desktop_work")?.description).toContain("Check once if needed at handoff");
     expect(tools.find((tool) => tool.name === "manage_desktop_work")?.description).toContain("Delivery and updates are asynchronous");
     expect(tools.find((tool) => tool.name === "manage_desktop_work")?.annotations).toMatchObject({ readOnlyHint: false, destructiveHint: true });

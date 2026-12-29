@@ -10,7 +10,7 @@ import type { Thread } from "@shared/types";
 import { buildItems, toolCallState } from "../../renderer/src/timelineItems";
 import { FakeRunner } from "../../sandbox/fakeRunner";
 import { nimisMcp, type NimisMcp } from "../mcp";
-import { type AgentEvent, type AgentTool, type ApprovalDecision, ASSISTANT_DASHBOARD, ASSISTANT_ROUTING, DASHBOARD_NOTES, INTERFACE_NOTES, REPORT_NOTES, type RunnerHooks, type SessionThread } from "../runner";
+import { type AgentEvent, type AgentTool, type ApprovalDecision, ASSISTANT_DASHBOARD, ASSISTANT_ROUTING, DASHBOARD_NOTES, DESKTOP_GUIDANCE, INTERFACE_NOTES, REPORT_NOTES, type RunnerHooks, type SessionThread } from "../runner";
 import { type AccountLogin, identityOf } from "../accounts";
 import { FakeCodexServer } from "./fakeServer";
 import { codexInput } from "./events";
@@ -924,7 +924,7 @@ describe("CodexRunner", () => {
     const { server } = setup({ thread: { assistant: true } });
     await tick();
     const instructions = server.last("thread/start")!.developerInstructions;
-    expect(instructions).toBe(`Use nimis's tools.\n\n${questionGuidance("ask", true)}\n\n${INTERFACE_NOTES}\n\n${DASHBOARD_NOTES}\n\n${ASSISTANT_INSTRUCTIONS}\n\n${ASSISTANT_ROUTING}\n\n${ASSISTANT_DASHBOARD}\n\n${inputInstructions()}`);
+    expect(instructions).toBe(`Use nimis's tools.\n\n${questionGuidance("ask", true)}\n\n${INTERFACE_NOTES}\n\n${DASHBOARD_NOTES}\n\n${DESKTOP_GUIDANCE}\n\n${ASSISTANT_INSTRUCTIONS}\n\n${ASSISTANT_ROUTING}\n\n${ASSISTANT_DASHBOARD}\n\n${inputInstructions()}`);
     expect(instructions).not.toContain("**Your choice:**");
   });
 
@@ -964,7 +964,7 @@ describe("CodexRunner", () => {
     expect(server.notifications).toEqual(["initialized"]);
     const start = server.last("thread/start")!;
     expect(start).toMatchObject({ cwd: "/work/tree", model: "gpt-6.3-astra", approvalPolicy: "on-request", sandbox: "workspace-write" });
-    expect(start.developerInstructions).toBe(`Use nimis's tools.\n\n${questionGuidance("ask", false)}\n\n${INTERFACE_NOTES}\n\n${DASHBOARD_NOTES}\n\n${REPORT_NOTES}\n\n${inputInstructions()}`);
+    expect(start.developerInstructions).toBe(`Use nimis's tools.\n\n${questionGuidance("ask", false)}\n\n${INTERFACE_NOTES}\n\n${DASHBOARD_NOTES}\n\n${DESKTOP_GUIDANCE}\n\n${REPORT_NOTES}\n\n${inputInstructions()}`);
     expect(start.developerInstructions).not.toContain(ASSISTANT_INSTRUCTIONS);
     expect(start.developerInstructions).not.toContain("**Your choice:**");
     checkConfig(start);
