@@ -194,7 +194,7 @@ describe("assistant guidance", () => {
 
     it("merges separately only without atomic stack merging, never after a failure", () => {
       expectRules(
-        "Merge separately only if an atomic stack merge is genuinely unavailable before submission, as for ordinary dependency chains outside GitHub stacks or a repository without the merge-async API, and separate merges are allowed. Then explain why and merge one verified bottom PR at a time with the same safeguards",
+        "Merge separately only if an atomic stack merge is genuinely unavailable before submission, as for ordinary dependency chains outside GitHub stacks or a repository without the merge-async API, and separate merges are allowed. A 404 from it submitted nothing, but means unavailable only once you've confirmed the repository, PR and your access. Then explain why and merge one verified bottom PR at a time with the same safeguards",
         "Confirm each merge and recheck the new base and remaining PRs before continuing. If unsafe, stop and report",
         "Never split a failed or uncertain request. Only after a direct merge is confirmed failed with nothing landed, fix what's in scope, revalidate the whole group and submit it together again",
         "If any PR landed or a queue removed one, stop and report",
@@ -204,7 +204,7 @@ describe("assistant guidance", () => {
 
     it("follows queues and verifies each result", () => {
       expectRules(
-        "Set the route yourself, never the default: -f merge_action=merge_queue if the base branch has a merge queue, otherwise -f merge_action=direct_merge with the allowed -f merge_method the repository usually uses",
+        "Set the route yourself, never the default: -f merge_action=merge_queue if the destination branch has a merge queue, otherwise -f merge_action=direct_merge with the allowed -f merge_method the repository usually uses",
         "Queued PRs can land separately. If the user requires all or nothing, don't submit to a queue",
         "Track pending requests by UUID and follow merge queues without resubmitting",
         "Verify each PR actually merged at its expected revision into the intended destination",
