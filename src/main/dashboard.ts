@@ -249,8 +249,13 @@ export class Dashboard {
   }
 
   /** Starts a thread on work an agent suggested, or on an answer no thread can take, which has the question from then on. */
-  async start(id: string): Promise<Thread> {
-    if (this.store.dashboard.get(id)?.body.kind === "suggestion") return this.host.startSuggestion(id);
+  async start(id: string, revision?: number): Promise<Thread> {
+    const suggestion = this.store.dashboard.get(id);
+    if (suggestion?.body.kind === "suggestion") {
+      // Starting uses the exact prompt the user saw, including on a paired phone.
+      if (suggestion.revision !== revision) throw new Error("This suggestion changed. Check the latest wording before starting it.");
+      return this.host.startSuggestion(id);
+    }
     const item = this.question(id);
     const { answer } = item;
     if (this.starting.has(id)) throw new Error("A thread is already starting for this.");

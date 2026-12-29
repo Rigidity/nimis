@@ -601,7 +601,7 @@ const TOOLS = {
     description: "Keep only open commitments without a thread. Remove each once watched, linked, completed or dropped. Keep background in your own notes, if you have any and may update them. Ask the user their decisions with ask_user, or natively if that's your guidance. Applies all or nothing. Returns only what changed and the total.",
     shape: {
       add: z.array(z.string().trim().min(1).max(MAX_CHECKLIST_TEXT)).max(20).optional().describe("New items, each one short line with the project."),
-      update: z.array(z.object({ id: z.number().int(), text: z.string().trim().min(1).max(MAX_CHECKLIST_TEXT) })).max(MAX_CHECKLIST).optional().describe("Items to reword in place, with their full new text."),
+      update: z.array(z.strictObject({ id: z.number().int(), text: z.string().trim().min(1).max(MAX_CHECKLIST_TEXT) })).max(MAX_CHECKLIST).optional().describe("Items to reword in place, with their full new text."),
       remove: z.array(z.number().int()).max(MAX_CHECKLIST).optional().describe("Ids of items to remove, from list_checklist."),
     },
     run: ({ backend, self }, { add, update, remove }) => {
@@ -897,7 +897,7 @@ const TOOLS = {
 } satisfies Record<string, ToolDef<z.ZodRawShape>>;
 
 // Check these before provider adapters can strip an unsupported constraint.
-const strictActions = ["manage_desktop_work", "complete_worker", "notify_user", "manage_thread", "manage_project", "add_project", "create_thread", "send_message", "interrupt_thread", "watch_thread", "change_theme", "mark_ready", "share_outcome", "suggest_work"] as const satisfies readonly NimisToolName[];
+export const strictActions = ["manage_desktop_work", "complete_worker", "notify_user", "manage_thread", "manage_project", "add_project", "create_thread", "send_message", "interrupt_thread", "watch_thread", "unwatch_thread", "rename_thread", "edit_checklist", "ask_user", "close_item", "change_theme", "mark_ready", "share_outcome", "suggest_work"] as const satisfies readonly NimisToolName[];
 export const strictAction = (name: string) => strictActions.some(action => action === name);
 
 export function unsupportedActionField(name: string, input: unknown) {
@@ -908,12 +908,42 @@ export function unsupportedActionField(name: string, input: unknown) {
 
 const strictTools = new Set<ToolDef<z.ZodRawShape>>([
   ...strictActions.map(name => TOOLS[name]),
-  TOOLS.snooze_thread, TOOLS.unsnooze_thread, TOOLS.edit_checklist,
+  TOOLS.snooze_thread, TOOLS.unsnooze_thread,
   TOOLS.propose_assistant_settings, TOOLS.propose_worker_role, TOOLS.change_settings, ...Object.values(slots),
 ]);
 const scheduleDefinitions = new Map<ToolDef<z.ZodRawShape>, string>(Object.entries(schedules).map(([name, tool]) => [tool, name]));
 
 export type NimisToolName = keyof typeof TOOLS;
+
+/**
+ * Skip only the ordinary Plan prompt. These are still writes for MCP purposes.
+ * Handlers enforce item/checklist ownership, question routing and privacy at execution.
+ */
+export function planWithoutApproval(self: string, fullName: string, input: Record<string, unknown>): boolean {
+  switch (fullName) {
+    case "mcp__nimis__current_thread":
+    case "mcp__nimis__list_threads":
+    case "mcp__nimis__get_thread":
+    case "mcp__nimis__list_tasks":
+    case "mcp__nimis__list_checklist":
+    case "mcp__nimis__list_dashboard":
+    case "mcp__nimis__edit_checklist":
+    case "mcp__nimis__share_outcome":
+    case "mcp__nimis__suggest_work":
+    case ASK_USER_TOOL:
+    case CLOSE_ITEM_TOOL:
+      return true;
+    case "mcp__nimis__rename_thread":
+      // Clearing the title can start a paid naming request.
+      return (input.threadId === undefined || input.threadId === self) && typeof input.title === "string" && !!input.title.trim();
+    case "mcp__nimis__watch_thread":
+    case "mcp__nimis__unwatch_thread":
+      // Replacing even an ordinary thread watch can revoke a paid follow-up.
+      return typeof input.checks === "string" && Object.keys(input).length === 1;
+    default:
+      return false;
+  }
+}
 
 /** Unfiltered registry. Parity checks must also see tools hidden from both sessions. */
 export const NIMIS_TOOL_NAMES = Object.freeze(Object.keys(TOOLS) as NimisToolName[]);

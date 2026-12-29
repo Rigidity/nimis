@@ -332,7 +332,10 @@ it("puts a result on the dashboard, and replaces its own by title", async () => 
   t.backend.dashboard.dismiss(itemId);
   expect(t.items()).toMatchObject([{ threadId: t.worker, leadId: t.lead }]);
   t.store.updateThread(t.worker, { permissionMode: "plan" });
-  await expect(share(t.worker, "More")).rejects.toThrow(/plan mode/);
+  await share(t.worker, "More");
+  expect(t.items()).toHaveLength(2);
+  t.store.updateThread(t.worker, { settledAt: 1 });
+  await expect(share(t.worker, "Late")).rejects.toThrow(/unavailable/);
 });
 
 it("takes a note on a watched thread's PR from its watcher", async () => {
@@ -349,6 +352,7 @@ const idea = { title: "Speed up the first run", why: "it reads every file twice"
 it("starts a suggestion once, as an ordinary thread with the project's defaults", async () => {
   const t = await setUp();
   await t.backend.updateProject(t.project.id, { defaults: { workspace: "local", effort: "low" } });
+  t.store.updateThread(t.worker, { permissionMode: "plan" });
   const { itemId } = await t.call(t.worker, "suggest_work", { ...idea, project: t.project.name });
   expect(t.items()).toMatchObject([{ id: itemId, projectId: t.project.id, threadId: t.worker, body: { kind: "suggestion", ...idea } }]);
   const before = t.backend.listThreads().length;
@@ -356,7 +360,15 @@ it("starts a suggestion once, as an ordinary thread with the project's defaults"
   const shown: number[] = [];
   vi.spyOn(t.backend.dashboard, "changed").mockImplementation(() => void shown.push(t.items().length));
   const { startDashboardItem } = createHandlers(t.backend, {} as never);
-  const [first, second] = await Promise.all([startDashboardItem(itemId), startDashboardItem(itemId)]) as Thread[];
+  const prompt = "Measure the first run before changing anything.";
+  await t.call(t.worker, "suggest_work", { ...idea, project: t.project.name, prompt });
+  await expect(startDashboardItem(itemId, 1)).rejects.toThrow(/suggestion changed/);
+  await expect(t.backend.dashboard.start(itemId)).rejects.toThrow(/suggestion changed/);
+  expect(turn).not.toHaveBeenCalled();
+  expect(t.backend.listThreads()).toHaveLength(before);
+  const starting = Promise.all([startDashboardItem(itemId, 2), startDashboardItem(itemId, 2)]);
+  await expect(t.call(t.worker, "suggest_work", { ...idea, project: t.project.name })).rejects.toThrow(/already starting/);
+  const [first, second] = await starting as Thread[];
   expect(turn.mock.calls[0]).toContain("The user started this work from their dashboard. Another agent wrote the text.");
   expect(second.id).toBe(first.id);
   // The page looks again once it's gone.
@@ -365,10 +377,10 @@ it("starts a suggestion once, as an ordinary thread with the project's defaults"
   expect(first).toMatchObject({ projectId: t.project.id, title: idea.title, parentId: null, startedByAgent: false, workspace: "local", effort: "low" });
   await waitFor(() => t.statusOf(first.id) === "idle", "first turn");
   // An agent wrote it, so it's never passed on as the user's own words.
-  expect(t.backend.getEvents(first.id)[0].event).toMatchObject({ kind: "user", text: idea.prompt });
+  expect(t.backend.getEvents(first.id)[0].event).toMatchObject({ kind: "user", text: prompt });
   expect(t.backend.getEvents(first.id)[0].event).not.toHaveProperty("fromUser");
   expect(t.items()).toEqual([]);
-  await expect(t.backend.dashboard.start(itemId)).rejects.toThrow(/no longer on the dashboard/);
+  await expect(t.backend.dashboard.start(itemId, 2)).rejects.toThrow(/no longer on the dashboard/);
   await expect(t.call(t.lead, "suggest_work", { ...idea, project: t.project.id })).rejects.toThrow(/already started/);
 });
 
@@ -376,9 +388,9 @@ it("keeps a suggestion that couldn't be started", async () => {
   const t = await setUp();
   const { itemId } = await t.call(t.worker, "suggest_work", { ...idea, project: t.project.id });
   vi.spyOn(t.backend, "createThread").mockRejectedValueOnce(new Error("Usage stopped."));
-  await expect(t.backend.dashboard.start(itemId)).rejects.toThrow("Usage stopped.");
+  await expect(t.backend.dashboard.start(itemId, 1)).rejects.toThrow("Usage stopped.");
   expect(t.items()).toMatchObject([{ id: itemId, state: "open" }]);
-  await expect(t.backend.dashboard.start(itemId)).resolves.toMatchObject({ title: idea.title });
+  await expect(t.backend.dashboard.start(itemId, 1)).resolves.toMatchObject({ title: idea.title });
 });
 
 it("keeps a suggestion for a project that's gone, but can't start it", async () => {
@@ -386,7 +398,7 @@ it("keeps a suggestion for a project that's gone, but can't start it", async () 
   const { id: gone } = await t.backend.addProject(makeRepo(join(t.dir, "gone")));
   const { itemId } = await t.call(t.worker, "suggest_work", { ...idea, project: gone });
   await t.backend.removeProject(gone);
-  await expect(t.backend.dashboard.start(itemId)).rejects.toThrow("Its project was removed from Nimis.");
+  await expect(t.backend.dashboard.start(itemId, 1)).rejects.toThrow("Its project was removed from Nimis.");
   expect(t.items()).toMatchObject([{ id: itemId, projectName: "gone" }]);
 });
 
@@ -395,14 +407,14 @@ it.each(["there", "deleted"])("starts one from a hidden thread hidden, with that
   t.backend.setHideFromComputers(t.worker, true);
   const { itemId } = await t.call(t.worker, "suggest_work", { ...idea, project: t.project.id });
   if (now === "deleted") await t.backend.deleteThread(t.worker, false);
-  expect(t.store.isHiddenFromComputers((await t.backend.dashboard.start(itemId)).id)).toBe(true);
+  expect(t.store.isHiddenFromComputers((await t.backend.dashboard.start(itemId, 1)).id)).toBe(true);
 });
 
 it("starts a visible thread's suggestion hidden only while some thread is, as its title says what was suggested", async () => {
   const t = await setUp();
   const begin = async (title: string) => {
     const { itemId } = await t.call(t.worker, "suggest_work", { ...idea, title, project: t.project.id });
-    return t.store.isHiddenFromComputers((await t.backend.dashboard.start(itemId)).id);
+    return t.store.isHiddenFromComputers((await t.backend.dashboard.start(itemId, 1)).id);
   };
   expect(await begin("Before")).toBe(false);
   t.backend.setHideFromComputers(t.lead, true);

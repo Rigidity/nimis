@@ -190,7 +190,7 @@ import { lastLook, latestReply } from "./dashboardPage";
 import { HEADLINE_PROMPT, headlineInput, readHeadline, replyHeadline } from "@shared/headline";
 import type { WatchEvent, WatchNews } from "./watches";
 import type { RemovedFeature } from "@shared/removed";
-import { ASK_USER_TOOL, CLOSE_ITEM_TOOL, COMPLETE_WORKER_TOOL, nimisMcp, RELAUNCH_TOOL } from "./mcp";
+import { ASK_USER_TOOL, CLOSE_ITEM_TOOL, COMPLETE_WORKER_TOOL, nimisMcp, planWithoutApproval, RELAUNCH_TOOL } from "./mcp";
 import { CUSTOM_APP, EDITORS, openPresets, TERMINALS } from "@shared/openIn";
 import { rolePrompt, templatesFor, type PromptTemplate, type TemplateInput } from "@shared/templates";
 import { type BrowserNavigation, type BrowserRect, type BrowserState, type BrowserViewport, type BulkTitleResult, isBrowserViewport, type LiveTasks, type LostTask, MAX_VIEWPORT_WIDTH, type ProviderUsage, SESSION_OUTLIVED_QUIT, type TaskEvent, type TaskType, MIN_VIEWPORT_WIDTH } from "@shared/types";
@@ -6594,10 +6594,11 @@ export class Backend {
         sessionInstructions: { given: this.store.sessionInstructions(threadId), record: (fingerprint) => this.store.setSessionInstructions(threadId, fingerprint) },
         requestApproval: (toolName, input, toolUseId, reason, signal, agentId, safetyCheck, userOnly) =>
           // The relaunch tool asks the user itself, once it knows what it would relaunch into (see relaunchApp).
-          // Only a guarded completion request can run without an ordinary cleanup prompt.
-          (toolName === RELAUNCH_TOOL && !safetyCheck && !userOnly) ||
-          // Dashboard questions only use text and images already in this thread. Asking first would stop the thread to ask whether it may ask.
-          ((toolName === COMPLETE_WORKER_TOOL || toolName === ASK_USER_TOOL || toolName === CLOSE_ITEM_TOOL) && !agentId && !safetyCheck && !userOnly && this.store.getThread(threadId)?.permissionMode !== "plan")
+          !safetyCheck && !userOnly && (toolName === RELAUNCH_TOOL || (agentId === undefined && (
+            this.store.getThread(threadId)?.permissionMode === "plan"
+              ? planWithoutApproval(threadId, toolName, input)
+              : toolName === COMPLETE_WORKER_TOOL || toolName === ASK_USER_TOOL || toolName === CLOSE_ITEM_TOOL
+          )))
             ? Promise.resolve({ allow: true, input })
             : this.requestApproval(threadId, toolName, input, toolUseId, reason, signal, agentId, safetyCheck, userOnly)
               .finally(() => this.slotRuns.decided(threadId, toolUseId)),
@@ -10467,7 +10468,7 @@ export class Backend {
   }
 
   editChecklist(self: string, add: string[], remove: number[], update: Pick<ChecklistItem, "id" | "text">[] = []): ChecklistChange {
-    const thread = this.activeCaller(self, true);
+    const thread = this.activeCaller(self, "personal");
     const change = this.store.editChecklist(this.checklistOwner(thread), add, remove, this.now(), update);
     this.trackingChanged(self);
     return change;
@@ -10558,9 +10559,10 @@ export class Backend {
     if (this.store.getThread(threadId)?.assistant) this.emit({ type: "assistant-tracking-changed", threadId });
   }
 
-  activeCaller(id: string, write = false) {
+  // Personal writes keep the transition guard but are also available in Plan.
+  activeCaller(id: string, write: boolean | "personal" = false) {
     const thread = this.mustThread(id);
-    if (write && thread.permissionMode === "plan") {
+    if (write === true && thread.permissionMode === "plan") {
       throw new Error("Thread unavailable for this action: your thread is in plan mode. The user can switch it out of plan mode.");
     }
     if (this.quitting || this.deleting.has(id) || thread.settledAt !== null || this.interrupted.has(id)

@@ -1,4 +1,5 @@
 import { dashboardAction, type DashboardAction, type ReplyInput } from "@shared/dashboardReview";
+import type { Suggestion } from "./notes";
 import type { CardItem } from "../cardAnswer";
 import { errorText, UNREACHABLE } from "../errors";
 
@@ -42,12 +43,14 @@ export async function submit(threadId: string, input: ReplyInput) {
   }
 }
 
-export async function startItem(start: string, card?: CardItem) {
+export async function startItem(item: Suggestion | CardItem) {
+  const { id: start, revision } = item;
+  const card = "reply" in item ? item : undefined;
   if (local.some(a => "start" in a ? a.start === start : "card" in a && a.card.id === start)) return;
   const action = card ? { card, detail: "Starting thread…", status: "sending" as const } : { start, status: "sending" as const };
   show([...local, action]);
   try {
-    const thread = await window.nimis.startDashboardItem(start);
+    const thread = await window.nimis.startDashboardItem(start, revision);
     show(local.map(a => a === action ? { ...action, status: "sent" } : a));
     return thread;
   } catch (error) {
