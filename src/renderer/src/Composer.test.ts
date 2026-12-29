@@ -14,10 +14,10 @@ vi.mock("@/components/ai-elements/prompt-input", async (original) => ({
 vi.mock("./drafts", async (original) => ({ ...(await original<object>()), readDraft: () => ({ text }), useDraft: () => [text, () => {}, ""] }));
 
 const sendMessage = vi.fn(async () => {});
-async function render() {
+async function render(quotes: object[] = []) {
   vi.stubGlobal("window", { nimis: { sendMessage }, addEventListener() {}, removeEventListener() {}, matchMedia: () => ({ matches: false, addEventListener() {}, removeEventListener() {} }) });
   const { Composer } = await import("./Composer");
-  renderToStaticMarkup(createElement(Composer, { threadId: "t", provider: "claude", permissionMode: "auto", effort: "medium", model: null, sessionId: "s", queue: null, quotes: [], removeQuotes() {},
+  renderToStaticMarkup(createElement(Composer, { threadId: "t", provider: "claude", permissionMode: "auto", effort: "medium", model: null, sessionId: "s", queue: null, quotes, removeQuotes() {},
     busy: true, joinsTurn: true, settingUp: false, waiting: false, canSend: true, placeholder: "", textareaRef: createRef(), voice: false, readAloud: false, assistant: false, dropZone: createRef() } as never));
 }
 
@@ -44,4 +44,7 @@ it("doesn't say a slash command will join the turn", async () => {
   text = "/context";
   await render();
   expect(joins(children)).toBe(false);
+  // After a quote it's no command.
+  await render([{ path: "a.ts", start: 1, lines: ["x"] }]);
+  expect(joins(children)).toBe(true);
 });

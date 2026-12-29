@@ -113,6 +113,24 @@ it("doesn't mark what Send now keeps", async () => {
   expect(() => t.backend.resendMessage(t.id, t.sent("follow-up").uuid!)).toThrow(/isn't marked as unread/);
 });
 
+it.each([true, false])("keeps what the user wrote first in the queue if another agent stops the turn (paused: %s)", async (pauseQueue) => {
+  const t = await start(["hello"]);
+  const [lead] = t.idle;
+  t.backend.sendMessage(t.id, "a new assignment", lead);
+  await t.steerFrom(lead, "the lead's own");
+  t.backend.sendUserMessage(t.id, "do not push", undefined, false, undefined, true);
+  t.backend.sendUserMessage(t.id, "and use tabs", undefined, false, undefined, true);
+  await t.backend.interruptThread(t.id, { fromThread: lead, pauseQueue });
+  if (pauseQueue) {
+    await waitFor(() => t.statusOf(t.id) === "idle", "the stop");
+    expect(t.queued(t.id)).toEqual(["do not push", "and use tabs", "a new assignment"]);
+    expect(t.backend.queuedResends(t.id)).toEqual(["do not push", "and use tabs"].map((text) => t.sent(text).uuid));
+    return;
+  }
+  await waitFor(() => t.queued(t.id).length === 0 && t.statusOf(t.id) === "idle", "the queue");
+  expect(t.messages().slice(-3).map(({ text, fromUser, resends }) => [text, fromUser, !!resends])).toEqual([["do not push", true, true], ["and use tabs", true, true], ["a new assignment", undefined, false]]);
+});
+
 it("tells the thread that sent it after a usage stop too", async () => {
   const t = await start(["hello"]);
   const [sender] = t.idle;

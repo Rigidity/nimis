@@ -142,7 +142,7 @@ export const Composer = memo(function Composer({
             {assistant && voice && <VoiceConversationControl threadId={threadId} busy={busy} waiting={waiting} readAloud={readAloud} disabled={!canSend} />}
             <VoiceInput assistant={assistant} enabled={voice && !conversing} disabled={!canSend || guard.sending} context={{ threadId }} draftKey={threadDraftKey(threadId)} onText={insertIntoDraft(textareaRef, draft, setDraft)} />
             <AttachButton disabled={!canSend || guard.sending} />
-            <ComposerSend key={turn} turnBoundary={turnBoundary} queue={queue} keepStop={!!activeSettings && activeSettings.permissionMode !== permissionMode} threadId={threadId} busy={busy} joinsTurn={joinsTurn && !isSlashCommand(draft.trim())} sending={guard.sending} canSend={canSend && !guard.sending} hasText={!!draft.trim() || quotes.length > 0} />
+            <ComposerSend key={turn} turnBoundary={turnBoundary} queue={queue} keepStop={!!activeSettings && activeSettings.permissionMode !== permissionMode} threadId={threadId} busy={busy} joinsTurn={joinsTurn && (quotes.length > 0 || !!reply || !isSlashCommand(draft.trim()))} sending={guard.sending} canSend={canSend && !guard.sending} hasText={!!draft.trim() || quotes.length > 0} />
           </div>
         </PromptInputFooter>
       </PromptInput>

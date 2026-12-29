@@ -123,6 +123,17 @@ describe("messages the user writes while a turn runs", () => {
     expect([...t.backend.unreadMessages(t.id, 0).values()]).toMatchObject([{ resent: true }]);
   });
 
+  it("don't say so once read because an earlier turn left a call unfinished", async () => {
+    const t = await busy();
+    const add = (...events: object[]) => { for (const event of events) t.store.appendEvent(t.id, event as never); };
+    const call = (id: string) => ({ kind: "reply", blocks: [{ type: "tool", id, name: "Bash", input: {} }] });
+    add(call("left"), { kind: "turn-end", ok: false, durationMs: 0, turns: 1, sessionCostUsd: null, answers: [] });
+    t.say("use tabs");
+    add(call("done"), { kind: "tool-results", results: [{ toolId: "done" }] });
+    t.backend["stopProviderWork"]({ provider: "claude", percent: 90, window: { id: "seven_day", utilization: 95, resetsAt: null }, liftsAt: null } as never);
+    expect(t.backend.unreadMessages(t.id, 0).size).toBe(0);
+  });
+
   it("say so too if the first of them joined a turn the session had started by itself", async () => {
     const t = await busy();
     t.store.appendEvent(t.id, { kind: "turn-end", ok: true, durationMs: 0, turns: 1, sessionCostUsd: null, answers: [t.backend["pending"].get(t.id)![0].uuid] });
@@ -397,6 +408,18 @@ describe("CI news while a turn runs", () => {
     t.release();
   });
 
+  it("waits behind anything the user queued, which can say not to push", async () => {
+    const t = await watching();
+    t.about();
+    t.backend.sendUserMessage(t.self, "do not push");
+    t.deliver(t.ci);
+    t.deliver(t.checks("Checks passed on acme/app@main."));
+    expect(t.steered()).toEqual([]);
+    expect(t.queued()[0]).toBe("do not push");
+    expect(t.queued()).toHaveLength(2);
+    t.release();
+  });
+
   it("waits for the user at the usage stop", async () => {
     const t = await watching();
     vi.spyOn(t.backend as unknown as { stopped(): object }, "stopped").mockReturnValue({ provider: "claude", percent: 90, window: { id: "seven_day", utilization: 95 }, liftsAt: null });
@@ -549,7 +572,7 @@ describe("notes that joined a turn which ends before they're read", () => {
     const { number } = t.pr(id);
     t.github.setStatus("acme/app", number, { checks: "failing", failed: [{ name: "unit-tests", url: null, summary: null }], running: 0 });
     await t.backend.refreshLinks(id);
-    const joins = vi.spyOn(t.backend as unknown as { canJoinTurn(): boolean }, "canJoinTurn").mockReturnValue(false);
+    const joins = vi.spyOn(t.backend as unknown as { newsCanJoin(): boolean }, "newsCanJoin").mockReturnValue(false);
     t.github.setStatus("acme/app", number, { review: "changes-requested", unresolved: 2 });
     await t.backend.refreshLinks(id);
     joins.mockRestore();

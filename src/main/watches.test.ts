@@ -7,6 +7,7 @@ import { groupThreadUpdates, parseThreadNews } from "../renderer/src/parseThread
 import { createHandlers } from "./api";
 import { FakeSpeech } from "../sandbox/fakeSpeech";
 import { holdNextTurn, makeBackend, waitFor } from "../test/helpers";
+import { feedSdk } from "../test/sdkEvents";
 import { watchNoteLines } from "@shared/watchNote";
 import { rollbackPoints } from "@shared/rollback";
 import { isBusy, type Thread, type ThreadEvent } from "@shared/types";
@@ -58,6 +59,19 @@ describe("direct turns on watched threads", () => {
     // Other watchers hear it all, as before.
     await waitFor(() => t.notes(t.self).join("").includes("PRIVATE"), "the full report");
     release();
+  });
+
+  it("tells an assistant once of a joined assignment, though the session starts another turn by itself", async () => {
+    const t = await watchedWorker();
+    t.send("the assignment", false);
+    t.backend.sendUserMessage(t.worker, "PRIVATE steer", undefined, false, undefined, true);
+    await waitFor(() => t.notes(t.assistant).length === 1 && t.idle(t.worker) && t.idle(t.assistant), "the bare report");
+    feedSdk(t.backend, t.worker, { type: "assistant", uuid: "own", session_id: "s", message: { content: [{ type: "text", text: "PRIVATE more" }] } });
+    await waitFor(() => t.statusOf(t.worker) === "running", "its own turn");
+    feedSdk(t.backend, t.worker, { type: "result", subtype: "success", is_error: false });
+    await waitFor(() => t.statusOf(t.worker) === "idle", "its end");
+    await sleep(50);
+    expect(t.notes(t.assistant)).toHaveLength(1);
   });
 
   it("counts another thread's message as the user's once they edited it", async () => {
@@ -1457,6 +1471,22 @@ describe("thread watches", () => {
       return { ...t, worker, end };
     }
     const RUNNING = "A background command is still running.";
+
+    it("has an assistant told once of an assignment the user wrote into", async () => {
+      let end!: () => void;
+      const t = await setUp(20, undefined, () => new Promise<void>((resolve) => { end = resolve; }), () => true, { backgroundCommandWaitMs: 1000, ownTurnWaitMs: 50 });
+      const assistant = (await t.backend.createAssistant({ permissionMode: "auto" })).id;
+      const worker = await t.start("hello");
+      t.backend.watchThread(assistant, worker, ALL);
+      t.backend.sendMessage(worker, "background", assistant);
+      t.backend.sendUserMessage(worker, "use tabs", undefined, false, undefined, true);
+      await waitFor(() => t.notes(assistant).length === 1, "the note");
+      expect(t.notes(assistant)[0]).toContain(`finished. ${RUNNING}`);
+      end();
+      await waitFor(() => !t.backend["hasActiveTasks"](worker) && t.idle(worker), "the command's end");
+      await sleep(200);
+      expect(t.notes(assistant)).toHaveLength(1);
+    });
 
     it("has the thread reported finished after a few minutes, once", async () => {
       const t = await withServer(false);

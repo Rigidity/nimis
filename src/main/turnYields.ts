@@ -37,10 +37,12 @@ export interface Left {
 export class Steps {
   private calls = new Set<string>();
 
-  /** Whether `event`, the next one, ends a step. */
+  /** Whether `event`, the next one, ends a step, if only as its turn ends. */
   ended(event: ThreadEvent): boolean {
     // Calls that a turn or session left unfinished never return.
-    if (event.kind === "turn-end" || event.kind === "error" || event.kind === "resumed") this.calls.clear();
+    const ended = event.kind === "turn-end" && !event.agent;
+    if (ended || event.kind === "error" || event.kind === "resumed") this.calls.clear();
+    if (ended) return true;
     if (event.kind === "reply" && !event.agent) for (const b of event.blocks) if (b.type === "tool") this.calls.add(b.id);
     if (event.kind !== "tool-results" || event.agent) return false;
     for (const { toolId } of event.results) this.calls.delete(toolId);

@@ -127,7 +127,7 @@ Messages steered in meanwhile appear right away, but Claude only reads them once
 
 ### Messages a stop left unread
 
-A message the agent never read because the turn was stopped, crashed or reached the usage stop says **Not read** under it. Nothing sends it again by itself. **Send again** sends it as it was, with its files, and at the end of the queue if the thread is busy. If another thread sent it, it still counts as that thread's message, not yours. A next step you chose on the dashboard still counts as your choice. Answers from [the dashboard](dashboard.md) are sent again or changed there, on the computer the thread is on. The dashboard has them as you gave them there, without edits you made in the queue. Updates from Nimis and scheduled messages are labeled too, but can't be sent again. An update on checks or a pull request that had [joined the turn](#writing-while-an-agent-works) comes again. After **Stop**, one on checks can start a new turn at once. **Stop and pause** holds it.
+A message the agent never read because the turn was stopped, crashed or reached the usage stop says **Not read** under it. Nothing sends your message again by itself, unless another thread’s agent stopped the turn: then it goes back to the front of the queue. **Send again** sends it as it was, with its files, and at the end of the queue if the thread is busy. If another thread sent it, it still counts as that thread's message, not yours. A next step you chose on the dashboard still counts as your choice. Answers from [the dashboard](dashboard.md) are sent again or changed there, on the computer the thread is on. The dashboard has them as you gave them there, without edits you made in the queue. Updates from Nimis and scheduled messages are labeled too, but can't be sent again. An update on checks or a pull request that had [joined the turn](#writing-while-an-agent-works) comes again. After **Stop**, one on checks can start a new turn at once. **Stop and pause** holds it.
 
 When Nimis quotes the conversation to the agent, for example after a compaction or a switch to another provider, it leaves an unread message out and only says that one was discarded, and when it was sent.
 
@@ -142,7 +142,7 @@ A message is only labeled when Nimis knows it wasn't read:
 
 What you send to a working thread joins the current turn by default. The agent reads it after its current step and carries on, so corrections and follow-ups don't wait for the turn to end. Dictated messages, hands-free conversations and comments on changes work the same way. Messages from the [voice shortcut](voice.md) wait for a turn of their own. If Claude is only watching CI, with `gh pr checks --watch` say, that moves to the background so it can read your message. Once sent, a message can't be edited or withdrawn. If you stop the turn before the agent reads it, it's marked [Not read](#messages-a-stop-left-unread) and you can send it again.
 
-**To start something separate**, choose **Queue for after this turn** beside **Send** (**Queue** on a phone), or press Option-Return (Alt+Enter on Windows and Linux). It waits in the queue for a turn of its own. Later corrections still go to the current turn ahead of it, so if you change your mind, edit or remove it in the queue. To add it to the current turn after all, choose **Send** on it, then **Steer**.
+**To start something separate**, choose **Queue for after this turn**, the list icon near **Send** (**Queue** on a phone), or press Option-Return (Alt+Enter on Windows and Linux). It waits in the queue for a turn of its own. Later corrections still go to the current turn ahead of it, so if you change your mind, edit or remove it in the queue. To add it to the current turn after all, choose **Send** on it, then **Steer**.
 
 A message waits in the queue anyway when:
 
@@ -155,9 +155,9 @@ A message waits in the queue anyway when:
 
 **[Dashboard](dashboard.md) replies about a pull request, including Ship,** and answers to dashboard questions join the turn too. Replies to results and suggested work wait, since they can start something else.
 
-**Some updates from Nimis join as well:** checks the thread asked to watch, CI on a pull request the turn is already about, and, if you have [threads told about PR problems](github.md#automatic-base-conflict-resolution), news on a pull request the thread itself is working on. Other updates and other agents' new assignments wait. An update waiting at the end of the queue isn't repeated if exactly the same one arrives again.
+**Some updates from Nimis join as well:** checks the thread asked to watch, CI on a pull request the turn is already about, and, if you have [threads told about PR problems](github.md#automatic-base-conflict-resolution), news on a pull request the thread itself is working on. Other updates and other agents' new assignments wait. None of them join while a message of yours waits in the queue. An update waiting at the end of the queue isn't repeated if exactly the same one arrives again.
 
-If you write into a turn an assistant started, the assistant hears that it finished, failed or was stopped, but not what was said. If work it left running goes on in the background, the assistant hears once that's over, unless you write again before then.
+If you write into a turn an assistant started, the assistant hears that it finished, failed or was stopped, but not what was said. If work it left running goes on in the background, the assistant hears once that's over, or after five minutes if only a command still runs, unless you write again before then.
 
 A message to a [linked computer's thread](linked-devices.md#using-threads-on-another-computer) has separate **Steer** and **Queue** buttons instead.
 

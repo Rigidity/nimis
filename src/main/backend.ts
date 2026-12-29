@@ -889,10 +889,15 @@ export class Backend {
       && this.store.listQueue(id).every(({ origin }) => !origin?.current && !origin?.dashboard);
   }
 
+  /** Whether news can too. Never ahead of anything the user has waiting, which can be to leave the PR alone. */
+  private newsCanJoin(id: string): boolean {
+    return this.canJoinTurn(id) && !this.store.listQueue(id).some((m) => m.fromUser || m.directEdit);
+  }
+
   /** News of checks the thread asked about itself, or of CI on a PR its turn is already about. */
   private newsJoinsTurn(id: string, items: WatchItem[]): boolean {
     const about = this.turnWatchTargets(id);
-    return this.canJoinTurn(id) && !this.awaitingPrReport(id) && items.every(({ checks, event, update }) => checks
+    return this.newsCanJoin(id) && !this.awaitingPrReport(id) && items.every(({ checks, event, update }) => checks
       || (event === "pr-ci" && about.some(({ worker, pr }) => worker === update?.id && (!pr || pr === prIdentity(update.rollup?.ref ?? null)))));
   }
 
@@ -1772,7 +1777,7 @@ export class Backend {
     // Claude Code reads what's sent into a turn once its step ends, so with none ended since, it didn't. A reply can
     // have been under way already, and one sent before that turn ended can have begun this one. Codex reads it at once.
     const steps = new Steps();
-    const step = events.filter(({ event: e }) => (e.kind === "turn-end" && !e.agent) || steps.ended(e)).at(-1)?.seq ?? 0;
+    const step = events.filter(({ event: e }) => steps.ended(e)).at(-1)?.seq ?? 0;
     // The first was read as the turn began, unless it joined one that the session had started by itself.
     const began = inOwnTurn(events.slice(0, events.findIndex(({ event: e }) => e.kind === "user" && e.uuid === unanswered[0]))) ? undefined : unanswered[0];
     const unread = this.store.getThread(threadId)?.provider !== "claude" ? [] : events.flatMap(({ seq, event: e }) =>
@@ -1797,6 +1802,22 @@ export class Backend {
         console.error("Couldn't put back unread news:", err);
       }
     }
+  }
+
+  /** Another agent can't discard what the user said by stopping the turn: that goes first in the queue, as if they had sent it again. */
+  private queueUsersFirst(threadId: string, unread: string[]): void {
+    const ids = unread.flatMap((uuid) => {
+      const message = this.store.userEvent(threadId, uuid);
+      // Answers go back to the dashboard.
+      if (!message?.fromUser || message.dashboardAnswers) return [];
+      const { text, attachments = [], plainNames, directEdit } = message, id = randomUUID();
+      this.store.enqueue({ id, threadId, text, attachments, createdAt: Date.now(), fromUser: true, ...(directEdit && { directEdit }), origin: { resends: uuid, ...(plainNames && { plainNames }) } });
+      if (requeueAction(this.store, threadId, uuid, id)) this.dashboard.changed();
+      return [id];
+    });
+    if (!ids.length) return;
+    this.store.reorderQueue(threadId, ids);
+    this.emitQueue(threadId);
   }
 
   /** What a thread waiting to be resumed says it was cut off by, if it's not resumed after all. */
@@ -7201,6 +7222,7 @@ export class Backend {
     if (own && record.kind === "turn-end" && this.pendingStops.has(threadId)) this.unreadAnswers(threadId, record.answers);
     if (own && record.kind === "turn-end" && record.unstarted) this.dashboard.unread(record.answers ?? []);
     if (own && record.kind === "turn-end") this.endSteeredNews(threadId, record.answers ?? [], record.unread);
+    if (own && record.kind === "turn-end" && record.unread && this.pendingStops.has(threadId) && this.stoppedBy.has(threadId)) this.queueUsersFirst(threadId, record.unread);
     const supplied: MemoryReceipt[] = [];
     if (own && record.kind === "turn-end" && record.ok) {
       // Stop can close unconfirmed steers as answered even on a successful Codex result.
@@ -9883,8 +9905,8 @@ export class Backend {
       resuming: (id) => this.resumes.has(id),
       handingOff: (id) => this.handoffs.has(id),
       canTakeNote: (thread) => this.canTakeNote(thread),
-      canJoinTurn: (id) => this.canJoinTurn(id),
-      sendNote: (id, text, unread) => this.sendNimisNote(id, text, undefined, { steer: this.canJoinTurn(id), unread }),
+      canJoinTurn: (id) => this.newsCanJoin(id),
+      sendNote: (id, text, unread) => this.sendNimisNote(id, text, undefined, { steer: this.newsCanJoin(id), unread }),
       startReview: (id, text, changes) => this.startReview(id, text, changes),
       appendEvent: (id, event) => void this.appendEvent(id, event),
       emitThread: (id) => this.emitThread(id),
@@ -10870,6 +10892,7 @@ export class Backend {
       if (news.kind !== "finished" && news.kind !== "stopped") return;
       origin.commandReported = true;
       this.tellBeforeWorkEnds(threadId, { ...news, commandRunning: true }, stoppedBy);
+      this.joinedTurns.delete(threadId);
     }, this.options.backgroundCommandWaitMs ?? BACKGROUND_COMMAND_WAIT_MS);
     timer.unref?.();
     this.commandWaits.set(threadId, { origin, timer });
