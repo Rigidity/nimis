@@ -68,3 +68,25 @@ it("finds each literal occurrence and the exact reply block outside the mounted 
   expect(findInChat(items, "missing").count).toBe(0);
   expect(turnEntries(items, new Set(["1"]), false)).toMatchObject([{ key: "1", preview: "[A]+" }]);
 });
+
+it("keeps a resend that starts a turn but excludes steers into resumed and self-started turns", () => {
+  expect(turns(stored(user("a"), user("b"),
+    { kind: "resumed", uuid: "resume", covers: ["a"], resends: ["b"] },
+    user("steer"), end(["resume", "steer"]), end(["b"]),
+    { kind: "reply", blocks: [{ type: "text", text: "Background report" }] },
+    user("also a steer"), end(["also a steer"])))).toEqual(["b", "a"]);
+});
+
+it("shows user edits to dashboard messages but leaves unedited answer wrappers out", () => {
+  const dashboardAnswers = [{ answerId: "a", itemId: "i", kind: "answer" as const, question: "Which?", answer: "B" }];
+  expect(turns(stored({ kind: "user", text: "wrapper", dashboardAnswers }, end(),
+    { kind: "user", text: "My edit", directEdit: true, dashboardAnswers }))).toEqual(["My edit"]);
+});
+
+it("counts visible link labels, formatted phrases and code without indexing a hidden link destination", () => {
+  const items = buildItems(stored({ kind: "reply", blocks: [{ type: "text",
+    text: "[API](https://api.example) then API. Deploy **now**. Use `a.*b`." }] }));
+  expect(findInChat(items, "api").at(1)).toMatchObject({ occurrences: 2, occurrence: 1, offset: 9 });
+  expect(findInChat(items, "deploy now").count).toBe(1);
+  expect(findInChat(items, "a.*b").count).toBe(1);
+});

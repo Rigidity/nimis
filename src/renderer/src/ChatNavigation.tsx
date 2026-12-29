@@ -20,7 +20,9 @@ export function useChatNavigation(items: Item[], external: MessageFocus | undefi
   const reset = local && (local.external !== external || (child && child !== openAgent));
   const query = local?.query ?? "";
   const term = query.trim();
-  const results = useMemo(() => findInChat(items, term), [items, term]);
+  const searching = !!term;
+  const replies = useMemo(() => new Map<string, string>(), [searching]);
+  const results = useMemo(() => findInChat(items, term, replies), [items, term, replies]);
   const { count } = results;
   // Start at the newest match. Keep that selection as new replies arrive.
   const index = Math.min(local?.index ?? count - 1, count - 1);
@@ -30,8 +32,10 @@ export function useChatNavigation(items: Item[], external: MessageFocus | undefi
   // Keep the focus object stable on live updates so they don't pull the reader back.
   const key = match?.key;
   const occurrence = match?.occurrence;
-  const found = useMemo(() => key && occurrence !== undefined
-    ? { seq: parseInt(key, 10), match: { key, occurrence, query: term } } : undefined, [key, occurrence, term, local]);
+  const occurrences = match?.occurrences;
+  const found = useMemo(() => key && occurrence !== undefined && occurrences
+    ? { seq: parseInt(key, 10), match: { key, occurrence, occurrences, query: term } } : undefined,
+    [key, occurrence, occurrences, term, local]);
   return {
     target: local ? found ?? local.focus : external,
     jump: (focus: MessageFocus) => setLocal({ external, focus }),
@@ -52,6 +56,7 @@ export function ChatNavigation({ nav, items, events, incomplete }: {
   incomplete: boolean;
 }) {
   const input = useRef<HTMLInputElement>(null);
+  const jumping = useRef(false);
   const [open, setOpen] = useState(false);
   const [includeThreads, setIncludeThreads] = useState(false);
   const [limit, setLimit] = useState(PAGE);
@@ -82,7 +87,10 @@ export function ChatNavigation({ nav, items, events, incomplete }: {
               <History /><span className="@max-[22rem]:hidden">Turns</span>
             </Button>
           </PopoverTrigger>
-          <PopoverContent align="start" aria-label="Turn timeline" className="flex max-h-[min(32rem,var(--radix-popover-content-available-height))] w-96 max-w-[94vw] flex-col p-0">
+          <PopoverContent onCloseAutoFocus={event => {
+            if (jumping.current) event.preventDefault();
+            jumping.current = false;
+          }} align="start" aria-label="Turn timeline" className="flex max-h-[min(32rem,var(--radix-popover-content-available-height))] w-96 max-w-[94vw] flex-col p-0">
             <div className="border-b px-4 pt-3">
               <h2 className="text-sm font-semibold">Turn timeline</h2>
               <label className="flex min-h-10 cursor-pointer items-center gap-2 text-sm">
@@ -94,7 +102,7 @@ export function ChatNavigation({ nav, items, events, incomplete }: {
               {!entries.length && <p className="p-3 text-sm text-muted-foreground">{includeThreads ? "No turns started by you or another thread." : "No turns started by you."}</p>}
               {entries.slice(0, limit).map(entry => (
                 <button type="button" key={entry.key} className="flex w-full gap-3 rounded-md px-3 py-2 text-left hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
-                  onClick={() => { setOpen(false); nav.jump({ seq: Number(entry.key) }); }}>
+                  onClick={() => { jumping.current = true; setOpen(false); nav.jump({ seq: Number(entry.key), turn: true }); }}>
                   <span className={entry.other ? "mt-1 size-2 shrink-0 rounded-full border border-info" : "mt-1 size-2 shrink-0 rounded-full bg-info"} />
                   <span className="min-w-0 flex-1">
                     <span className="flex justify-between gap-2 text-xs text-muted-foreground">

@@ -321,7 +321,7 @@ function ScrollMemory({ threadId, from }: { threadId: string; from: number }) {
 }
 
 /** A message to show in a thread: the event it was stored in. A new object each time it's asked for. */
-export type MessageFocus = { seq: number; source?: Source; match?: MatchTarget };
+export type MessageFocus = { seq: number; source?: Source; turn?: true; match?: MatchTarget };
 
 const FOCUS_RING = ["rounded-lg", "ring-2", "ring-info/50", "ring-offset-4", "ring-offset-background"];
 
@@ -333,10 +333,11 @@ function ScrollToMessage({ focus }: { focus: MessageFocus | undefined }) {
   const { scrollRef, moveTo } = useConversation();
   useLayoutEffect(() => {
     const scroller = scrollRef.current;
-    const block = focus?.source?.reveal ? focus.source.key : focus?.match?.key.includes(".") ? focus.match.key : null;
-    const el = focus && scroller?.querySelector<HTMLElement>(block
+    if (!scroller || !focus) return;
+    const block = focus.source?.reveal ? focus.source.key : focus.match?.key.includes(".") ? focus.match.key : null;
+    const el = scroller.querySelector<HTMLElement>(block
       ? `[data-source="${block}"]` : `[data-seq="${focus.seq}"]`);
-    if (!scroller || !el) return;
+    if (!el) return;
     const place = () => {
       const range = focus.match && matchRange(el, focus.match);
       if (range && CSS.highlights) CSS.highlights.set("chat-match", new Highlight(range));
@@ -350,14 +351,14 @@ function ScrollToMessage({ focus }: { focus: MessageFocus | undefined }) {
     // Again once the markdown inside it and above it has had a frame to lay out.
     const frame = requestAnimationFrame(() => {
       place();
-      if (focus?.source) {
+      if (focus.source || focus.turn) {
         el.tabIndex = -1;
         el.focus({ preventScroll: true });
       }
     });
     // The bubble, not the row: a user's message is narrower than the row it's in, and its text comes
     // after any attachments. Not a reply's forks, which come after its text.
-    const ringed = focus?.source ? el : [...el.children].findLast((child) => !child.hasAttribute("data-unringed")) ?? el;
+    const ringed = focus.source ? el : el.querySelector(":scope > [data-quotable]") ?? [...el.children].findLast((child) => !child.hasAttribute("data-unringed")) ?? el;
     ringed.classList.add(...FOCUS_RING);
     const timer = setTimeout(() => ringed.classList.remove(...FOCUS_RING), 2000);
     return () => {
@@ -633,7 +634,7 @@ export const Timeline = memo(function Timeline({
   const { target } = nav;
   const focus = target?.source?.agent ? undefined : target;
   const focusRow = useMemo(() => {
-    const row = focus?.source?.row;
+    const row = focus?.match?.key ?? focus?.source?.row;
     if (row) return timeline.items.findIndex(i => i.key === row);
     return focus ? rowOfMessage(timeline.items, focus.seq) : -1;
   }, [focus, timeline.items]);
@@ -642,7 +643,7 @@ export const Timeline = memo(function Timeline({
   if (loaded && focus !== shownFocus && (!focus || focusRow >= 0)) {
     setShownFocus(focus);
     if (focus && !focus.source && intermediateText !== "show") {
-      const ids = timeline.items.flatMap((item) =>
+      const ids = (focus.match ? [timeline.items[focusRow]] : timeline.items).flatMap((item) =>
         item.kind === "assistant-text" && Number.parseInt(item.key, 10) === focus.seq ? [disclosureId(item)] : []);
       if (ids.length) ctx.reveal(ids, true);
     }

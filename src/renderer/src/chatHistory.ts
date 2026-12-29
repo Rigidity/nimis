@@ -1,3 +1,5 @@
+import type { Nodes } from "mdast";
+import { parseReply } from "@shared/speakable";
 import { ownWords } from "@shared/messageRefs";
 import type { StoredEvent } from "@shared/types";
 import { threadNews } from "./parseThreadNews";
@@ -11,11 +13,11 @@ import { describeInput } from "./turnTrigger";
  */
 export function turnStarts(events: readonly StoredEvent[]): Set<string> {
   const starts = new Set<string>();
-  let pending: { key: string; uuid?: string }[] = [];
+  let pending: { key?: string; uuid?: string }[] = [];
   const finish = (answers?: string[], skip = false) => {
     const ids = answers && new Set(answers);
     const first = pending.find(m => !ids || !m.uuid || ids.has(m.uuid));
-    if (first && !skip) starts.add(first.key);
+    if (first?.key && !skip) starts.add(first.key);
     pending = ids ? pending.filter(m => m.uuid && !ids.has(m.uuid)) : [];
   };
   for (const { seq, event } of events) {
@@ -29,7 +31,21 @@ export function turnStarts(events: readonly StoredEvent[]): Set<string> {
       case "error":
         if (event.during === "setup" || event.cutOff || event.closes) finish(event.closes, event.during === "setup");
         break;
-      case "resumed":
+      case "reply":
+        // A session can start its own turn to report a background task. A later steer
+        // doesn't start it, even when it is the only input named by the result.
+        if (!event.agent && event.blocks.length && !pending.length) pending.push({});
+        break;
+      case "resumed": {
+        // Resent messages keep their original rows but follow the hidden resume note.
+        if (!event.uuid) break;
+        finish(event.covers);
+        const resent = new Set(event.resends);
+        const later = pending.filter(m => m.uuid && resent.has(m.uuid));
+        pending = pending.filter(m => !m.uuid || !resent.has(m.uuid));
+        pending.push({ uuid: event.uuid }, ...later);
+        break;
+      }
       case "new-session":
       case "provider-switched":
       case "rolled-back":
@@ -54,7 +70,7 @@ export function turnEntries(items: readonly Item[], starts: ReadonlySet<string>,
   const entries: TurnEntry[] = [];
   for (const item of items) {
     if (item.kind !== "user" || !starts.has(item.key) || item.restored || item.unread ||
-        item.fromNimis || item.scheduled || item.watchUpdates || item.dashboardAnswers) continue;
+        item.fromNimis || item.scheduled || item.watchUpdates || (item.dashboardAnswers && !item.directEdit)) continue;
     const other = !item.fromUser && !item.directEdit;
     if (other && !(includeThreads && item.delegatedBy)) continue;
     const card = describeInput(item);
@@ -65,11 +81,23 @@ export function turnEntries(items: readonly Item[], starts: ReadonlySet<string>,
   return entries.reverse();
 }
 
+// Match the link labels and formatted prose a reader sees. Keep code verbatim and
+// separate blocks so a phrase can't accidentally run across unrelated paragraphs.
+function visibleReply(node: Nodes): string {
+  if (node.type === "break") return "\n";
+  if (node.type === "html") return "";
+  if ("value" in node) return node.value;
+  if (!("children" in node)) return "";
+  const blocks = ["root", "list", "listItem", "blockquote", "table", "tableRow"].includes(node.type);
+  return node.children.map(visibleReply).join(blocks ? "\n" : "");
+}
+
 /** Search the main chat's messages, independent of the turn filter and mounted rows. */
 export function chatText(item: Item): string {
   if (item.kind === "assistant-text") {
-    if (!item.optionalQuestions) return item.text;
-    return [item.text, ...item.optionalQuestions.flatMap(q => [q.title, ...(q.options ?? [])])].join("\n");
+    const text = visibleReply(parseReply(item.text));
+    if (!item.optionalQuestions) return text;
+    return [text, ...item.optionalQuestions.flatMap(q => [q.title, ...(q.options ?? [])])].join("\n");
   }
   if (item.kind !== "user") return "";
   if (threadNews(item)) return item.text;
@@ -84,16 +112,21 @@ export interface ChatMatch {
   offset: number;
   occurrence: number;
   query: string;
+  occurrences: number;
 }
 
 /** Literal, case-insensitive matches. Store offsets per block instead of an object per letter. */
-export function findInChat(items: readonly Item[], query: string) {
+export function findInChat(items: readonly Item[], query: string, replies = new Map<string, string>()) {
   const rows: { key: string; text: string; offsets: number[]; start: number }[] = [];
   let count = 0;
   if (query) {
     const pattern = literalPattern(query);
     for (const item of items) {
-      const text = chatText(item);
+      // A running thread rebuilds its items on every event. Parse each saved reply
+      // only once per search, even when more events arrive between keystrokes.
+      const cache = item.kind === "assistant-text" && !item.optionalQuestions;
+      const text = (cache && replies.get(item.text)) || chatText(item);
+      if (cache) replies.set(item.text, text);
       if (!text) continue;
       const offsets = Array.from(text.matchAll(pattern), m => m.index);
       if (!offsets.length) continue;
@@ -107,14 +140,14 @@ export function findInChat(items: readonly Item[], query: string) {
       const row = rows.findLast(row => row.start <= index);
       if (!row || index >= count) return;
       const occurrence = index - row.start;
-      return { key: row.key, text: row.text, offset: row.offsets[occurrence], occurrence, query };
+      return { key: row.key, text: row.text, offset: row.offsets[occurrence], occurrence, occurrences: row.offsets.length, query };
     },
   };
 }
 
 export const literalPattern = (query: string) => new RegExp(query.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "giu");
 
-export type MatchTarget = Pick<ChatMatch, "key" | "query" | "occurrence">;
+export type MatchTarget = Pick<ChatMatch, "key" | "query" | "occurrence" | "occurrences">;
 
 /** A rendered match can run through several spans (links or code highlighting).
  * Leave React's DOM and the reader's own selection alone. */
@@ -127,15 +160,16 @@ export function matchRange(element: HTMLElement, match: MatchTarget): Range | un
     nodes.push({ node, start: text.length });
     text += node.textContent;
   }
-  let n = 0;
-  for (const hit of text.matchAll(literalPattern(match.query))) {
-    if (n++ !== match.occurrence) continue;
-    const end = hit.index + hit[0].length;
-    const a = nodes.findLast(part => part.start <= hit.index)!;
-    const b = nodes.findLast(part => part.start < end)!;
-    const range = new Range();
-    range.setStart(a.node, hit.index - a.start);
-    range.setEnd(b.node, end - b.start);
-    if (range.getClientRects().length) return range;
-  }
+  // A chip or collapsed card can replace part of the text. In that case keep
+  // the highlighted excerpt alone instead of pointing at the wrong occurrence.
+  const hits = Array.from(text.matchAll(literalPattern(match.query)), m => m.index);
+  if (hits.length !== match.occurrences) return;
+  const start = hits[match.occurrence];
+  const end = start + match.query.length;
+  const a = nodes.findLast(part => part.start <= start)!;
+  const b = nodes.findLast(part => part.start < end)!;
+  const range = new Range();
+  range.setStart(a.node, start - a.start);
+  range.setEnd(b.node, end - b.start);
+  if (range.getClientRects().length) return range;
 }

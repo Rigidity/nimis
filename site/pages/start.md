@@ -37,4 +37,4 @@ In a thread or the Assistant, open **Turns** above the chat. Choose a message to
 
 Press **⌘F** on Mac or **Ctrl+F** elsewhere to focus **Search chat**. It searches saved messages and replies across the conversation, including earlier sessions and messages from other threads, regardless of the Turns filter. Press **Enter** for the next match, **Shift+Enter** for the previous one or **Esc** to clear. Tool output and sub-agent chats are separate.
 
-Both controls are available for threads on this computer, including from a paired phone. The limited conversation view for a linked desktop doesn't offer them.
+Both controls are available for threads on this computer, including from a paired phone. They aren’t available in threads on linked desktops.
