@@ -303,13 +303,14 @@ it("rechecks a hold saved after confirmation", async () => {
   expect(t.current().settledAt).toBeNull();
 });
 
-it.each(["one-off", "re-review", "opt-out", "follow-up"])("rechecks a finished PR review after the lead reports (%s)", async change => {
+it.each(["one-off", "re-review", "opt-out", "follow-up", "PR watch"])("rechecks a finished PR review after the lead reports (%s)", async change => {
   const t = await setup();
   const link: LinkRecord = { ...githubLink("o/r", "github-pr", 7), id: "review", threadId: t.threadId,
     role: "reviewing", source: "agent", title: null, state: "open", pr: null, createdAt: 1, updatedAt: 1, dismissed: false };
   t.store.saveLink(link);
   t.backend.sendMessage(t.id, "slow report");
   expect((await t.confirm(await t.inspect())).isError).toBeFalsy();
+  if (change === "PR watch") t.backend.watchThread(t.id, t.threadId, ["pr-review"]);
   if (change === "re-review") t.store.saveLink({ ...link, reviewHead: "" });
   if (change === "opt-out") t.backend.setAutoSettle(t.threadId, false);
   if (change === "follow-up") t.backend.sendMessage(t.threadId, "Read again");

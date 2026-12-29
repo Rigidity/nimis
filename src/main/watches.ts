@@ -21,6 +21,12 @@ export const WATCH_CIRCLE = "That thread already hears about this one (directly 
 export const WATCH_EVENTS = ["finished", "failed", "stopped", "needs-input", "pr", "pr-ci", "pr-review"] as const;
 export type WatchEvent = (typeof WATCH_EVENTS)[number];
 
+/** Finishing a one-off review must not suspend a subscription to the PR's future updates. */
+export function watchesReview(watch: { events: readonly WatchEvent[]; verbosePr?: string }, refs: string[]): boolean {
+  return (watch.events.includes("pr-ci") || watch.events.includes("pr-review"))
+    && refs.some(ref => !watch.verbosePr || watch.verbosePr === ref);
+}
+
 /** What each kind of news is, for the agent choosing. */
 export const WATCH_EVENT_DESCRIPTIONS: Record<WatchEvent, string> = {
   finished: "it finished its turn (and any background work, except a command still running minutes later), with a short preview (get_thread for the report)",

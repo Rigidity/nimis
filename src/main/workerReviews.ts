@@ -4,6 +4,7 @@ import type { Store } from "./db";
 import type { Desktops } from "./desktops";
 import { unchangedWorker } from "./git";
 import { DONE_STATES } from "./links";
+import { watchesReview } from "./watches";
 
 /** The thread on a paired desktop that leads a worker here, and what it may do. */
 export type RemoteLead = { device: string; permissionMode: PermissionMode };
@@ -119,9 +120,10 @@ export class WorkerReviews {
         : t.branch !== assignment.branch || !t.worktreePath || t.cwd !== t.worktreePath)
       || t.links.some(l => (l.role === "implementing" && !DONE_STATES.has(l.state)) || l.reviewHead !== undefined)
       || this.store.watching(id).length || this.host.desktops().pairedWatching(id).length
-      || this.host.desktops().otherPairedWatcher(id, owner, remote?.device, anyOwner ? this.store.getValue("pairedLead:" + id) : null)
-      || this.store.watchersOf(id).some(w => w.threadId !== owner && !(anyOwner && w.threadId === t.parentId))
       || this.host.schedules().some(s => s.threadId === id || s.creatorId === id)) return;
+    const reviews = t.links.filter(l => l.kind === "github-pr" && l.role === "reviewing" && !DONE_STATES.has(l.state)).map(l => l.ref);
+    if (this.host.desktops().otherPairedWatcher(id, owner, remote?.device, anyOwner ? this.store.getValue("pairedLead:" + id) : null, reviews)
+      || this.store.watchersOf(id).some(w => watchesReview(w, reviews) || (w.threadId !== owner && !(anyOwner && w.threadId === t.parentId)))) return;
     return { thread: t, branch: assignment.branch, end: assignment.end };
   }
 

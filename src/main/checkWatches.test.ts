@@ -536,18 +536,22 @@ describe("alongside linked PRs", () => {
     expect(s.github.queries).toEqual([expect.objectContaining({ numbers: [7], commits: [MAIN] })]);
   });
 
-  it.each(["pass", "fail", "cancel", "new input", "opt out", "default off", "same poll failure", "restart", "no reply", "prior failure", "prior stop"])(
+  it.each(["pass", "fail", "cancel", "new input", "opt out", "default off", "same poll failure", "restart", "no reply", "prior failure", "prior stop", "restart after stop"])(
     "rechecks a merge after the watch report (%s)", async outcome => {
       const s = await setUp();
       s.github.put("acme/app", { kind: "github-pr", number: 7, title: "Seven", state: "open" });
       await s.call("link", { target: "acme/app#7" });
       await s.look();
       await s.call("watch_thread", { checks: "main" });
-      if (outcome === "prior failure" || outcome === "prior stop") {
-        const stop = outcome === "prior stop";
+      if (outcome === "prior failure" || outcome === "prior stop" || outcome === "restart after stop") {
+        const stop = outcome !== "prior failure";
         s.t.backend.sendMessage(s.self, stop ? "slow" : "fail");
         if (stop) await s.t.backend.interruptThread(s.self);
         await waitFor(() => s.t.statusOf(s.self) === (stop ? "idle" : "error"), "earlier turn ended");
+      }
+      if (outcome === "restart after stop") {
+        await s.restart();
+        expect(s.t.store.stoppedSinceMessage(s.self)).toBe(true);
       }
       const fails = outcome === "fail" || outcome === "same poll failure";
       if (outcome === "same poll failure") {

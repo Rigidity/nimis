@@ -8813,7 +8813,7 @@ export class Backend {
       activeWork: (thread, self) => this.activeWork(thread, self),
       atWork: ({ id, status }) => isBusy(status) || this.pending.has(id) || this.hasActiveTasks(id) || this.hasPendingApproval(id),
       justStopped: (id) => this.attentionChecks.has(id),
-      turnStopped: (id) => this.lastTurnStopped.has(id),
+      turnStopped: (id) => this.conflicts.mustWait(id),
       hasActiveDelegation: (id) => this.scheduler.hasActiveDelegation(id),
       watchedChecks: (id) => this.checkWatches.list(id).map((w) => w.checks),
       held: (thread) => this.settlementHeld(thread) || thread.links.some(l => l.reviewHead !== undefined)

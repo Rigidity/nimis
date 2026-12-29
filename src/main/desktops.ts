@@ -14,7 +14,7 @@ import { INSPECTION_UNAVAILABLE, type PAIRED_INSPECTIONS } from "./mcpInspection
 import { wakeTimes } from "./agentTime";
 import { type AddProjectCall, PROJECT_FEATURE, LEAD_FEATURE, SCHEDULE_FEATURE, type ScheduleCall, AGENT_FEATURE, TURN_ONLY_FEATURE, WATCH_PATHS_FEATURE, ANSWER_FEATURE, ANSWER_LENGTH_ERRORS, CREATE_FEATURE, INSPECT_FEATURE, ORGANIZE_FEATURE, OUTCOME_CHECKS, PR_EVENTS, PR_FEATURE, PR_NEWS_MAX, QUEUE_FEATURE, READ_KINDS, handleAgentRequest, isPrEvent, reportsTurn, requestIds, WORKER_MODEL_FEATURE, PROVIDER_FEATURE, ROLLBACK_FEATURE, IMPORT_FEATURE, type AgentCall, type AgentReply, type CreateCall, type OrganizeCall, type PrEvent, type QueueCall } from "./pairedAgents";
 import type { addProject } from "./mcp";
-import { WATCH_EVENTS, ASSISTANT_UNWATCHED, WATCH_CIRCLE, newsEvent, type WatchNews } from "./watches";
+import { WATCH_EVENTS, ASSISTANT_UNWATCHED, WATCH_CIRCLE, newsEvent, watchesReview, type WatchNews } from "./watches";
 import { PERMISSION_VALUES, isBusy, type TaskCounts, type Thread } from "@shared/types";
 import { needsAttention, type BackendEvent } from "@shared/types";
 import { z } from "zod";
@@ -2610,9 +2610,10 @@ export class Desktops {
     }
   }
 
-  otherPairedWatcher(id: string, owner: string, device: string | undefined, parent: { device: string; owner: string } | null) {
+  otherPairedWatcher(id: string, owner: string, device: string | undefined, parent: { device: string; owner: string } | null, reviews: string[] = []) {
     return Object.entries(this.data.prWatches ?? {}).some(([peer, watches]) => watches.some(w =>
-      w.thread === id && !(peer === device && w.watcher === owner) && !(peer === parent?.device && w.watcher === parent.owner)));
+      w.thread === id && (watchesReview(w, reviews)
+        || (!(peer === device && w.watcher === owner) && !(peer === parent?.device && w.watcher === parent.owner)))));
   }
 
   pairedFollows(owner: string) {

@@ -1320,8 +1320,9 @@ for (const path of ["server", "direct"] as const)
       const { github, dir } = [a, b][i];
       const project = await backend.addProject(makeClone(dir).clone);
       const log: unknown[] = [];
-      const start = async (workspace: string) => {
-        const started = await call("create_thread", { project: project.name, workspace, prompt: "Explain", watch: workspace === "worktree" ? ["failed"] : [], ...(name === "paired" && { device }) });
+      const start = async (workspace: string, review?: string) => {
+        const started = await call("create_thread", { project: project.name, workspace, prompt: "Explain",
+          ...(review && { links: [{ target: review, role: "reviewing" }] }), watch: workspace === "worktree" ? ["failed"] : [], ...(name === "paired" && { device }) });
         expect(started.error, started.text).toBe(false);
         const id = JSON.parse(started.text).id as string;
         await waitFor(() => backend.getThread(id)?.status === "idle", "worker done");
@@ -1370,8 +1371,11 @@ for (const path of ["server", "direct"] as const)
       expect(await watch(id)).toMatchObject({ error: true, text: expect.stringMatching(/Instructions changed/) });
       expect(backend.prFollowUp(id)).toBeUndefined();
 
-      const local = await start("local");
+      const local = await start("local", ref);
       const inspect = async () => JSON.parse((await call("get_thread", { threadId: local })).text).completionToken;
+      expect((await call("watch_thread", { threadId: local, events: ["pr-ci"], verbosePr: ref })).error).toBe(false);
+      expect(await inspect()).toBeUndefined();
+      expect((await call("watch_thread", { threadId: local, events: ["finished", "failed", "pr"] })).error).toBe(false);
       backend.setAutoSettle(local, false);
       expect(await inspect()).toBeUndefined();
       backend.setAutoSettle(local, true);
