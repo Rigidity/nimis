@@ -66,6 +66,8 @@ export function QueuePanel({ threadId, load: { queue, missing }, codex, busy, wa
     return () => {
       window.removeEventListener("beforeunload", onUnload);
       onUnload();
+      // A save answered from now on has no editor to go on with.
+      editingRef.current = null;
     };
   }, []);
   // Saving lets go of the hold before the save call returns, so a let-go hold closes quietly.

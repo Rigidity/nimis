@@ -10,8 +10,9 @@ import { pairedSession, setPairedPeers, withPairedThreads } from "./pairedApi";
 import { drafts, threadDraftKey } from "./drafts";
 import { pairedId, pairedPart } from "./pairedId";
 import { QueuePanel } from "./QueuePanel";
+import { queueEdits } from "./queueEdits";
 
-const kept = vi.hoisted(() => ({ on: false, changed: false, at: 0, values: [] as unknown[], refs: [] as { current: unknown }[], refAt: 0, effects: [] as { run: () => unknown; deps?: unknown[]; due: boolean }[], effectAt: 0, buttons: {} as Record<string, () => void>, type: (_: string) => {} }));
+const kept = vi.hoisted(() => ({ on: false, changed: false, at: 0, values: [] as unknown[], refs: [] as { current: unknown }[], refAt: 0, effects: [] as { run: () => unknown; deps?: unknown[]; due: boolean; clean?: unknown }[], effectAt: 0, buttons: {} as Record<string, () => void>, type: (_: string) => {} }));
 vi.mock("react", async (original) => {
   const real = await original<typeof import("react")>();
   return {
@@ -29,7 +30,7 @@ vi.mock("react", async (original) => {
     useEffect: (run: () => unknown, deps?: unknown[]) => {
       if (!kept.on) return real.useEffect(run as () => void, deps);
       const i = kept.effectAt++, old = kept.effects[i];
-      kept.effects[i] = { run, deps, due: !!old?.due || !old?.deps || !deps || deps.some((d, n) => !Object.is(d, old.deps![n])) };
+      kept.effects[i] = { run, deps, clean: old?.clean, due: !!old?.due || !old?.deps || !deps || deps.some((d, n) => !Object.is(d, old.deps![n])) };
     },
     useRef: (first: unknown) => (kept.on ? (kept.refs[kept.refAt++] ??= { current: first }) : real.useRef(first)),
   };
@@ -156,7 +157,8 @@ async function linked(way: number[]) {
     kept.changed = false;
     for (const effect of kept.effects.filter((e) => e.due)) {
       effect.due = false;
-      effect.run();
+      (effect.clean as (() => void) | undefined)?.();
+      effect.clean = effect.run();
     }
     return kept.changed ? render() : html;
   };
@@ -182,6 +184,7 @@ async function linked(way: number[]) {
       kept.buttons[name]?.();
       render();
     },
+    leave: () => kept.effects.forEach((effect) => (effect.clean as (() => void) | undefined)?.()),
     type: (text: string) => {
       render();
       kept.type(text);
@@ -302,15 +305,18 @@ describe("on a slow linked computer", () => {
     }
   });
 
-  it("still saves when the thread is left meanwhile", async () => {
-    const { there, press, pass, type, end } = await linked([400]);
-    press("Edit");
-    type("One");
-    press("Save");
-    // As leaving does.
-    void window.nimis.updateQueuedMessage(Q, { editor: kept.values[0] as string, editing: false });
-    await pass(4000, 50);
-    expect([there.saves, there.held]).toEqual([["One"], null]);
-    await end();
+  it("still saves when the thread is left meanwhile, and keeps what was typed since for coming back", async () => {
+    for (const newer of ["One", "One, two"]) {
+      const { there, press, pass, type, leave, end } = await linked([400]);
+      press("Edit");
+      type("One");
+      press("Save");
+      type(newer);
+      leave();
+      await vi.advanceTimersByTimeAsync(6000);
+      expect([there.saves, there.held]).toEqual([["One"], null]);
+      expect(queueEdits.find({ ...item, id: Q, threadId: ID, text: "One" } as never)?.text).toBe(newer === "One" ? undefined : newer);
+      await end();
+    }
   });
 });
