@@ -168,6 +168,13 @@ it("holds what acts on earlier messages and the queue while the computer is away
   expect([stop(studio), stop(unsure), stop(away)]).toEqual([true, true, false]);
 });
 
+it("offers to steer a linked computer's turn when that computer says it can, whatever waits in the queue", () => {
+  const asks = (host?: PairedHost) => /placeholder="([^"]*)"/.exec(page(host, { status: "running" }).html)![1];
+  queue = { threadId: "t1", paused: "You paused the queue.", items: [] } as never;
+  expect([asks({ ...studio, canSteer: true }), asks(studio)]).toEqual(["Add to what Claude is doing…", expect.stringContaining("Queue a follow-up")]);
+  expect(asks()).toContain("Queue a follow-up");
+});
+
 it("holds written review comments while they can't be sent", async () => {
   const { ReviewComments, updateBatch } = await import("./ChangesPanel");
   updateBatch("t1", [{ quotes: [], body: "Rename this", source: "Changes" }]);

@@ -78,7 +78,7 @@ it("sends messages, and queues, edits, reorders and removes them", async () => {
   hold.b = true;
   const id = await start();
   await waitFor(() => b.statusOf(id) === "running", "turn");
-  for (const text of ["one", "two", "three"]) await act(id, "sendMessage", text);
+  for (const text of ["one", "two", "three"]) await act(id, "sendMessage", text, [], false, [], true);
   const texts = () => b.backend.getQueue(id).items.map((m) => m.text);
   const ids = b.backend.getQueue(id).items.map((m) => m.id);
   await act(id, "reorderQueue", [ids[2], ids[0], ids[1]]);
@@ -91,6 +91,48 @@ it("sends messages, and queues, edits, reorders and removes them", async () => {
   expect(await act(id, "pauseQueue")).toMatchObject({ threadId: id, paused: expect.any(String) });
   await act(id, "interruptThread", true);
   expect(b.backend.getQueue(id).items).toHaveLength(2);
+});
+
+it("steers or queues a message as chosen on the other computer, whatever else waits", async () => {
+  const { b, hold, act, start, upload } = await linked();
+  hold.b = true;
+  const id = await start();
+  await waitFor(() => b.statusOf(id) === "running", "turn");
+  const texts = () => b.backend.getQueue(id).items.map((m) => m.text);
+  const said = () => b.backend.getEvents(id).flatMap(({ event: e }) => (e.kind === "user" ? [e.text] : []));
+  const send = (text: string, later: boolean, ...files: object[]) => act(id, "sendMessage", text, files, false, [], later);
+  await send("for later", true);
+  await send("use tabs", false);
+  expect([texts(), said()]).toEqual([["for later"], ["hello", "use tabs"]]);
+  await act(id, "pauseQueue");
+  await send("and this file", false, { kind: "staged", name: "dot.png", upload: await upload(id, PNG), size: PNG.length });
+  await send("later too", true);
+  expect([texts(), said()]).toEqual([["for later", "later too"], ["hello", "use tabs", "and this file"]]);
+  expect(b.backend.getEvents(id).at(-1)!.event).toMatchObject({ fromUser: true, attachments: [{ kind: "image", name: "dot.png" }] });
+  // One that joins by itself, as a comment on changes, minds the pause as it does there. A command needs a turn of its own.
+  await act(id, "sendMessage", "a comment");
+  await send("/context", false);
+  expect(texts()).toEqual(["for later", "later too", "a comment", "/context"]);
+});
+
+it("steers a worker of the computer it's looked at from only when that's chosen", async () => {
+  const { b, hold, act, start } = await linked();
+  hold.b = true;
+  const id = await start();
+  await waitFor(() => b.statusOf(id) === "running", "turn");
+  vi.spyOn(b.backend["desktops"], "inbound").mockReturnValue(true as never);
+  await act(id, "sendMessage", "a comment");
+  await act(id, "sendMessage", "use tabs", [], false, [], false);
+  expect(b.backend.getQueue(id).items.map((m) => m.text)).toEqual(["a comment"]);
+  expect(b.backend.getEvents(id).at(-1)!.event).toMatchObject({ kind: "user", text: "use tabs" });
+});
+
+it("sends a steered message as any other once the turn has ended", async () => {
+  const { b, act, start } = await linked();
+  const id = await start();
+  await act(id, "sendMessage", "one more thing", [], false, [], false);
+  await waitFor(() => b.backend.getEvents(id).some(({ event: e }) => e.kind === "user" && e.text === "one more thing"), "message");
+  expect(b.backend.getQueue(id).items).toEqual([]);
 });
 
 it("only touches queued messages of the thread it names", async () => {
@@ -126,7 +168,7 @@ it("attaches files that came in pieces, an image as an image", async () => {
   hold.b = true;
   const busy = await start();
   await waitFor(() => b.statusOf(busy) === "running", "turn");
-  await act(busy, "sendMessage", "later", [{ kind: "staged", name: "notes.txt", upload: await upload(busy, text), size: text.length }, { kind: "staged", name: "dot.png", upload: await upload(busy, PNG), size: PNG.length }]);
+  await act(busy, "sendMessage", "later", [{ kind: "staged", name: "notes.txt", upload: await upload(busy, text), size: text.length }, { kind: "staged", name: "dot.png", upload: await upload(busy, PNG), size: PNG.length }], false, [], true);
   const [queued] = b.backend.getQueue(busy).items;
   expect(queued!.attachments).toHaveLength(2);
   await act(busy, "updateQueuedMessage", queued!.id, { editor: "e", text: "even later", attachments: queued!.attachments });

@@ -56,6 +56,7 @@ For work started on one computer from another, [dashboard questions](dashboard.m
 Click a linked computer's thread to open it. It looks and works like a thread on this computer, with the same header, message box, queue, shortcuts and panels. The computer's name is in the header, and everything you do there happens on that computer.
 
 - **Start one** with the **+** beside a project in that computer's section, or choose the computer under **Run on**. Check **Run on** first: the new-thread page can open on the computer you last used for that repository. The page offers that computer's models, templates and defaults. You can also fork one of its threads there. Links can be added once the thread has started.
+- **While it works,** the message box has a button each for **Steer**, which adds your message to the current turn, and **Queue**, which keeps it for after the turn. Return steers and Option-Return (Alt+Enter on Windows and Linux) queues. Unlike a message on this computer, one you steer goes in even while the queue is paused, something else waits in it, or the thread works for one here. If the turn can't take messages at that moment, only **Queue** is shown.
 - **Permission mode, model and effort** are that computer's, and changing them there works as it does here. Its sign-ins and usage pay for the work.
 - **Files you attach** are copied to that computer. One from a message is saved here when you open it, up to 12 MB.
 - **Commit & PR** uses that computer's Git and GitHub sign-ins.

@@ -266,7 +266,7 @@ it("tells the sender when a steer waits for a command", async () => {
   await quiet("one");
   task("build", "started", { background: false });
   const held = await receipt("two");
-  expect(held).toMatchObject({ status: "Steering requested", waiting: expect.stringMatching(/not read yet.*interrupt_thread.*discards every unread steer.*again without delivery/) });
+  expect(held).toMatchObject({ status: "Steering requested", waiting: expect.stringMatching(/not read yet.*interrupt_thread.*discards unread steers from agents.*The user's go first.*again without delivery/) });
   // What the command is stays with the thread that runs it.
   expect(JSON.stringify(held)).not.toContain("Build it");
   t.targetSession.onEvent({ type: "record", event: { kind: "task", change: "updated", taskId: "build", background: true } });
@@ -665,7 +665,7 @@ it("keeps a hold effective while paused across fresh assistant turns", async () 
 });
 
 for (const sender of ["assistant", "worker"] as const) {
-  it.each(["clear", "hold", "worker changed", "intervening turn", "queued", "expired"])(sender + " checks idleOnly during a background report (%s)", async scenario => {
+  it.each(["clear", "hold", "worker changed", "intervening turn", "queued", "expired", "expired, with a note"])(sender + " checks idleOnly during a background report (%s)", async scenario => {
     const t = await steeringFixture(sender, undefined, sender === "worker");
     const end = (id: string) => feedSdk(t.backend, id, { type: "result", subtype: "success", is_error: false });
     end(t.threadId);
@@ -684,9 +684,11 @@ for (const sender of ["assistant", "worker"] as const) {
     }
     feedSdk(t.backend, t.senderId, { ...task, subtype: "task_notification", status: "completed", output_file: "", summary: "done" });
     expect((await t.send("execute", "idleOnly")).isError).toBe(true);
-    if (scenario === "expired") t.backend["giveUpOwnTurn"](t.senderId);
+    if (scenario.startsWith("expired")) t.backend["giveUpOwnTurn"](t.senderId);
     t.session.onEvent({ type: "turn-start" });
     if (scenario === "queued") t.backend.sendUserMessage(t.senderId, "wait");
+    // A note from Nimis that joins the turn doesn't make it one the sender was asked for.
+    if (scenario === "expired, with a note") t.backend["sendNimisNote"](t.senderId, "News of its PR", undefined, { steer: true });
     t.dispatch.mockClear();
     const sent = await t.send("execute", "idleOnly");
     expect(!!sent.isError).toBe(scenario !== "clear");

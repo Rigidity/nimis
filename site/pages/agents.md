@@ -12,8 +12,8 @@ Nimis supplies Model Context Protocol (MCP) tools to Claude Code and Codex insid
 
 When delegation is authorized, use `create_thread` with the project ID, one bounded task, a worktree and a watch for completion, failure, stops and requests for input. This can spend usage. Keep independent reviews with native subagents.
 
-- Use `watch_thread` to change subscriptions. It replaces the event list. Updates arrive after your turn. Verify results with `get_thread`.
-- Use `send_message` for a correction. If it queues, inspect `get_queue` before retrying. Avoid sending the same work twice.
+- Use `watch_thread` to change subscriptions. It replaces the event list. Updates arrive after your turn, except checks you asked about and CI on the PR your turn is about. Verify results with `get_thread`.
+- Use `send_message` with `delivery: "steer"` for corrections, follow-ups, answers and results the running task needs. Leave `delivery` out for new or unrelated work, which waits for its own turn. If a steer queues, inspect `get_queue` before retrying. Avoid sending the same work twice.
 - If build slots are enabled, call `request_slot` before each heavy command. Wait for a grant. Release an unused slot with `release_slot`.
 - Queued messages go when a thread's turn ends, so don't hold one open for CI. Call `watch_thread` with `checks` and end the turn. If Nimis says a message is waiting, finish what you can without waiting, say what's left and end the turn.
 - On linked desktops, check `desktop_work` for routing. Don’t silently substitute a local checkout when a tool only works here.

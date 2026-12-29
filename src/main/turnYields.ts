@@ -4,8 +4,9 @@
 // the turn may be on an earlier one, such as that request. The agent is told only that there is a message.
 //
 // Nothing is interrupted but waits: a call for a slot returns (see SlotQueue.interrupt), and a Claude command
-// that only watches CI goes on in the background. All of this lives only in memory.
+// that only watches CI goes on in the background, also for a message steered into the turn. All of this lives only in memory.
 
+import type { ThreadEvent } from "@shared/types";
 import { NIMIS_NOTE } from "@shared/watchNote";
 import type { AgentRecord } from "./runner";
 import type { ReturnedCall } from "./slotRuns";
@@ -32,11 +33,32 @@ export interface Left {
   directAt: number | null;
 }
 
+/** Follows a main agent's steps. Claude Code reads what was sent into the turn once every call of a step has returned. */
+export class Steps {
+  private calls = new Set<string>();
+
+  /** Whether `event`, the next one, ends a step, if only as its turn ends. */
+  ended(event: ThreadEvent): boolean {
+    // Calls that a turn or session left unfinished never return.
+    const ended = event.kind === "turn-end" && !event.agent;
+    if (ended || event.kind === "error" || event.kind === "resumed") this.calls.clear();
+    if (ended) return true;
+    if (event.kind === "reply" && !event.agent) for (const b of event.blocks) if (b.type === "tool") this.calls.add(b.id);
+    if (event.kind !== "tool-results" || event.agent) return false;
+    for (const { toolId } of event.results) this.calls.delete(toolId);
+    return !this.calls.size;
+  }
+}
+
 /** Which threads' main agents have been told in their turn of a message that waits, and which are to be reminded of the rest. */
 export class TurnYields {
   /** The messages that waited in the queue as the running turn began. */
   private behind = new Map<string, string[]>();
-  private told = new Set<string>();
+  /** Whose turns were asked to end, and whether the agent still knows of the message (see steered). */
+  private told = new Map<string, boolean>();
+  /** Threads whose turn took in a message that the agent has had no step to read since. */
+  private steers = new Set<string>();
+  private steps = new Map<string, Steps>();
   private left = new Map<string, Left>();
   /** The calls with which each thread's main agent watches CI, and whether Nimis moved each to the background. */
   private ciWaits = new Map<string, Map<string, boolean>>();
@@ -50,12 +72,17 @@ export class TurnYields {
 
   /** The main agent hears that a message waits. Whether it hadn't in this turn. */
   tell(threadId: string): boolean {
-    return !this.told.has(threadId) && !!this.told.add(threadId);
+    return !this.told.get(threadId) && !!this.told.set(threadId, true);
   }
 
   /** A message was added to the turn. The agent can take it for the one it was told of, so it's told again of any other. */
   steered(threadId: string): void {
-    this.told.delete(threadId);
+    if (this.told.has(threadId)) this.told.set(threadId, false);
+    this.steers.add(threadId);
+  }
+
+  unreadSteer(threadId: string): boolean {
+    return this.steers.has(threadId);
   }
 
   /** What to tell the main agent now that `returned` did, if anything, given the messages that wait. */
@@ -69,8 +96,11 @@ export class TurnYields {
     return news && this.tell(threadId) ? YIELD_NOTE : undefined;
   }
 
-  /** Follows the main agent's CI watches. */
+  /** Follows the main agent's steps and CI watches. */
   record(threadId: string, record: AgentRecord): void {
+    const steps = this.steps.get(threadId) ?? new Steps();
+    this.steps.set(threadId, steps);
+    if (steps.ended(record)) this.steers.delete(threadId);
     if (record.kind === "reply" && !record.agent) {
       for (const b of record.blocks) {
         if (b.type !== "tool" || b.name !== "Bash" || !waitsForCi((b.input as { command?: unknown } | null)?.command)) continue;
@@ -98,6 +128,8 @@ export class TurnYields {
   turnEnded(threadId: string, left?: Left): void {
     if (this.told.delete(threadId) && left) this.left.set(threadId, { directAt: left.directAt ?? this.left.get(threadId)?.directAt ?? null });
     this.behind.delete(threadId);
+    this.steers.delete(threadId);
+    this.steps.delete(threadId);
     this.ciWaits.delete(threadId);
   }
 

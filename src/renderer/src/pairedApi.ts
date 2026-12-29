@@ -20,6 +20,8 @@ export interface PairedHost {
   offline: boolean;
   /** It only shares its threads to be read. */
   viewOnly: boolean;
+  /** The thread's running turn takes messages now. */
+  canSteer?: boolean;
   /** Why it can't be reached, to tell the user. */
   notice?: string;
   /** A message that may or may not have arrived, until the user says they've checked. Nothing else is sent meanwhile. */

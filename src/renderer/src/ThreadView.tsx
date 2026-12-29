@@ -56,6 +56,7 @@ import { SubagentPanel, type SubagentPanelTargets, useOpenSubagent } from "./Sub
 import { type ThreadCommands } from "./CommandPalette";
 import { showIdleCompactNotice } from "./compaction";
 import { CompactNotice } from "./CompactNotice";
+import { joinsTurn } from "./queueLater";
 import { Composer } from "./Composer";
 import { type DiffQuote, readQuotes, saveQuotes, withoutQuotes } from "./diffQuotes";
 import { type MessageRef, replyBlock } from "@shared/messageRefs";
@@ -388,8 +389,9 @@ export const ThreadView = memo(function ThreadView({
   }, [canCompose]);
 
   // A queued turn can replace the current one without an idle render.
-  const lastMessage = events.findLast(({ event }) => !("agent" in event && event.agent) &&
-    TURN_BOUNDARY_KINDS.includes(event.kind))?.seq ?? 0;
+  const boundary = (withUser: boolean) => events.findLast(({ event }) => !("agent" in event && event.agent) &&
+    TURN_BOUNDARY_KINDS.includes(event.kind) && (withUser || event.kind !== "user"))?.seq ?? 0;
+  const lastMessage = boundary(true);
   useEffect(() => {
     if (panels.shown !== "chat" || !chat.current || !composer.current) return;
     return listenForEscape(chat.current, composer.current, () => removeReply(thread.id));
@@ -432,6 +434,8 @@ export const ThreadView = memo(function ThreadView({
     [commands, thread.id],
   );
 
+  // On a linked computer Steer is a choice of its own, so what waits in the queue doesn't matter.
+  const joins = host ? !!host.canSteer : joinsTurn(thread, compacting, queue);
   const composerPlaceholder = () => {
     if (removing) return "Deleting this thread…";
     if (host?.offline) return "You can send this once the connection is back…";
@@ -440,6 +444,7 @@ export const ThreadView = memo(function ThreadView({
     if (stranded) return "This thread has no worktree to run in. Delete it and start a new thread.";
     if (thread.settledAt !== null) return "Reply to take this thread back from settled…";
     if (thread.snoozedUntil !== null && !busy) return "Reply to bring this thread back from snoozed…";
+    if (joins) return `Add to what ${agentName(thread.provider)} is doing…`;
     return busy || settingUp ? `Queue a follow-up (sent once ${queueHeld(queue) ? "the queue resumes" : "this turn ends"})…` : `Reply to ${agentName(thread.provider)}…`;
   };
 
@@ -657,6 +662,7 @@ export const ThreadView = memo(function ThreadView({
             <Profiler id="composer" onRender={onProfilerRender}>
             <Composer
               turnBoundary={lastMessage}
+              turn={boundary(false)}
               queue={queue}
               activeSettings={thread.activeSettings} permissionChange={thread.permissionChange}
               model={thread.model} provider={thread.provider} sessionId={thread.sessionId}
@@ -664,6 +670,8 @@ export const ThreadView = memo(function ThreadView({
               permissionMode={thread.permissionMode}
               effort={thread.effort}
               busy={busy}
+              joinsTurn={joins}
+              linked={!!host}
               settingUp={settingUp}
               waiting={thread.status === "awaiting-approval"}
               canSend={canCompose}

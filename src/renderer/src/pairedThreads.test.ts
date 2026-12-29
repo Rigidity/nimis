@@ -384,7 +384,7 @@ it("says which messages a stop left unread, and offers to send again the ones it
   const steer: ThreadEvent = { kind: "user", uuid: "s", text: "Use the dev build", fromUser: true };
   const end: ThreadEvent = { kind: "turn-end", ok: false, durationMs: 1, turns: 1, sessionCostUsd: null, answers: ["s"], unread: ["s"] };
   const shown = (events: ThreadEvent[], control = true, queuedResends?: string) => renderPairedTimeline(events, "routine", { control, queuedResends });
-  expect(shown([steer, end])).toMatch(/Use the dev build[\s\S]*Not read<\/span> · The turn stopped first[\s\S]*Send again<\/button>/);
+  expect(shown([steer, end])).toMatch(/Use the dev build[\s\S]*Not read<\/span> · The turn ended first[\s\S]*Send again<\/button>/);
   expect(shown([steer, { ...end, unread: undefined } as ThreadEvent])).not.toMatch(/Not read|Send again/);
   // View only, or already sent again.
   expect(shown([steer, end], false)).toMatch(/Not read/);
@@ -401,7 +401,7 @@ it("says which messages a stop left unread, and offers to send again the ones it
   expect(news).toMatch(/Build[\s\S]*Not read/);
   expect(news).not.toContain("Send again</button>");
   const note = shown([{ ...steer, text: "From Nimis: Free up some disk space.", fromUser: undefined, fromNimis: true } as ThreadEvent, end]);
-  expect(note).toContain("Not read</span> · The turn stopped first");
+  expect(note).toContain("Not read</span> · The turn ended first");
   expect(note).not.toContain("Send again</button>");
   // A next step the user chose is theirs to send again.
   const chosen = { ...steer, text: chosenStep("Add CSV"), fromUser: undefined, fromNimis: true } as ThreadEvent;

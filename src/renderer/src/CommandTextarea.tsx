@@ -8,6 +8,7 @@ import { capabilities, modelOptions, providerLabel, providerOfModel, type Provid
 import type { ProviderCommand } from "@shared/types";
 import { useHasAttachments } from "./ComposerAttachments";
 import { boxEntered } from "./insertion";
+import { QUEUE_LATER } from "./queueLater";
 import { modelPickerOpen, useCodexModels } from "./codexModels";
 import { startNewSession } from "./threadActions";
 import { choiceIndex, commandChoices, commandToken, type Choice } from "./slashCommands";
@@ -164,6 +165,13 @@ export function CommandTextarea({ textareaRef, value, setValue, model, providers
           if (touchScreen() && !e.metaKey && !e.ctrlKey) return;
           // Selection can close the menu before the key is released.
           if (e.repeat) {
+            e.preventDefault();
+            e.stopPropagation();
+            return;
+          }
+          const later = e.altKey && !e.metaKey && !e.ctrlKey && e.currentTarget.form?.querySelector<HTMLButtonElement>(`button[name="${QUEUE_LATER}"]`);
+          if (later) {
+            later.click();
             e.preventDefault();
             e.stopPropagation();
             return;

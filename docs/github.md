@@ -40,7 +40,7 @@ Turn the option off in the same menu. Removing the link or switching to implemen
 
 ## Automatic base conflict resolution
 
-**Settings → Pull requests → PR problems** chooses between fixing base conflicts, telling threads about failed checks and reviews, both, or neither. Fixing conflicts is on by default for existing and new implementation PRs, including standalone and assistant-created threads awaiting review. Telling threads is off by default, and covers only threads that no other thread started.
+**Settings → Pull requests → PR problems** chooses between fixing base conflicts, telling threads about failed checks and reviews, both, or neither. Fixing conflicts is on by default for existing and new implementation PRs, including standalone and assistant-created threads awaiting review. Telling threads is off by default, and covers only threads that no other thread started. A thread that is working hears in its running turn if it can.
 
 The PR menu pauses or resumes future attempts across links. A blocked attempt has a separate action to allow another paid retry when eligible, which can be later. You can pause future attempts even while blocked or at the limit. Stop a running turn separately. New assistant sessions, restarts and messages preserve the setting and budget, though after a stop a message can lift its pause. GitHub refreshes check existing conflicts too. Busy workers wait for another refresh. Review-only links never participate. An ambiguous checkout or multiple implementers require manual attention. So does a thread or coordinator that failed, was stopped or cut off, or has a paused queue. Nimis then alerts you and tells the thread’s coordinator, once per conflict.
 

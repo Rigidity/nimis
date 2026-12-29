@@ -96,6 +96,8 @@ export interface WatchDeliveryHost {
   turnStopped(id: string): boolean;
   /** Whether the thread's turn, or the sub-agent `news` is about, works on what the user asked it for directly. */
   directTurn(id: string, news: WatchNews): boolean;
+  /** Whether the user wrote into the thread's turn while it worked on something they hadn't asked for directly. */
+  joinedByUser(id: string): boolean;
   /** What's known of the thread's turn for reports: whether its assistant was told, and the last event before a background report. */
   reportOrigin(id: string): { announced?: true; after?: number } | undefined;
   /** The assistant watching the thread hears of its result now, and needn't again. */
@@ -128,8 +130,10 @@ export interface WatchDeliveryHost {
   usageStopped(id: string): boolean;
   /** Pauses the thread's queue for that stop, until it's resumed. */
   pauseForUsage(id: string): void;
-  /** Sends the thread a note of news, or queues it. */
-  deliver(id: string, text: string, reports: WatchItem[]): void;
+  /** Whether all this news belongs to what the thread's running turn is on, and can go into it now. */
+  joinsTurn(id: string, items: WatchItem[]): boolean;
+  /** Sends the thread a note of news, or queues it. With `unread` it goes into the running turn, and that runs if the turn ends before its agent reads it. */
+  deliver(id: string, text: string, reports: WatchItem[], unread?: () => void): void;
   /** The PR follow-up on the worker, if any. */
   followUp(worker: string): PrRoute | undefined;
   approvals(): Pick<Approvals, "get">;
@@ -563,6 +567,7 @@ export class WatchDelivery {
       }
     }
     const event = newsEvent(news);
+    const joined = this.host.joinedByUser(threadId);
     // Filter at collection, before batching or retry can cross a turn boundary.
     // PR changes are independent of whoever sent the last message.
     const snoozed = new Set<string>();
@@ -574,7 +579,7 @@ export class WatchDelivery {
       if (!watcher.assistant) return !assistantOnly;
       if ("ref" in news) return true;
       if (news.kind === "finished" && this.host.reportOrigin(threadId)?.announced) return false;
-      return !this.host.directTurn(threadId, news);
+      return !this.host.directTurn(threadId, news) || (joined && !("approvalId" in news));
     });
     if (!watchers.length) return [];
     const thread = this.store.getThread(threadId);
@@ -587,7 +592,10 @@ export class WatchDelivery {
     const seq = source === "turn" ? this.store.listMessageEvents(threadId, 1)[0]?.seq : undefined;
     const unreadFrom = news.kind === "stopped" ? this.store.lastUnreadFrom(threadId) : {};
     for (const { threadId: watcherId, verbosePr } of watchers) {
-      const report = "head" in news ? undefined : watchReport(thread, news, this.host.projectName(thread.projectId), unreadFrom[watcherId]);
+      // Its reply, error or question may come from what the user said, and a PR's title too, so an assistant hears only how it ended.
+      const said = joined && this.store.getThread(watcherId)?.assistant && (news.kind === "finished" || news.kind === "failed" || news.kind === "stopped")
+        ? { ...news, lastReply: null, error: null, asks: undefined } : news;
+      const report = "head" in said ? undefined : watchReport(said === news ? thread : { ...thread, links: [] }, said, this.host.projectName(thread.projectId), unreadFrom[watcherId]);
       const route = this.host.followUp(threadId);
       if ("ref" in news && this.host.unchecked(threadId + ":" + watcherId)?.has(news.ref.toLowerCase())) continue;
       if (unrepaired ? watcherId !== thread.parentId : news.kind === "pr" && news.change === "conflicts" && watcherId === thread.parentId
@@ -695,26 +703,44 @@ export class WatchDelivery {
     }
   }
 
-  /** Only grow the untouched tail, so news never jumps over a queued message. */
-  deliverWatchNews(watcherId: string, incoming: WatchItem[] | string[]): void {
+  /** The reports in a queued note that more can be added to: not one that was edited or is being sent. */
+  private openReports(watcherId: string, m: StoredQueuedMessage): WatchItem[] | undefined {
+    const note = this.host.queuedAsNews(m.id) && !m.attachments.length && !this.host.editing(m.id) && this.host.sending(watcherId) !== m.id
+      ? this.queuedWatches.get(m.id) : undefined;
+    return note?.hash === watchDigest(m.text) ? note.reports : undefined;
+  }
+
+  /** Queues news again that joined a turn but went unread, ahead of what came since, which can be later news of the same. */
+  private putBack(watcherId: string, items: WatchItem[]): void {
+    const later = this.store.listQueue(watcherId).find((m) => this.openReports(watcherId, m));
+    if (later) this.rewriteNote(watcherId, later, [...items, ...this.openReports(watcherId, later)!]);
+    else this.deliverWatchNews(watcherId, items, false);
+    if (this.store.getThread(watcherId)?.snoozedUntil !== null) this.holdQueuedUpdates(watcherId);
+  }
+
+  private rewriteNote(watcherId: string, m: StoredQueuedMessage, items: WatchItem[]): void {
+    const reports = compactReports(items);
+    const text = frameWatchNote(reports.map((item) => item.line));
+    this.store.updateQueuedMessage(m.id, text, m.attachments);
+    // Sent as of its latest report, which is the news the agent reads it for.
+    this.store.setQueuedOrigin(m.id, { ...m.origin, sentAt: Date.now() });
+    this.recordWatchNote(m.id, text, reports);
+    if (this.host.usageStopped(watcherId)) this.host.pauseForUsage(watcherId);
+    this.host.emitQueue(watcherId);
+  }
+
+  /** Only grow the untouched tail, so news never jumps over a queued message. Without `mayJoin` it waits even if the running turn could take it. */
+  deliverWatchNews(watcherId: string, incoming: WatchItem[] | string[], mayJoin = true): void {
     const last = this.store.listQueue(watcherId).at(-1);
-    const previous = last && this.host.queuedAsNews(last.id) && !last.attachments.length &&
-      !this.host.editing(last.id) && this.host.sending(watcherId) !== last.id
-      ? this.queuedWatches.get(last.id) : undefined;
-    const append = last && previous?.reports && previous.hash === watchDigest(last.text);
     const items = incoming.map(item => typeof item === "string" ? legacyReport(item) : item);
-    const reports = compactReports(append ? [...previous.reports!, ...items] : items);
-    const text = frameWatchNote(reports.map(item => item.line));
     const stopped = this.host.usageStopped(watcherId);
-    if (append) {
-      this.store.updateQueuedMessage(last.id, text, last.attachments);
-      // Sent as of its latest report, which is the news the agent reads it for.
-      this.store.setQueuedOrigin(last.id, { ...last.origin, sentAt: Date.now() });
-      this.recordWatchNote(last.id, text, reports);
-      if (stopped) this.host.pauseForUsage(watcherId);
-      this.host.emitQueue(watcherId);
-      return;
-    }
+    // Never ahead of earlier news of the same thread or checks.
+    const join = mayJoin && !stopped && this.host.joinsTurn(watcherId, items) && !this.store.listQueue(watcherId).some(({ id }) => this.queuedWatches.get(id)?.reports?.some(
+      (waiting) => items.some((item) => waiting.source === item.source || (item.update && waiting.update?.id === item.update.id))));
+    const open = !join && last && this.openReports(watcherId, last);
+    if (open) return this.rewriteNote(watcherId, last, [...open, ...items]);
+    const reports = compactReports(items);
+    const text = frameWatchNote(reports.map(item => item.line));
     // Behind messages the user left paused, it waits with them rather than going ahead. In a turn that's
     // to be resumed it would be taken for a message the turn was cut off on. At a usage stop it waits for
     // the user to resume the queue, so that nothing starts a turn by itself once usage resets.
@@ -727,6 +753,6 @@ export class WatchDelivery {
       this.host.emitQueue(watcherId);
       return;
     }
-    this.host.deliver(watcherId, text, reports);
+    this.host.deliver(watcherId, text, reports, join ? () => this.putBack(watcherId, items) : undefined);
   }
 }

@@ -82,8 +82,9 @@ export function PairedThread({ id, focus, settings, attentionSettings, loadRemot
   useEffect(() => session.open(), [session]);
   const { conversation, loaded, current, missing, error } = useSyncExternalStore(session.subscribe, session.get, session.get);
   const unconfirmed = useUnsure(threadId);
-  const host = useMemo(() => hostOf({ peer, directory, error: there.error }, error, unconfirmed, () => unsure.set(threadId, null)),
-    [machineName(peer), peer.online, directory.control, there.error, error, unconfirmed, threadId]);
+  const canSteer = !!conversation?.canSteer;
+  const host = useMemo(() => ({ ...hostOf({ peer, directory, error: there.error }, error, unconfirmed, () => unsure.set(threadId, null)), canSteer }),
+    [machineName(peer), peer.online, directory.control, there.error, error, unconfirmed, threadId, canSteer]);
   const thread = conversation?.thread;
   const page = conversation?.page;
 

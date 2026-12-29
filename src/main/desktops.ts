@@ -1504,8 +1504,8 @@ export class Desktops {
           value == null ? 20 : 1,
           value == null ? undefined : z.number().int().positive().parse(value) + 1,
         );
-        // The turns a stop ended say which of them went unread.
-        return { events: view.events(value == null && events.length ? [...events, ...this.store.unreadEnds(threadId, events[0].seq)] : events) };
+        // The turns a stop ended say which of them went unread. Errors, which do too, are there already.
+        return { events: view.events(value == null && events.length ? [...events, ...this.store.unreadEnds(threadId, events[0].seq).filter(({ event }) => event.kind === "turn-end")] : events) };
       }
       case "respondDecision": {
         const response = id as Parameters<Backend["respondDecision"]>[0];

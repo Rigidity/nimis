@@ -784,9 +784,9 @@ export type ThreadEvent =
   /**
    * `during: "setup"` marks a failure to create or set up the worktree (or setup cut short by a quit).
    * `closes` lists the messages a turn that ended here without a result gave up on, so a later
-   * restart doesn't send them again.
+   * restart doesn't send them again. `unread` are those the agent certainly never read.
    */
-  | { kind: "error"; text: string; during?: "setup"; closes?: string[]; restoredSeqs?: number[]; /** It cut work off, rather than being a notice. */ cutOff?: true; /** Work Nimis no longer does, so nothing waits to be continued. */ gone?: true }
+  | { kind: "error"; text: string; during?: "setup"; closes?: string[]; unread?: string[]; restoredSeqs?: number[]; /** It cut work off, rather than being a notice. */ cutOff?: true; /** Work Nimis no longer does, so nothing waits to be continued. */ gone?: true }
   /** The user denied this tool call. `reason` is what they wrote with it, if anything. */
   | { kind: "denied"; toolUseId: string; reason?: string }
   /**
@@ -972,8 +972,8 @@ export interface QueuedMessage {
   fromUser?: boolean;
   /** The user edited it, so its text is theirs. */
   directEdit?: boolean;
-  /** `dashboard`: the user's answers from the dashboard it carries. `resends`: the unread message it sends again (see the "user" event). */
-  origin?: { plainNames?: number[]; resends?: string; dashboard?: import("./dashboard").DashboardReply[] };
+  /** `dashboard`: the user's answers from the dashboard it carries. `resends`: the unread message it sends again (see the "user" event). `current`: it was meant for the running turn, which couldn't take it. */
+  origin?: { plainNames?: number[]; resends?: string; current?: true; dashboard?: import("./dashboard").DashboardReply[] };
   id: string;
   threadId: string;
   /** Can be empty when it has attachments. */
@@ -1009,6 +1009,8 @@ export interface ThreadQueue {
   heldUpdates?: boolean;
   /** Its thread updates wait for the assistant's background work, to reach a fresh session (see Backend.holdingForHandoff). */
   holdingForHandoff?: boolean;
+  /** The thread works for one on a linked desktop, so messages wait for a turn of their own (see Backend.canJoinTurn). */
+  ownTurns?: true;
 }
 
 /** Persisted even without queue rows. Only Resume clears this startup safety hold. */
@@ -1016,6 +1018,9 @@ export const SESSION_CHECK_PAUSE = "Check that the earlier session stopped befor
 
 /** The user paused the queue without stopping the turn. It holds an empty queue too, until they resume it. Saved, so don't reword it. */
 export const USER_PAUSE = "You paused the queue.";
+
+/** Something the user sent went unread, so what waited holds until they resume it. Saved too. */
+export const UNREAD_PAUSE = "Something you sent wasn't read. Send it again if you still want it, then resume.";
 
 /** Whether a pause for this reason also holds an empty queue. Only Resume ends it. */
 export const holdsEmptyQueue = (reason: string | null | undefined) => reason === SESSION_CHECK_PAUSE || reason === USER_PAUSE;
@@ -2303,12 +2308,13 @@ export interface NimisApi {
   /** Sends a test notification to the ntfy topic in Settings (saved or not), to check it reaches the phone. */
   testNotification(topic: string, token: string): Promise<void>;
   /**
-   * Sends the message, or queues it if the thread is busy (or other messages are waiting their turn).
+   * Sends the message. If the thread is busy it goes into the running turn, or waits in the queue if the turn
+   * can't take it now or it's for `later`.
    * The text can be empty when there are attachments. Preserve setup intent if uploads
    * finish after setup fails, so a follow-up can't start a turn on its own.
    */
-  sendMessage(threadId: string, text: string, attachments?: AttachmentUpload[], duringSetup?: boolean, plainNames?: number[]): Promise<void>;
-  /** Sends a message again that a Stop discarded before the agent read it (see the "turn-end" event's `unread`), as sendMessage would. */
+  sendMessage(threadId: string, text: string, attachments?: AttachmentUpload[], duringSetup?: boolean, plainNames?: number[], later?: boolean): Promise<void>;
+  /** Sends a message again that the agent never read (see `unread` on the "turn-end" and "error" events). If the thread is busy, it waits in the queue. */
   resendMessage(threadId: string, uuid: string): Promise<void>;
   /**
    * Starts copying a file too big to send inline (over MAX_INLINE_UPLOAD_BYTES) to nimis, `size`

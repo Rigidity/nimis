@@ -38,7 +38,7 @@ const kept = z.union([
 
 /** Each call's arguments, without the thread it's about. */
 export const ARGS = {
-  sendMessage: z.tuple([text, uploads.optional(), z.boolean().optional(), plainNames.optional()]),
+  sendMessage: z.tuple([text, uploads.optional(), z.boolean().optional(), plainNames.optional(), z.boolean().optional()]),
   resendMessage: z.tuple([word]),
   startUpload: z.tuple([count]),
   uploadChunk: z.tuple([word, count, z.string().max(Math.ceil(PAIRED_CHUNK_BYTES / 3) * 4)]),
@@ -191,8 +191,10 @@ export class PairedCalls {
     if (pairedRule(call).where === "none") return call === "providerStatus" ? run(true) : run();
     switch (call) {
       case "sendMessage": {
-        const [message, files, ...rest] = args as [string, AttachmentUpload[]?, ...unknown[]];
-        return this.attaching(files, (attachments) => run(id, message, attachments, ...rest));
+        const [message, files, duringSetup, names, later] = args as [string, AttachmentUpload[]?, boolean?, number[]?, boolean?];
+        // Steer was chosen there, so whatever waits in the queue, it goes into the turn if that takes messages.
+        const steer = later === false && !duringSetup;
+        return this.attaching(files, (attachments) => (steer && this.b.steerFromDesktop(id, message, names, attachments)) || run(id, message, attachments, duringSetup, names, later));
       }
       case "createThread": {
         const input = args[0] as Omit<Parameters<Handlers["createThread"]>[0], "projectId">;

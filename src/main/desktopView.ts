@@ -118,6 +118,7 @@ export class DesktopView {
       ? { ...r, input: { ...r.input, effect: effect.replace(WORKING, " Other threads may be working") } } : r;
   }
 
+  /** Not `ownTurns`: it's about messages that join a turn by themselves, and from there Steer is a choice. */
   queue(q: ThreadQueue): ThreadQueue {
     const { threadId, paused, lifts, heldUpdates, waitingForCreator, holdingForHandoff } = q;
     return {

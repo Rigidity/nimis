@@ -734,6 +734,16 @@ describe("a turn that isn't asked to end", () => {
     expect(t.said().slice(-4)).toEqual(["ship it", "second", "third, edited", "fourth"]);
   });
 
+  it("still has the agent reminded of the rest if one joined the turn after it was told", async () => {
+    const t = await setUp();
+    for (const text of ["ship it", "thanks"]) t.backend.sendUserMessage(t.b, text);
+    expect(t.note()).toBe(YIELD_NOTE);
+    await t.backend.sendQueuedMessage(queued(t)[1].id, "steer");
+    t.end();
+    await t.idle();
+    expect(t.inputs().filter((i) => i.preferences?.includes(CONTINUE_NOTE)).map((i) => i.text)).toEqual(["ship it"]);
+  });
+
   it("is one the session starts by itself, with messages waiting already", async () => {
     const t = await setUp();
     t.backend.pauseForUser(t.b);
@@ -818,6 +828,54 @@ describe("a command that waits for CI", () => {
     expect(stop).not.toHaveBeenCalled();
     expect(stopTask).not.toHaveBeenCalled();
     expect(queued(t).map((m) => m.text)).toEqual(["ship it", "and this"]);
+    t.end();
+  });
+
+  it("goes on in the background for a message that joined the turn, until the agent has read it", async () => {
+    const t = await setUp();
+    const move = vi.spyOn(t.runner, "backgroundTask").mockResolvedValue(true);
+    const say = (text: string) => t.backend.sendUserMessage(t.b, text, undefined, false, undefined, true);
+    const result = (id: string) => feedSdk(t.backend, t.b, { type: "user", uuid: id + "-r", session_id: "s", message: { content: [{ type: "tool_result", tool_use_id: id, content: "" }] } });
+    t.tool("watch", "gh pr checks 781 --watch");
+    t.started("watch");
+    say("use tabs");
+    expect([move.mock.calls, queued(t)]).toEqual([[["watch"]], []]);
+    expect(t.hooks.note!(undefined, { id: "watch", background: true, ms: 9000 })).toBe(CI_MOVED_NOTE);
+    result("watch");
+    t.tool("next", "gh run watch 5");
+    t.started("next");
+    expect(move).toHaveBeenCalledTimes(1);
+    result("next");
+    // Sent just before the command began. What a sub-agent gets back isn't a step of the main agent's.
+    say("and spaces");
+    feedSdk(t.backend, t.b, { type: "user", uuid: "sub-r", session_id: "s", parent_tool_use_id: "toolu_agent", message: { content: [{ type: "tool_result", tool_use_id: "sub", content: "" }] } });
+    t.tool("last", "gh run watch 6");
+    t.started("last");
+    expect(move.mock.calls.at(-1)).toEqual(["last"]);
+    result("last");
+    // Claude Code reads it only once every call of the step has returned.
+    t.tool("push", "git push");
+    t.tool("after", "gh run watch 8");
+    say("and lint");
+    result("push");
+    t.started("after");
+    expect(move.mock.calls.at(-1)).toEqual(["after"]);
+    result("after");
+    // An attempt at a conflict that ends early counts as given up.
+    const attempting = vi.spyOn(t.backend["conflicts"], "attempting").mockReturnValue(true);
+    t.tool("attempt", "gh run watch 7");
+    t.started("attempt");
+    say("one more thing");
+    expect(move).toHaveBeenCalledTimes(3);
+    attempting.mockRestore();
+    // Nor does an automatic follow-up on a PR end early for one.
+    const following = vi.spyOn(t.backend["followUps"], "get").mockReturnValue({ automatic: true } as never);
+    say("and another");
+    expect(move).toHaveBeenCalledTimes(3);
+    following.mockRestore();
+    // The next turn has read it.
+    feedSdk(t.backend, t.b, { type: "result", subtype: "success", is_error: false });
+    expect(t.backend["yields"].unreadSteer(t.b)).toBe(false);
     t.end();
   });
 

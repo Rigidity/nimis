@@ -94,7 +94,7 @@ describe("the backend service", () => {
     const h = t.service.handlers;
     const before = t.db.desktopTurnBoundary(id);
     await h.sendMessage(id, "slow one");
-    await h.sendMessage(id, "slow next");
+    await h.sendMessage(id, "slow next", undefined, false, undefined, true);
     expect((await request("interruptThread", id, true, before)).ok).toBe(false);
     expect(t.db.listQueue(id)).toHaveLength(1);
     const current = t.db.desktopTurnBoundary(id);
@@ -114,7 +114,7 @@ describe("the backend service", () => {
     const { id } = await finishedThread(t);
     const { request } = await pairPhone(t);
     await t.service.handlers.sendMessage(id, "slow one");
-    await t.service.handlers.sendMessage(id, "next");
+    await t.service.handlers.sendMessage(id, "next", undefined, false, undefined, true);
     expect(await (await request("pauseQueue", id)).json()).toMatchObject({ paused: USER_PAUSE, items: [{ text: "next" }] });
     await waitFor(() => t.db.getThread(id)?.status === "idle", "the turn");
     expect(t.db.listQueue(id)).toHaveLength(1);
