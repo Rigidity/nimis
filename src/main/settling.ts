@@ -78,7 +78,7 @@ export class Settling {
   private restored: Set<string>;
 
   constructor(
-    private store: Pick<Store, "getThread" | "getValue" | "getEvent" | "lastInputSequence" | "lastSuccessfulEnd" | "finalReply" | "lastTurnGone" | "lastTurnSucceeded" | "listQueue" | "saveLink" | "setSetting" | "watching">,
+    private store: Pick<Store, "getThread" | "getValue" | "lastInputSeq" | "lastSuccessfulEnd" | "finalReply" | "lastTurnGone" | "lastTurnSucceeded" | "listQueue" | "saveLink" | "setSetting" | "watching">,
     private host: SettlingHost,
   ) {
     this.waiting = new Set(store.getValue<string[]>("settleWaiting") ?? []);
@@ -378,10 +378,18 @@ export class Settling {
     if (this.host.followUps().has(threadId) || this.host.watchedChecks(threadId).length) return;
     this.clear(threadId);
     if (this.host.held(thread)) return;
-    // A successful turn can contain only progress. Require an answer to the checks update.
-    const input = this.store.getEvent(threadId, this.store.lastInputSequence(threadId))?.event;
-    if (input?.kind === "user" && input.watchUpdates?.some(row => "github" in row)
-      && !this.store.finalReply(threadId, this.store.lastSuccessfulEnd(threadId))) return;
+    // GitHub can report checks before the merge. A later pass on another watch
+    // mustn't hide a warning in the same run of checks updates.
+    let reported = false;
+    let warning = false;
+    this.store.lastInputSeq(threadId, input => {
+      const checks = input.watchUpdates?.filter(row => "github" in row);
+      if (!checks?.length) return false;
+      reported = true;
+      warning = checks.some(row => row.warning);
+      return !warning;
+    });
+    if (warning || (reported && !this.store.finalReply(threadId, this.store.lastSuccessfulEnd(threadId)))) return;
     this.host.appendEvent(threadId, { kind: "auto-settled", links: prs });
     this.settleQuietly(threadId);
   }

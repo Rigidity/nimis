@@ -536,6 +536,33 @@ describe("alongside linked PRs", () => {
     expect(s.github.queries).toEqual([expect.objectContaining({ numbers: [7], commits: [MAIN] })]);
   });
 
+  it.each([false, true])("rechecks a merge first seen after a failed report (another watch pending: %s)", async another => {
+    const s = await setUp();
+    s.github.put("acme/app", { kind: "github-pr", number: 7, title: "Seven", state: "open" });
+    await s.call("link", { target: "acme/app#7" });
+    await s.look();
+    await s.call("watch_thread", { checks: "main" });
+    if (another) {
+      s.checks(B, { oid: B });
+      await s.call("watch_thread", { checks: B });
+    }
+    s.checks(MAIN, FAILED);
+    await s.looks(2);
+    await s.idle();
+    expect(s.reports()[0]).toMatch(/Checks failed/);
+    expect(s.t.store.finalReply(s.self, s.t.store.lastSuccessfulEnd(s.self))).toBeTruthy();
+    s.github.setState("acme/app", 7, "merged");
+    await s.look();
+    expect(s.t.thread(s.self)!.links).toMatchObject([{ state: "merged" }]);
+    if (another) {
+      s.checks(B, { oid: B, ...PASSED });
+      await s.looks(2);
+      await s.idle();
+      expect(s.reports()[1]).toMatch(/Checks passed/);
+    }
+    expect(s.t.thread(s.self)!.settledAt).toBeNull();
+  });
+
   it.each(["pass", "fail", "cancel", "new input", "opt out", "default off", "same poll failure", "restart", "no reply", "prior failure", "prior stop", "restart after stop"])(
     "rechecks a merge after the watch report (%s)", async outcome => {
       const s = await setUp();
