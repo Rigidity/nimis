@@ -10,6 +10,12 @@ On Linux, if the first launch reports a dependency scan error and shows a blank 
 
 Run `codex login` from your terminal. Open **Settings → General → Providers** and enable Codex. Check that the app can find the CLI on your login shell’s PATH. Start a new thread to pick up newly available tools.
 
+## A thread is waiting to resume
+
+After a restart, each desktop resumes one thread every 3 seconds, even if the CPU is busy. If memory runs low, Nimis pauses and continues automatically when memory pressure returns to normal.
+
+After an unexpected stop with sessions open, allow at least 2 minutes between the first two threads. If this happens twice within an hour, check the affected threads. Send a message to continue a turn or choose **Resume** for a paused queue.
+
 ## A worktree won’t open
 
 Check `git remote -v` locally and make sure you can fetch the default branch. A new worktree won’t have ignored files or dependencies from your checkout. Install dependencies there. Review any project setup script first, since it can run on every new worktree.

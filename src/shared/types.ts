@@ -266,8 +266,8 @@ export function workspaceLabel(workspace: Workspace): string {
 export type TitleSource = "prompt" | "auto" | "user";
 
 /**
- * What a thread waits for before it's resumed after a restart: its turn, as they go one at a time, a
- * computer that's busy, or a while after Nimis stopped unexpectedly.
+ * What a thread waits for before it's resumed after a restart: its turn, as they go one at a time, memory
+ * pressure to ease, or a while after Nimis stopped unexpectedly.
  */
 export type ResumeWait = "turn" | "busy" | "crash";
 
