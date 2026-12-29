@@ -3344,11 +3344,12 @@ export class Store {
   }
 
   // A provider can start a new turn without any new user input.
-  desktopTurnBoundary(threadId: string): number {
+  desktopTurnBoundary(threadId: string, joined: string[] = []): number {
     const row = this.db.prepare(`SELECT seq FROM events WHERE thread_id = ?
       AND json_extract(json,'$.agent') IS NULL AND json_extract(json,'$.kind') IN
         (${TURN_BOUNDARY_KINDS.map(() => "?").join(",")})
-      ORDER BY seq DESC LIMIT 1`).get(threadId, ...TURN_BOUNDARY_KINDS);
+      AND COALESCE(json_extract(json,'$.uuid'), '') NOT IN (SELECT value FROM json_each(?))
+      ORDER BY seq DESC LIMIT 1`).get(threadId, ...TURN_BOUNDARY_KINDS, JSON.stringify(joined));
     return Number(row?.seq ?? 0);
   }
 

@@ -413,7 +413,7 @@ export const ThreadView = memo(function ThreadView({
     [commands, thread.id],
   );
 
-  const joins = joinsTurn(thread.status === "running" && !compacting && !thread.permissionChange, queue);
+  const joins = joinsTurn(thread, compacting, queue);
   const composerPlaceholder = () => {
     if (removing) return "Deleting this thread…";
     if (settingUp && !queueHeld(queue)) return "Queue a follow-up for after the first turn…";

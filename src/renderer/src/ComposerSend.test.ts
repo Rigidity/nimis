@@ -1,7 +1,7 @@
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { expect, it } from "vitest";
-import type { ThreadQueue } from "@shared/types";
+import type { Thread, ThreadQueue } from "@shared/types";
 import { PromptInput } from "@/components/ai-elements/prompt-input";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { ComposerSend } from "./ComposerSend";
@@ -23,6 +23,9 @@ it("shows a way to queue a draft only while a turn would take it instead, and sa
 
 it("knows when a message waits in the queue anyway", () => {
   const queue = (paused: string | null, ...origins: object[]) => ({ threadId: "t", paused, items: origins.map((origin) => ({ origin })) }) as unknown as ThreadQueue;
-  expect([joinsTurn(true, null), joinsTurn(true, queue(null)), joinsTurn(true, queue(null, { resends: "a" }))]).toEqual([true, true, true]);
-  expect([joinsTurn(false, null), joinsTurn(true, queue("Paused")), joinsTurn(true, queue(null, {}, { current: true })), joinsTurn(true, queue(null, { dashboard: [] }))]).toEqual([false, false, false, false]);
+  const joins = (thread: object, q: ThreadQueue | null = null, compacting = false) => joinsTurn({ status: "running", permissionMode: "auto", ...thread } as Thread, compacting, q);
+  expect([joins({}), joins({ activeSettings: { permissionMode: "auto" } }), joins({}, queue(null)), joins({}, queue(null, { resends: "a" }))]).toEqual([true, true, true, true]);
+  expect([joins({}, queue("Paused")), joins({}, queue(null, {}, { current: true })), joins({}, queue(null, { dashboard: [] }))]).toEqual([false, false, false]);
+  // Nor while it compacts or waits for an answer, or before a new permission mode applies.
+  expect([joins({ status: "idle" }), joins({ status: "awaiting-approval" }), joins({}, null, true), joins({ permissionChange: {} }), joins({ activeSettings: { permissionMode: "bypassPermissions" } })]).toEqual([false, false, false, false, false]);
 });

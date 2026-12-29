@@ -1,6 +1,6 @@
 import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { FakeGitHub } from "../sandbox/fakeGitHub";
-import { makeBackend, makeClone, sh, tempDir, waitFor } from "../test/helpers";
+import { holdNextTurn, makeBackend, makeClone, sh, tempDir, waitFor } from "../test/helpers";
 import { buildItems } from "../renderer/src/timelineItems";
 import { type CommitChecks, GitHubUnavailable, parseAnswer } from "./github";
 import { nimisMcp, type NimisToolName } from "./mcp";
@@ -388,10 +388,11 @@ describe("who hears of the checks", () => {
     await s.call("watch_thread", { checks: "main" });
     s.checks(MAIN, PASSED);
     await s.look();
-    s.t.backend.sendMessage(s.self, "slow work");
-    await waitFor(() => s.t.statusOf(s.self) === "running", "busy");
+    const release = holdNextTurn(s.t.runners.at(-1)!);
+    s.t.backend.sendMessage(s.self, "work");
     await s.look();
     expect([s.reports().length, s.t.backend.getQueue(s.self).items.length, s.t.statusOf(s.self)]).toEqual([1, 0, "running"]);
+    release();
     await s.idle();
     await s.reported(/Checks passed/);
   });

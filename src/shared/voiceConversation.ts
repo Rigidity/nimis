@@ -351,11 +351,10 @@ export class VoiceConversation {
           } else this.sayFrom(this.messageSpeech(text));
         }
         if (this.muted === "reply") this.muted = false;
-        this.writing = false;
         break;
       case "turn-end":
         if (event.agent) return;
-        this.writing = this.muted = false;
+        this.muted = false;
         this.awaiting = 0;
         break;
       case "interrupted":
@@ -363,7 +362,7 @@ export class VoiceConversation {
       // Picked up again after a restart: what follows is a new message, not more of the last.
       case "resumed":
         this.remember("");
-        this.writing = this.muted = false;
+        this.muted = false;
         this.awaiting = 0;
         break;
       case "session":
@@ -396,6 +395,7 @@ export class VoiceConversation {
 
   private newMessage(): void {
     this.message = { done: "", block: "", queued: [], cut: 0 };
+    this.writing = false;
   }
 
   /** Markdown as the pieces it's spoken in; `context` when it's the reply being written. */

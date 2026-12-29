@@ -9,13 +9,16 @@ import { queueHeld, type ThreadQueue } from "@shared/types";
 import { interruptThread, toggleQueue } from "./threadActions";
 import { QUEUE_LATER, QUEUE_LATER_KEYS } from "./queueLater";
 
+/** Stop drops what the agent hasn’t read, unlike what waits in the queue. */
+const UNREAD = "Messages in this turn that it hasn’t read won’t run unless you choose Send again on them.";
+
 function StopButton({ onClick, label, held }: { onClick: () => void; label: string; held: boolean }) {
   return (
     <Tooltip>
       <TooltipTrigger asChild>
         <PromptInputSubmit status="streaming" type="button" variant="secondary" className="rounded-full bg-foreground text-background hover:bg-foreground/85" aria-label={label} onClick={onClick} />
       </TooltipTrigger>
-      <TooltipContent>{label}. {held ? "Queued messages stay paused." : "Queued messages can run next. Ones it hasn’t read are left out."}</TooltipContent>
+      <TooltipContent>{label}. {held ? "Queued messages stay paused." : "Queued messages can run next."} {UNREAD}</TooltipContent>
     </Tooltip>
   );
 }
@@ -44,14 +47,14 @@ export function ComposerSend({ turnBoundary, queue, keepStop, threadId, busy, jo
                 <Square className="mt-0.5" />
                 <div>
                   <div className="font-medium">Stop</div>
-                  <div className="text-xs text-muted-foreground">End this turn. Queued messages can run immediately unless already paused. Ones it hasn’t read are left out.</div>
+                  <div className="text-xs text-muted-foreground">End this turn. Queued messages can run immediately unless already paused. {UNREAD}</div>
                 </div>
               </DropdownMenuItem>
               <DropdownMenuItem className="items-start" onSelect={() => void interruptThread(threadId, true, turnBoundary)}>
                 <OctagonPause className="mt-0.5" />
                 <div>
                   <div className="font-medium">Stop and pause</div>
-                  <div className="text-xs text-muted-foreground">End this turn and hold queued messages until Resume. Ones it hasn’t read are left out.</div>
+                  <div className="text-xs text-muted-foreground">End this turn and hold queued messages until Resume. {UNREAD}</div>
                 </div>
               </DropdownMenuItem>
               <DropdownMenuSeparator />

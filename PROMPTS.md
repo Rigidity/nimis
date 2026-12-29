@@ -1018,7 +1018,7 @@ const GOAL_WORKER_NOTE = `${NIMIS_NOTE} Assistant goals were removed. The old go
 /** What tells an agent who wrote a message the user had sent again (see Backend.resendMessage). */
 const resentSource = ({ delegatedBy: author, fromNimis, text }: { delegatedBy?: string; fromNimis?: true; text: string }): string =>
   (!author ? (fromNimis && chosenSource(text)) || "Non-user input." : author === "peer" || author === "paired desktop" ? "Message from the paired desktop lead." : `Message from thread ${author}.`)
-  + " A stop discarded it before you read it, and the user had Nimis send it again.";
+  + " The turn ended before you read it, and the user had Nimis send it again.";
 ~~~~
 
 ### Message that quotes others

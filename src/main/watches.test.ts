@@ -78,6 +78,27 @@ describe("direct turns on watched threads", () => {
     expect(t.notes(assistant)).toEqual([expect.stringMatching(/\) finished\.\n/)]);
   });
 
+  it.each(["steer", "note"])("tells an assistant its assignment's reply if only others joined it, with the user's own work still running (%s)", async (how) => {
+    let finish!: () => void;
+    const t = await watchedWorker(() => new Promise<void>((resolve) => { finish = resolve; }));
+    const { worker, assistant } = t;
+    t.send("background", true);
+    await waitFor(() => t.statusOf(worker) === "idle" && t.backend["hasActiveTasks"](worker), "the user's own work");
+    t.send("the assignment", false);
+    if (how === "steer") {
+      t.send("a correction", false);
+      await t.backend.sendQueuedMessage(t.backend.getQueue(worker).items[0].id, "steer");
+    }
+    else t.backend["sendNimisNote"](worker, "News of its PR", undefined, { steer: true });
+    await waitFor(() => t.notes(assistant).length > 0, "the reply");
+    expect(t.notes(assistant)[0]).toMatch(/\) finished: "/);
+    finish();
+    await waitFor(() => !t.backend["hasActiveTasks"](worker) && t.idle(worker), "the user's work");
+    await sleep(50);
+    // How that went is theirs.
+    expect(t.notes(assistant)).toHaveLength(1);
+  });
+
   it("still knows after a restart that the user wrote into an assignment", async () => {
     const t = await watchedWorker();
     const { worker } = t;
@@ -93,7 +114,7 @@ describe("direct turns on watched threads", () => {
       t.backend["ownTurns"].delete(worker);
       return joined;
     };
-    expect([resume(asked, wrote), resume(wrote), resume(wrote, asked)]).toEqual([true, false, false]);
+    expect([resume(asked, wrote), resume(asked), resume(wrote), resume(wrote, asked)]).toEqual([true, false, false, false]);
   });
 
   describe("a report held while the assistant is snoozed", () => {
@@ -1238,6 +1259,30 @@ describe("thread watches", () => {
     await waitFor(() => t.notes(t.self).length === 1, "urgent conflict");
     expect(t.notes(t.self)[0].match(/CI rollup/g)).toHaveLength(1);
     expect(t.notes(t.self)[0]).toContain("now conflicts");
+    t.backend.shutdown();
+  });
+
+  it("adds a PR's next CI result to the turn that the last one started", async () => {
+    const t = await setUp(5);
+    const worker = await t.start();
+    const status = { head: "a", checks: "pending" as const, failed: [], running: 1, review: null, unresolved: 0, conflicts: false };
+    t.github.put("acme/app", { kind: "github-pr", number: 1, title: "One", state: "open", status });
+    await t.backend.addLink(worker, "acme/app#1", "implementing");
+    await t.backend.refreshLinks(worker);
+    t.backend.watchThread(t.self, worker, ["pr-ci"]);
+    const runner = t.runners[t.runnerThreads.findIndex(({ id }) => id === t.self)];
+    const release = holdNextTurn(runner);
+    const send = vi.mocked(runner.send);
+    t.github.setStatus("acme/app", 1, { checks: "failing", failed: [{ name: "test", url: null, summary: null }], running: 0 });
+    await t.backend.refreshLinks(worker);
+    await waitFor(() => t.notes(t.self).length === 1, "the failure");
+    t.github.setStatus("acme/app", 1, { head: "b", checks: "passing", failed: [], running: 0 });
+    await t.backend.refreshLinks(worker);
+    await waitFor(() => t.notes(t.self).length === 2, "the pass");
+    expect(send.mock.calls.map(([, , priority]) => priority)).toEqual([undefined, "next"]);
+    expect(t.queued(t.self)).toEqual([]);
+    release();
+    await waitFor(() => t.idle(t.self), "idle");
     t.backend.shutdown();
   });
 

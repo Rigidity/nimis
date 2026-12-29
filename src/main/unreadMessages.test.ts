@@ -136,7 +136,7 @@ it("tells the thread that sent it, and keeps it that thread's when the user send
   const send = vi.spyOn(FakeRunner.prototype, "send");
   try {
     t.backend.resendMessage(t.id, uuid!);
-    expect(send.mock.calls[0][0].origin).toMatch(new RegExp(`Message from thread ${sender}\\. A stop discarded it before you read it, and the user had Nimis send it again\\.$`));
+    expect(send.mock.calls[0][0].origin).toMatch(new RegExp(`Message from thread ${sender}\\. The turn ended before you read it, and the user had Nimis send it again\\.$`));
     expect(send.mock.calls[0][0].fromUser).toBeUndefined();
   } finally {
     send.mockRestore();
@@ -211,7 +211,7 @@ it("lets its sender change one the user sent again only when the user asks, and 
   try {
     await waitFor(() => send.mock.calls.length === 2, "both to go");
     const [kept, edited] = send.mock.calls.map(([input]) => input);
-    expect(kept).toMatchObject({ text: expect.stringContaining("run tests"), origin: expect.stringContaining(`Message from thread ${sender}. A stop discarded it`) });
+    expect(kept).toMatchObject({ text: expect.stringContaining("run tests"), origin: expect.stringContaining(`Message from thread ${sender}. The turn ended`) });
     expect(t.sent("run tests")).toMatchObject({ delegatedBy: sender });
     expect(edited.text).toContain("delete the branch");
     expect(edited.origin).not.toContain("send it again");
@@ -237,7 +237,7 @@ it.each(["idle", "queued"])("names who wrote a message sent again (%s)", async (
     }
     const origin = (uuid: string) => send.mock.calls.find(([input]) => input.text.includes("From " + uuid))?.[0].origin;
     await waitFor(() => Object.keys(senders).every(origin), "every message to go");
-    const again = " A stop discarded it before you read it, and the user had Nimis send it again.";
+    const again = " The turn ended before you read it, and the user had Nimis send it again.";
     expect(Object.keys(senders).map(origin)).toEqual([`Message from thread ${t.idle[0]}.`, "Message from the paired desktop lead.", "Message from the paired desktop lead."].map((from) => "From Nimis: " + from + again));
   } finally {
     send.mockRestore();
@@ -456,7 +456,7 @@ it.each(["at once", "from the queue"])("sends a next step the user chose again %
     if (queued) t.backend.resumeQueue(t.id);
     await waitFor(() => send.mock.calls.some(([input]) => input.text === text), "it to go");
     const origin = send.mock.calls.at(-1)![0].origin;
-    expect(origin).toContain("The user's choice from the dashboard. A stop discarded it");
+    expect(origin).toContain("The user's choice from the dashboard. The turn ended");
     expect(origin).not.toContain("Non-user");
   } finally {
     send.mockRestore();
@@ -477,7 +477,7 @@ it.each(["at once", "from the queue"])("never passes off another thread's messag
   try {
     t.backend.resendMessage(t.id, "forged");
     await waitFor(() => send.mock.calls.some(([input]) => input.text === text), "it to go");
-    expect(send.mock.calls.at(-1)![0].origin).toContain("Non-user input. A stop discarded it");
+    expect(send.mock.calls.at(-1)![0].origin).toContain("Non-user input. The turn ended");
   } finally {
     send.mockRestore();
   }

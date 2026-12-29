@@ -821,6 +821,29 @@ describe("a command that waits for CI", () => {
     t.end();
   });
 
+  it("goes on in the background for a message that joined the turn, until the agent has read it", async () => {
+    const t = await setUp();
+    const move = vi.spyOn(t.runner, "backgroundTask").mockResolvedValue(true);
+    const say = (text: string) => t.backend.sendUserMessage(t.b, text, undefined, false, undefined, true);
+    const result = (id: string) => feedSdk(t.backend, t.b, { type: "user", uuid: id + "-r", session_id: "s", message: { content: [{ type: "tool_result", tool_use_id: id, content: "" }] } });
+    t.tool("watch", "gh pr checks 781 --watch");
+    t.started("watch");
+    say("use tabs");
+    expect([move.mock.calls, queued(t)]).toEqual([[["watch"]], []]);
+    expect(t.hooks.note!(undefined, { id: "watch", background: true, ms: 9000 })).toBe(CI_MOVED_NOTE);
+    result("watch");
+    t.tool("next", "gh run watch 5");
+    t.started("next");
+    expect(move).toHaveBeenCalledTimes(1);
+    result("next");
+    // Sent just before the command began.
+    say("and spaces");
+    t.tool("last", "gh run watch 6");
+    t.started("last");
+    expect(move.mock.calls.at(-1)).toEqual(["last"]);
+    t.end();
+  });
+
   it("stays put while the queue is paused, or if a sub-agent runs it", async () => {
     const t = await setUp();
     const move = vi.spyOn(t.runner, "backgroundTask");

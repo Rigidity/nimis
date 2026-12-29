@@ -1263,7 +1263,7 @@ export function NotRead({ unread, text, queued, dashboard, edited, onResend }: {
   };
   return (
     <div ref={row} tabIndex={-1} data-unringed className="flex flex-wrap items-center justify-end gap-x-2 gap-y-1 self-end text-xs text-muted-foreground">
-      <span role="status"><span className={cn("font-medium", !unread.resent && "text-warning")}>Not read</span> · {unread.resent ? dashboard ? "Answered again" : "Sent again" : queued ? "Waiting in the queue to be sent again" : dashboard ? `See ${dashboard} for this answer${edited ? ", without your edit" : ""}` : "The turn stopped first"}</span>
+      <span role="status"><span className={cn("font-medium", !unread.resent && "text-warning")}>Not read</span> · {unread.resent ? dashboard ? "Answered again" : "Sent again" : queued ? "Waiting in the queue to be sent again" : dashboard ? `See ${dashboard} for this answer${edited ? ", without your edit" : ""}` : "The turn ended first"}</span>
       {waiting && onResend && <Button variant="outline" size="xs" className="touch-target relative text-foreground" aria-label={words ? `Send again: ${words}` : undefined} disabled={sending} onClick={() => void resend()}>Send again</Button>}
     </div>
   );

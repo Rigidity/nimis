@@ -108,6 +108,7 @@ describe("messages the user writes while a turn runs", () => {
     ["claude", "a tool's results", { kind: "tool-results", results: [] }, false],
     ["claude", "a sub-agent's results", { kind: "tool-results", results: [], agent: "a" }, true],
     ["claude", "a reply that was under way", { kind: "reply", text: "Looking" }, true],
+    ["claude", "the end of the turn before the one that took them in", { kind: "turn-end", ok: true, durationMs: 0, turns: 1, sessionCostUsd: null, answers: [] }, false],
     ["codex", "nothing", null, false],
   ])("say so if the turn fails before they're read (%s, after %s)", async (provider, _, step, unread) => {
     const t = await busy(provider);
@@ -179,6 +180,18 @@ describe("messages the user writes while a turn runs", () => {
   });
 });
 
+it("stops the turn the user saw, though a message has joined it since", async () => {
+  const t = await makeProject();
+  const { id } = await t.backend.createThread({ projectId: t.project.id, prompt: "slow one", workspace: "local" });
+  await waitFor(() => t.statusOf(id) === "running", "the turn");
+  const seen = t.store.desktopTurnBoundary(id);
+  t.backend.sendUserMessage(id, "use tabs", undefined, false, undefined, true);
+  expect(t.store.desktopTurnBoundary(id)).toBeGreaterThan(seen);
+  await expect(t.backend.interruptThread(id, { seenThrough: seen - 1 })).rejects.toThrow("The turn changed");
+  await t.backend.interruptThread(id, { seenThrough: seen });
+  await waitFor(() => t.statusOf(id) === "idle", "the stop");
+});
+
 describe("dashboard replies while a turn runs", () => {
   async function onPr() {
     const t = await busy();
@@ -197,16 +210,29 @@ describe("dashboard replies while a turn runs", () => {
   it("ship exactly the PR and commit they quote, once, from the running turn", async () => {
     const t = await onPr();
     const ship = () => t.api.dashboardReply(t.id, { target: t.target, text: "Ship it" });
+    const preferences = () => JSON.stringify(vi.mocked(t.runners.at(-1)!.send).mock.calls.at(-1)![0]);
     expect([ship(), ship()]).toEqual(["sent", "sent"]);
     expect(t.sent()).toHaveLength(1);
     const [[text, steered]] = t.sent();
     expect(steered).toBe(true);
     expect(text).toContain(`octo/demo#1 “Change 1” at ${t.head.slice(0, 12)}`);
     expect(text).not.toContain("octo/demo#2");
+    expect(preferences()).toContain("Never merge while a required approval is missing");
     expect(t.backend.getDashboard().actions).toMatchObject([{ ship: true, status: "sent", reviews: [{ ref: "octo/demo#1" }] }]);
     t.release();
     await t.idle();
     expect(t.sent()).toHaveLength(1);
+  });
+
+  it("say a Ship was stopped if it went unread, whatever joined after it, and can be sent once more", async () => {
+    const t = await onPr();
+    const ship = () => t.api.dashboardReply(t.id, { target: t.target, text: "Ship it" });
+    ship();
+    t.say("use tabs");
+    t.backend["stopProviderWork"]({ provider: "claude", percent: 90, window: { id: "seven_day", utilization: 95, resetsAt: null }, liftsAt: null } as never);
+    expect(t.backend.unreadMessages(t.id, 0).size).toBe(2);
+    expect(t.backend.getDashboard().actions).toMatchObject([{ ship: true, status: "stopped" }]);
+    expect(ship).not.toThrow();
   });
 
   it("ship a whole stack, and take it back in order", async () => {
@@ -282,6 +308,11 @@ describe("CI news while a turn runs", () => {
     expect([t.steered(), t.queued().length]).toEqual([[], 1]);
     t.backend.removeQueuedMessage(t.backend.getQueue(t.self).items[0].id);
     t.about("acme/app#2");
+    t.deliver(t.ci);
+    expect([t.steered(), t.queued().length]).toEqual([[], 1]);
+    t.backend.removeQueuedMessage(t.backend.getQueue(t.self).items[0].id);
+    // Nor about another worker's, whatever its PRs.
+    t.backend["pending"].get(t.self)![0].watchTargets = [{ worker: t.self, pr: null }] as never;
     t.deliver(t.ci);
     expect([t.steered(), t.queued().length]).toEqual([[], 1]);
     t.backend.removeQueuedMessage(t.backend.getQueue(t.self).items[0].id);
@@ -369,6 +400,20 @@ describe("CI news while a turn runs", () => {
     expect(t.backend["steeredNews"].size).toBe(0);
   });
 
+  it("doesn't keep a usage stop from ending the other threads if it can't be put back", async () => {
+    const t = await setUp(5);
+    const others = [await t.start(), await t.start()];
+    for (const id of [t.self, ...others]) t.backend.sendUserMessage(id, "slow one");
+    t.backend["watchDelivery"].deliverWatchNews(t.self, [{ checks: true, event: "finished", source: "checks:acme/app@main", key: "k", line: "Checks passed on acme/app@main.", urgent: false }]);
+    expect(t.notes(t.self)).toHaveLength(1);
+    const log = vi.spyOn(console, "error").mockImplementation(() => {});
+    vi.spyOn(t.backend["watchDelivery"], "deliverWatchNews").mockImplementation(() => { throw new Error("The folder is gone"); });
+    t.backend["stopProviderWork"]({ provider: "claude", percent: 90, window: { id: "seven_day", utilization: 95, resetsAt: null }, liftsAt: null } as never);
+    expect([t.self, ...others].map((id) => t.statusOf(id))).toEqual(["idle", "idle", "idle"]);
+    expect(log).toHaveBeenCalled();
+    vi.restoreAllMocks();
+  });
+
   it("stays whole in the queue with news the turn isn't about", async () => {
     const t = await watching();
     t.deliver(t.checks("Checks passed on acme/app@main."), t.ci);
@@ -401,7 +446,7 @@ describe("news of the thread's own PR while a turn runs", () => {
 
 describe("notes that joined a turn which ends before they're read", () => {
   it.each(["stop", "usage stop"])("tell of the thread's PR on a later look (%s)", async (how) => {
-    const t = await ghProject();
+    const t = await ghProject({}, { timeScale: 0.2 });
     await t.backend.updateSettings({ notifyPrActivity: true });
     const id = await t.start("openpr");
     await t.backend.refreshLinks(id);

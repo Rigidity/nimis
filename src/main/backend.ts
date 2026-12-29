@@ -454,7 +454,7 @@ function checkSteering(text: string): void {
 /** What tells an agent who wrote a message the user had sent again (see Backend.resendMessage). */
 const resentSource = ({ delegatedBy: author, fromNimis, text }: { delegatedBy?: string; fromNimis?: true; text: string }): string =>
   (!author ? (fromNimis && chosenSource(text)) || "Non-user input." : author === "peer" || author === "paired desktop" ? "Message from the paired desktop lead." : `Message from thread ${author}.`)
-  + " A stop discarded it before you read it, and the user had Nimis send it again.";
+  + " The turn ended before you read it, and the user had Nimis send it again.";
 // @endprompt
 
 // @prompt Message that quotes others
@@ -1024,7 +1024,7 @@ export class Backend {
    * during another turn and wait for that turn to finish before reporting. */
   private pendingReports = new Map<string, { directAt: number | null; expired?: boolean; interactive: boolean; watchTargets?: WatchTarget[] }>();
   private reportOrigins = new Map<string, ReportOrigin>();
-  /** Threads whose turn began with work the user didn't ask for directly, and then took in more messages. */
+  /** Threads whose turn began with work the user didn't ask for directly, and which the user then wrote into. */
   private joinedTurns = new Set<string>();
   /** News that went into a running turn, by message: what to do if the turn ends before its agent reads it. */
   private steeredNews = new Map<string, () => void>();
@@ -1769,8 +1769,8 @@ export class Backend {
     const unanswered = (unansweredMessages(events) ?? []).map((m) => m.uuid);
     const closes = unanswered.filter((uuid) => !keep.includes(uuid));
     // Claude Code reads what's sent into a turn with its next tool results, so with none since, it didn't. A reply can
-    // have been under way already. Codex reads it at once.
-    const step = events.findLast(({ event: e }) => e.kind === "tool-results" && !e.agent)?.seq ?? 0;
+    // have been under way already, and one sent before that turn ended can have begun this one. Codex reads it at once.
+    const step = events.findLast(({ event: e }) => (e.kind === "tool-results" || e.kind === "turn-end") && !e.agent)?.seq ?? 0;
     const unread = this.store.getThread(threadId)?.provider !== "claude" ? [] : events.flatMap(({ seq, event: e }) =>
       e.kind === "user" && e.uuid && seq > step && e.uuid !== unanswered[0] && closes.includes(e.uuid) ? [e.uuid] : []);
     const stored = this.appendEvent(threadId, { kind: "error", text, ...(closes.length ? { closes } : {}), ...(unread.length && { unread }), ...(cutOff && { cutOff }), ...(gone && { gone }) });
@@ -1784,7 +1784,13 @@ export class Backend {
     for (const uuid of ended) {
       const again = this.steeredNews.get(uuid);
       this.steeredNews.delete(uuid);
-      if (again && unread.includes(uuid) && this.eligibleWatcher(threadId)) again();
+      if (!again || !unread.includes(uuid) || !this.eligibleWatcher(threadId)) continue;
+      try {
+        again();
+      } catch (err) {
+        // Its folder may be gone, say. The turn's end, or a usage stop's, has to go on.
+        console.error("Couldn't put back unread news:", err);
+      }
     }
   }
 
@@ -6320,12 +6326,16 @@ export class Backend {
     return this.waitingMessages(threadId).length > 0;
   }
 
-  /** Ends what the thread's turn only waits for, if a message waits for that turn to end, and tells the agent where the session can. */
+  /**
+   * Ends what the thread's turn only waits for, if a message waits for that turn to end, and tells the agent where the
+   * session can. For one that joined the turn, only a CI watch it would be read after.
+   */
   private yieldTurn(threadId: string): void {
-    if (!this.inTurn(threadId) || !this.messageWaits(threadId)) return;
-    if (this.slotWaitHoldsTurn(threadId, this.slots.asker(threadId))) this.slots.interrupt(threadId);
+    const waits = this.inTurn(threadId) && this.messageWaits(threadId);
+    if (!waits && !this.yields.unreadSteer(threadId)) return;
+    if (waits && this.slotWaitHoldsTurn(threadId, this.slots.asker(threadId))) this.slots.interrupt(threadId);
     const runner = this.runners.get(threadId);
-    runner?.checkNotes?.();
+    if (waits) runner?.checkNotes?.();
     if (runner) this.yields.moveCiWaits(threadId, (toolUseId) => this.holdsTurn(threadId, toolUseId), (toolUseId) => runner.backgroundTask(toolUseId));
   }
 
@@ -6525,8 +6535,11 @@ export class Backend {
     const mixed = this.inTurn(threadId) && this.turnOrigin(threadId).directAt;
     const left = remind ? this.yields.takeLeft(threadId) : undefined;
     // Its assistant still hears how the work it began with went (see WatchDeliveryHost.joinedByUser).
-    const began = recovered?.[0] && this.store.getEvent(threadId, recovered[0].seq)?.event;
-    if (this.inTurn(threadId) ? !mixed : began?.kind === "user" && !began.fromUser && !began.directEdit) this.joinedTurns.add(threadId);
+    const byUser = (recovered?.length ? recovered.map((m) => m.uuid) : [uuid]).map((id) => {
+      const event = this.store.userEvent(threadId, id);
+      return !!(event?.fromUser || event?.directEdit);
+    });
+    if (!mixed && (this.inTurn(threadId) || !byUser[0]) && byUser.includes(true)) this.joinedTurns.add(threadId);
     else if (!mixed) this.joinedTurns.delete(threadId);
     if (mixed) this.reportOrigins.set(threadId, { directAt: mixed });
     // Likewise for one that goes on with the user's own work.
@@ -7835,7 +7848,9 @@ export class Backend {
   /** `fromThread` is the thread whose agent stops it, if one does. */
   async interruptThread(threadId: string, { pauseQueue = false, fromThread, seenThrough }: { pauseQueue?: boolean; fromThread?: string; seenThrough?: number } = {}): Promise<void> {
     // The phone may still be showing the preceding turn after the queue advanced.
-    if (seenThrough != null && this.store.desktopTurnBoundary(threadId) > seenThrough) {
+    // What joined the turn since doesn't make it another one.
+    const joined = this.pending.get(threadId)?.flatMap((m) => m.steered ? [m.uuid] : []);
+    if (seenThrough != null && this.store.desktopTurnBoundary(threadId, joined) > seenThrough) {
       throw new Error("The turn changed. Check the thread before stopping it.");
     }
     this.unfinishedExits.get(threadId)?.();
@@ -10259,7 +10274,7 @@ export class Backend {
       inTurn: (id) => this.inTurn(id),
       turnStopped: (id) => this.lastTurnStopped.has(id),
       directTurn: (id, news) => this.directTurn(id, news),
-      joinedByUser: (id) => this.joinedTurns.has(id) && this.directTurn(id),
+      joinedByUser: (id) => this.joinedByUser(id),
       reportOrigin: (id) => this.reportOrigins.get(id),
       setAnnounced: (id) => {
         this.turnOrigin(id).announced = true;
@@ -10656,6 +10671,11 @@ export class Backend {
     return agent ? this.directAgent(threadId, agent) : this.turnOrigin(threadId).directAt !== null;
   }
 
+  /** See WatchDeliveryHost.joinedByUser. */
+  private joinedByUser(threadId: string): boolean {
+    return this.joinedTurns.has(threadId) && this.directTurn(threadId);
+  }
+
   /** Whether a sub-agent works on what the user asked for, or might. */
   private directAgent(threadId: string, agent: string): boolean {
     const task = this.tasks.get(threadId)?.get(agent);
@@ -10872,7 +10892,7 @@ export class Backend {
       if (thread.status === "idle" && this.hasActiveTasks(threadId)) {
         // Only user tasks remain. They will produce their own, private reports.
         // Preserve a separate delegated reply before it is superseded. An assignment the user wrote into isn't over yet.
-        if (!this.hasDelegatedTasks(threadId) && !this.joinedTurns.has(threadId)) {
+        if (!this.hasDelegatedTasks(threadId) && !this.joinedByUser(threadId)) {
           const news = this.watchDelivery.turnNews(thread, cutShort);
           this.tellBeforeWorkEnds(threadId, news, stoppedBy, true);
         }
