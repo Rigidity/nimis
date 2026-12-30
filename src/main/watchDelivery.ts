@@ -44,6 +44,7 @@ interface HeldNews extends WatchItem {
 
 interface WatchBatch {
   threads: Map<string, WatchItem[]>;
+  boundary?: string;
   timer?: ReturnType<typeof setTimeout>;
   flushing?: boolean;
   retryMs?: number;
@@ -87,6 +88,8 @@ export interface WatchDeliveryHost {
   quitting(): boolean;
   /** How long routine news is gathered before it's told. */
   batchMs(): number;
+  /** Changes when an assistant receives input or its queue changes. */
+  batchBoundary(id: string): string | undefined;
   /** The thread, unless it's settled, settling once its turn ends, being deleted or disabled. One about to settle for its merged PRs still hears news. */
   eligibleWatcher(id: string): Thread | undefined;
   inTurn(id: string): boolean;
@@ -618,7 +621,7 @@ export class WatchDelivery {
       told.push(watcherId);
       let batch = this.watchNews.get(watcherId);
       if (!batch) {
-        batch = { threads: new Map() };
+        batch = { threads: new Map(), boundary: this.host.batchBoundary(watcherId) };
         this.watchNews.set(watcherId, batch);
       }
       const items = batch.threads.get(threadId) ?? [];
@@ -668,26 +671,29 @@ export class WatchDelivery {
     }
   }
 
-  private deliverBatch(watcherId: string, batch: WatchBatch): void {
-    if (!this.host.eligibleWatcher(watcherId)) return;
+  private currentReports(watcherId: string, batch: WatchBatch): WatchItem[] {
     // Watches may have changed during the window or while delivery was blocked.
     const watching = new Map(this.store.watching(watcherId).map((watch) => [watch.threadId, watch.events]));
     const seen = new Set<string>();
-    const items = [...batch.threads].flatMap(([id, group]) => group.filter((item) => {
-      if (!watching.get(id)?.includes(item.event)) return false;
-      if (!item.status) return true;
+    return [...batch.threads].flatMap(([id, group]) => group.flatMap((item) => {
+      if (!watching.get(id)?.includes(item.event)) return [];
+      if (!item.status) return [item];
       // Render from the latest observation. During a batch or retry the PR may
       // move, CI may restart, or some review threads may already be resolved.
       const thread = this.store.getThread(id);
-      if (!thread || thread.settledAt !== null) return false;
+      if (!thread || thread.settledAt !== null) return [];
       const report = watchReport(thread, item.status, this.host.projectName(thread.projectId));
-      if (!report) return false;
-      Object.assign(item, report);
+      if (!report) return [];
       const key = `${item.source}:${item.status.head}`;
-      if (seen.has(key)) return false;
+      if (seen.has(key)) return [];
       seen.add(key);
-      return true;
+      return [{ ...item, ...report }];
     }));
+  }
+
+  private deliverBatch(watcherId: string, batch: WatchBatch): void {
+    if (!this.host.eligibleWatcher(watcherId)) return;
+    const items = this.currentReports(watcherId, batch);
     if (!items.length) return;
     try {
       this.deliverWatchNews(watcherId, items);
@@ -708,6 +714,31 @@ export class WatchDelivery {
     const note = this.host.queuedAsNews(m.id) && !m.attachments.length && !this.host.editing(m.id) && this.host.sending(watcherId) !== m.id
       ? this.queuedWatches.get(m.id) : undefined;
     return note?.hash === watchDigest(m.text) ? note.reports : undefined;
+  }
+
+  /** Bring the current batch forward when an assistant is already about to start
+   * a watch turn. Never wait for more news or compact across separate batches.
+   * Keep the deadline if recording the input or starting its session throws. */
+  combinePending(id: string, next: StoredQueuedMessage | WatchItem[]) {
+    const batch = this.watchNews.get(id);
+    if (!batch?.boundary || batch.flushing || batch.retryTimer || this.holdsFor(id) || this.host.inTurn(id)
+        || this.host.turnStopped(id) || batch.boundary !== this.host.batchBoundary(id)) return;
+    const incoming = Array.isArray(next);
+    const starting = incoming ? next : this.openReports(id, next);
+    if (!starting?.length || this.store.listQueue(id).length !== (incoming ? 0 : 1)) return;
+    const routine = (item: WatchItem) => !item.urgent && (item.checks || (item.update && !item.update.warning &&
+      (item.update.status === "Finished" || item.update.rollup)));
+    if (!starting.every(routine)) return;
+    const current = this.currentReports(id, batch);
+    // Leave a stale or still-running PR to the normal deadline and recheck.
+    if (!current.length || !current.every(routine) || current.length !== [...batch.threads.values()].flat().length) return;
+    const reports = incoming ? [...current, ...starting] : [...starting, ...current];
+    return {
+      reports, text: frameWatchNote(reports.map(item => item.line)),
+      sent: () => {
+        if (this.watchNews.get(id) === batch) this.takeWatchBatch(id);
+      },
+    };
   }
 
   /** Queues news again that joined a turn but went unread, ahead of what came since, which can be later news of the same. */

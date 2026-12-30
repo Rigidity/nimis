@@ -14,6 +14,93 @@ import { isBusy, type Thread, type ThreadEvent } from "@shared/types";
 import { addToWatchNote, type WatchNews, watchLine, watchReport, watchNote } from "./watches";
 import { ALL, setUp, sleep } from "../test/watching";
 
+it("keeps completion and subsequent CI available for quiet coordination and still delivers actionable news", async () => {
+  const t = await setUp();
+  const { id } = await t.backend.createAssistant({});
+  t.backend.sendUserMessage(id, "Follow the change");
+  await waitFor(() => t.idle(id), "assistant ready");
+  const runner = t.runners.at(-1)!;
+  const send = runner.send.bind(runner);
+  const dispatch = vi.spyOn(runner, "send");
+  const worker = 'Thread "Search" (worker)';
+  const ready = worker + ' finished: "acme/app#1 Ready at abc"';
+  const ci = worker + ": its PR acme/app#1 at abc — CI rollup passing.";
+  expect(t.backend.pairedWatchNote(id, ready)).toBe(true);
+  await waitFor(() => t.idle(id), "first report");
+  // Model a provider ending the repeat turn without prose.
+  dispatch.mockImplementationOnce((input, uuid) => send({ ...input, text: "silent" }, uuid));
+  expect(t.backend.pairedWatchNote(id, ci)).toBe(true);
+  await waitFor(() => t.idle(id), "quiet turn");
+  expect(t.store.finalReply(id, t.store.lastSuccessfulEnd(id))).toBeFalsy();
+  expect(t.notes(id)).toEqual([watchNote([ready]), watchNote([ci])]);
+  for (const [input] of dispatch.mock.calls) {
+    expect(input.origin).toContain("Verify and act without a preamble. Skip routine or duplicate replies");
+  }
+
+  const failure = worker + ' failed: "Build blocked"';
+  expect(t.backend.pairedWatchNote(id, failure)).toBe(true);
+  await waitFor(() => t.idle(id), "failure delivered");
+  expect(dispatch.mock.calls[2][0].origin).toContain("Keep requested updates, findings, blockers, decisions and completion reports");
+  expect(dispatch.mock.calls[2][0].text).toContain(failure);
+  expect(t.store.finalReply(id, t.store.lastSuccessfulEnd(id))).toBeTruthy();
+
+  // Even a verbatim copy of the update is a direct message when the user sends it.
+  t.backend.sendUserMessage(id, watchNote([ci]));
+  await waitFor(() => t.idle(id), "direct reply");
+  expect(dispatch.mock.calls[3][0].fromUser).toBe(true);
+  expect(dispatch.mock.calls[3][0].origin).toBeUndefined();
+  expect(t.store.finalReply(id, t.store.lastSuccessfulEnd(id))).toBeTruthy();
+});
+
+it.each(["routine", "user queued", "edited", "pause"])("drains adjacent assistant watch bursts together only across an untouched queue (%s)", async scenario => {
+  const t = await setUp(60_000);
+  const { backend } = t;
+  const other = await t.start();
+  const { id } = await backend.createAssistant({});
+  for (const worker of [t.self, other]) backend.watchThread(id, worker, ALL);
+  backend.sendUserMessage(id, "Follow both");
+  await waitFor(() => t.idle(id), "assistant");
+  const runner = t.runners.at(-1)!;
+  const release = holdNextTurn(runner);
+  backend.sendUserMessage(id, "Check progress");
+  const delivery = backend["watchDelivery"];
+  const finished = (worker: string, lastReply: string) => delivery.tellWatchers(worker, { kind: "finished", lastReply });
+  finished(t.self, "First");
+  delivery["sendWatchNews"](id);
+  const [note] = backend.getQueue(id).items;
+  expect(note.text).toContain("First");
+  finished(other, "Second");
+  finished(t.self, "Third");
+  if (scenario === "user queued") backend.sendUserMessage(id, "Hold off");
+  if (scenario === "edited") backend.updateQueuedMessage(note.id, { editor: "test", text: "Edited by user" });
+  if (scenario === "pause") backend.pauseForUser(id);
+  release();
+  await waitFor(() => t.statusOf(id) === "idle", "turn finished");
+  if (scenario === "pause") {
+    expect(t.notes(id)).toHaveLength(0);
+    backend.resumeQueue(id);
+  }
+  await waitFor(() => t.idle(id), "queue drained");
+  delivery["sendWatchNews"](id);
+  await waitFor(() => t.idle(id), "watch reports delivered");
+  const inputs = backend.getEvents(id).flatMap(({ event }) => event.kind === "user" ? [event] : []).slice(2);
+  if (scenario === "routine") {
+    expect(inputs.flatMap(input => input.watchUpdates)).toMatchObject([
+      { id: t.self, body: expect.stringContaining("First") },
+      { id: other, body: expect.stringContaining("Second") },
+      { id: t.self, body: expect.stringContaining("Third") },
+    ]);
+    expect(inputs).toHaveLength(1);
+    expect(t.results(id)).toHaveLength(3);
+  } else {
+    expect(inputs.map(i => i.text)).toEqual([
+      scenario === "edited" ? "Edited by user" : expect.stringContaining("First"),
+      ...(scenario === "user queued" ? ["Hold off"] : []),
+      expect.stringMatching(/Second[^]*Third/),
+    ]);
+  }
+});
+
 describe("direct turns on watched threads", () => {
   async function watchedWorker(backgroundRuns?: () => Promise<void>, mode?: Thread["permissionMode"], reportsBackground?: () => boolean) {
     const t = await setUp(5, undefined, backgroundRuns, reportsBackground);

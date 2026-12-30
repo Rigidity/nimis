@@ -72,6 +72,24 @@ describe("assistant guidance", () => {
 
   const guidance = ASSISTANT_INSTRUCTIONS.replace(/\s+/g, " ");
 
+  it.each([undefined, "", "Custom instructions"])("keeps automated coordination quiet across assistant instructions %s", assistantInstructions => {
+    const thread = { cwd: "/work", branch: null, forkedFrom: null, assistantInstructions };
+    const prompt = sessionPrompt({ ...thread, assistant: true });
+    for (const rule of [
+      "Always answer direct requests, even if nothing changed or automated news joins the turn",
+      "Honor requested status reports, notifications and wake-ups",
+      "Skip preambles and progress narration",
+      "follow through promptly on assigned work, including failures, reviews, questions, handoffs and authorized Ship requests",
+      "end without a visible reply",
+      "unchanged CI, repeated waits and dashboard recaps",
+      "same Ready result for one PR and commit. Don't announce it twice",
+      "Report new material findings, unresolved blockers, decisions and meaningful outcomes",
+      "Combine related results into one update",
+      "Always give a final report after complete_worker",
+    ]) expect(prompt).toContain(rule);
+    expect(sessionPrompt({ ...thread, assistant: false })).not.toContain("end without a visible reply");
+  });
+
   it("handles simple questions and quick checks directly without treating all questions as quick", () => {
     expect(guidance).toContain("Handle simple answers from context, status checks and quick read-only lookups directly");
     expect(guidance).not.toContain("Answer questions, status checks");

@@ -5894,8 +5894,11 @@ export class Backend {
     { delegatedBy, source, welcome, fromUser, plainNames, note, watch, scheduled, resends, directEdit, steer = false, overrideUsageStop, onSteerRefused }: { onSteerRefused?: () => void; resends?: string; directEdit?: boolean; overrideUsageStop?: boolean; delegatedBy?: string; source?: string; watch?: WatchItem[]; steer?: boolean; welcome?: boolean; fromUser?: boolean; plainNames?: number[]; note?: boolean; scheduled?: ScheduledInput } = {}): string {
     const uuid = randomUUID();
     if (fromUser && givesWork(text)) this.conflicts.resumeStopped(threadId, Date.now());
+    const combined = !steer && watch?.every(item => item.checks) ? this.watchDelivery.combinePending(threadId, watch) : undefined;
+    if (combined) ({ text, reports: watch } = combined);
     this.appendEvent(threadId, { kind: "user", text, uuid, ...(resends && { resends }), ...(directEdit && { directEdit }), ...(delegatedBy && { delegatedBy }), ...watchFields(watch), ...(welcome && { welcome }), ...(fromUser && { fromUser }), ...(plainNames && { plainNames }), ...(scheduled && { scheduled }), ...((note || watch || welcome) && { fromNimis: true as const }), ...withAttachments(attachments) });
     this.sendRecorded(threadId, text, attachments, uuid, steer, source ?? (watch || note || welcome ? "Automated input." : undefined), overrideUsageStop, onSteerRefused);
+    combined?.sent();
     return uuid;
   }
 
@@ -6625,10 +6628,12 @@ export class Backend {
   }
 
   /** Takes a message off the queue and sends it (see sendNow). */
-  private dispatchQueued(item: StoredQueuedMessage, steer = false, continuing?: string): void {
-    const { threadId, text, attachments, id } = item;
+  private dispatchQueued(item: StoredQueuedMessage, steer = false, continuing?: string, automatic = false): void {
+    const { threadId, attachments, id } = item;
+    const combined = automatic ? this.watchDelivery.combinePending(threadId, item) : undefined;
+    const text = combined?.text ?? item.text;
     this.checkQueuedSchedule(item, continuing);
-    const sentAt = item.origin?.sentAt ?? item.createdAt;
+    const sentAt = combined ? Date.now() : item.origin?.sentAt ?? item.createdAt;
     if (this.queueAuthors.get(id) !== WATCH_AUTHOR && !this.onlyAnswers(item.origin, text)) this.prInput(threadId, text, { dispatch: true, direct: !!item.fromUser, sentAt });
     // One sent before a stop doesn't lift it.
     if (item.fromUser && givesWork(text)) this.conflicts.resumeStopped(threadId, sentAt);
@@ -6643,7 +6648,7 @@ export class Backend {
     }
     // Keep the queue id as the message uuid for recovery and askAssistant.
     const author = this.queuedAuthor(id);
-    const reports = this.watchDelivery.note(id)?.reports;
+    const reports = combined?.reports ?? this.watchDelivery.note(id)?.reports;
     // Rewritten since, it's no longer the message the user sent again.
     const original = item.origin?.resends && !item.fromUser && !item.directEdit ? this.store.userEvent(threadId, item.origin.resends) : undefined;
     const resent = original?.text === text ? original : undefined;
@@ -6661,17 +6666,18 @@ export class Backend {
     // The last message that waited for a turn's end comes with a reminder of what that turn left.
     const last = !this.inTurn(threadId) && !(item.fromUser && isSlashCommand(text)) && !this.store.listQueue(threadId).some(canAutoSend);
     this.sendRecorded(threadId, text, attachments, id, steer, source, false, undefined, last);
+    combined?.sent();
   }
 
   /**
    * As dispatchQueued. If a session couldn't be started for the message, which is off the queue by then, its
    * turn ends with the error, so the thread isn't left working on nothing. Throws either way.
    */
-  private sendQueued(item: StoredQueuedMessage, steer = false, continuing?: string): void {
+  private sendQueued(item: StoredQueuedMessage, steer = false, continuing?: string, automatic = false): void {
     const { threadId } = item;
     const working = this.inTurn(threadId);
     try {
-      this.dispatchQueued(item, steer, continuing);
+      this.dispatchQueued(item, steer, continuing, automatic);
     } catch (err) {
       if (!working && !this.store.getQueued(item.id)) {
         const error = errorMessage(err);
@@ -6805,7 +6811,7 @@ export class Backend {
   /** Sends a queued message whose turn has come. One session failing to start must not strand the other queues or interrupted turns. */
   private sendNext(item: StoredQueuedMessage, steer = false, continuing?: string): void {
     try {
-      this.sendQueued(item, steer, continuing);
+      this.sendQueued(item, steer, continuing, !steer && !continuing);
     } catch (err) {
       this.pauseQueue(item.threadId, errorMessage(err));
     }
@@ -7241,7 +7247,11 @@ export class Backend {
         : stored?.directEdit && !stored.fromUser
           ? "Edited queue entry. Check current state and complete outstanding work."
           : source ?? (stored?.fromUser ? "" : "Non-user input. Check the current assignment.");
-      if (origin) input.origin = NIMIS_NOTE + " " + origin;
+      // A watch can join a user's turn. Only cue standalone assistant turns, using
+      // the recorded watch metadata so pasted news never changes how we answer.
+      const watch = currentThread.assistant && stored?.watchUpdates?.length && !running && !left && !recovered?.length
+        ? " Verify and act without a preamble. Skip routine or duplicate replies. Keep requested updates, findings, blockers, decisions and completion reports." : "";
+      if (origin) input.origin = NIMIS_NOTE + " " + origin + watch;
       // @endprompt
       // When it was sent, so the agent can tell when something was asked. A resent message keeps its
       // first time. A recovery nudge has no message of its own.
@@ -10719,6 +10729,12 @@ export class Backend {
       launching: () => this.launching,
       quitting: () => this.quitting,
       batchMs: () => this.options.watchBatchMs ?? 4000,
+      batchBoundary: (id) => {
+        const thread = this.eligibleWatcher(id);
+        if (!thread?.assistant || this.queueHeld(thread) || this.pendingStops.has(id) || this.interrupted.has(id) || this.resumes.has(id)
+            || this.startupQueues.has(id) || this.hasPendingApproval(id) || thread.snoozedUntil !== null) return;
+        return this.store.lastInputSequence(id) + ":" + (this.queueRevisions.get(id) ?? "");
+      },
       eligibleWatcher: (id) => this.eligibleWatcher(id),
       asks: (id) => this.dashboard.waitingOn(id).map((i) => ({ id: i.id, question: i.body.question, at: i.updatedAt })),
       inTurn: (id) => this.inTurn(id),
