@@ -680,8 +680,7 @@ export function App() {
             {!sharedPages ? <>
             {route.peer.online && <p role="status" className="mx-auto max-w-3xl px-5 pt-4 text-center text-xs text-muted-foreground md:pt-10">{machineName(route.peer)} runs an older Nimis, so this page is simpler than on this computer. To use everything from here, update it under Settings → Devices → Versions and updates.</p>}
             <PairedConversation key={[route.peer.trustId, route.directory.grant, view.create, view.id].join("/")}
-              collapseToolCalls={settings?.collapseToolCalls}
-              intermediateText={settings?.intermediateText}
+              settings={settings}
               view={view} state={route.peer} drafts={pairedDrafts} directory={route.directory} open={showPeer} error={pair.error} onStatus={setLivePeer} />
             </> : view.create ? settings && (
               <PairedNewThread key={[route.peer.trustId, view.id].join("/")} peer={route.peer} directory={route.directory} error={pair.error} open={openBeside}

@@ -51,6 +51,8 @@ export const SETTINGS_SECTIONS = [
       { row: "Permissions", label: "Permissions for new threads", words: "default permission mode bypass plan auto approve allow ask yolo safety skip asking everything" },
       { row: "Assistant, agents and schedules", label: "Questions from the assistant, agents and schedules", words: "ask me dashboard decide interrupt" },
       { row: "Threads you start", label: "Questions in threads you start", words: "ask me dashboard decide interrupt asking questions" },
+      { row: "Messages to running assistants", words: "steer queue send enter option alt default composer message box" },
+      { row: "Messages to running workers", words: "steer queue send enter option alt default composer message box threads" },
       { row: "Suggest replies", words: "suggestion suggested prompt autocomplete prefill next message tab answer composer interactive threads scheduled credits" },
       { row: "Editor", words: "open in app vscode cursor zed ide code folder visual studio default" },
       { row: "Terminal", words: "open in app shell iterm ghostty command line console folder default" },

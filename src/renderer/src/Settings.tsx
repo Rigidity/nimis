@@ -10,6 +10,7 @@ import {
   snoozeLabel,
   BYPASS_ASKS,
   RELAUNCH_POLICIES,
+  COMPOSER_ACTIONS,
   SUGGESTED_REPLIES,
   VOICE_MODELS,
   type Project,
@@ -321,6 +322,12 @@ export function SettingsView({
             <QuestionSettings value={draft.questionModes} onChange={(v) => set("questionModes", v)} />
             <Heading>Message box</Heading>
             <Card className="gap-0 py-0">
+              <SettingRow id="assistant-action" title="Messages to running assistants" description="Steer adds to the current turn when possible. Queue waits for a separate turn.">
+                <OptionSelect id="assistant-action" label="Messages to running assistants" options={COMPOSER_ACTIONS} value={draft.assistantAction} onChange={(v) => set("assistantAction", v)} />
+              </SettingRow>
+              <SettingRow id="worker-action" title="Messages to running workers" description="Includes threads you start. Use Enter on desktop or Ctrl/Command+Enter on touch screens. Option/Alt+Enter uses the other action when available.">
+                <OptionSelect id="worker-action" label="Messages to running workers" options={COMPOSER_ACTIONS} value={draft.workerAction} onChange={(v) => set("workerAction", v)} />
+              </SettingRow>
               <SettingRow
                 id="suggest-replies"
                 title="Suggest replies"

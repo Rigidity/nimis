@@ -622,6 +622,8 @@ export const DEFAULT_SETTINGS: Settings = {
   autoLink: true,
   autoSettleMerged: DEFAULT_SETTLE_MERGED,
   questionModes: DEFAULT_QUESTION_MODES,
+  assistantAction: "steer",
+  workerAction: "steer",
   suggestReplies: "off",
   hideFromComputers: false,
   notifyPrActivity: false,
@@ -2919,6 +2921,8 @@ export class Backend {
       ...settings,
       routineUpdates: checkRoutineUpdates(settings.routineUpdates, this.store),
       assistantProfiles: true,
+      assistantAction: settings.assistantAction === "queue" ? "queue" : "steer",
+      workerAction: settings.workerAction === "queue" ? "queue" : "steer",
       suggestReplies: SUGGESTED_REPLIES.find(o => o.value === settings.suggestReplies)?.value ?? "off",
       relaunchPolicy: RELAUNCH_POLICIES.find(o => o.value === settings.relaunchPolicy)?.value ?? "ask",
       wakeAlarms: settings.wakeAlarms === true,
@@ -2978,6 +2982,9 @@ export class Backend {
     }
     if (patch.branchPrefix !== undefined && !(await isValidBranchPrefix(patch.branchPrefix))) {
       throw new Error(`"${patch.branchPrefix}" can't start a git branch name. Use something like "nimis/" or "yourname/".`);
+    }
+    for (const action of [patch.assistantAction, patch.workerAction]) {
+      if (action !== undefined && action !== "steer" && action !== "queue") throw new Error("Choose Steer or Queue.");
     }
     if (patch.suggestReplies !== undefined && !SUGGESTED_REPLIES.some(o => o.value === patch.suggestReplies)) {
       throw new Error("Choose which threads can suggest replies.");
@@ -5723,7 +5730,9 @@ export class Backend {
       }
     }
     this.prInput(threadId, text, { direct: true });
-    this.deliverMessage(threadId, text, { uploads, unsnooze: true, direct: true, fromUser: true, plainNames, current });
+    // A file may finish copying after the turn ends. Queue must still respect a pause, unlike an idle Send.
+    const enqueue = !duringSetup && current === false && this.queuePaused.has(threadId);
+    this.deliverMessage(threadId, text, { uploads, unsnooze: true, direct: true, fromUser: true, plainNames, current, enqueue });
   }
 
   /** See NimisApi.resendMessage. It goes as it first did: another thread's message isn't the user's for being sent again. */

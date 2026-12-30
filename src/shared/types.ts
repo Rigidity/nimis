@@ -70,6 +70,12 @@ export function leastPermissive(a: PermissionMode, b: PermissionMode): Permissio
   return permissionWithin(a, b) ? a : b;
 }
 
+export type ComposerAction = "steer" | "queue";
+export const COMPOSER_ACTIONS: { value: ComposerAction; label: string }[] = [
+  { value: "steer", label: "Steer" },
+  { value: "queue", label: "Queue" },
+];
+
 export type SuggestedReplies = "off" | "interactive" | "all";
 export const SUGGESTED_REPLIES: { value: SuggestedReplies; label: string }[] = [
   { value: "off", label: "Off" },
@@ -1198,6 +1204,9 @@ export interface Settings {
   autoSettleMerged: boolean;
   /** What agents do with a question for the user: in the assistant and threads agents start, and in threads the user starts. A thread can override it (Thread.questionMode). */
   questionModes: import("./dashboard").QuestionModes;
+  /** Primary message box action while a turn is running, chosen on the computer showing it. */
+  assistantAction: ComposerAction;
+  workerAction: ComposerAction;
   /** Show Claude Code's suggested next message in the empty message box of an ordinary thread. */
   suggestReplies: SuggestedReplies;
   /** Hide threads from linked desktops, though not from phones connected to this one. A thread can override this (Thread.hideFromComputers). */

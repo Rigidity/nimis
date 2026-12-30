@@ -15,7 +15,7 @@ import {
   checkCommand,
   hasQueueActions,
   isBusy,
-  isCompactCommand,
+  isSlashCommand,
   type Settings,
   type Thread,
   isSettingUp,
@@ -40,6 +40,9 @@ import { pairedId } from "./pairedId";
 import { type DraftStore, newThreadDraftKey, threadDraftKey, useDraft } from "./drafts";
 import { PairedSettings } from "./PendingSettings";
 import { Timeline } from "./Timeline";
+import { ALTERNATIVE_KEYS, preferredAction, primaryShortcuts, runningActions } from "./composerActions";
+import { touchScreen } from "./narrow";
+import { shouldSubmitOnEnter } from "./promptEnter";
 import { queueHint } from "./queueView";
 import { resumeWaitText } from "./status";
 import { tellIfGone } from "./threadActions";
@@ -296,8 +299,7 @@ export function PeerNotice({ error }: { error: string }) {
 }
 
 export function PairedConversation({
-  collapseToolCalls,
-  intermediateText,
+  settings,
   onStatus,
   state,
   directory,
@@ -306,8 +308,7 @@ export function PairedConversation({
   open,
   error,
 }: {
-  collapseToolCalls: Settings["collapseToolCalls"] | undefined;
-  intermediateText: Settings["intermediateText"] | undefined;
+  settings: Settings | null;
   state: DesktopState;
   directory: DesktopDirectory;
   onStatus: (live?: LiveStatus) => void;
@@ -316,6 +317,7 @@ export function PairedConversation({
   open: (id: string) => void;
   error: string;
 }) {
+  const { collapseToolCalls, intermediateText } = settings ?? {};
   const { id, create, trustId } = view;
   const { device, online } = state;
   // This Mac's threads and other linked Macs', which agents there may have sent or answered from.
@@ -435,6 +437,10 @@ export function PairedConversation({
       : "";
   const blocked = disabled || (!create && !current?.delivery);
   const canMessage = !blocked && !unavailable;
+  const actions = busy && waiting ? runningActions(preferredAction(settings, thread.assistant), !!current.canSteer && !isSlashCommand(draft.trim())) : null;
+  const alternative = actions?.alternative;
+  const primary = actions?.primary ?? (create ? "create" : waiting ? "queue" : "send");
+  const ready = canMessage && !!draft.trim();
   const revision = current?.revision;
   /** Whether it got there. Says so if it may not have. */
   const submit = useCallback(async (run: () => Promise<void>) => {
@@ -651,6 +657,13 @@ export function PairedConversation({
                 className="max-h-40"
                 value={draft}
                 disabled={sending}
+                onKeyDown={(e) => {
+                  if (!actions || e.key !== "Enter") return;
+                  const alternate = e.altKey && !e.metaKey && !e.ctrlKey;
+                  if (!shouldSubmitOnEnter(e.nativeEvent, !alternate && touchScreen(), false)) return;
+                  e.preventDefault();
+                  if (ready && !e.repeat) void act(alternate && alternative ? alternative : primary);
+                }}
                 onChange={(e) => write(e.target.value, undefined, e.target.selectionStart)}
               />
               <div className="flex flex-wrap justify-end gap-2">
@@ -669,22 +682,14 @@ export function PairedConversation({
                     Stop and pause
                   </Button>
                 )}
-                {current?.canSteer && (
-                  <Button
-                    size="sm"
-                    variant="outline"
-                    disabled={!canMessage || !draft.trim() || isCompactCommand(draft)}
-                    onClick={() => void act("steer")}
-                  >
-                    Steer
+                {alternative && (
+                  <Button size="sm" variant="outline" disabled={!ready} title={ALTERNATIVE_KEYS} aria-keyshortcuts="Alt+Enter"
+                    onClick={() => void act(alternative)}>
+                    {alternative === "steer" ? "Steer" : "Queue"}
                   </Button>
                 )}
-                <Button
-                  size="sm"
-                  disabled={!canMessage || !draft.trim()}
-                  onClick={() => void act(create ? "create" : waiting ? "queue" : "send")}
-                >
-                  {create ? "Start" : waiting ? "Queue" : "Send"} on {machine}
+                <Button size="sm" disabled={!ready} onClick={() => void act(primary)} aria-keyshortcuts={actions ? primaryShortcuts(alternative) : undefined}>
+                  {primary === "create" ? "Start" : primary === "queue" ? "Queue" : primary === "steer" ? "Steer" : "Send"} on {machine}
                 </Button>
               </div>
             </>

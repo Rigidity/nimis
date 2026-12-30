@@ -288,7 +288,7 @@ export type ComputerSettings = Pick<Settings, (typeof COMPUTER_SETTINGS)[number]
 type OwnSettings = "collapseToolCalls" | "intermediateText" | "loadRemoteImages" | "snoozeMinutes" | "voiceModel" | "voiceVocabulary" | "readAloud"
   | "alertPreview" | "alertSound" | "alertNotify" | "wakeAlarms" | "routineUpdates" | "ntfyTopic" | "ntfyToken" | "phoneQuietHours" | "glassesPhoneReplies"
   | "worktreesDir" | "clonesDir" | "utilityModel" | "relaunchPolicy" | "autoTitle" | "clearBuildAfterHours" | "resumeOnLaunch" | "autoLink" | "questionModes"
-  | "suggestReplies" | "hideFromComputers" | "notifyPrActivity" | "resolveConflicts" | "editorCommand" | "terminalCommand" | "commitInstructions" | "buildSlots"
+  | "assistantAction" | "workerAction" | "suggestReplies" | "hideFromComputers" | "notifyPrActivity" | "resolveConflicts" | "editorCommand" | "terminalCommand" | "commitInstructions" | "buildSlots"
   | "workerModels" | "assistantProfiles";
 /**
  * Fails to compile while a setting is in neither list. A page still sees this computer's value of the ones in `OwnSettings`,

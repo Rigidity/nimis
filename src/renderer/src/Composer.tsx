@@ -1,5 +1,5 @@
 import { ComposerSend } from "./ComposerSend";
-import { queuesForLater } from "./queueLater";
+import { runningActions } from "./composerActions";
 import { ComposerOptions, type ComposerSettings } from "./PendingSettings";
 import { checkCommand } from "./slashCommands";
 import { CommandTextarea } from "./CommandTextarea";
@@ -8,7 +8,7 @@ import { PromptInput, PromptInputBody, PromptInputFooter, type PromptInputMessag
 import { joinMessage, trimMessage } from "@shared/plainNames";
 import { type DiffQuote, quoteBlock, quoteLabel } from "./diffQuotes";
 import { splitReply } from "@shared/messageRefs";
-import { isSlashCommand, type ThreadQueue } from "@shared/types";
+import { isSlashCommand, type ComposerAction, type ThreadQueue } from "@shared/types";
 import { ReplyQuote, useQuoteCheck } from "./MessageRefs";
 import { readDraft, drafts, replyDraftKey, threadDraftKey, useDraft } from "./drafts";
 import { AttachedFile } from "./Attachments";
@@ -35,7 +35,7 @@ export const Composer = memo(function Composer({
   effort,
   busy,
   joinsTurn,
-  linked = false,
+  preferred,
   settingUp,
   waiting,
   canSend,
@@ -60,10 +60,9 @@ export const Composer = memo(function Composer({
   turn?: number;
   queue: ThreadQueue | null;
   busy: boolean;
-  /** A message sent now goes into the running turn. */
+  /** The running turn can take input, subject to the draft and a final check on delivery. */
   joinsTurn: boolean;
-  /** The thread is on a linked computer, where Steer and Queue are buttons of their own. */
-  linked?: boolean;
+  preferred: ComposerAction;
   settingUp: boolean;
   /** Whether the thread is waiting on the user: an approval or a question. */
   waiting: boolean;
@@ -93,7 +92,7 @@ export const Composer = memo(function Composer({
   /** In a hands-free conversation with the assistant, which takes the microphone from dictation meanwhile. */
   const conversing = useInConversation(threadId);
 
-  const joinsNow = joinsTurn && (quotes.length > 0 || !!reply || !isSlashCommand(draft.trim()));
+  const actions = busy ? runningActions(preferred, joinsTurn && (quotes.length > 0 || !!reply || !isSlashCommand(draft.trim()))) : null;
 
   // Rejects when it fails, so the composer keeps the attachments to try again.
   const send = async (files: PromptInputMessage["files"], later: boolean | undefined) => {
@@ -128,8 +127,11 @@ export const Composer = memo(function Composer({
       <PromptInput
         className={composerClass}
         onSubmitCapture={guard.onSubmitCapture}
-        // What's sent by a button that says Queue mustn't steer a linked turn that takes messages by the time it arrives. Nor does a plain Send choose Steer.
-        onSubmit={(message, event) => send(message.files, queuesForLater(event.nativeEvent) || (linked ? (busy ? !joinsNow : undefined) : false))}
+        onSubmit={(message, event) => {
+          // Capture the displayed action before checking quotes or copying files. Idle Send leaves delivery up to the host.
+          const action = (event.nativeEvent as SubmitEvent).submitter?.getAttribute("name") || actions?.primary;
+          return send(message.files, action === undefined ? undefined : action === "queue");
+        }}
         {...COMPOSER_ATTACHMENT_PROPS}
       >
         <ComposerDropZone zone={dropZone} disabled={!canSend || guard.sending} />
@@ -162,7 +164,7 @@ export const Composer = memo(function Composer({
             {assistant && voice && <VoiceConversationControl threadId={threadId} busy={busy} waiting={waiting} readAloud={readAloud} disabled={!canSend} held={held} />}
             <VoiceInput assistant={assistant} enabled={voice && !conversing} disabled={!canSend || guard.sending} context={{ threadId }} draftKey={threadDraftKey(threadId)} onText={insertIntoDraft(textareaRef, draft, setDraft)} />
             <AttachButton disabled={!canSend || guard.sending} />
-            <Lockable locked={locked}><ComposerSend key={turn} turnBoundary={turnBoundary} queue={queue} keepStop={!!activeSettings && activeSettings.permissionMode !== permissionMode} threadId={threadId} busy={busy} joinsTurn={joinsNow} linked={linked} sending={guard.sending} canSend={canSend && !guard.sending && !held} hasText={!!draft.trim() || quotes.length > 0} /></Lockable>
+            <Lockable locked={locked}><ComposerSend key={turn} turnBoundary={turnBoundary} queue={queue} keepStop={!!activeSettings && activeSettings.permissionMode !== permissionMode} threadId={threadId} actions={actions} sending={guard.sending} canSend={canSend && !guard.sending && !held} hasText={!!draft.trim() || quotes.length > 0} /></Lockable>
           </div>
         </PromptInputFooter>
       </PromptInput>

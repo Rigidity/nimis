@@ -89,16 +89,18 @@ it("leaves a draft that reached the textarea before the click alone", async () =
   expect(setValue).not.toHaveBeenCalled();
 });
 
-it("queues for after the turn with Alt and Enter while there's a button for that, and never on its own with Enter", async () => {
+it.each([true, false])("clicks the button advertising Alt+Enter only for that shortcut (touch=%s)", async (touch) => {
+  window.matchMedia = () => ({ matches: touch }) as MediaQueryList;
   await box({ value: "Mine" });
   const button = { click: vi.fn() };
   const press = (alter: object, found: object | null = button) => {
-    const e = { key: "Enter", nativeEvent: {}, preventDefault: vi.fn(), stopPropagation: vi.fn(), currentTarget: { form: { querySelector: () => found }, selectionStart: 0, selectionEnd: 0 }, ...alter };
+    const e = { key: "Enter", nativeEvent: {}, preventDefault: vi.fn(), stopPropagation: vi.fn(), currentTarget: { form: { querySelector: (selector: string) => selector === 'button[aria-keyshortcuts~="Alt+Enter"]' ? found : null }, selectionStart: 0, selectionEnd: 0 }, ...alter };
     keyDown(e);
     return e.preventDefault.mock.calls.length;
   };
   expect(press({ altKey: true })).toBe(1);
   expect(button.click).toHaveBeenCalledTimes(1);
+  for (const extra of [{ shiftKey: true }, { repeat: true }, { nativeEvent: { isComposing: true } }]) press({ altKey: true, ...extra });
   for (const [alter, found] of [[{}], [{ altKey: true, metaKey: true }], [{ altKey: true }, null]] as [object, null?][]) press(alter, found);
   expect(button.click).toHaveBeenCalledTimes(1);
 });
