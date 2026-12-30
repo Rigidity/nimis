@@ -718,7 +718,7 @@ export class WatchDelivery {
 
   /** Bring the current batch forward when an assistant is already about to start
    * a watch turn. Never wait for more news or compact across separate batches.
-   * Leave the deadline intact until the combined input is recorded. */
+   * Keep the deadline if recording the input or starting its session throws. */
   combinePending(id: string, next: StoredQueuedMessage | WatchItem[]) {
     const batch = this.watchNews.get(id);
     if (!batch?.boundary || batch.flushing || batch.retryTimer || this.holdsFor(id) || this.host.inTurn(id)
@@ -735,7 +735,7 @@ export class WatchDelivery {
     const reports = incoming ? [...current, ...starting] : [...starting, ...current];
     return {
       reports, text: frameWatchNote(reports.map(item => item.line)),
-      recorded: () => {
+      sent: () => {
         if (this.watchNews.get(id) === batch) this.takeWatchBatch(id);
       },
     };

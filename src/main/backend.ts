@@ -5897,8 +5897,8 @@ export class Backend {
     const combined = !steer && watch?.every(item => item.checks) ? this.watchDelivery.combinePending(threadId, watch) : undefined;
     if (combined) ({ text, reports: watch } = combined);
     this.appendEvent(threadId, { kind: "user", text, uuid, ...(resends && { resends }), ...(directEdit && { directEdit }), ...(delegatedBy && { delegatedBy }), ...watchFields(watch), ...(welcome && { welcome }), ...(fromUser && { fromUser }), ...(plainNames && { plainNames }), ...(scheduled && { scheduled }), ...((note || watch || welcome) && { fromNimis: true as const }), ...withAttachments(attachments) });
-    combined?.recorded();
     this.sendRecorded(threadId, text, attachments, uuid, steer, source ?? (watch || note || welcome ? "Automated input." : undefined), overrideUsageStop, onSteerRefused);
+    combined?.sent();
     return uuid;
   }
 
@@ -6654,7 +6654,6 @@ export class Backend {
     const resent = original?.text === text ? original : undefined;
     const sender = author?.agentMessage ? author.sender : resent?.delegatedBy;
     const stored = this.store.beginQueuedTurn(threadId, { kind: "user", text, uuid: id, ...(item.origin?.resends && { resends: item.origin.resends }), ...(sender && { delegatedBy: sender }), ...watchFields(reports), ...(item.fromUser && { fromUser: true as const }), ...(item.origin?.plainNames && { plainNames: item.origin.plainNames }), sentAt, ...(item.directEdit && { directEdit: true as const }), ...(item.origin?.editedAt && { editedAt: item.origin.editedAt }), ...(!item.directEdit && item.origin?.scheduled && { scheduled: item.origin.scheduled }), ...(!item.directEdit && (item.origin?.fromNimis || reports) && { fromNimis: true as const }), ...(item.origin?.dashboard && { dashboardAnswers: item.origin.dashboard }), ...withAttachments(attachments) });
-    combined?.recorded();
     // Keep live attribution only. A queue entry cannot carry immediate delivery authority.
     // @prompt Queued delivery
     // One put back after a restart may have been read by now.
@@ -6667,6 +6666,7 @@ export class Backend {
     // The last message that waited for a turn's end comes with a reminder of what that turn left.
     const last = !this.inTurn(threadId) && !(item.fromUser && isSlashCommand(text)) && !this.store.listQueue(threadId).some(canAutoSend);
     this.sendRecorded(threadId, text, attachments, id, steer, source, false, undefined, last);
+    combined?.sent();
   }
 
   /**

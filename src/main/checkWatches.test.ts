@@ -1,4 +1,5 @@
 import { describe, expect, it, onTestFinished, vi } from "vitest";
+import { FakeRunner } from "../sandbox/fakeRunner";
 import { FakeGitHub } from "../sandbox/fakeGitHub";
 import { holdNextTurn, makeBackend, makeClone, sh, tempDir, waitFor } from "../test/helpers";
 import { buildItems } from "../renderer/src/timelineItems";
@@ -548,6 +549,37 @@ describe("who hears of the checks", () => {
       expect(s.reports(id)).toEqual(before);
       expect(s.watching(id)).toBeUndefined();
     }
+  });
+
+  it("keeps the worker report on its timer if the combined check turn cannot start", async () => {
+    const s = await setUp(60_000);
+    const { backend } = s.t;
+    const { id } = await backend.createAssistant({});
+    backend.watchThread(id, s.self, ["finished"]);
+    expect((await s.call("watch_thread", { checks: "acme/app@main" }, id)).error).toBe(false);
+    s.checks(MAIN, PASSED);
+    await s.look();
+    const delivery = backend["watchDelivery"];
+    delivery.tellWatchers(s.self, { kind: "finished", lastReply: "Finding to investigate" });
+    const create = backend["createRunner"];
+    backend["createRunner"] = () => { throw new Error("No session"); };
+    try {
+      await s.look();
+    } finally {
+      backend["createRunner"] = create;
+    }
+    expect(s.reports(id)[0]).toContain("Finding to investigate");
+    expect(s.watching(id)).toHaveLength(1);
+    expect(delivery.gathering(id)).toBe(true);
+    const sent = vi.spyOn(FakeRunner.prototype, "send");
+    onTestFinished(() => { sent.mockRestore(); });
+    delivery["sendWatchNews"](id);
+    await waitFor(() => s.t.statusOf(id) === "idle", "worker report delivered");
+    await s.look();
+    expect(sent.mock.calls.map(([input]) => input.text)).toEqual([
+      expect.stringContaining("Finding to investigate"), expect.stringContaining("Checks passed"),
+    ]);
+    expect(s.watching(id)).toBeUndefined();
   });
 
   it("keeps both PR revisions when a queued report starts the next turn", async () => {
