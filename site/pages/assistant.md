@@ -8,6 +8,8 @@ Try “In the shop project, start separate worktree threads for the duplicate or
 
 The assistant can start other threads and follow their progress. Each can use your provider allowance. Check the sidebar for the new threads and **Dashboard** for decisions. To limit simultaneous heavy commands, search Settings for **Take turns at heavy builds and tests**.
 
+When checks pass or a queued watch update is about to start an assistant turn, Nimis can include routine reports still gathering for that assistant. Each report stays in the conversation.
+
 By default, assistants are asked to handle routine updates quietly and group related results. They still receive progress reports and should flag blockers, decisions and meaningful outcomes. For more detail, ask for a status update or say “Tell me when each pull request passes its checks.”
 
 ## Keep a preference

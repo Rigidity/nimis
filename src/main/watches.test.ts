@@ -52,6 +52,55 @@ it("keeps completion and subsequent CI available for quiet coordination and stil
   expect(t.store.finalReply(id, t.store.lastSuccessfulEnd(id))).toBeTruthy();
 });
 
+it.each(["routine", "user queued", "edited", "pause"])("drains adjacent assistant watch bursts together only across an untouched queue (%s)", async scenario => {
+  const t = await setUp(60_000);
+  const { backend } = t;
+  const other = await t.start();
+  const { id } = await backend.createAssistant({});
+  for (const worker of [t.self, other]) backend.watchThread(id, worker, ALL);
+  backend.sendUserMessage(id, "Follow both");
+  await waitFor(() => t.idle(id), "assistant");
+  const runner = t.runners.at(-1)!;
+  const release = holdNextTurn(runner);
+  backend.sendUserMessage(id, "Check progress");
+  const delivery = backend["watchDelivery"];
+  const finished = (worker: string, lastReply: string) => delivery.tellWatchers(worker, { kind: "finished", lastReply });
+  finished(t.self, "First");
+  delivery["sendWatchNews"](id);
+  const [note] = backend.getQueue(id).items;
+  expect(note.text).toContain("First");
+  finished(other, "Second");
+  finished(t.self, "Third");
+  if (scenario === "user queued") backend.sendUserMessage(id, "Hold off");
+  if (scenario === "edited") backend.updateQueuedMessage(note.id, { editor: "test", text: "Edited by user" });
+  if (scenario === "pause") backend.pauseForUser(id);
+  release();
+  await waitFor(() => t.statusOf(id) === "idle", "turn finished");
+  if (scenario === "pause") {
+    expect(t.notes(id)).toHaveLength(0);
+    backend.resumeQueue(id);
+  }
+  await waitFor(() => t.idle(id), "queue drained");
+  delivery["sendWatchNews"](id);
+  await waitFor(() => t.idle(id), "watch reports delivered");
+  const inputs = backend.getEvents(id).flatMap(({ event }) => event.kind === "user" ? [event] : []).slice(2);
+  if (scenario === "routine") {
+    expect(inputs.flatMap(input => input.watchUpdates)).toMatchObject([
+      { id: t.self, body: expect.stringContaining("First") },
+      { id: other, body: expect.stringContaining("Second") },
+      { id: t.self, body: expect.stringContaining("Third") },
+    ]);
+    expect(inputs).toHaveLength(1);
+    expect(t.results(id)).toHaveLength(3);
+  } else {
+    expect(inputs.map(i => i.text)).toEqual([
+      scenario === "edited" ? "Edited by user" : expect.stringContaining("First"),
+      ...(scenario === "user queued" ? ["Hold off"] : []),
+      expect.stringMatching(/Second[^]*Third/),
+    ]);
+  }
+});
+
 describe("direct turns on watched threads", () => {
   async function watchedWorker(backgroundRuns?: () => Promise<void>, mode?: Thread["permissionMode"], reportsBackground?: () => boolean) {
     const t = await setUp(5, undefined, backgroundRuns, reportsBackground);

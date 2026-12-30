@@ -10,13 +10,13 @@ const [A, B, C] = ["a", "b", "c"].map((c) => c.repeat(40));
 const MAIN = "refs/heads/main";
 
 /** An idle thread in a project whose repository is acme/app, whose main is at A with one check running. */
-async function setUp() {
+async function setUp(watchBatchMs = 20) {
   const github = new FakeGitHub({ repo: "acme/app" });
   const dir = tempDir();
   const { clone } = makeClone(dir);
   sh(clone, "config", "remote.origin.gh-resolved", "acme/app");
   let clock = Date.now();
-  const options = { github, backend: { now: () => clock } };
+  const options = { github, backend: { now: () => clock, watchBatchMs } };
   let t = await makeBackend(dir, options);
   onTestFinished(() => t.backend.shutdown());
   const project = await t.backend.addProject(clone);
@@ -503,6 +503,78 @@ describe("who hears of the checks", () => {
     expect(s.watching()).toHaveLength(1);
     await s.look(5 * MINUTE);
     expect(s.watching()).toBeUndefined();
+  });
+
+  it.each(["pass", "failure", "user input"])("delivers the actual checks alongside pending worker and PR reports when safe (%s)", async scenario => {
+    const s = await setUp(60_000);
+    const { backend } = s.t;
+    const { id } = await backend.createAssistant({});
+    const status = { head: A, checks: "pending" as const, failed: [], running: 1, review: null, unresolved: 0 };
+    s.github.put("acme/app", { kind: "github-pr", number: 1, title: "Search", state: "open", status });
+    await backend.addLink(s.self, "acme/app#1", "implementing");
+    backend.watchThread(id, s.self, ["finished", "pr-ci"]);
+    s.checks(A, {});
+    expect((await s.call("watch_thread", { checks: "acme/app@" + A }, id)).error).toBe(false);
+    const outcome = scenario === "failure" ? FAILED : PASSED;
+    s.checks(A, outcome);
+    await s.look();
+    backend.sendMessage(s.self, "Ready at " + A, id);
+    await s.idle();
+    await waitFor(() => backend["watchDelivery"].gathering(id), "worker report pending");
+    if (scenario === "user input") {
+      backend.sendUserMessage(id, "Do not ship");
+      await waitFor(() => s.t.statusOf(id) === "idle", "direct turn");
+    }
+    s.github.setStatus("acme/app", 1, outcome);
+    await s.look();
+    expect(s.watching(id)).toBeUndefined();
+    expect(s.reports(id)[0]).toContain(scenario === "failure" ? "Checks failed" : "Checks passed");
+    await waitFor(() => s.t.statusOf(id) === "idle", "check turn finished");
+    // Fire the existing deadline if the batch still needs a turn.
+    backend["watchDelivery"]["sendWatchNews"](id);
+    await waitFor(() => s.t.statusOf(id) === "idle", "watch turns finished");
+    const rows = backend.getEvents(id).flatMap(({ event }) => event.kind === "user" ? event.watchUpdates ?? [] : []);
+    expect(rows).toHaveLength(3);
+    expect(rows).toContainEqual(expect.objectContaining({ id: s.self, status: "Finished", body: expect.stringContaining(A) }));
+    expect(rows).toContainEqual(expect.objectContaining({ id: s.self, rollup: { kind: "ci", ref: "acme/app#1", head: A } }));
+    expect(rows).toContainEqual(expect.objectContaining({ github: expect.stringContaining(A), warning: scenario === "failure" }));
+    expect(s.reports(id)).toHaveLength(scenario === "pass" ? 1 : 2);
+    expect(s.t.results(id)).toHaveLength(s.reports(id).length + Number(scenario === "user input"));
+    if (scenario === "pass") {
+      expect(s.reports(id)[0]).toMatch(/finished:.*Ready[^]*CI rollup passing[^]*Checks passed/);
+      const before = s.reports(id);
+      await s.restart();
+      await s.look();
+      expect(s.reports(id)).toEqual(before);
+      expect(s.watching(id)).toBeUndefined();
+    }
+  });
+
+  it("keeps both PR revisions when a queued report starts the next turn", async () => {
+    const s = await setUp(60_000);
+    const { backend } = s.t;
+    const { id } = await backend.createAssistant({});
+    const status = { head: A, checks: "pending" as const, failed: [], running: 1, review: null, unresolved: 0 };
+    s.github.put("acme/app", { kind: "github-pr", number: 1, title: "Search", state: "open", status });
+    await backend.addLink(s.self, "acme/app#1", "implementing");
+    backend.watchThread(id, s.self, ["pr-ci"]);
+    await s.look();
+    backend.sendUserMessage(id, "Follow this");
+    await waitFor(() => s.t.statusOf(id) === "idle", "assistant");
+    const release = holdNextTurn(s.t.runners.at(-1)!);
+    backend.sendUserMessage(id, "Check progress");
+    s.github.setStatus("acme/app", 1, PASSED);
+    await s.look();
+    backend["watchDelivery"]["sendWatchNews"](id);
+    expect(s.t.queued(id)).toEqual([expect.stringContaining(A)]);
+    s.github.setStatus("acme/app", 1, { head: B });
+    await s.look();
+    release();
+    await waitFor(() => s.t.statusOf(id) === "idle" && !s.t.queued(id).length, "watch turn finished");
+    expect(s.reports(id)).toHaveLength(1);
+    expect(s.reports(id)[0]).toContain(A);
+    expect(s.reports(id)[0]).toContain(B);
+    expect(s.reports(id)[0].indexOf(A)).toBeLessThan(s.reports(id)[0].indexOf(B));
   });
 
   it("leaves a direct status request in charge when checks join the assistant's turn", async () => {
