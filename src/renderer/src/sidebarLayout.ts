@@ -42,6 +42,13 @@ export function ordered<T extends { id: string }>(items: T[], ids?: string[], un
   return items.slice().sort((a, b) => (rank.get(key(a)) ?? fallback) - (rank.get(key(b)) ?? fallback));
 }
 
+const givenName = (peer: DesktopState) => peer.name?.trim() || "Computer";
+/** What a linked computer is called next to `others`: with its id's start where another has the same name. */
+export function computerName(peer: DesktopState, others: readonly DesktopState[]): string {
+  const name = givenName(peer);
+  return name === "This computer" || others.some((other) => other.trustId !== peer.trustId && givenName(other) === name) ? `${name} · ${peer.device?.slice(0, 8)}` : name;
+}
+
 /**
  * This Mac, then each linked Mac, in the saved order. `remote` carries a linked Mac's connection for its
  * status line and basic thread list; `host` is set too when its full directory is listed. A Mac whose full
@@ -53,10 +60,9 @@ export function machines(peers: DesktopState[], ids?: string[]) {
     if (!remote.trustId || !remote.device) continue;
     const directory = remote.online ? remote.directory : undefined;
     if (directory && !directory.projects.some(p => !p.assistant) && !directory.threads.some(t => t.assistant)) continue;
-    all.push({ id: remote.trustId, name: remote.name?.trim() || "Computer", remote, ...(directory && { host: remote }) });
+    all.push({ id: remote.trustId, name: computerName(remote, peers), remote, ...(directory && { host: remote }) });
   }
-  return ordered(all.map(m => m.remote && all.some(other => other !== m && other.name === m.name)
-    ? { ...m, name: m.name + " · " + m.remote.device!.slice(0, 8) } : m), ids);
+  return ordered(all, ids);
 }
 
 /** The Mac sections the user folded, from the sidebar layout's flags. */
@@ -149,6 +155,8 @@ export function peerStatus(state: DesktopState, remote: boolean, limited?: { vie
   return (limited?.stale ? "Reconnecting… " : "") + (state.error ? state.error + " · " : "") + "Latest messages and approvals only. " + fuller;
 }
 
+export const threadPinKey = (mac: string, id: string) => mac + "/thread-pin/" + id;
+
 export function organize(layout: Layout, mac: string, source: Project[], rows: Thread[], recent: boolean) {
   const projects = ordered(source.filter(p => !p.assistant), layout.orders[mac]).map(p => ({
     ...p, collapsed: layout.flags[mac + "/fold/" + p.id] ?? (mac === "local" && p.collapsed),
@@ -159,7 +167,7 @@ export function organize(layout: Layout, mac: string, source: Project[], rows: T
     byProject.get(t.projectId)!.push(t);
   }
   const threads = [...byProject].flatMap(([id, list]) => ordered(list, layout.orders[mac + "/threads/" + id], true));
-  const groups = sidebarGroups(projects, threads, recent);
+  const groups = sidebarGroups(projects, threads, recent, id => !!layout.flags[threadPinKey(mac, id)]);
   const visible = (g: typeof groups[number]) => !g.project || g.activeThreads.length || layout.flags[mac + "/pin/" + g.project.id];
   return { projects, threads, main: groups.filter(visible), more: groups.filter(g => !visible(g)) };
 }

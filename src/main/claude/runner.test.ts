@@ -2,13 +2,15 @@ import type { ChildProcess } from "node:child_process";
 import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { readAfterExit } from "../../test/helpers";
+import { makeProject, readAfterExit, waitFor } from "../../test/helpers";
 import { ASSISTANT_INSTRUCTIONS } from "../assistant";
 import { questionGuidance } from "@shared/questionGuidance";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
 import type { Thread } from "@shared/types";
+import { type AccountLogin, identityOf } from "../accounts";
 import type { NimisMcp } from "../mcp";
-import { ASSISTANT_DASHBOARD, DASHBOARD_NOTES, INTERFACE_NOTES, REPORT_NOTES, type RunnerHooks } from "../runner";
+import { accountSettings } from "./account";
+import { ASSISTANT_DASHBOARD, ASSISTANT_ROUTING, DASHBOARD_NOTES, DESKTOP_GUIDANCE, INTERFACE_NOTES, REPORT_NOTES, type RunnerHooks } from "../runner";
 import type { StderrTail } from "./runner";
 
 // ClaudeRunner is the only code that hands a thread's settings to Claude Code, so pin what it
@@ -25,6 +27,7 @@ const session = vi.hoisted(() => ({
   applyFlagSettings: vi.fn(async () => {}),
   stopTask: vi.fn(async () => {}),
   backgroundTasks: vi.fn(async () => true),
+  accountInfo: vi.fn(async (): Promise<Record<string, unknown>> => ({})),
 }));
 
 vi.mock("@anthropic-ai/claude-agent-sdk", async (importOriginal) => ({
@@ -49,6 +52,7 @@ vi.mock("@anthropic-ai/claude-agent-sdk", async (importOriginal) => ({
       applyFlagSettings: session.applyFlagSettings,
       stopTask: session.stopTask,
       backgroundTasks: session.backgroundTasks,
+      accountInfo: session.accountInfo,
       close,
     };
   },
@@ -91,6 +95,108 @@ const thread: Thread = {
   assistant: false,
   headline: null,
 };
+
+it("allows ordinary Plan results through canUseTool but keeps explicit asks and helpers separate", async () => {
+  let hooks!: RunnerHooks;
+  const t = await makeProject({ runner: (th, h) => {
+    hooks = h;
+    return new ClaudeRunner(th, hooks);
+  } });
+  onTestFinished(() => t.backend.shutdown());
+  const { id } = await t.backend.createThread({ projectId: t.project.id, prompt: "review", workspace: "local", permissionMode: "plan" });
+  await waitFor(() => !!hooks, "Claude session");
+  expect(session.options!.permissionMode).toBe("plan");
+  const canUse = session.options!.canUseTool as (name: string, input: unknown, options: Record<string, unknown>) => Promise<unknown>;
+  const outcome = { title: "Report", text: "Use CSV.", choices: ["Add export"] };
+  const request = (options: object) => canUse("mcp__nimis__share_outcome", outcome,
+    { signal: new AbortController().signal, toolUseID: "result", mcpServer: { name: "nimis", source: "sdk" }, ...options });
+  expect(await request({ decisionReasonType: "mode" })).toEqual({ behavior: "allow", updatedInput: outcome });
+  expect(t.backend.pendingApprovals()).toEqual([]);
+  expect((await hooks.nimis.call("share_outcome", outcome)).isError).toBeFalsy();
+  expect(t.store.dashboard.open({ threadId: id })).toMatchObject([{ body: { kind: "outcome", ...outcome } }]);
+  for (const details of [{ decisionReasonType: "hook" }, { decisionReasonType: "rule" }, { askRuleSource: "userSettings" },
+    { matchedAskRule: { source: "policySettings" } }, { decisionReasonType: "safetyCheck" },
+    { decisionReasonType: "safetyCheck", decisionReasonCode: "unknown" }, { toolWarning: "Check this" },
+    { requiresUserInteraction: true }, { agentID: "child" }, { mcpServer: undefined },
+    { mcpServer: { name: "nimis", source: "plugin" } }, { mcpServer: { name: "other", source: "sdk" } }]) {
+    const pending = request(details);
+    const [card] = t.backend.pendingApprovals();
+    expect(card?.toolName, JSON.stringify(details)).toBe("mcp__nimis__share_outcome");
+    t.backend.resolveApproval(card.id, false);
+    expect(await pending).toMatchObject({ behavior: "deny" });
+  }
+});
+
+describe("on an added account", () => {
+  const account: AccountLogin = { key: "claude:work", provider: "claude", label: "Work", home: "/accounts/claude-work", identity: identityOf("me@example.com", null) };
+  const start = (hooks: Partial<RunnerHooks> = {}) => {
+    const onExit = vi.fn();
+    const nimis: NimisMcp = { server: () => ({ name: "nimis", instructions: "", tools: [] }), call: async () => ({ content: [] }) };
+    const runner = new ClaudeRunner(thread, { onEvent: () => {}, onExit, requestApproval: vi.fn(), nimis, account, ...hooks });
+    onTestFinished(() => runner.stop());
+    runner.send({ text: "Water the ferns", images: [] }, "m");
+    /** What the session is sent next, or "nothing" after a moment. */
+    const next = session.prompt![Symbol.asyncIterator]().next();
+    const sent = () => Promise.race([next.then(({ value }) => (value as { message: { content: unknown } }).message.content), new Promise((resolve) => setTimeout(() => resolve("nothing"), 20))]);
+    return { onExit, sent };
+  };
+
+  it("sends nothing until the session says it's signed in as that account", async () => {
+    let answer!: (info: Record<string, unknown>) => void;
+    session.accountInfo.mockReturnValueOnce(new Promise((resolve) => (answer = resolve)));
+    const { sent, onExit } = start();
+    expect(await sent()).toBe("nothing");
+    answer({ email: "me@example.com", subscriptionType: "max", tokenSource: "claude.ai", apiProvider: "firstParty" });
+    await vi.waitFor(async () => expect(JSON.stringify(await sent())).toContain("Water the ferns"));
+    expect(onExit).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["someone else", { email: "you@example.com", subscriptionType: "max", apiProvider: "firstParty" }, /\(Work\): Someone else is signed in now/],
+    ["an API key, which may be the project's", { email: "me@example.com", subscriptionType: "max", apiProvider: "firstParty", apiKeySource: "apiKeyHelper" }, /billed to the key.*This project's settings/],
+  ])("ends the session unsent when it's %s", async (who, info, why) => {
+    session.accountInfo.mockResolvedValueOnce(info);
+    const refused = vi.fn();
+    const { sent, onExit } = start({ account: { ...account, refused } });
+    await vi.waitFor(() => expect(onExit).toHaveBeenCalled());
+    expect(onExit.mock.calls).toEqual([[expect.objectContaining({ message: expect.stringMatching(why) })]]);
+    expect(await sent()).toBe("nothing");
+    // Only the first says something about the account, whose other work then stops.
+    expect(refused).toHaveBeenCalledTimes(who === "someone else" ? 1 : 0);
+  });
+
+  it("points Claude Code at its folder, whatever else the environment adds", async () => {
+    session.accountInfo.mockReturnValueOnce(new Promise(() => {}));
+    start({ env: { CLAUDE_CONFIG_DIR: "/elsewhere", CARGO_BUILD_JOBS: "3" } });
+    const spawn = session.options!.spawnClaudeCodeProcess as (options: Record<string, unknown>) => ChildProcess;
+    const child = spawn({ command: process.execPath, args: ["-e", "console.log(process.env.CLAUDE_CONFIG_DIR, process.env.CARGO_BUILD_JOBS)"], cwd: tmpdir(), env: { PATH: process.env.PATH, CLAUDE_CONFIG_DIR: "/existing" }, signal: new AbortController().signal });
+    let out = "";
+    child.stdout!.on("data", (chunk) => (out += chunk));
+    await new Promise((exited) => child.once("close", exited));
+    expect(out.trim()).toBe("/accounts/claude-work 3");
+    // Neither the account's settings nor a repository's can send its sign-in to another server, replace it with a header or read it from another folder.
+    expect(session.options!.settings).toEqual(accountSettings({ home: "/accounts/claude-work" }));
+  });
+
+  it("says what Claude Code did when it quits before it answers", async () => {
+    let quit!: (err: Error) => void;
+    session.accountInfo.mockReturnValueOnce(new Promise((_, reject) => (quit = reject)));
+    const { onExit } = start();
+    const spawn = session.options!.spawnClaudeCodeProcess as (options: Record<string, unknown>) => ChildProcess;
+    const child = spawn({ command: process.execPath, args: ["-e", "console.error('bad flag'); process.exit(2)"], cwd: tmpdir(), env: { PATH: process.env.PATH }, signal: new AbortController().signal });
+    await new Promise((exited) => child.once("exit", exited));
+    quit(new Error("Claude Code process exited with code 2"));
+    await vi.waitFor(() => expect(onExit).toHaveBeenCalledWith(expect.objectContaining({ message: "Claude Code process exited with code 2. stderr: bad flag" })));
+  });
+
+  it("isn't asked on the existing sign-in", async () => {
+    session.accountInfo.mockClear();
+    const { sent } = start({ account: undefined });
+    expect(JSON.stringify(await sent())).toContain("Water the ferns");
+    expect(session.accountInfo).not.toHaveBeenCalled();
+    expect(session.options).not.toHaveProperty("settings");
+  });
+});
 
 it("adds what nimis has to tell the agent to its next tool result, failed or not", async () => {
   const nimis: NimisMcp = { server: () => ({ name: "nimis", instructions: "", tools: [] }), call: async () => ({ content: [] }) };
@@ -169,8 +275,26 @@ describe("interrupting Claude Code", () => {
       controller.enqueue({ type: "command_lifecycle", command_uuid, state });
       await new Promise((resolve) => setTimeout(resolve, 0));
     };
-    return { runner, report, calls: () => session.interrupt.mock.calls.map(([options]) => options), end: async () => { controller.close(); await runner.stop(); } };
+    return { runner, report, controller, calls: () => session.interrupt.mock.calls.map(([options]) => options), end: async () => { controller.close(); await runner.stop(); } };
   };
+
+  it("only exposes previews for the command that actually started the turn", async () => {
+    const { runner, report, controller, end } = start();
+    runner.send(input, "message");
+    await report("notice", "started");
+    await report("message", "queued");
+    expect(runner.previewInput).toBeNull();
+    controller.enqueue({ type: "result", subtype: "success", user_message_uuids: [] });
+    await report("message", "started");
+    expect(runner.previewInput).toBe("message");
+    runner.send(input, "steer", "next");
+    await report("steer", "started");
+    expect(runner.previewInput).toBe("message");
+    controller.enqueue({ type: "result", subtype: "success", user_message_uuids: ["message", "steer"] });
+    await report("message", "completed");
+    expect(runner.previewInput).toBeNull();
+    await end();
+  });
 
   it("empties its queue on Stop, but not to send another message first", async () => {
     const { runner, report, calls, end } = start();
@@ -207,6 +331,13 @@ describe("interrupting Claude Code", () => {
 });
 
 describe("ClaudeRunner", () => {
+  it.each([true, false])("asks for suggested replies only when told to (%s)", async suggestReplies => {
+    const nimis: NimisMcp = { server: () => ({ name: "nimis", instructions: "", tools: [] }), call: async () => ({ content: [] }) };
+    const runner = new ClaudeRunner(thread, { onEvent: () => {}, requestApproval: vi.fn(), onExit: () => {}, nimis, suggestReplies });
+    expect(session.options!.promptSuggestions).toBe(suggestReplies);
+    await runner.stop();
+  });
+
   it.each(["auto", "bypassPermissions"] as const)("blocks sub-agents from turn-bound changes before approval in %s", async permissionMode => {
     const nimis: NimisMcp = { server: () => ({ name: "nimis", instructions: "", tools: [] }), call: async () => ({ content: [] }) };
     const requestApproval = vi.fn();
@@ -235,6 +366,7 @@ describe("ClaudeRunner", () => {
     for (const agent_id of [undefined, "child"]) {
       const settings = (tool_input: object) => guard.hooks[0]({ ...parent, agent_id, tool_name: "mcp__nimis__change_settings", tool_input });
       expect(await settings({ usageStopPercent: 50, userRequested: true })).toMatchObject({ hookSpecificOutput: { permissionDecision: "deny" } });
+      expect(await settings({ suggestReplies: "all", userRequested: true })).toMatchObject({ hookSpecificOutput: { permissionDecision: "deny" } });
       expect(await settings({ wakeAlarms: true, userRequested: true })).toEqual({});
     }
     // And so is change_theme, which holds nothing but the colors, name and image it lists.
@@ -244,12 +376,29 @@ describe("ClaudeRunner", () => {
       expect(await theme({ action: "apply", theme: "dark", css: "body{}", userRequested: true })).toMatchObject({ hookSpecificOutput: { permissionDecision: "deny" } });
       expect(await theme({ action: "apply", theme: "dark", userRequested: true })).toEqual({});
     }
+    const ask = (tool_input: object, agent_id?: string) => guard.hooks[0]({ ...parent, tool_name: "mcp__nimis__ask_user", agent_id, tool_input });
+    expect(matcher.test("mcp__nimis__ask_user")).toBe(true);
+    const image = { source: "attachment", number: 1, alt: "Ship" };
+    for (const illustrated of [{ image }, { options: [{}, { image }] }]) {
+      expect(await ask(illustrated, "child")).toMatchObject({ hookSpecificOutput: { permissionDecision: "deny" } });
+      expect(await ask(illustrated)).toEqual({});
+    }
+    expect(await ask({ options: [{}] }, "child")).toEqual({});
+    const preview = { ...parent, tool_name: "mcp__nimis__share_outcome", tool_input: { image, experience: { kind: "demo" } } };
+    expect(await guard.hooks[0](preview)).toEqual({});
+    expect(await guard.hooks[0]({ ...preview, agent_id: "child" })).toMatchObject({ hookSpecificOutput: { permissionDecision: "deny" } });
     // What agents put on the dashboard names no other thread.
     for (const [name, tool_input] of [["mark_ready", { pr: "#1", notReady: "x" }], ["share_outcome", { title: "x", text: "x", choices: ["Add export"] }], ["suggest_work", { project: "p", title: "x", why: "x", prompt: "x" }]] as const) {
       const tool_name = "mcp__nimis__" + name;
       expect(matcher.test(tool_name)).toBe(true);
       expect(await guard.hooks[0]({ ...parent, tool_name, tool_input })).toEqual({});
       expect(await guard.hooks[0]({ ...parent, tool_name, tool_input: { ...tool_input, threadId: "t" } })).toMatchObject({ hookSpecificOutput: { permissionDecision: "deny" } });
+    }
+    for (const name of ["edit_checklist", "ask_user", "close_item", "rename_thread", "unwatch_thread"]) {
+      const tool_name = "mcp__nimis__" + name;
+      expect(matcher.test(tool_name)).toBe(true);
+      expect(await guard.hooks[0]({ ...parent, tool_name, tool_input: { device: "elsewhere" } }))
+        .toMatchObject({ hookSpecificOutput: { permissionDecision: "deny" } });
     }
     const proposal = { primaryId: "target", change: { action: "instructions", text: "Draft" } };
     expect(await guard.hooks[0]({ ...parent, tool_name: "mcp__nimis__propose_assistant_settings",
@@ -502,12 +651,12 @@ describe("ClaudeRunner", () => {
 
     // Ordinary threads use native blocking questions.
     const plain = new ClaudeRunner(thread, hooks);
-    expect(session.options?.systemPrompt).toEqual({ type: "preset", preset: "claude_code", append: `${questionGuidance("ask", false)}\n\n${INTERFACE_NOTES}\n\n${DASHBOARD_NOTES}\n\n${REPORT_NOTES}` });
+    expect(session.options?.systemPrompt).toEqual({ type: "preset", preset: "claude_code", append: `${questionGuidance("ask", false)}\n\n${INTERFACE_NOTES}\n\n${DASHBOARD_NOTES}\n\n${DESKTOP_GUIDANCE}\n\n${REPORT_NOTES}` });
     await plain.stop();
 
     // The assistant is told how it works, every session.
     const assistant = new ClaudeRunner({ ...thread, assistant: true, sessionId: "its-session", questionStep: "decide" }, hooks);
-    expect(session.options?.systemPrompt).toEqual({ type: "preset", preset: "claude_code", append: `${questionGuidance("decide", true)}\n\n${INTERFACE_NOTES}\n\n${DASHBOARD_NOTES}\n\n${ASSISTANT_INSTRUCTIONS}\n\n${ASSISTANT_DASHBOARD}` });
+    expect(session.options?.systemPrompt).toEqual({ type: "preset", preset: "claude_code", append: `${questionGuidance("decide", true)}\n\n${INTERFACE_NOTES}\n\n${DASHBOARD_NOTES}\n\n${DESKTOP_GUIDANCE}\n\n${ASSISTANT_INSTRUCTIONS}\n\n${ASSISTANT_ROUTING}\n\n${ASSISTANT_DASHBOARD}` });
     expect((session.options?.systemPrompt as { append: string }).append).not.toContain("**Your choice:**");
     expect((session.options?.systemPrompt as { append: string }).append).toContain("delegate every repository edit, commit and PR creation or update, however small, to a visible Nimis project thread");
     await assistant.stop();

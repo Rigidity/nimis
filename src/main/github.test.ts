@@ -42,6 +42,7 @@ describe("buildQuery", () => {
     expect(query).toContain("on CheckRun { databaseId name");
     expect(query).toContain("checkSuite { databaseId app { slug } workflowRun { event workflow { databaseId } } }");
     expect(query).toContain("targetUrl createdAt }");
+    expect(query).toMatch(/commits\(last: 1\) \{ nodes \{ commit \{ oid statusCheckRollup .* checkSuites\(first: 100\)/);
     expect(query).not.toContain("evil");
     expect(query).toMatch(/^query\(\$owner: String!, \$name: String!, \$h0: String!, \$h1: String!\) \{ rateLimit \{ remaining resetAt \} viewer \{ login \} repository\(owner: \$owner, name: \$name\)/);
   });
@@ -64,12 +65,32 @@ describe("a commit's checks", () => {
     expect(variables).toEqual({ owner: "a", name: "b", c0: 'x") { evil }' });
     expect(query).toContain("$c0: String!");
     expect(query).toContain("c0: object(expression: $c0) { ... on Commit { oid statusCheckRollup {");
+    expect(query).toContain("checkSuites(first: 100) { pageInfo { hasNextPage } nodes { status workflowRun { __typename } } }");
+  });
+
+  it("waits even without a rollup and only passes once all workflow suites are accounted for", () => {
+    const readSuites = (status: string, hasNextPage: boolean, success: boolean) => {
+      const checkSuites = { pageInfo: { hasNextPage }, nodes: [{ status, workflowRun: { __typename: "WorkflowRun" } }] };
+      const c0 = { oid: "abcdef", checkSuites, statusCheckRollup: success ? { state: "SUCCESS" } : null };
+      return parseAnswer(q, JSON.stringify({ data: { repository: { c0 } } })).commits!["refs/heads/main"]?.checks;
+    };
+    expect(readSuites("QUEUED", false, false)).toBe("pending");
+    expect(readSuites("COMPLETED", true, true)).toBe("pending");
+    expect(readSuites("COMPLETED", false, true)).toBe("passing");
   });
 
   it("tells a missing commit from one GitHub failed to read", () => {
     const answer = parseAnswer(q, JSON.stringify({ data: { repository: { c0: { oid: "abcdef", statusCheckRollup: null }, c1: null, c2: null } },
       errors: [{ message: "timeout", path: ["repository", "c2", "statusCheckRollup"] }] }));
     expect(answer.commits).toEqual({ "refs/heads/main": { oid: "abcdef", checks: null, failed: [], cancelled: [], running: 0 }, abc: null });
+  });
+
+  it("still reports failures alongside a deployment waiting for approval", () => {
+    const checkSuites = { nodes: [{ status: "WAITING", workflowRun: { __typename: "WorkflowRun" } }] };
+    const nodes = [run("test", 1, { conclusion: "FAILURE" }), run("deploy", 2, { status: "WAITING", conclusion: null })];
+    const c0 = { oid: "abcdef", checkSuites, statusCheckRollup: { state: "FAILURE", contexts: { nodes } } };
+    expect(parseAnswer(q, JSON.stringify({ data: { repository: { c0 } } })).commits!["refs/heads/main"])
+      .toMatchObject({ checks: "failing", failed: ["test"], running: 0 });
   });
 
   it("keeps cancelled checks apart from failed ones, without runs a newer one replaced", () => {
@@ -189,6 +210,13 @@ describe("parseAnswer", () => {
       unresolved: 2,
       conflicts: null,
     });
+    // Checks of the commit before, which GitHub can still give just after a push, aren't the head's.
+    const lagging = (oid: string) => answer({ headRefOid: "new", commits: { nodes: [{ commit: { oid, statusCheckRollup: { state: "SUCCESS", contexts: { nodes: [] } } } }] } })?.checks;
+    expect([lagging("old"), lagging("new")]).toEqual(["pending", "passing"]);
+    // An Actions workflow that hasn't started has nothing in GitHub's rollup yet, unlike an app that never reports.
+    const suite = (status: string, workflowRun: object | null, state: string | null = "SUCCESS") => answer({ headRefOid: "new", commits: { nodes: [{ commit: { oid: "new",
+      statusCheckRollup: state && { state, contexts: { nodes: [] } }, checkSuites: { nodes: [{ status, workflowRun }] } } }] } })?.checks;
+    expect([suite("QUEUED", {}), suite("QUEUED", {}, null), suite("QUEUED", {}, "FAILURE"), suite("QUEUED", null), suite("COMPLETED", {})]).toEqual(["pending", "pending", "failing", "passing", "passing"]);
     // Whether it conflicts with its base; UNKNOWN (or nothing) while GitHub works it out.
     expect(answer({ mergeable: "CONFLICTING" })?.conflicts).toBe(true);
     expect(answer({ mergeable: "MERGEABLE" })?.conflicts).toBe(false);
@@ -339,6 +367,36 @@ esac`);
     expect(await review.read(review.files[0])).toEqual({ before: "original", after: "updated", oldMode: "100644", mode: "100755" });
     expect(await review.read(review.files[1])).toEqual({ before: "original", after: "", oldMode: "100644", mode: "000000" });
     await expect(review.read(review.files[2])).rejects.toThrow("complete file");
+  });
+
+  it("gets binary PR sides only by the pinned GitHub blob IDs and keeps the available side", async () => {
+    const { gh, dir } = fakeGh("", 0);
+    const oid = "a".repeat(40);
+    const next = "c".repeat(40);
+    const gif = Buffer.from("GIF89a\0");
+    const bytes = Buffer.from("RIFF\0\0\0\0WEBP");
+    writeFileSync(join(dir, "gh"), `#!/bin/sh
+case "$*" in
+ *repos/a/b/pulls/7) echo '{"head":{"sha":"tip"},"base":{"sha":"main"},"changed_files":2}' ;;
+ *repos/a/b/compare/main...tip?per_page=1) echo '{"merge_base_commit":{"sha":"fork"},"files":[{"filename":"new","previous_filename":"old","status":"renamed"},{"filename":"art","status":"modified"}]}' ;;
+ *expression=fork:old) echo '{"data":{"repository":{"tree":{"entries":[{"name":"old","mode":33188}]},"object":{"isBinary":true,"oid":"${oid}","byteSize":12}}}}' ;;
+ *expression=tip:new) if [ ! -e "$0.seen" ]; then touch "$0.seen"; exit 1; fi; echo '{"data":{"repository":{"tree":{"entries":[{"name":"new","mode":33188}]},"object":{"isBinary":true,"oid":"${"b".repeat(40)}","byteSize":9000000}}}}' ;;
+ *expression=fork:art) echo '{"data":{"repository":{"tree":{"entries":[{"name":"art","mode":33188}]},"object":{"isBinary":true,"oid":"${oid}","byteSize":12}}}}' ;;
+ *expression=tip:art) echo '{"data":{"repository":{"tree":{"entries":[{"name":"art","mode":33188}]},"object":{"isBinary":null,"oid":"${next}","byteSize":7}}}}' ;;
+ *repos/a/b/git/blobs/${next}) echo '{"encoding":"base64","sha":"${next}","content":"${gif.toString("base64")}"}' ;;
+ *repos/a/b/git/blobs/${oid}) echo '{"encoding":"base64","sha":"${oid}","content":"${bytes.toString("base64")}"}' ;;
+ *) exit 1 ;;
+esac`);
+    const review = await gh.review("a/b", 7);
+    expect(await review.read(review.files[1])).toMatchObject({
+      binary: true, before: "data:image/webp;base64," + bytes.toString("base64"), after: "data:image/gif;base64," + gif.toString("base64"),
+    });
+    expect(await review.read(review.files[0])).toMatchObject({
+      binary: true, before: "data:image/webp;base64," + bytes.toString("base64"), after: expect.stringContaining("unavailable"),
+    });
+    expect(await review.read(review.files[0])).toMatchObject({
+      binary: true, before: "data:image/webp;base64," + bytes.toString("base64"), after: expect.stringContaining("5 MiB"),
+    });
   });
 
   it("finds a branch's open PR from the pushed owner's repository, not another fork's", async () => {

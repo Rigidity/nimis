@@ -507,7 +507,7 @@ describe("briefings", () => {
     expect(t.backend.removedFeatures()).toEqual([{ feature: "briefings",
       schedules: kept.map((name) => ({ name, project: "Harbor" })) }]);
     const now = raw(t);
-    expect(now.filter((s) => String(s.id).startsWith("plain"))).toEqual(before);
+    expect(now.filter((s) => String(s.id).startsWith("plain"))).toEqual(before.map((s) => ({ ...s, account: null })));
     expect(now.find((s) => s.id === "for a worker")!.delegated_check_at).toBe(-1);
     for (const id of kept) {
       expect(now.find((s) => s.id === id)).toMatchObject({ paused: 1, briefing: 0, next_run_at: null, delegated_next_run_at: null, assistant_check_at: null, prompt: "Brief me.", last_thread_id: "last", updated_at: id.endsWith("off") ? 1 : 2 });

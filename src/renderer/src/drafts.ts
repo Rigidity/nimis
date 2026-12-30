@@ -2,6 +2,7 @@ import { editedNames, joinMessage, trimMessage, type MessageText } from "@shared
 import type { ProviderId } from "@shared/providers";
 import { applyPresets, type PromptTemplate, type ComposerChoices } from "@shared/templates";
 import { EFFORT_LEVELS, NO_PROJECT, upgradePermissionMode, PERMISSION_MODES } from "@shared/types";
+import { pairedRef } from "./pairedId";
 import { insertTranscript } from "./voice";
 import { useCallback, useSyncExternalStore } from "react";
 
@@ -28,6 +29,8 @@ export const assistantDraftKey = (threadId: string) => `assistant:${threadId}`;
 export const queueEditKey = (threadId: string, messageId: string) => `queued:${threadId}:${messageId}`;
 /** The draft key for the new-thread page of a project, or of a particular GitHub issue ("owner/repo#12"). */
 export const newThreadDraftKey = (projectId: string, task?: string) => `new:${projectId}` + (task ? ":" + task : "");
+/** The draft key for the account picked on the new-thread page whose prompt is under `key`. */
+export const accountDraftKey = (key: string) => `account:${key}`;
 /** The draft key for the prompt of a fork of `threadId` after the reply at `seq`. */
 export const forkDraftKey = (threadId: string, seq: number) => `fork:${threadId}:${seq}`;
 
@@ -44,7 +47,7 @@ export const openDraftKey = (page: string) => `open:${page}`;
 
 /** The thread or project a draft belongs to. */
 function draftOwner(key: string): { thread: string } | { project: string } | null {
-  const [kind, id] = key.replace(/^(?:role|reply|quotes):/, "").split(":");
+  const [kind, id] = key.replace(/^(?:role|reply|quotes|account):/, "").split(":");
   if (kind === "thread" || kind === "side" || kind === "fork" || kind === "queued" || kind === "assistant" || kind === "commit-pr") return { thread: id };
   if (kind === "new" && id !== NO_PROJECT) return { project: id };
   return null;
@@ -130,8 +133,8 @@ export class DraftStore {
     }
   }
 
-  /** An answer from the timeline or side chat, ready to add to the editable draft. */
-  withAnswer(key: string, answer: string): MessageText {
+  /** An answer from the timeline or side chat, or the user's own words, ready to add to the editable draft. */
+  withAnswer(key: string, answer: string | MessageText): MessageText {
     return joinMessage([this.message(key), answer], "\n");
   }
 
@@ -201,12 +204,21 @@ export class DraftStore {
     else if (text && now.startsWith(text)) this.set(key, now.slice(text.length).trimStart());
   }
 
-  /** Drops the drafts of threads and projects that no longer exist. */
+  /** Drops the drafts of threads and projects that no longer exist. Those on linked computers aren't listed (see pruneUnlinked). */
   prune(threadIds: ReadonlySet<string>, projectIds: ReadonlySet<string>): void {
     this.discard((key) => {
       const owner = draftOwner(key);
-      if (!owner) return false;
+      if (!owner || pairedRef("thread" in owner ? owner.thread : owner.project)) return false;
       return "thread" in owner ? !threadIds.has(owner.thread) : !projectIds.has(owner.project);
+    });
+  }
+
+  /** Drops the drafts for computers that aren't linked any more. */
+  pruneUnlinked(trustIds: ReadonlySet<string>): void {
+    this.discard((key) => {
+      const owner = draftOwner(key);
+      const ref = owner && pairedRef("thread" in owner ? owner.thread : owner.project);
+      return !!ref && !trustIds.has(ref.trustId);
     });
   }
 
@@ -219,10 +231,13 @@ export class DraftStore {
     });
   }
 
-  /** Drops a thread's unsaved queue edits whose messages have left the queue: sent as they were, or removed. */
-  pruneQueueEdits(threadId: string, messageIds: readonly string[]): void {
-    const kept = new Set(messageIds.map((id) => queueEditKey(threadId, id)));
-    this.discard((key) => key.startsWith(queueEditKey(threadId, "")) && !kept.has(key));
+  /** Drops a thread's unsaved queue edits whose messages have left the queue: sent as they were, or removed. `except` some keys. Returns what they held. */
+  pruneQueueEdits(threadId: string, messageIds: readonly string[], except: readonly string[] = []): string[] {
+    const kept = new Set([...messageIds.map((id) => queueEditKey(threadId, id)), ...except]);
+    const stale = (key: string) => key.startsWith(queueEditKey(threadId, "")) && !kept.has(key);
+    const dropped = [...new Set([...this.memory.keys(), ...this.keys()])].filter(stale).map((key) => this.get(key)).filter(Boolean);
+    this.discard(stale);
+    return dropped;
   }
 
   /** Drops what was typed in the cards of dashboard items that no longer exist (see itemDraftKey). */

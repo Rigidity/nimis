@@ -5,7 +5,7 @@ import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import { replyText, type StoredEvent, type Thread } from "@shared/types";
 import { unreadMessages } from "@shared/unreadMessages";
-import { desktopName, heldDirectories, withDirectories, type DesktopState, type DesktopView, type DesktopUpdate, type DesktopAction } from "@shared/desktop";
+import { desktopName, heldDirectories, withDirectories, type DesktopState, type DesktopView, type DesktopUpdate, type DesktopAction, type DesktopDirectory } from "@shared/desktop";
 import { FormPage } from "./FormParts";
 import { PendingApproval } from "./Timeline";
 import { signsBuild } from "@shared/packageSeal";
@@ -13,7 +13,8 @@ import { providerLabel } from "@shared/providers";
 import { Owner, useDecisionOwner } from "./decisionOwner";
 import { showError, errorText } from "./errors";
 import { keepUnchanged } from "./keepUnchanged";
-import { awaitingDirectory, needsLimitedView, peerStatus, remoteClient } from "./sidebarLayout";
+import { ThreadPin } from "./ThreadPin";
+import { threadPinKey, type useLayout, awaitingDirectory, needsLimitedView, peerStatus, remoteClient } from "./sidebarLayout";
 
 /**
  * A basic-sharing Mac's thread list. No `view` means fetching it failed; `stale` disables answering;
@@ -616,7 +617,7 @@ export function DesktopSettings({ pair, threads, openThread, openPeer }: {
       )}
       {(s.group || !s.device) && <section className="space-y-3 border-t pt-3">
         <h3 className="font-medium">Link a computer</h3>
-        <p>Only link computers you own. Every linked computer can read every thread except those you hide from other computers (right-click one, or use Hide threads from other computers below), answer approvals, run paid work and setup scripts, update apps, and add or remove computers.</p>
+        <p>Only link computers you own. Every linked computer can read every thread except those you hide from other computers (right-click one, or use Hide threads from other computers below), open images and text files on this one, answer approvals, run paid work and setup scripts, update apps, and add or remove computers.</p>
         {s.pending ? <>
           <p className="wrap-anywhere"><strong>{s.pending.name}</strong> wants to join. Confirm only if the new computer shows this fingerprint.</p>
           <code className="block select-all">{s.pending.fingerprint.slice(0, 16)}</code>
@@ -682,8 +683,17 @@ function DeviceRow({ state, showLocal, busy, run }: { state: DesktopState; showL
 }
 
 /** The sidebar rows of a Mac that shares only the basic level: open threads and those awaiting an answer. */
-export function LimitedRows({ view, selected, open }: { view: NonNullable<LimitedView["view"]>; selected: string | null; open: (id: string) => void }) {
+export function LimitedRows({ view, selected, open, layout, mac }: {
+  layout: ReturnType<typeof useLayout>;
+  mac: string;
+  view: NonNullable<LimitedView["view"]>;
+  selected: string | null;
+  open: (id: string) => void;
+}) {
   const rows = view.threads.filter((t) => t.settledAt == null || view.approvals.some((a) => a.threadId === t.id));
+  const canPin = (t: Thread) => !t.assistant && t.settledAt == null && t.snoozedUntil == null;
+  const pinned = (t: Thread) => canPin(t) && !!layout.flags[threadPinKey(mac, t.id)];
+  rows.sort((a, b) => Number(pinned(b)) - Number(pinned(a)));
   if (!rows.length) return <p className="px-2 py-1 text-xs text-muted-foreground">No open threads</p>;
   return (
     <div className="grid gap-0.5 py-0.5">
@@ -691,13 +701,17 @@ export function LimitedRows({ view, selected, open }: { view: NonNullable<Limite
         const pending = view.approvals.filter((a) => a.threadId === t.id).length;
         const project = projectName(view, t);
         return (
-          <button key={t.id} aria-current={selected === t.id ? "page" : undefined} onClick={() => open(t.id)}
-            className="flex h-8 min-w-0 items-center gap-2 rounded-md px-2 text-left text-sm hover:bg-sidebar-accent aria-[current=page]:bg-sidebar-accent">
-            <span className="min-w-0 flex-1 truncate">{t.title}</span>
-            {project && <span className="max-w-24 shrink-0 truncate text-xs text-muted-foreground">{project}</span>}
-            {pending ? <span className="shrink-0 text-xs text-warning">{pending} pending</span>
-              : t.status !== "idle" && <span className="shrink-0 text-xs text-muted-foreground">{t.status.replace(/-/g, " ")}</span>}
-          </button>
+          <div key={t.id} className="group/row flex min-w-0 items-center">
+            <button aria-current={selected === t.id ? "page" : undefined} onClick={() => open(t.id)}
+              className="flex h-8 min-w-0 flex-1 items-center gap-2 rounded-md px-2 text-left text-sm hover:bg-sidebar-accent aria-[current=page]:bg-sidebar-accent">
+              <span className="min-w-0 flex-1 truncate">{t.title}</span>
+              {project && <span className="max-w-24 shrink-0 truncate text-xs text-muted-foreground">{project}</span>}
+              {pending ? <span className="shrink-0 text-xs text-warning">{pending} pending</span>
+                : t.status !== "idle" && <span className="shrink-0 text-xs text-muted-foreground">{t.status.replace(/-/g, " ")}</span>}
+            </button>
+            {canPin(t) && <ThreadPin pinned={pinned(t)}
+              toggle={() => layout.flag(threadPinKey(mac, t.id), !pinned(t))} />}
+          </div>
         );
       })}
     </div>
@@ -705,7 +719,8 @@ export function LimitedRows({ view, selected, open }: { view: NonNullable<Limite
 }
 
 /** What a linked Mac's sidebar section shows besides a full directory: its status, basic rows, or that they're loading. */
-export function MacStatus({ state, limited, remote, folded, selected, open }: {
+export function MacStatus({ state, limited, remote, folded, selected, open, layout }: {
+  layout: ReturnType<typeof useLayout>;
   state: DesktopState;
   limited?: LimitedView;
   remote: boolean;
@@ -717,7 +732,7 @@ export function MacStatus({ state, limited, remote, folded, selected, open }: {
   return (
     <>
       {status && <p className="px-2 pb-1 text-xs text-muted-foreground wrap-anywhere">{status}</p>}
-      {!folded && (limited?.view ? <LimitedRows view={limited.view} selected={selected} open={open} />
+      {!folded && (limited?.view ? <LimitedRows layout={layout} mac={state.trustId!} view={limited.view} selected={selected} open={open} />
         : !limited && needsLimitedView(state, remote) && <p className="px-2 py-1 text-xs text-muted-foreground">Loading threads…</p>)}
     </>
   );
@@ -732,15 +747,19 @@ export type PeerRoute =
  * How to show a linked Mac's thread: its full conversation, the basic page, a wait for either, or unavailable.
  * A thread missing from a list fetched before it was opened (`openedAt`), such as a just-assigned worker,
  * waits for the next list. Before the first state poll it waits too, unless that poll failed.
+ * `last` is what the open thread's Mac shared last. It keeps the page while that Mac can't be reached, but
+ * not once it shares nothing or is unlinked.
  */
 export function peerRoute(poll: { state?: DesktopState; error: string; limited: Record<string, LimitedView> },
-  open: { trustId: string; id: string; create?: boolean }, openedAt: number): PeerRoute {
+  open: { trustId: string; id: string; create?: boolean }, openedAt: number, last?: { trustId: string; directory: DesktopDirectory }): PeerRoute {
   if (!poll.state) return { kind: poll.error ? "unavailable" : "loading" };
   const remote = remoteClient(poll.state);
   const peer = poll.state.peers?.find((p) => p.trustId === open.trustId);
   if (!peer) return { kind: "unavailable" };
   if (peer.directory) return { kind: "full", peer, directory: peer.directory };
-  if (awaitingDirectory(peer, remote)) return { kind: "loading" };
+  const waits = awaitingDirectory(peer, remote);
+  if (last?.trustId === open.trustId && (waits || !peer.online) && peer.peerSharing !== "off") return { kind: "full", peer, directory: last.directory };
+  if (waits) return { kind: "loading" };
   if (open.create) return { kind: "unavailable" };
   const limited = poll.limited[open.trustId];
   const thread = limited?.view?.threads.find((t) => t.id === open.id);

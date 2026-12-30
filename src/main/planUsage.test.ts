@@ -24,7 +24,7 @@ describe("plan usage", () => {
 
     const usage = t.backend.getUsage().claude;
     expect(usage?.windows.map((w) => w.id)).toEqual(["five_hour", "seven_day"]);
-    expect(t.events).toContainEqual({ type: "usage-updated", provider: "claude", usage });
+    expect(t.events).toContainEqual({ type: "usage-updated", account: "claude", usage });
     // The usage event comes just before the result it belongs to.
     expect(t.eventKinds(thread.id).slice(-2)).toEqual(["usage", "turn-end"]);
     const snapshot = t.backend.getEvents(thread.id).at(-2)?.event;

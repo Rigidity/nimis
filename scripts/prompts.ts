@@ -18,6 +18,7 @@ import { compactionSeed, continueConversation, handoffSeed, lostSessionSeed, pro
 import { REPORT_NOTES, sessionPrompt, type AgentTool } from "../src/main/runner";
 import { sidePrompt } from "../src/main/sideChat";
 import { slotFreedNote, SLOTS_RESUME_NOTE } from "../src/main/slots";
+import { CI_MOVED_NOTE, CONTINUE_NOTE, slotYieldNote, YIELD_NOTE } from "../src/main/turnYields";
 import { renderTitlePrompt, threadSections, TITLE_PROMPT } from "../src/main/titler";
 import { COMMIT_PR_PROMPT, commitPrInput } from "../src/main/commitPr";
 import { watchLine, type WatchNews } from "../src/main/watches";
@@ -169,6 +170,7 @@ export function renderPrompts(): string {
   sessions.push(entry("Build slots after restart", "main/slots", SLOTS_RESUME_NOTE));
   sessions.push(entry("Build slot granted", "main/mcpSlots", slotGrantedNote(3, 12)));
   sessions.push(entry("Build slot freed", "main/slots", slotFreedNote("1a2b3c4d")));
+  sessions.push(entry("Message waiting for the turn to end", "main/turnYields", YIELD_NOTE, CI_MOVED_NOTE, slotYieldNote(false), slotYieldNote(true), CONTINUE_NOTE));
   const relaunch = { label: "<build>", log: "<log>", id: "id", threadId: "thread" };
   sessions.push(entry("Relaunch and fallback", "main/resume", relaunchedNote(relaunch, false), relaunchedNote({ ...relaunch, automatic: true, warning: "<warning>" }, false), relaunchedNote(relaunch, true)));
 

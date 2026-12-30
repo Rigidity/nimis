@@ -6,16 +6,19 @@ import type { PrStatus, Thread, ThreadLink } from "@shared/types";
 import { UNREACHABLE } from "../errors";
 import { PrDescription } from "./Description";
 import type { ReviewPr } from "./model";
+import { reviewTarget } from "@shared/dashboardReview";
+import { reconciled, submissions } from "./submissions";
+import { shipAction } from "./Ship";
 import { Reply } from "./Reply";
 
 // Static markup can't be clicked and runs no effects, so state lives here between renders and buttons are kept by label.
 const state = vi.hoisted(() => ({ slots: [] as unknown[], next: 0, kept: new Map<string, unknown>(), effects: [] as { run: () => unknown; deps: string }[] }));
-vi.mock("react", async original => ({ ...await original<object>(), useState: (initial: unknown) => {
+vi.mock("react", async original => ({ ...await original<object>(), useSyncExternalStore: (_subscribe: unknown, read: () => unknown) => read(), useState: (initial: unknown) => {
   const at = state.next++;
   if (!(at in state.slots)) state.slots[at] = typeof initial === "function" ? initial() : initial;
   return [state.slots[at], (value: unknown) => { state.slots[at] = typeof value === "function" ? value(state.slots[at]) : value; }];
 }, useEffect: (run: () => unknown, deps: unknown[]) => { state.effects.push({ run, deps: JSON.stringify(deps) }); } }));
-vi.mock("./keep", () => ({ useKeptDraft: ([key]: string[], initial: unknown) => {
+vi.mock("./keep", () => ({ hasKeptDraft: (key: string) => state.kept.has(key), useKeptDraft: ([key]: string[], initial: unknown) => {
   if (!state.kept.has(key)) state.kept.set(key, initial);
   return [state.kept.get(key), (value: unknown) => state.kept.set(key, value)];
 } }));
@@ -23,11 +26,23 @@ vi.mock("./parts", () => ({ JustOpened: ({ children }: { children: ReactNode }) 
 const { toast } = vi.hoisted(() => ({ toast: Object.assign(vi.fn(), { success: vi.fn(), error: vi.fn() }) }));
 vi.mock("sonner", () => ({ toast }));
 const buttons = new Map<string, () => void>();
-vi.mock("@/components/ui/button", () => ({ Button: ({ children, onClick, disabled, "aria-label": name }: { children: ReactNode; onClick?: () => void; disabled?: boolean; "aria-label"?: string }) => {
+vi.mock("@/components/ui/button", () => ({ Button: ({ ref, children, onClick, disabled, "aria-label": name }: { ref?: { current: unknown }; children: ReactNode; onClick?: () => void; disabled?: boolean; "aria-label"?: string }) => {
+  if (ref) ref.current = {};
   const label = name ?? [children].flat(9).join("");
   if (onClick && !disabled) buttons.set(label, onClick);
   return createElement("button", { disabled }, label);
 } }));
+
+// Expose the portal contents and exercise the trigger separately from confirmation.
+vi.mock("@/components/ui/popover", () => ({
+  Popover: ({ children, open, onOpenChange }: { children: ReactNode[]; open: boolean; onOpenChange: (open: boolean) => void }) => {
+    buttons.set("preview", () => onOpenChange(true));
+    return open ? children : children[0];
+  },
+  PopoverTrigger: ({ children }: { children: ReactNode }) => children,
+  PopoverContent: ({ children, "aria-labelledby": label }: { children: ReactNode; "aria-labelledby": string }) =>
+    createElement("div", { role: "dialog", "aria-labelledby": label }, children),
+}));
 
 const fields: ((text: string) => void)[] = [];
 vi.mock("@/components/ui/textarea", () => ({ Textarea: ({ placeholder, onChange }: { placeholder: string; onChange: (e: object) => void }) => {
@@ -45,6 +60,7 @@ const draw = (element: ReactNode) => {
 };
 beforeEach(() => vi.stubGlobal("window", { nimis: api }));
 afterEach(() => {
+  reconciled(submissions());
   vi.unstubAllGlobals();
   vi.clearAllMocks();
   state.slots = [];
@@ -75,7 +91,7 @@ it("sends a reply at once, and asks once more only if the PR changed while it wa
   type("Why this way?");
   field();
   buttons.get("Send")!();
-  await vi.waitFor(() => expect(field()).toContain("Added to the agent’s queue: “Why this way?”"));
+  await vi.waitFor(() => expect(toast.success).toHaveBeenCalledWith("Added to the agent’s queue."));
   expect(draft().text).toBe("");
   type("Ship it");
   expect(field({ target: target("two") })).toContain("This changed since you opened it.");
@@ -128,7 +144,7 @@ it("says when it waits in a paused queue", async () => {
   field();
   api.dashboardReply.mockResolvedValueOnce("paused");
   buttons.get("Send")!();
-  await vi.waitFor(() => expect(field()).toContain("which is paused until you resume it in the thread: “Fix it”"));
+  await vi.waitFor(() => expect(toast.success).toHaveBeenCalledWith(expect.stringContaining("which is paused until you resume it in the thread")));
 });
 
 it("sends which PR of a stack is open", async () => {
@@ -137,7 +153,7 @@ it("sends which PR of a stack is open", async () => {
   type("Rename it");
   field(stack);
   buttons.get("Send")!();
-  await vi.waitFor(() => expect(field(stack)).toContain("Rename it"));
+  await vi.waitFor(() => expect(submissions()[0]?.status).toBe("queued"));
   expect(api.dashboardReply).toHaveBeenCalledWith("t1", { target: stack.target, text: "Rename it", viewing: "acme/web#1" });
 });
 
@@ -162,12 +178,12 @@ it("keeps a draft about a stack with the rest once its bottom PR merged, or anot
 });
 
 it("says what it sent in a message when its row is about to go", async () => {
-  field({ leaves: true });
+  field();
   type("Fix it");
-  field({ leaves: true });
+  field();
   buttons.get("Send")!();
   await vi.waitFor(() => expect(toast.success).toHaveBeenCalledWith("Added to the agent’s queue."));
-  expect(field({ leaves: true })).not.toContain("Added to");
+  expect(field()).not.toContain("Added to");
 });
 
 it("keeps a draft that's too long, and says why when a thread can't take a reply", () => {
@@ -211,4 +227,155 @@ it("loads a description when opened, and keeps the saved copy while it checks or
   expect(show("Changed: it.")).not.toContain("Changed: it.");
   settle();
   await vi.waitFor(() => expect(show("Changed: it.")).toMatch(/Couldn’t load the description\..*Changed: it\./s));
+});
+
+it("warns about uncertain linked delivery and never resends or falls back locally", async () => {
+  const delivered: string[] = [];
+  const paired = { trust: "link", device: "Studio", send: async (text: string) => {
+    delivered.push(text);
+    throw Error("Connection closed");
+  } };
+  field({ paired });
+  type("Ship it");
+  field({ paired });
+  buttons.get("Send")!();
+  state.slots = [];
+  await vi.waitFor(() => expect(toast.error).toHaveBeenCalledWith("Delivery unconfirmed. Check Studio before trying again."));
+  await vi.waitFor(() => expect(field({ paired })).toContain("Delivery unconfirmed. Check Studio before trying again."));
+  expect(delivered).toEqual(["Ship it"]);
+  expect(api.dashboardReply).not.toHaveBeenCalled();
+  expect(draft().text).toBe("Ship it");
+});
+
+it("keeps selected member drafts separate if a linked member disappears and returns", () => {
+  const a = target("a");
+  const b = { ...target("b"), ref: "acme/web#2" };
+  field({ member: true, target: a });
+  type("Question A");
+  field({ member: true, target: b });
+  type("Question B");
+  field({ target: { stack: [a, b] } });
+  expect(buttons.has("Send anyway")).toBe(false);
+  expect(buttons.has("Send")).toBe(false);
+  type("Ship both");
+  expect(field({ target: a })).not.toContain("Send anyway");
+  expect(buttons.has("Send")).toBe(true);
+  for (const item of [a, b]) {
+    field({ member: true, target: item });
+    expect(buttons.has("Send")).toBe(true);
+    expect(buttons.has("Send anyway")).toBe(false);
+  }
+});
+
+it("follows a slow paired send when the row closes and reopens", async () => {
+  let resolve!: (value: "sent") => void;
+  const promise = new Promise<"sent">(done => { resolve = done; });
+  const paired = { trust: "slow", device: "Studio", send: vi.fn(() => promise) };
+  field({ paired });
+  type("Check this");
+  field({ paired });
+  buttons.get("Send")!();
+  state.slots = [];
+  field({ paired });
+  buttons.get("Send")!();
+  expect(paired.send).toHaveBeenCalledTimes(1);
+  resolve("sent");
+  await vi.waitFor(() => expect(field({ paired })).toContain("Sent: “Check this”"));
+  expect(buttons.has("Send")).toBe(false);
+  state.slots = [];
+  state.kept.clear();
+  const reopened = { paired, target: target("new mark") };
+  expect(field(reopened)).not.toContain("Sent:");
+  fields.at(-1)!("New question");
+  expect(field(reopened)).not.toContain("Send anyway");
+  expect(buttons.has("Send")).toBe(true);
+});
+
+it("sends the corrected review from a fresh stack preview", async () => {
+  const prs = [reviewPr(1), reviewPr(2)].map(pr => ({ ...pr, afterEdit: "correction" }));
+  const show = () => draw(createElement("div", null, shipAction(prs, [], "acme/web#2")));
+  show();
+  buttons.get("preview")!();
+  show();
+  api.dashboardReply.mockResolvedValueOnce("sent");
+  buttons.get("Send “Ship the stack”")!();
+  await vi.waitFor(() => expect(api.dashboardReply).toHaveBeenCalledWith(prs[0].thread.id, {
+    target: { stack: prs.map(p => reviewTarget(p.thread.id, p.link, "correction")) }, text: "Ship the stack", viewing: "acme/web#2",
+  }));
+});
+
+it("previews every commit, cancels, then sends just one stack reply to the bottom worker without touching the draft", async () => {
+  const prs = [reviewPr(1), reviewPr(2)];
+  const stack = prs.map(p => reviewTarget(p.thread.id, p.link));
+  const show = () => draw(createElement("div", null, shipAction(prs, [], "acme/web#2", ["#3"]), createElement(Reply, { thread: prs[0].thread, target: { stack }, placeholder: "Ask" })));
+  show();
+  type("Wait for the report");
+  buttons.get("preview")!();
+  const preview = show();
+  expect(preview).toMatch(/role="dialog" aria-labelledby="([^"]+)".*<p id="\1"[^>]*>Ask the agent to merge these 2 PRs in this order\?/s);
+  expect(preview).toMatch(/aria-label="Pull requests in merge order" tabindex="0"[^>]*list-decimal/);
+  expect(preview).toMatch(/Change 1.*acme\/web#1 · <code>1111111<\/code>.*Change 2.*acme\/web#2 · <code>2222222<\/code>.*Final destination.*main/s);
+  expect(preview).not.toContain("fix-1");
+  expect(preview).toContain("After this merges, #3 will need its conflicts fixed.");
+  buttons.get("Cancel")!();
+  expect(show()).not.toContain("Send “Ship");
+  expect(submissions()).toEqual([]);
+  expect(api.dashboardReply).not.toHaveBeenCalled();
+  buttons.get("preview")!();
+  show();
+  const send = buttons.get("Send “Ship the stack”")!;
+  api.dashboardReply.mockResolvedValueOnce("paused");
+  send();
+  send();
+  const stale = submissions();
+  expect(stale).toMatchObject([{ status: "sending", ship: true }]);
+  await vi.waitFor(() => expect(submissions()).toMatchObject([{ threadId: "t1", reviews: stack.map(({ ref, revision }) => ({ ref, revision })), status: "paused" }]));
+  expect(toast.success).toHaveBeenCalledWith(expect.stringContaining("queued. Check the thread before you resume"));
+  reconciled(stale);
+  expect(submissions()[0].status).toBe("paused");
+  expect(draft().text).toBe("Wait for the report");
+  reconciled(submissions());
+  expect(submissions()).toEqual([]);
+  expect(api.dashboardReply.mock.calls).toEqual([["t1", { target: { stack }, text: "Ship the stack", viewing: "acme/web#2" }]]);
+});
+
+it("shows newly compared PRs on the next preview without moving Send or closing the current one", () => {
+  const show = (conflicts: string[]) => draw(shipAction([reviewPr(1)], [], undefined, conflicts));
+  show([]);
+  buttons.get("preview")!();
+  const before = show([]);
+  expect(before).toContain("Send “Ship it”");
+  expect(before).not.toContain("conflict");
+  const others = ["#3", "#4", "other/repo#5"];
+  expect(show(others)).toBe(before);
+  buttons.get("Cancel")!();
+  show(others);
+  buttons.get("preview")!();
+  expect(show(others)).toContain("After this merges, #3, #4, and other/repo#5 will need their conflicts fixed.");
+});
+
+it("allows retry on a refusal, distinguishes lost connections, and ties receipts to the commit", async () => {
+  const pr = reviewPr(1);
+  const show = () => draw(shipAction([pr], []));
+  const send = () => {
+    show();
+    buttons.get("preview")!();
+    const preview = show();
+    expect(preview).toMatch(/Ask the agent to merge this PR\?.*Change 1.*acme\/web#1 · <code>\d{7}<\/code> → <bdi>main<\/bdi>/s);
+    expect(preview).not.toContain("list-decimal");
+    buttons.get("Send “Ship it”")!();
+  };
+  api.dashboardReply.mockRejectedValueOnce(new Error("Review changed."));
+  send();
+  await vi.waitFor(() => expect(toast.error).toHaveBeenCalledWith(expect.stringContaining("Not sent. Review changed.")));
+  expect(submissions()).toEqual([]);
+  api.dashboardReply.mockResolvedValueOnce("sent");
+  send();
+  await vi.waitFor(() => expect(submissions()[0].status).toBe("sent"));
+  expect(api.dashboardReply).toHaveBeenLastCalledWith("t1", { target: reviewTarget("t1", pr.link), text: "Ship it" });
+  pr.link.pr!.head = sha(3);
+  api.dashboardReply.mockRejectedValueOnce(new Error(UNREACHABLE));
+  send();
+  await vi.waitFor(() => expect(submissions()).toMatchObject([{ reviews: [{ revision: reviewTarget("t1", pr.link).revision }], status: "unknown" }]));
+  expect(toast.error).toHaveBeenCalledWith(expect.stringContaining("Check the thread"));
 });

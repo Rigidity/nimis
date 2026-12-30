@@ -292,6 +292,10 @@ export function claudeEvents(message: unknown): AgentEvent[] {
     if (report) events.push({ type: "plan-usage", ...report });
     return events;
   }
+  if (m.type === "prompt_suggestion") {
+    const text = typeof m.suggestion === "string" ? m.suggestion.trim() : "";
+    return text ? [{ type: "prompt-suggestion", text }] : [];
+  }
   // Claude Code reports "compacting" when it starts summarizing the conversation, and another status once it's done.
   if (m.type === "system" && m.subtype === "status") events.push({ type: "compacting", active: m.status === "compacting" });
   const record = claudeRecord(m);
@@ -306,7 +310,7 @@ export function claudeEvents(message: unknown): AgentEvent[] {
 
 // Pair the last main request with its own model's capacity. Result usage
 // aggregates multiple requests and modelUsage counts even auxiliary calls.
-export function liveClaudeEvents(ours: (uuid: string) => boolean = () => true) {
+export function liveClaudeEvents(ours: (uuid: string) => boolean = () => true, previewInput?: (uuid: string | null) => void) {
   let last: { model: string; tokens: number; session: string } | undefined;
   // The messages of `ours` that Claude Code has queued and no result has answered yet, those a result
   // has, and those an interrupt dropped, which no result will ever name: the next turn-end closes them.
@@ -324,7 +328,11 @@ export function liveClaudeEvents(ours: (uuid: string) => boolean = () => true) {
     if (isObj(message) && message.type === "command_lifecycle") {
       const uuid = id(message.command_uuid);
       // A result follows from here on, whoever's message began the turn.
-      if (message.state === "started") working = true;
+      if (message.state === "started") {
+        // A notice can start a turn while user input is still queued. Steers never replace its origin.
+        if (!working) previewInput?.(uuid && ours(uuid) ? uuid : null);
+        working = true;
+      }
       if (!uuid || !ours(uuid)) return [];
       if (message.state === "started") read.add(uuid);
       if (message.state === "queued") open.add(uuid);
@@ -361,6 +369,7 @@ export function liveClaudeEvents(ours: (uuid: string) => boolean = () => true) {
       }
       last = undefined;
       working = false;
+      previewInput?.(null);
       for (const e of events) {
         if (e.type !== "record" || e.event.kind !== "turn-end") continue;
         for (const uuid of e.event.answers ?? []) {

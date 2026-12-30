@@ -22,6 +22,7 @@ import { BuildOutputPart } from "./BuildOutput";
 import { RemovalNotes, SettledBadge, WorktreesPart } from "./DiskCleanup";
 import { DiskPart } from "./DiskPart";
 import { errorText, showError } from "./errors";
+import { machineOf } from "./pairedApi";
 import { bucketShares, buildLabel, largestThreads, measuredLabel, projectTotals, sizeLabel, STORAGE_POLL_MS, stopMeasuring, visibleBuckets } from "./storageView";
 import { useMinuteTick } from "./time";
 
@@ -363,8 +364,10 @@ export function ThreadStorageDialog({
   thread: Thread;
   open: boolean;
   onOpenChange: (open: boolean) => void;
-  onOpenStorage: () => void;
+  /** Opens Settings' storage section; undefined for a linked computer's thread, whose settings are there. */
+  onOpenStorage?: () => void;
 }) {
+  const machine = machineOf(thread.id);
   const storage = useStorage({ threadId: thread.id }, open);
   const { report } = storage;
   const [confirming, setConfirming] = useState(false);
@@ -377,7 +380,7 @@ export function ThreadStorageDialog({
     if (!worktreePath) return;
     setRemoving(true);
     try {
-      const { keptBranch } = await window.nimis.removeDiskWorktree(worktreePath);
+      const { keptBranch } = await window.nimis.removeDiskWorktree(worktreePath, thread.id);
       toast.success(keptBranch ? `Removed the worktree. Kept the branch ${keptBranch}: it has commits that aren't merged.` : "Removed the worktree.");
       storage.reload();
     } catch (err) {
@@ -392,7 +395,7 @@ export function ThreadStorageDialog({
         <DialogContent className="sm:max-w-md">
           <DialogHeader>
             <DialogTitle>Storage</DialogTitle>
-            <DialogDescription>What this thread keeps on disk. Measured in the background and kept for 10 minutes.</DialogDescription>
+            <DialogDescription>What this thread keeps on {machine ? `${machine}’s disk` : "disk"}. Measured in the background and kept for 10 minutes.</DialogDescription>
           </DialogHeader>
           {!own ? (
             <Placeholder error={storage.error} />
@@ -431,9 +434,9 @@ export function ThreadStorageDialog({
           )}
           {own && storage.error && <p className="text-xs text-destructive">Couldn't update: {storage.error}</p>}
           <DialogFooter className="gap-2 sm:justify-between">
-            <Button variant="ghost" size="sm" onClick={() => (onOpenChange(false), onOpenStorage())}>
+            {onOpenStorage ? <Button variant="ghost" size="sm" onClick={() => (onOpenChange(false), onOpenStorage())}>
               <HardDrive /> All storage
-            </Button>
+            </Button> : <span />}
             <div className="flex gap-2 max-sm:*:flex-1">
               <RefreshButton storage={storage} />
               {canRemove && (
@@ -448,7 +451,7 @@ export function ThreadStorageDialog({
       <AlertDialog open={confirming} onOpenChange={setConfirming}>
         <AlertDialogContent>
           <AlertDialogHeader>
-            <AlertDialogTitle>Remove this thread's worktree?</AlertDialogTitle>
+            <AlertDialogTitle>Remove this thread's worktree{machine && ` on ${machine}`}?</AlertDialogTitle>
             <AlertDialogDescription asChild>
               <div className="flex flex-col gap-2">
                 <RemovalNotes bytes={own?.worktree?.bytes ?? 0} partial={own?.worktree?.partial ?? true} settledThreads={1} />

@@ -1,3 +1,4 @@
+import { type AccountKey, isExisting } from "@shared/accounts";
 import { type CodexHistory, formatShare, type TurnUsage, usageWindowLabel } from "@shared/types";
 
 /**
@@ -27,6 +28,16 @@ export function usageMeasures(turns: readonly TurnUsage[]): UsageMeasure[] {
   const ids = new Set(turns.flatMap((t) => Object.keys(t.shares ?? {})));
   const windows = [...ids].sort((a, b) => windowOrder(a) - windowOrder(b) || a.localeCompare(b));
   return [...windows.map((windowId): UsageMeasure => ({ kind: "share", windowId })), { kind: "cost" }];
+}
+
+/** The turns of the `picked` account, or of all that have some, and what those can be added up by. `limits`: some used a plan's limits. */
+export function accountHistory(all: readonly TurnUsage[], picked: AccountKey | undefined) {
+  const used = [...new Set(all.map((t) => t.account))];
+  const account = used.find((key) => key === picked);
+  const turns = account ? all.filter((t) => t.account === account) : all;
+  const every = usageMeasures(turns);
+  // Shares of different accounts' limits don't add up.
+  return { used, account, turns, limits: every.length > 1, measures: every.filter((m) => m.kind === "cost" || account || used.length < 2) };
 }
 
 export const measureKey = (m: UsageMeasure) => (m.kind === "cost" ? "cost" : `share:${m.windowId}`);
@@ -151,7 +162,7 @@ export function codexDays(history: CodexHistory, days: number, now: number) {
     snapshots: new Map<string, CodexHistory["snapshots"]>(),
   }));
   const byDay = new Map(rows.map((row) => [row.start, row]));
-  const windows = new Map<string, { key: string; id: string; summary: boolean }>();
+  const windows = new Map<string, { key: string; id: string; summary: boolean; account: AccountKey }>();
   for (const sample of history.tokens) {
     const { at, input, output, cached, reasoning } = sample;
     const day = byDay.get(dayStart(at));
@@ -176,12 +187,13 @@ export function codexDays(history: CodexHistory, days: number, now: number) {
     // Older summaries merged separate limits of the same duration. Never mix those
     // values with direct readings of the main subscription.
     const summary = snapshot.source === "summary";
-    const key = summary ? `summary:${snapshot.windowId}` : snapshot.windowId;
-    windows.set(key, { key, id: snapshot.windowId, summary });
+    const { account } = snapshot;
+    const key = (summary ? "summary:" : "") + snapshot.windowId + (isExisting(account) ? "" : `@${account}`);
+    windows.set(key, { key, id: snapshot.windowId, summary, account });
     const samples = day.snapshots.get(key) ?? [];
     samples.push(snapshot);
     day.snapshots.set(key, samples);
   }
-  const options = [...windows.values()].sort((a, b) => Number(a.summary) - Number(b.summary) || a.id.localeCompare(b.id));
+  const options = [...windows.values()].sort((a, b) => Number(a.summary) - Number(b.summary) || a.id.localeCompare(b.id) || a.account.localeCompare(b.account));
   return { rows, windows: options };
 }

@@ -59,6 +59,7 @@ export interface LinkStatusOptions {
 /** What checking links on GitHub needs from the rest of the backend. */
 export interface LinkStatusHost {
   settings(): Settings;
+  now(): number;
   quitting(): boolean;
   deleting(id: string): boolean;
   /** Saves the branch the thread's worktree is on, keeping `updatedAt` as it was. */
@@ -77,8 +78,10 @@ export interface LinkStatusHost {
   handingOff(id: string): boolean;
   /** Whether a message from nimis could be sent to the thread now. */
   canTakeNote(thread: Thread): boolean;
-  /** Sends the thread a note from nimis, or logs why it couldn't. */
-  sendNote(id: string, text: string): void;
+  /** Whether a note on the thread's own PR can go into its running turn now. */
+  newsCanJoin(id: string): boolean;
+  /** Sends the thread a note from nimis, into its running turn if it can, or logs why it couldn't. `unread` runs if that turn ends before its agent reads it. */
+  sendNote(id: string, text: string, unread: () => void): void;
   /** Starts a turn that reviews these PRs' new heads, and records them as reviewed. */
   startReview(id: string, text: string, changes: { link: ThreadLink; head: string }[]): void;
   appendEvent(id: string, event: ThreadEvent): void;
@@ -88,6 +91,8 @@ export interface LinkStatusHost {
   dashboardPrs(): { ref: string; cwd: string }[];
   /** How GitHub has one of them. */
   sawPr(link: Pick<ThreadLink, "kind" | "ref" | "state" | "pr">): void;
+  /** Recheck a passing head that has had time for existing CI watches to report. */
+  remindReady(link: ThreadLink): void;
   desktops(): Pick<Desktops, "reopenPrWatches">;
 }
 
@@ -116,6 +121,9 @@ export class LinkStatus {
    * these more often.
    */
   private inFlux = new Set<string>();
+  /** Give a watch, an ongoing review or a mark already on its way a full minute first. */
+  private confirmed = new Map<string, string>();
+  private passingSince = new Map<string, { head: string; at: number }>();
   /**
    * While GitHub is being asked, the links ("threadId lowercase-ref") changed meanwhile (detection saw
    * one merged, say): they know better than the answer, which is from before.
@@ -434,6 +442,7 @@ export class LinkStatus {
         if (t.status === "idle" && (asked.get(t.id)?.branchRepo || t.links.some(link => pollable(link)))) idle.set(t.id, this.store.lastEventSequence(t.id));
       }
     }
+    const passing: ThreadLink[] = [];
     const refreshed = new Set<string>();
     const conflicts: [Thread, ThreadLink][] = [];
     const answers = new Map<string, GitHubAnswer>();
@@ -448,7 +457,6 @@ export class LinkStatus {
       this.changedDuringCheck = null;
     }
     if (this.host.quitting()) return;
-    this.checkWatches.observe(checkWatches, answers);
     // Copied only now: resuming a queue while GitHub was asked can have added one (see keepUntold).
     const alerts = new Map(this.heldConflictAlerts);
 
@@ -517,14 +525,25 @@ export class LinkStatus {
       if (fresh.length) {
         const unchanged = fresh.some(f => f.pr?.conflicts === true) && idle.get(threadId) === this.store.lastEventSequence(threadId);
         saved = this.links.saveLinks(threadId, fresh, "auto");
-        this.watchPrChanges(thread, saved, ownPrs);
         for (const link of saved) {
           const observation = latest.get(prIdentity(link.ref)!);
+          const owned = link.source !== "auto" || ownPrs.has(link.ref.toLowerCase());
+          // A link another agent can set on an arbitrary thread isn't
+          // authorization for an automatic turn on that thread.
+          const mine = ownPrs.has(link.ref.toLowerCase()) || link.source === "user" ||
+            this.store.getValue("ownLink:" + link.id);
+          if (mine && link.kind === "github-pr" && link.role === "implementing" && observation?.state === "open" && observation.pr?.head)
+            this.confirmed.set(link.id, observation.pr.head);
+          else this.confirmed.delete(link.id);
+          if (this.confirmed.has(link.id) && observation?.pr?.head && observation.pr.checks === "passing" && !observation.pr.running && !observation.pr.failed.length) {
+            const last = this.passingSince.get(link.id);
+            if (last?.head !== observation.pr.head) this.passingSince.set(link.id, { head: observation.pr.head, at: this.host.now() });
+            passing.push(link);
+          } else this.passingSince.delete(link.id);
           if (observation?.state === "closed") refreshed.add("closed:" + link.id);
           // An owner needs to hear about lost branch ownership even when only the PR number resolves.
           if (observation?.pr && revision === this.conflicts.revision) refreshed.add("observed:" + link.id);
-          if (observation?.pr && revision === this.conflicts.revision &&
-            (link.source !== "auto" || ownPrs.has(link.ref.toLowerCase()))) {
+          if (observation?.pr && revision === this.conflicts.revision && owned) {
             refreshed.add(link.id);
             if (!unknownConflicts.has(prIdentity(link.ref)!)) refreshed.add("conflicts:" + link.id);
           }
@@ -546,9 +565,10 @@ export class LinkStatus {
       const followed = this.followUps.get(threadId);
       const repo = followed && parseGitHubRef(followed.ref)?.repo.toLowerCase();
       const answered = !repo || !asks.has(repo) || answers.has(repo);
+      if (saved.length) this.watchPrChanges(thread, saved, ownPrs);
       void this.followUps.routePrUpdate(threadId, saved, ownPrs, answered).catch(error => console.warn("PR follow-up failed", error));
-      const told = notify && notes.length > 0 && this.host.canTakeNote(thread) && !isBusy(thread.status)
-        && !this.host.inTurn(threadId) && !this.store.listQueue(threadId).length && !this.host.handingOff(threadId);
+      const told = notify && notes.length > 0 && this.host.canTakeNote(thread) && (this.host.newsCanJoin(threadId) || (!isBusy(thread.status)
+        && !this.host.inTurn(threadId) && !this.store.listQueue(threadId).length && !this.host.handingOff(threadId)));
       // A conflict that's new since the last look: a held-back note may still say it, but it was news then.
       let newConflict = false;
       for (const link of saved) {
@@ -564,16 +584,18 @@ export class LinkStatus {
         if (thread.snoozedUntil !== null) alerts.set(link.id, threadId);
         else if (!held || thread.attentionAt === null) newConflict = true;
       }
-      if (told) {
-        for (const note of notes) this.clearUntold(note.linkId);
-        this.host.sendNote(threadId, notes.map(note => note.text).join("\n"));
-      } else if (notify) {
-        // Told on a later look, measured from what the thread last heard about.
-        for (const note of notes) if (!this.untoldSince.has(note.linkId)) {
+      // Told on a later look, measured from what the thread last heard about.
+      const tellLater = (unread = false) => {
+        // What went unread is older than anything held back since.
+        for (const note of notes) if (unread || !this.untoldSince.has(note.linkId)) {
           this.untoldSince.set(note.linkId, note.before);
           this.store.setSetting("untoldPr", [...this.untoldSince]);
         }
-      }
+      };
+      if (told) {
+        for (const note of notes) this.clearUntold(note.linkId);
+        this.host.sendNote(threadId, notes.map(note => note.text).join("\n"), () => tellLater(true));
+      } else if (notify) tellLater();
       // The thread won't hear about a new conflict now: the user does.
       if (!told && newConflict) this.conflicts.callOverForConflict(threadId);
       this.conflicts.reportUnrepaired(threadId, saved, refreshed);
@@ -603,10 +625,38 @@ export class LinkStatus {
       this.heldConflictAlerts = alerts;
       this.store.setSetting("heldConflictAlerts", [...alerts]);
     }
+    // A merge and the end of a watch can arrive in the same reply. Register
+    // the merge while its watch still holds it, before delivering the result.
+    this.checkWatches.observe(checkWatches, answers);
     this.settling.confirmOnWake(asked, refreshed);
+    for (const link of passing) {
+      const now = this.host.now();
+      const last = this.passingSince.get(link.id);
+      if (last && last.head === link.pr?.head && now - last.at >= 60_000) this.host.remindReady(link);
+    }
+    if (!only) {
+      const current = new Set(passing.map(link => link.id));
+      for (const id of this.confirmed.keys()) if (!refreshed.has("observed:" + id)) this.confirmed.delete(id);
+      for (const id of this.passingSince.keys()) if (!current.has(id)) this.passingSince.delete(id);
+    }
     this.delivery.releaseNews(refreshed);
     if (clearedBaseline) this.saveWatchBaselines();
     for (const [thread, link] of conflicts) await this.conflicts.checkConflict(thread, link, revision);
+  }
+
+  // A watch report can be delivered between a role change and the next
+  // GitHub check. Reusing a link ID must not reuse permission for a turn.
+  forgetReadyOwner(id: string) {
+    this.confirmed.delete(id);
+    this.passingSince.delete(id);
+  }
+
+  confirmedOwner(link: ThreadLink) {
+    return !!link.pr?.head && this.confirmed.get(link.id) === link.pr.head;
+  }
+
+  passingOwner(link: ThreadLink) {
+    return !!link.pr?.head && this.passingSince.get(link.id)?.head === link.pr.head;
   }
 
   /** Compare once per PR even if GitHub answered by both branch and number. */

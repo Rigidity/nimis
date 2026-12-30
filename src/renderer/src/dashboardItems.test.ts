@@ -1,11 +1,12 @@
 import type { DashboardAnswer, DashboardBody, DashboardItem, DashboardSnapshot, QuestionItem } from "@shared/dashboard";
-import type { BackendEvent } from "@shared/types";
+import type { BackendEvent, Thread } from "@shared/types";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { toast } from "sonner";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { askedIn, cardActions, cardsNeeded, dashboardCards, DashboardItems, dashboardItems, leftInPlace, nothingOpen } from "./dashboardItems";
+import { askedIn, cardActions, cardsNeeded, dashboardCards, DashboardItems, dashboardItems, leftInPlace, nothingOpen, useAsked, useDashboardItems } from "./dashboardItems";
 import { readCardDraft, saveCardDraft, startedBefore, toCard } from "./cardAnswer";
+import { isReply, reconciled, submit, submissions } from "./dashboard/submissions";
 import { DraftStore, itemDraftKey } from "./drafts";
 
 const errors = vi.hoisted(() => vi.fn());
@@ -31,9 +32,74 @@ function store() {
     getDashboard: () => new Promise((done, fail) => { reads.push({ done, fail }); }),
     onEvent: (listener) => { send = listener; return () => { send = undefined; }; },
   }), loaded);
-  return { items, loaded, reads, changed: (type: "dashboard-changed" | "queue-updated" | "resync" = "dashboard-changed") => send!({ type } as BackendEvent), listening: () => !!send };
+  return { items, loaded, reads, emit: (e: BackendEvent) => send!(e), changed: (type: "dashboard-changed" | "queue-updated" | "resync" = "dashboard-changed") => send!({ type } as BackendEvent), listening: () => !!send };
 }
 const settle = () => new Promise((r) => setTimeout(r));
+
+it("keeps an acknowledged reply over stale reads until a newer snapshot sees it", async () => {
+  const { items, reads, changed } = store();
+  const stop = items.subscribe(() => {});
+  vi.stubGlobal("window", { nimis: { dashboardReply: async () => "queued" } });
+  await submit("t", { target: { version: "v" }, text: "Continue" });
+  expect(reads).toHaveLength(2);
+  const local = submissions();
+  const actions = local.filter(isReply);
+  expect(actions).toMatchObject([{ status: "queued" }]);
+  reads[0].done(snapshot());
+  await settle();
+  expect(submissions()).toBe(local);
+  changed("queue-updated");
+  reads[1].done(snapshot());
+  await settle();
+  expect(submissions()).toBe(local);
+  reads[2].done({ ...snapshot(), actions });
+  await settle();
+  expect(submissions()).toEqual([]);
+  expect(items.get().snapshot?.actions).toEqual(actions);
+  stop();
+});
+
+it("coalesces thread updates while discovering a request on a slow connection", async () => {
+  const { items, reads, emit } = store();
+  const stop = items.subscribe(() => {});
+  for (let i = 0; i < 10; i++) emit({ type: "tasks-changed", threadId: "t" } as BackendEvent);
+  expect(reads).toHaveLength(1);
+  reads[0].done({ ...snapshot(), actions: [{ threadId: "t", reviews: [], ship: false, status: "sent" }] });
+  await settle();
+  expect(reads).toHaveLength(2);
+  reads[1].done(snapshot());
+  await settle();
+  expect(items.get().snapshot?.actions).toBeUndefined();
+  stop();
+});
+
+it.each([false, true])("refreshes a correction on merge, including during discovery (%s)", async during => {
+  const { items, reads, emit } = store();
+  const stop = items.subscribe(() => {});
+  const updated = () => emit({ type: "thread-updated", thread: { id: "worker", links: [{ ref: "octo/demo#2", state: "merged" }] } } as BackendEvent);
+  if (during) updated();
+  reads[0].done({ ...snapshot(), actions: [], edits: { "octo/demo#2": "correction" } });
+  await settle();
+  if (!during) updated();
+  expect(reads).toHaveLength(2);
+  reads[1].done({ ...snapshot(), actions: [], edits: {} });
+  await settle();
+  expect(items.get().snapshot?.edits).toEqual({});
+  stop();
+});
+
+it("refreshes a stack when another worker updates its member", async () => {
+  const { items, reads, emit } = store();
+  const stop = items.subscribe(() => {});
+  reads[0].done({ ...snapshot(), actions: [{ threadId: "bottom", reviews: [{ ref: "octo/demo#2", revision: "v" }], ship: true, status: "unconfirmed" }] });
+  await settle();
+  emit({ type: "thread-updated", thread: { id: "top", links: [{ ref: "octo/demo#2" }] } } as BackendEvent);
+  expect(reads).toHaveLength(2);
+  reads[1].done(snapshot());
+  await settle();
+  expect(items.get().snapshot?.actions).toBeUndefined();
+  stop();
+});
 
 it("reads once for everyone showing it, and again when it changes, ignoring a read that was overtaken", async () => {
   const { items, reads, changed, listening } = store();
@@ -269,6 +335,74 @@ describe("what a card's controls do", () => {
   const api = (calls: Record<string, unknown>) => { vi.stubGlobal("window", { nimis: { onEvent: () => () => {}, getDashboard: async () => snapshot([saved]), ...calls } }); };
   const settledAs = (status: string, item: QuestionItem) => vi.fn(async () => ({ status, item }));
 
+  it("moves an answer immediately and restores it on refusal without losing its Ship guard", async () => {
+    let fail!: (e: Error) => void;
+    const answerDashboardItem = vi.fn(() => new Promise((_done, reject) => { fail = reject; }));
+    api({ answerDashboardItem });
+    const stop = dashboardItems.subscribe(() => {});
+    await settle();
+    const waiting = () => renderToStaticMarkup(createElement(() => {
+      const current = useDashboardItems();
+      expect(current.snapshot?.items).toHaveLength(1);
+      return String(current.cards?.waiting.length);
+    }));
+    expect(waiting()).toBe("1");
+    const submit = () => cardActions().answer(item, { choice: "No", note: "" });
+    const sent = submit();
+    expect(waiting()).toBe("0");
+    expect(submissions()).toMatchObject([{ card: { id: item.id }, status: "sending" }]);
+    expect(await submit()).toBe(false);
+    expect(answerDashboardItem).toHaveBeenCalledOnce();
+    fail(new Error("Refused"));
+    await expect(sent).rejects.toThrow("Refused");
+    expect(waiting()).toBe("1");
+    expect(submissions()).toEqual([]);
+    stop();
+  });
+
+  it.each([false, true])("keeps a queue pause read before the answer response arrives (resend %s)", async resend => {
+    let finish!: () => void;
+    const response = new Promise<void>(resolve => { finish = resolve; });
+    const queued = answered({ delivery: "queued" });
+    const paused = snapshot([], [answered({ delivery: "saved" })]);
+    const getDashboard = vi.fn(async () => paused).mockResolvedValueOnce(snapshot([saved]));
+    api({ getDashboard, answerDashboardItem: async () => { await response; return { item: queued, status: "done" }; },
+      resendDashboardAnswer: async () => { await response; return queued; } });
+    const stop = dashboardItems.subscribe(() => {});
+    await settle();
+    const sent = resend ? cardActions().resend(toCard(answered({ delivery: "unsent" }), { client: "me", paired: false }))
+      : cardActions().answer(item, { choice: "No", note: "" });
+    await dashboardItems.load();
+    finish();
+    await sent;
+    expect(getDashboard).toHaveBeenCalledTimes(3);
+    expect(dashboardItems.get().snapshot).toEqual(paused);
+    stop();
+  });
+
+  it("opening the thread keeps both changes active until the last command or resumed turn ends", async () => {
+    const changes = ["a", "b"].map(id => ({ ...saved, id, answer: { ...answer, itemId: id }, state: "changing" as const, unconfirmed: true }));
+    api({ getDashboard: async () => snapshot(changes) });
+    await dashboardItems.load();
+    const flags = (status: Thread["status"], otherTasks = 0) => renderToStaticMarkup(createElement(() => {
+      const cards = useAsked({ id: "t", status } as Thread, { subagents: 0, otherTasks });
+      return cards!.items.map(({ state }) => String(state.is === "changing" && state.unconfirmed)).join(",");
+    }));
+    expect(flags("idle", 2)).toBe("false,false");
+    expect(flags("running")).toBe("false,false");
+    expect(flags("idle")).toBe("true,true");
+  });
+
+  it("tracks starting a thread for an undelivered answer until the request ends", async () => {
+    let fail!: (e: Error) => void;
+    api({ startDashboardItem: () => new Promise((_done, reject) => { fail = reject; }) });
+    const starting = cardActions().start(item);
+    expect(submissions()).toMatchObject([{ card: { id: item.id }, detail: "Starting thread…" }]);
+    fail(new Error("Busy"));
+    await expect(starting).rejects.toThrow("Busy");
+    expect(submissions()).toEqual([]);
+  });
+
   it("sends the version answered, the answer it replaces and who sent it, and shows the result", async () => {
     const answerDashboardItem = settledAs("done", answered());
     api({ answerDashboardItem });
@@ -359,7 +493,11 @@ describe("what a card's controls do", () => {
     expect(calls.dismissDashboardItem).toHaveBeenCalledWith("a");
     await cardActions(open).start(item);
     expect(open).toHaveBeenCalledWith("new");
+    expect(submissions()).toMatchObject([{ card: { id: "a" }, status: "sent" }]);
+    expect(await cardActions().start(item)).toBe(false);
+    reconciled(submissions());
     await cardActions().start(item);
     expect(toast.success).toHaveBeenCalledWith("Started a new thread with your answer.");
+    reconciled(submissions());
   });
 });

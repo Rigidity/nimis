@@ -1,3 +1,4 @@
+import { LINKED_ANSWER_UNCONFIRMED, type DesktopAction } from "@shared/desktop";
 import { bindApiCalls } from "@shared/apiCalls";
 import { type SentEvent, unpackPartial } from "@shared/partialDelta";
 import type { BackendEvent, NimisApi } from "@shared/types";
@@ -5,7 +6,7 @@ import { UNREACHABLE } from "./errors";
 import { forgetThemeImages } from "./themeImage";
 
 /**
- * `window.nimis` for the browser sandbox (src/sandbox/server.ts) and for remote access from a paired
+ * The backend's calls for the browser sandbox (src/sandbox/server.ts) and for remote access from a paired
  * device (src/main/remote.ts). The Electron app gets the same API from its preload script over IPC;
  * this one goes over HTTP and server-sent events.
  */
@@ -147,7 +148,7 @@ function pairAgain(): void {
   window.location.replace("/pair");
 }
 
-export function installHttpBridge(): void {
+export function httpBridge(): NimisApi {
   installed = true;
   // The response type is whatever the named handler returns; NimisApi types the callers.
   async function call<T>(name: string, ...args: unknown[]): Promise<T> {
@@ -157,6 +158,7 @@ export function installHttpBridge(): void {
       body = await res.json();
     } catch {
       // Every answer from Nimis is JSON. Without one, the connection failed or a proxy in between answered.
+      if (name === "desktop" && (args[0] as DesktopAction)?.op === "answerLinked") throw new Error(LINKED_ANSWER_UNCONFIRMED);
       throw new Error(UNCONFIRMED[name] ?? UNREACHABLE);
     }
     // Remote access, from a device that was revoked (or never paired): pair it again.
@@ -203,5 +205,5 @@ export function installHttpBridge(): void {
       return () => listeners.delete(listener);
     },
   };
-  window.nimis = api;
+  return api;
 }

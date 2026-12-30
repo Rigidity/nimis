@@ -34,9 +34,9 @@ async function start(threads: (Partial<Thread> & { id: string })[], { crashed = 
   if (crashed) store.setSetting("sessionProcesses", [{ launch: "before", pid: 100, started: T0, threadId: "gone", provider: "claude" }]);
   store.setSetting("unexpectedStops", before.map((minutes) => Date.now() - minutes * 60_000));
   prepare(store);
-  const memory = { level: "normal" as MemoryPressure };
+  const memory = { level: "normal" as MemoryPressure, available: vi.fn(async () => 1024 ** 4) };
   const none = async () => new Map();
-  const memorySystem: MemorySystem = { pressure: async () => memory.level, available: async () => 1024 ** 4, resident: none };
+  const memorySystem: MemorySystem = { pressure: async () => memory.level, available: memory.available, resident: none };
   const notes: { title?: string; message: string }[] = [];
   const events: BackendEvent[] = [];
   const t = await makeBackend(dir, {
@@ -70,23 +70,21 @@ describe("resuming after a restart", () => {
     expect(t.started()).toEqual(["assistant", ...order, "worker"]);
   });
 
-  it("waits while the computer is busy, saying so, and goes on once it's calm", async () => {
+  it.each(["raised", "critical"] as const)("holds even the first thread under %s memory pressure and continues automatically", async (level) => {
     const t = await start([{ id: "a" }, { id: "b" }, { id: "c" }], { resumeGapMs: 50 });
-    t.memory.level = "raised";
+    t.memory.level = level;
+    t.memory.available.mockRejectedValue(new Error("no free-byte count"));
     const resuming = t.backend.resumeInterrupted();
-    await waitFor(() => t.started().length === 1, "the first resume");
-    const [first] = t.started();
-    const [second, third] = ["a", "b", "c"].filter((id) => id !== first);
-    await waitFor(() => t.wait(second) === "busy", "the reason");
-    expect([t.wait(first), t.wait(third)]).toEqual([undefined, "busy"]);
-    // The window hears of it too.
-    expect(t.events.some((e) => e.type === "thread-updated" && e.thread.id === third && e.thread.resumeWait === "busy")).toBe(true);
-    expect(t.started()).toEqual([first]);
+    await waitFor(() => t.wait("a") === "busy", "the reason");
+    expect(["a", "b", "c"].map(t.wait)).toEqual(["busy", "busy", "busy"]);
+    expect(t.events.some((e) => e.type === "thread-updated" && e.thread.id === "c" && e.thread.resumeWait === "busy")).toBe(true);
+    expect(t.started()).toEqual([]);
+    expect(t.memory.available).not.toHaveBeenCalled();
     t.memory.level = "normal";
     await resuming;
     expect(t.started()).toHaveLength(3);
     expect(["a", "b", "c"].map(t.wait)).toEqual([undefined, undefined, undefined]);
-    const updates = t.events.flatMap((e) => (e.type === "thread-updated" && e.thread.id === third ? [e.thread.resumeWait] : []));
+    const updates = t.events.flatMap((e) => (e.type === "thread-updated" && e.thread.id === "c" ? [e.thread.resumeWait] : []));
     expect(updates.at(-1)).toBeUndefined();
   }, 30_000);
 
@@ -130,15 +128,6 @@ describe("resuming after a restart", () => {
     await waitFor(() => t.started().length === 2, "the second resume");
     await new Promise((r) => setTimeout(r, 300));
     expect(t.started()).toHaveLength(2);
-  });
-
-  it("waits while the processors are busy", async () => {
-    let total = 0;
-    const t = await start([{ id: "a" }, { id: "b" }], { resumeGapMs: 2_000, cpuTimes: () => ({ idle: 0, total: (total += 100) }) });
-    void t.backend.resumeInterrupted();
-    await waitFor(() => t.started().length === 1, "the first resume");
-    await waitFor(() => ["a", "b"].some((id) => t.wait(id) === "busy"), "the reason");
-    expect(t.started()).toHaveLength(1);
   });
 
   it("counts a queue that sent something, and says why an idle thread's queue waits", async () => {

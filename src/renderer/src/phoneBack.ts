@@ -13,8 +13,8 @@ export interface PhoneBack {
 }
 
 /** How the open view goes back on a phone. */
-export function phoneBack(view: { kind: string; section?: string; from?: string }): PhoneBack {
+export function phoneBack(view: { kind: string; section?: string; from?: string; create?: boolean }): PhoneBack {
   if (view.kind === "settings" && view.section !== undefined) return { label: "Settings", to: "settings", swipe: true };
-  if (view.kind === "thread" && view.from === "dashboard") return { label: "Dashboard", to: "dashboard", swipe: true };
-  return { label: "Threads", to: "sidebar", swipe: view.kind === "thread" || view.kind === "dashboard" };
+  if ((view.kind === "thread" || view.kind === "peer") && view.from === "dashboard") return { label: "Dashboard", to: "dashboard", swipe: true };
+  return { label: "Threads", to: "sidebar", swipe: view.kind === "thread" || view.kind === "dashboard" || (view.kind === "peer" && !view.create) };
 }

@@ -1,9 +1,11 @@
+import { ChatNavigation, useChatNavigation } from "./ChatNavigation";
+import { matchRange, type MatchTarget } from "./chatHistory";
 import { askedBy, externalApproval } from "./askedBy";
-import {Owner, useDecisionOwner} from "./decisionOwner";
+import {Owner, useDecisionOwner, useLocked} from "./decisionOwner";
 import { useCodexModels } from "./codexModels";
 import { AlertCircle, ArrowRightLeft, Bot, ChevronRight, CircleStop, Clock, FilePen, FileText, FoldVertical, FolderGit2, GitFork, Globe, HardDrive, ListTodo, LoaderCircle, MessageCircleQuestion, RotateCcw, Search, ShieldAlert, ShieldCheck, ShieldX, SquareTerminal, Undo2, XCircle, type LucideIcon } from "lucide-react";
-import { type ComponentProps, memo, type ReactNode, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { createPortal } from "react-dom";
+import { type ComponentProps, createContext, memo, type ReactNode, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { createPortal, flushSync } from "react-dom";
 import { withoutMentions } from "@shared/mentions";
 import { agentName, modelLabel, providerLabel } from "@shared/providers";
 import { type ApprovalRequest, BROWSER_TOOL_PREFIX, SESSION_OUTLIVED_QUIT, type Settings, type StoredEvent, type TurnChanges } from "@shared/types";
@@ -15,7 +17,7 @@ import { ReplyMemoryButton, useLocalMemoryOwner } from "./ReplyMemory";
 import { RoleReview } from "./Templates";
 import { showError } from "./errors";
 import { LoadFailure } from "./LoadFailure";
-import { isPutOff, QUESTION_TOOL, questionList, questionsIn } from "@shared/questions";
+import { isPutOff, QUESTION_TOOL, questionsIn } from "@shared/questions";
 import { isAgentTool, PATCH_TOOL, toolLabel, toolSummary } from "@shared/tools";
 import { type MessageRef, ownWords } from "@shared/messageRefs";
 import { toolThreadId } from "@shared/threadRefs";
@@ -44,11 +46,12 @@ import { NoticeCard, ThreadNews } from "./ThreadNews";
 import { threadNews } from "./parseThreadNews";
 import { SenderLine, ThreadChip, ToolThreadLine } from "./ThreadRefs";
 import { useLiveTasks, useThreadPartial } from "./state";
-import { EARLIER_ROWS, firstShownRow, rowOfMessage } from "./timelineWindow";
+import { type HistoryWindow, firstShownRow, historyPages, restoredWindow, rowOfMessage, windowAfterGrowth } from "./timelineWindow";
 import { formatElapsed, SubagentControls, SubagentList, SubagentPanelHead, type SubagentPanelTargets, SubagentStats, SubagentStatusBadge, subagentKind, subagentName } from "./Subagents";
 import {
   type Activity,
   disclosureId,
+  onDashboard,
   timelineRows,
   type AgentApproval,
   agentChain,
@@ -81,6 +84,8 @@ import {
   type Unread,
 } from "./timelineItems";
 import { ToolDetails } from "./ToolDetails";
+import { ImageGallery } from "./ImageGallery";
+import type { Source } from "./gallery";
 import { ToolImages } from "./ToolImages";
 import { DaySeparator, Timestamp } from "./Timestamp";
 import { useNow } from "./time";
@@ -89,6 +94,8 @@ import { type CardItem, unfinished } from "./cardAnswer";
 import type { Asked } from "./dashboardItems";
 import { ItemCard } from "./QuestionCard";
 import { forkAnchors as anchorsFor, type ForkRef, forksByReply } from "./forkView";
+import { ownId } from "./pairedId";
+import { machineOf } from "./pairedApi";
 import { ReadAloudButton, useAutoRead } from "./ReadAloud";
 import { type TurnReply, turnReplies } from "./readAloudView";
 
@@ -121,6 +128,10 @@ function bashCommand(name: string, input: unknown): string | undefined {
   return name === "Bash" && typeof command === "string" ? command : undefined;
 }
 
+// Paging can move the same approval between its tool and a standalone form.
+// Keep unsent reasons only in the owning timeline, until the request goes away.
+const DenialDrafts = createContext<Map<string, string> | null>(null);
+
 /** Allow/Deny controls for a pending tool call. `who` makes the call: Claude, or one of its sub-agents. `listed` is as in PendingApproval. */
 function Approval({ request, who = "Claude", listed }: { request: ApprovalRequest; who?: string; listed?: boolean }) {
   const api = useDecisionOwner();
@@ -129,8 +140,10 @@ function Approval({ request, who = "Claude", listed }: { request: ApprovalReques
   const missing = (request.toolName === "Bash" && !bashCommand(request.toolName, request.input)?.trim())
     || (request.toolName === PATCH_TOOL && (!Array.isArray(changes) || !changes.length
       || changes.some(c => !c?.path || (!c.diff && c.kind === "update" && !c.movePath))));
-  const [reason, setReason] = useState("");
+  const drafts = useContext(DenialDrafts);
+  const [reason, setReason] = useState(() => drafts?.get(request.id) ?? "");
   const [sending, setSending] = useState(false);
+  const off = sending || !!useContext(Owner)?.held;
   async function decide(allow: boolean) {
     setSending(true);
     try {
@@ -151,12 +164,15 @@ function Approval({ request, who = "Claude", listed }: { request: ApprovalReques
       {request.reason && <div className="-mt-1 text-xs text-muted-foreground">{request.reason}</div>}
       <div className="flex items-center gap-2">
         {!externalApproval(request) && (
-          <Input className="h-8 flex-1 bg-background" placeholder="Reason for denying (optional)" value={reason} onChange={(e) => setReason(e.target.value)} />
+          <Input className="h-8 flex-1 bg-background" placeholder="Reason for denying (optional)" value={reason} onChange={(e) => {
+            drafts?.set(request.id, e.target.value);
+            setReason(e.target.value);
+          }} />
         )}
-        <Button size="sm" variant="outline" className="text-destructive" disabled={sending} onClick={() => decide(false)}>
+        <Button size="sm" variant="outline" className="text-destructive" disabled={off} onClick={() => decide(false)}>
           Deny
         </Button>
-        {!missing && <Button size="sm" variant="outline" disabled={sending} onClick={() => decide(true)}>
+        {!missing && <Button size="sm" variant="outline" disabled={off} onClick={() => decide(true)}>
           Allow
         </Button>}
       </div>
@@ -173,7 +189,7 @@ export function PendingApproval({ request, who, listed }: { request: ApprovalReq
     : <AssistantSettingsReview key={request.id} id={request.id} />;
   if (request.roleProposal) return owner ? <p>Review this role on the computer that owns this thread or a phone paired with it.</p>
     : <RoleReview key={request.id} id={request.id} proposal={request.roleProposal} />;
-  const form = questions ? <QuestionForm request={request} questions={questions} who={who} listed={listed} /> : <Approval request={request} who={who} listed={listed} />;
+  const form = questions ? <QuestionForm request={request} questions={questions} who={who} listed={listed} /> : <Approval key={request.id} request={request} who={who} listed={listed} />;
   return owner ? <fieldset className="min-w-0" disabled={owner.disabled}>{form}</fieldset> : form;
 }
 
@@ -190,15 +206,17 @@ function ToolCall({ item, approval, live, ctx, grouped = false }: { grouped?: bo
   const leftOut = item.result?.leftOut;
   const output = item.result && !item.result.isError ? item.result.text.slice(0, OUTPUT_LIMIT) || (images.length ? undefined : "(no output)") : undefined;
   const truncated = (item.result?.text.length ?? 0) > OUTPUT_LIMIT;
+  const locked = useLocked();
+  const machine = machineOf(ctx.threadId);
   const urls = useMemo(() => item.name === "Bash" && output ? localUrls(output, truncated) : [], [item.name, output, truncated]);
   // The thread one of nimis's own tools read, messaged, started or changed, unless it's this one.
   const named = toolThreadId(item.name, item.input, item.result?.text, item.result?.isError);
-  const otherThread = named !== threadId ? named : null;
+  const otherThread = named !== ownId(threadId) ? named : null;
   // Pending decisions show the full input. Questions already have a separate form below.
   const open = toolCallOpen(item.id, ctx, !!approval && !questions);
   const withheld = item.input === null && item.name.startsWith("mcp__");
   return (
-    <Tool open={open} onOpenChange={(value) => {
+    <Tool data-source={item.key} open={open} onOpenChange={(value) => {
       setToolOpen(item.id, value);
       // Only standalone cards set the disclosure preference for a future run.
       if (!grouped) ctx.reveal([item.id], value);
@@ -215,8 +233,8 @@ function ToolCall({ item, approval, live, ctx, grouped = false }: { grouped?: bo
       {!ctx.remote && urls.length > 0 && (
         <div className="flex flex-wrap gap-1 px-3 pb-2">
           {urls.map((url) => (
-            <Button key={url} variant="secondary" size="xs" className="max-w-full" title={`Open ${url} in this thread’s browser`} onClick={() => ctx.onOpenLocal(url)}>
-              <Globe /> Open <span className="truncate font-mono">{url}</span>
+            <Button key={url} variant="secondary" size="xs" className="max-w-full" disabled={locked} title={`Open ${url} in this thread’s browser${machine ? `, on ${machine}` : ""}`} onClick={() => ctx.onOpenLocal(url)}>
+              <Globe /> Open <span className="truncate font-mono">{url}</span>{machine && ` on ${machine}`}
             </Button>
           ))}
         </div>
@@ -291,32 +309,35 @@ function formatDuration(ms: number): string {
 
 /**
  * Where each thread was left, for this session: "bottom" when it was following the end, else its
- * scrollTop and the first row it had mounted, so the same rows are there to scroll back to.
+ * scrollTop and the range it had mounted, so the same rows are there to scroll back to.
  * Threads with no entry open at the bottom.
  */
-const savedScroll = new Map<string, "bottom" | { top: number; from: number }>();
+const savedScroll = new Map<string, "bottom" | ({ top: number } & HistoryWindow)>();
 
 /**
  * Puts a thread back where it was when it was last open, or at the bottom, before the first
  * paint, and records where it's left when it closes.
  */
-function ScrollMemory({ threadId, from }: { threadId: string; from: number }) {
-  const { position, moveTo } = useConversation();
-  const fromRef = useRef(from);
-  fromRef.current = from;
+function ScrollMemory({ threadId, range, rows, onFollow }: { threadId: string; range: HistoryWindow; rows: number; onFollow: (following: boolean) => void }) {
+  const { position, moveTo, isAtBottom } = useConversation();
+  useLayoutEffect(() => onFollow(isAtBottom), [isAtBottom, onFollow]);
+  const rangeRef = useRef({ range, rows });
+  rangeRef.current = { range, rows };
   useLayoutEffect(() => {
     const saved = savedScroll.get(threadId) ?? "bottom";
     moveTo(saved === "bottom" ? saved : saved.top);
     return () => {
       const { top, following } = position.current;
-      savedScroll.set(threadId, following ? "bottom" : { top, from: fromRef.current });
+      const { range: { from, to }, rows } = rangeRef.current;
+      // Don't mount everything received in the background when restoring a page.
+      savedScroll.set(threadId, following && to === undefined ? "bottom" : { top, from, to: to ?? rows });
     };
   }, [threadId, moveTo, position]);
   return null;
 }
 
 /** A message to show in a thread: the event it was stored in. A new object each time it's asked for. */
-export type MessageFocus = { seq: number };
+export type MessageFocus = { seq: number; source?: Source; turn?: true; match?: MatchTarget };
 
 const FOCUS_RING = ["rounded-lg", "ring-2", "ring-info/50", "ring-offset-4", "ring-offset-background"];
 
@@ -324,75 +345,116 @@ const FOCUS_RING = ["rounded-lg", "ring-2", "ring-info/50", "ring-offset-4", "ri
  * Scrolls the timeline to the message `focus` names and rings it for a moment, after ScrollMemory
  * has put the thread back where it was. Its first block, when it has several; nothing if it's gone.
  */
-function ScrollToMessage({ focus }: { focus: MessageFocus | undefined }) {
+function ScrollToMessage({ focus, absent = false }: { focus: MessageFocus | undefined; absent?: boolean }) {
+  // The Range is tied to the old DOM nodes. On return, highlight the new
+  // nodes without bringing the reader back to the selected match.
+  const evicted = useRef<MessageFocus>(undefined);
   const { scrollRef, moveTo } = useConversation();
   useLayoutEffect(() => {
     const scroller = scrollRef.current;
-    const el = focus && scroller?.querySelector<HTMLElement>(`[data-seq="${focus.seq}"]`);
-    if (!scroller || !el) return;
+    if (!scroller || !focus) return;
+    if (absent) {
+      evicted.current = focus;
+      return;
+    }
+    const returning = evicted.current === focus;
+    const block = focus.source?.reveal ? focus.source.key : focus.match?.key.includes(".") ? focus.match.key : null;
+    const el = scroller.querySelector<HTMLElement>(block
+      ? `[data-source="${block}"]` : `[data-seq="${focus.seq}"]`);
+    if (!el) return;
     const place = () => {
-      const box = el.getBoundingClientRect();
+      const range = focus.match && matchRange(el, focus.match);
+      if (range && CSS.highlights) CSS.highlights.set("chat-match", new Highlight(range));
+      const code = range?.startContainer.parentElement?.closest('[data-streamdown="code-block"]');
+      // Wide code and tables can scroll independently of the conversation.
+      for (let pane = range?.startContainer.parentElement; range && pane && pane !== el; pane = pane.parentElement) {
+        if (pane.scrollWidth <= pane.clientWidth || !["auto", "scroll"].includes(getComputedStyle(pane).overflowX)) continue;
+        const hit = range.getBoundingClientRect();
+        const bounds = pane.getBoundingClientRect();
+        if (hit.left < bounds.left || hit.right > bounds.right) {
+          pane.scrollLeft += hit.left - bounds.left - Math.max(0, (pane.clientWidth - hit.width) / 2);
+        }
+      }
+      if (returning) return code;
+      const box = (range ?? el).getBoundingClientRect();
       const view = scroller.getBoundingClientRect();
       // Centred, or its top a little below the top when it's taller than the view.
       const offset = box.height > view.height - 48 ? 24 : (view.height - box.height) / 2;
       moveTo(scroller.scrollTop + box.top - view.top - offset);
+      return code;
     };
-    place();
+    const code = place();
+    // Streamdown replaces the initial code text when its lazy highlighter loads.
+    // Ignore the toolbar and other blocks so a copy action can't pull us back.
+    const observer = code ? new MutationObserver(records => {
+      if (records.some(({ target }) => target === code ||
+          (target instanceof Element && target.closest('[data-streamdown="code-block-body"]')))) place();
+    }) : undefined;
+    if (code) observer?.observe(code, { childList: true, subtree: true });
     // Again once the markdown inside it and above it has had a frame to lay out.
-    const frame = requestAnimationFrame(place);
+    const frame = requestAnimationFrame(() => {
+      place();
+      if (focus.source || focus.turn) {
+        el.tabIndex = -1;
+        el.focus({ preventScroll: true });
+      }
+    });
     // The bubble, not the row: a user's message is narrower than the row it's in, and its text comes
     // after any attachments. Not a reply's forks, which come after its text.
-    const ringed = [...el.children].findLast((child) => !child.hasAttribute("data-unringed")) ?? el;
-    ringed.classList.add(...FOCUS_RING);
+    const ringed = focus.source ? el : el.querySelector(":scope > [data-quotable]") ?? [...el.children].findLast((child) => !child.hasAttribute("data-unringed")) ?? el;
+    if (!returning) ringed.classList.add(...FOCUS_RING);
     const timer = setTimeout(() => ringed.classList.remove(...FOCUS_RING), 2000);
     return () => {
+      observer?.disconnect();
       cancelAnimationFrame(frame);
       clearTimeout(timer);
+      if (focus.match) CSS.highlights?.delete("chat-match");
       ringed.classList.remove(...FOCUS_RING);
     };
-  }, [focus, scrollRef, moveTo]);
+  }, [focus, absent, scrollRef, moveTo]);
   return null;
 }
 
 /** Shows the end once the thread has just been rolled back, where that says so and can be undone. */
-function ShowRollback({ last }: { last: StoredEvent | undefined }) {
+function ShowRollback({ last, latest }: { last: StoredEvent | undefined; latest: () => void }) {
   const { moveTo } = useConversation();
   const seq = last?.event.kind === "rolled-back" && Date.now() - last.at < 5000 ? last.seq : null;
   useEffect(() => {
-    if (seq !== null) moveTo("bottom");
-  }, [seq, moveTo]);
+    if (seq !== null) { latest(); moveTo("bottom"); }
+  }, [seq, moveTo, latest]);
   return null;
 }
 
-/**
- * Mounts the rows above the ones shown once the reader scrolls within a screen or so of them, and
- * keeps what's on screen where it was while they push the content down.
- */
-function EarlierRows({ from, onMore }: { from: number; onMore: () => void }) {
-  const { scrollRef } = useConversation();
+/** Keep a visible row stationary across a page change, even when the far
+ * end is trimmed too. Native scroll anchoring may already have moved it. */
+function PageEdge({ earlier, onMore }: { earlier?: boolean; onMore: () => void }) {
+  const { scrollRef, contentRef, moveTo } = useConversation();
   const sentinel = useRef<HTMLDivElement>(null);
-  // The distance from the end before the rows were added, to put back once they're in.
-  const fromEnd = useRef<number | null>(null);
-  useLayoutEffect(() => {
-    const el = scrollRef.current;
-    if (el && fromEnd.current !== null) el.scrollTop = el.scrollHeight - fromEnd.current;
-    fromEnd.current = null;
-  }, [from, scrollRef]);
   useEffect(() => {
     const el = scrollRef.current;
+    const content = contentRef.current;
     const target = sentinel.current;
-    if (!el || !target) return;
-    const observer = new IntersectionObserver(
-      (entries) => {
-        if (!entries.some((e) => e.isIntersecting) || fromEnd.current !== null) return;
-        fromEnd.current = el.scrollHeight - el.scrollTop;
-        onMore();
-      },
-      { root: el, rootMargin: "1200px 0px 0px 0px" },
-    );
+    if (!el || !content || !target) return;
+    const observer = new IntersectionObserver(entries => {
+      if (!entries.some(e => e.isIntersecting) || !el.clientHeight) return;
+      const view = el.getBoundingClientRect();
+      const visible = [...content.children].flatMap(child => {
+        const { top, bottom } = child.getBoundingClientRect();
+        return bottom > view.top && top < view.bottom && child !== target ? [{ child, top }] : [];
+      });
+      const top = el.scrollTop;
+      const height = el.scrollHeight;
+      flushSync(onMore);
+      const anchor = visible.find(({ child }) => content.contains(child));
+      moveTo(anchor ? el.scrollTop + anchor.child.getBoundingClientRect().top - anchor.top
+        : top + (earlier ? el.scrollHeight - height : 0));
+    }, { root: el, rootMargin: earlier ? "700px 0px 0px" : "0px 0px 700px" });
     observer.observe(target);
-    return () => observer.disconnect();
-  }, [from, scrollRef, onMore]);
+    return () => {
+      observer.takeRecords();
+      observer.disconnect();
+    };
+  }, [scrollRef, contentRef, moveTo, earlier, onMore]);
   return <div ref={sentinel} aria-hidden className="h-px shrink-0" />;
 }
 
@@ -417,7 +479,8 @@ export const Timeline = memo(function Timeline({
   settingUp,
   onError,
   loadOutput,
-  focus,
+  focus: search,
+  gallery,
   forkSeqs,
   forks,
   onFork,
@@ -445,6 +508,7 @@ export const Timeline = memo(function Timeline({
   asked?: Asked;
   threadId: string;
   assistantId?: string;
+  /** Only given by the simpler page for an older linked computer (see PairedConversation). */
   paired?: { partial: string | null; tasks: ReadonlySet<string> };
   /** The thread's title, which Read aloud's player shows. */
   title: string;
@@ -464,7 +528,7 @@ export const Timeline = memo(function Timeline({
   onRetry?: () => void;
   /** Shows an error from a sub-agent control. */
   onError: (err: unknown) => void;
-  /** Fetches tool output the events left out; undefined for ones that never do, a linked desktop's. */
+  /** Fetches tool output the events left out; undefined for ones that never do, an older linked computer's. */
   loadOutput: LoadOutput | undefined;
   events: StoredEvent[];
   approvals: ApprovalRequest[];
@@ -476,6 +540,7 @@ export const Timeline = memo(function Timeline({
   settingUp: boolean;
   /** A message to scroll to and point out (see MessageFocus). */
   focus?: MessageFocus;
+  gallery?: (source?: Source) => void;
   /** The replies a fork can start after (see forkPoints), by seq. */
   forkSeqs: ReadonlySet<number>;
   /** The thread's forks, shown under the replies they were forked after. */
@@ -506,6 +571,10 @@ export const Timeline = memo(function Timeline({
   /** Where the open sub-agent's header and chat go, once its panel is on screen. */
   agentPanel: SubagentPanelTargets | null;
 }) {
+  const denials = useMemo(() => new Map<string, string>(), [threadId]);
+  useEffect(() => {
+    for (const id of denials.keys()) if (!approvals.some(a => a.id === id)) denials.delete(id);
+  }, [approvals, denials]);
   const localTasks = useLiveTasks(paired ? null : threadId);
   const liveTasks = paired?.tasks ?? localTasks;
   const remote = !!paired;
@@ -595,8 +664,8 @@ export const Timeline = memo(function Timeline({
       onRollBack,
       turnLink: (key) => <TurnLink turn={turns?.find((t) => t.seq === Number(key))} onOpen={onOpenTurn} />,
       onDraftReply,
-      // Not in a linked desktop's threads: references are for this computer's.
-      quote: remote ? undefined : (seq, selected) => quoteMessage({ threadId, title, agent, events }, seq, selected),
+      // Not on the simpler page for an older computer's threads (see PairedConversation).
+      quote: remote ? undefined : (seq, selected) => quoteMessage({ threadId: ownId(threadId), title, agent, events }, seq, selected),
       onReply,
       onResend,
       queuedResends,
@@ -605,29 +674,45 @@ export const Timeline = memo(function Timeline({
     };
   }, [events, gaps, onRetry, assistantId, remote, collapseToolCalls, intermediateText, toolOverrides, revealed, threadId, agent, onError, loadOutput, timeline, approvals, liveTasks, running, turnStartSeq, forkAnchors, readAnchors, title, forks, onFork, rollbackAnchors, undone, undoSeq, onRollBack, turns, onOpenTurn, onDraftReply, onReply, onResend, queuedResends, onOpenThread, onOpenLocal, onOpenAgent, openAgent]);
 
-  // The first row mounted. Opening a long thread used to build every message and tool call in it at
-  // once, freezing the window for a second or more; only the latest rows go in at first, and the
-  // earlier ones as the reader scrolls up to them. Pinned once the history is in, so rows that
-  // arrive later add to the end instead of pushing the first ones out. A message to scroll to
-  // (from search) reaches back to its row, so ScrollToMessage can find it.
-  const [pinnedFrom, setPinnedFrom] = useState<number | null>(null);
-  const focusRow = useMemo(() => (focus ? rowOfMessage(timeline.items, focus.seq) : -1), [focus, timeline.items]);
-  // Mount search matches before ScrollToMessage runs, but allow closing the group afterwards.
+  // Keep the window pinned across live updates. A jump resets it once,
+  // so scrolling away from a selected match can evict that row again.
+  const rows = timeline.items.length;
+  const [following, setFollowing] = useState(true);
+  const [pinned, setPinned] = useState<{ range: HistoryWindow; rows: number }>();
+  const pin = useCallback((range: HistoryWindow) => setPinned({ range, rows }), [rows]);
+  const range: HistoryWindow = !historyIn ? { from: 0 } : pinned
+    ? windowAfterGrowth(pinned, rows, following)
+    : restoredWindow(rows, savedScroll.get(threadId));
+  const { from } = range;
+  const to = range.to !== undefined && range.to < timeline.items.length ? range.to : undefined;
+  const liveAfter = running ? turnStart : null;
+  const pages = useMemo(() => historyPages(timeline.items, liveAfter, intermediateText), [timeline.items, liveAfter, intermediateText]);
+  const page = useCallback((target: number | "earlier" | "later") => pin(pages({ from, to }, target)), [pin, pages, from, to]);
+  const earlier = useCallback(() => page("earlier"), [page]);
+  const later = useCallback(() => page("later"), [page]);
+  const latest = useCallback(() => pin({ from: firstShownRow(rows, "bottom") }), [pin, rows]);
+  if (historyIn && range !== pinned?.range) pin(range);
+  const nav = useChatNavigation(timeline.items, search, openAgent);
+  const { target } = nav;
+  const focus = target?.source?.agent ? undefined : target;
+  const focusRow = useMemo(() => {
+    const row = focus?.match?.key ?? focus?.source?.row;
+    if (row) return timeline.items.findIndex(i => i.key === row);
+    return focus ? rowOfMessage(timeline.items, focus.seq) : -1;
+  }, [focus, timeline.items]);
+  // Mount a new target before ScrollToMessage runs. Include the whole
+  // activity for a folded match, even if the initial page cut it in two.
   const [shownFocus, setShownFocus] = useState<MessageFocus>();
   if (loaded && focus !== shownFocus && (!focus || focusRow >= 0)) {
     setShownFocus(focus);
-    if (focus && intermediateText !== "show") {
-      const ids = timeline.items.flatMap((item) =>
+    if (focus && (focusRow < from || focusRow >= (to ?? Infinity) ||
+        (focus.match && intermediateText !== "show" && from && timeline.items[focusRow].kind === "assistant-text"))) page(focusRow);
+    if (focus && !focus.source && intermediateText !== "show") {
+      const ids = (focus.match ? [timeline.items[focusRow]] : timeline.items).flatMap((item) =>
         item.kind === "assistant-text" && Number.parseInt(item.key, 10) === focus.seq ? [disclosureId(item)] : []);
       if (ids.length) ctx.reveal(ids, true);
     }
   }
-  // Until the history is in, the few rows that arrived live all show.
-  const windowFrom = historyIn ? pinnedFrom ?? firstShownRow(timeline.items.length, savedScroll.get(threadId)) : 0;
-  const from = focusRow >= 0 ? Math.min(windowFrom, focusRow) : windowFrom;
-  if (historyIn && pinnedFrom !== from) setPinnedFrom(from);
-  const showEarlier = useCallback(() => setPinnedFrom((f) => Math.max(0, (f ?? 0) - EARLIER_ROWS)), []);
-
   // Under the rows that asked, or at the end when those aren't mounted. One shown there stays once it's answered.
   const atEnd = useRef(new Set<string>());
   const cards = useMemo(() => {
@@ -637,10 +722,10 @@ export const Timeline = memo(function Timeline({
       shown.set(item.id, item);
       return <div key={item.id} className="overflow-hidden rounded-lg border bg-card text-card-foreground *:border-t-0"><ItemCard item={item} actions={asked.actions} who={agent} /></div>;
     };
-    const { byCall, rest } = placeAsked(timeline, asked.items, from, (item) => unfinished(item) || atEnd.current.has(item.id));
+    const { byCall, rest } = placeAsked(timeline, asked.items, from, (item) => unfinished(item) || atEnd.current.has(item.id), to);
     for (const { id } of rest) atEnd.current.add(id);
     return { shown, byCall: new Map([...byCall].map(([call, items]) => [call, items.map(card)])), rest: rest.map(card) };
-  }, [asked, timeline, from, agent]);
+  }, [asked, timeline, from, to, agent]);
 
   // A call that waited for an approval here counts from when it was allowed, not from when it was made.
   const allowed = useRef(new Map<string, number>());
@@ -651,11 +736,20 @@ export const Timeline = memo(function Timeline({
 
   const { commands } = timeline;
   const [stopping, setStopping] = useState<string | null>(null);
+  const held = useLocked();
   const agents = [...timeline.agents.values()];
   const shown = openAgent ? timeline.agents.get(openAgent) : undefined;
 
   return (
+    <DenialDrafts.Provider value={denials}>
     <div className="flex min-h-0 flex-1 flex-col">
+      {gallery && !remote && <ImageGallery threadId={threadId} timeline={timeline} running={running} shown={cards?.shown}
+        problem={missing ?? gaps?.reason} retry={onRetry} close={() => gallery()} jump={source => {
+          if (source.reveal) ctx.reveal([source.reveal], true);
+          nav.jump({ seq: parseInt(source.key, 10), source });
+          gallery(source);
+        }} />}
+      {!remote && historyIn && <ChatNavigation nav={nav} items={timeline.items} events={events} incomplete={!!gaps} />}
       {(agents.length > 0 || commands.length > 0) && (
         <div className="mx-auto flex w-full max-w-3xl flex-wrap justify-end gap-2 px-6 pt-3 max-md:px-3">
           {!remote && commands.length > 0 && (
@@ -673,7 +767,7 @@ export const Timeline = memo(function Timeline({
                       <pre className="whitespace-pre-wrap break-all">{description}</pre>
                       <span className="break-all text-muted-foreground">{commandCwd} · {taskId.slice(-8)}</span>
                     </div>
-                    <Button size="xs" variant="destructive" aria-label={`Stop ${description} · ${taskId.slice(-8)}`} disabled={!!stopping} onClick={() => {
+                    <Button size="xs" variant="destructive" aria-label={`Stop ${description} · ${taskId.slice(-8)}`} disabled={!!stopping || held} onClick={() => {
                       setStopping(taskId);
                       void window.nimis.stopTask(threadId, taskId).catch(onError).finally(() => setStopping(null));
                     }}>{stopping === taskId ? "Stopping…" : "Stop"}</Button>
@@ -693,10 +787,11 @@ export const Timeline = memo(function Timeline({
         <Conversation className="min-h-0">
           <ConversationContent className="see-through mx-auto max-w-3xl gap-3.5 px-6 pt-6 pb-8 max-md:px-3 max-md:pt-4">
             {missing && <LoadFailure text={`Couldn't load this thread's messages. ${missing}`} retry={onRetry} />}
-            {from > 0 && <EarlierRows from={from} onMore={showEarlier} />}
-            <ItemList items={timeline.items} from={from} ctx={ctx} liveAfter={running ? turnStart : null} settingUp={settingUp} lastSetupKey={lastSetupKey} cards={cards?.byCall} shown={cards?.shown} />
+            {from > 0 && <PageEdge earlier onMore={earlier} />}
+            <ItemList items={timeline.items} from={from} to={to} ctx={ctx} liveAfter={liveAfter} settingUp={settingUp} lastSetupKey={lastSetupKey} cards={cards?.byCall} shown={cards?.shown} />
+            {to !== undefined && <PageEdge onMore={later} />}
             {cards?.rest}
-            {unmountedApprovals(timeline, approvals, from).map(({ request, who }) => (
+            {unmountedApprovals(timeline, approvals, from, to).map(({ request, who }) => (
               <PendingApproval key={request.id} request={request} who={who ? subagentName(who) : ctx.agent} />
             ))}
             {ctx.orphanApprovals.map((a) => (
@@ -704,16 +799,16 @@ export const Timeline = memo(function Timeline({
                 <ToolCall item={{ key: a.id, id: a.toolUseId, name: a.toolName, input: a.input, denied: false, at: a.requestedAt }} approval={a} live ctx={ctx} />
               </div>
             ))}
-            <StreamingReply compact={intermediateText === "hide"} remotePartial={paired?.partial} threadId={threadId}
+            <StreamingReply hidden={to !== undefined} compact={intermediateText === "hide"} remotePartial={paired?.partial} threadId={threadId}
               status={waiting ?? (running && intermediateText === "hide" ? progressStatus(timeline.items, turnStart, revealed) : undefined)}
               call={call}
               working={running && approvals.length === 0} compacting={compacting} />
           </ConversationContent>
           {/* These place the history once, as they mount, so they wait for it. */}
-          {historyIn && <ScrollMemory threadId={threadId} from={from} />}
-          {historyIn && <ScrollToMessage focus={focus} />}
-          <ShowRollback last={events.at(-1)} />
-          <ConversationScrollButton />
+          {historyIn && <ScrollMemory threadId={threadId} range={range} rows={rows} onFollow={setFollowing} />}
+          {(historyIn || focus?.source) && <ScrollToMessage focus={focusRow < 0 ? undefined : focus} absent={!!focus?.match && (focusRow < from || focusRow >= (to ?? Infinity))} />}
+          <ShowRollback last={events.at(-1)} latest={latest} />
+          <ConversationScrollButton onClick={to === undefined ? undefined : () => flushSync(latest)} />
         </Conversation>
       )}
       {/* The panel is ThreadView's, laid out with the changes and the browser; what's in it is rendered
@@ -740,8 +835,9 @@ export const Timeline = memo(function Timeline({
           />,
           agentPanel.head,
         )}
-      {shown && agentPanel && createPortal(<SubagentChat key={shown.toolUseId} agent={shown} ctx={ctx} />, agentPanel.body)}
+      {shown && agentPanel && createPortal(<SubagentChat key={shown.toolUseId} agent={shown} ctx={ctx} focus={target?.source?.agent === shown.toolUseId ? target : undefined} />, agentPanel.body)}
     </div>
+    </DenialDrafts.Provider>
   );
 });
 
@@ -795,12 +891,14 @@ function ReplyActions({ at, seq, backTo, reply, ctx, children }: { children: Rea
  * The reply Claude is streaming, or "Working…" while a turn runs with nothing to stream. It follows
  * the stream itself, so each streamed update re-renders only this, not the whole timeline.
  */
-function StreamingReply({ remotePartial, threadId, working, compacting, compact, status, call }: {
-  remotePartial?: string | null; threadId: string; compact: boolean; working: boolean; compacting: boolean; status?: string;
+function StreamingReply({ hidden, remotePartial, threadId, working, compacting, compact, status, call }: {
+  hidden: boolean; remotePartial?: string | null; threadId: string; compact: boolean; working: boolean; compacting: boolean; status?: string;
   /** What the agent is waiting on, said instead of the rest once it has taken a moment. */
   call?: RunningCall;
 }) {
   const local = useThreadPartial(threadId);
+  // Stay subscribed while browsing older pages so Jump to bottom has the latest chunk.
+  if (hidden) return null;
   const partial = remotePartial === undefined ? local : remotePartial;
   if (partial && compact && !hasQuestion(partial))
     return <details className="text-sm">
@@ -851,6 +949,7 @@ function RunningCallStatus({ call: { at, text, calls, since }, children }: { cal
 /** What rendering a list of items needs beyond the items: approvals, sub-agents' status, and opening one. */
 type Ctx = {
   assistantId?: string;
+  /** On the simpler page for an older linked computer (see PairedConversation). For any other linked thread, `machineOf` and `Owner` tell. */
   remote: boolean;
   threadId: string;
   /** What the thread's agent is called ("Claude", "Codex"), for its approvals. */
@@ -969,10 +1068,11 @@ function ToolRow({ row, ctx, renderText }: { row: Activity; ctx: Ctx; renderText
  * turn that is still being worked on; null when none is. A number rather than a callback, so the
  * memo can tell when it changes. Rows before `from` aren't mounted.
  */
-const ItemList = memo(function ItemList({
+export const ItemList = memo(function ItemList({
   items,
   from = 0,
   ctx,
+  to,
   liveAfter,
   settingUp = false,
   lastSetupKey,
@@ -987,6 +1087,7 @@ const ItemList = memo(function ItemList({
   days?: boolean;
   items: Item[];
   from?: number;
+  to?: number;
   ctx: Ctx;
   liveAfter: number | null;
   settingUp?: boolean;
@@ -994,13 +1095,13 @@ const ItemList = memo(function ItemList({
 }) {
   const codexModels = useCodexModels();
   // A day separator starts the list and each new day.
-  const starts = useMemo(() => (days ? dayStarts(items, from) : new Set<string>()), [days, items, from]);
+  const starts = useMemo(() => (days ? dayStarts(items, from, to) : new Set<string>()), [days, items, from, to]);
   // A sub-agent's messages can't be quoted: the agent has no way to read around them.
   const quotable = (seq: number) => {
     const { quote, onReply } = ctx;
     return days && quote ? { quote: (selected: string | null) => quote(seq, selected), onReply } : null;
   };
-  return timelineRows(items, from, liveAfter, ctx.intermediateText, starts).flatMap((item) => {
+  return timelineRows(items, from, liveAfter, ctx.intermediateText, starts, to).flatMap((item) => {
     let row = item.kind === "activity" ? <ToolRow key={item.key} row={item} ctx={ctx} renderText={renderItem} /> : renderItem(item);
     if (isUndone(ctx.undone, Number.parseInt(item.key, 10))) row = <div key={item.key} data-undone className="flex min-w-0 flex-col border-l-2 pl-3 opacity-60 transition-opacity focus-within:opacity-100 hover:opacity-100">{row}</div>;
     const under = item.kind === "activity" && cards?.size ? item.entries.flatMap((entry) => ("id" in entry && cards.get(entry.id)) || []) : [];
@@ -1013,7 +1114,7 @@ const ItemList = memo(function ItemList({
         const updates = threadNews(item);
         const card = updates ? null : describeInput(item);
         const queued = !!item.unread && isQueuedAgain(item.unread.uuid, item, ctx.queuedResends?.split(",") ?? []);
-        const unread = item.unread && <NotRead unread={item.unread} text={(card && card.kind !== "notice" ? card.body : item.text).replace(`${CHOSEN_STEP}: `, "")} queued={queued} dashboard={item.dashboardAnswers && (ctx.remote ? "the dashboard on that computer" : "the dashboard")} edited={item.directEdit}
+        const unread = item.unread && <NotRead unread={item.unread} text={(card && card.kind !== "notice" ? card.body : item.text).replace(`${CHOSEN_STEP}: `, "")} queued={queued} dashboard={item.dashboardAnswers && (ctx.remote ? "the dashboard on that computer" : ["the dashboard", machineOf(ctx.threadId)].filter(Boolean).join(" on "))} edited={item.directEdit}
           onResend={canResend(item) ? ctx.onResend : undefined} />;
         if (updates) return <ThreadNews key={item.key} seq={item.key} at={item.at} sentAt={item.sentAt} updates={updates} text={item.text}>{unread}</ThreadNews>;
         const restored = item.restored && <div className="pb-0.5 text-muted-foreground">Returned to the queue</div>;
@@ -1061,17 +1162,15 @@ const ItemList = memo(function ItemList({
         );
       }
       case "assistant-text": {
-        const card = item.dashboardQuestionId && shown?.get(item.dashboardQuestionId);
-        const onDashboard = card && (card.revision === 1 || item.text === questionList([{ title: card.body.question, options: card.body.options.map(o => o.label) }]));
         const forkSeq = ctx.forkAnchors.get(item.key);
         const reply = ctx.readAnchors.get(item.key);
         const seq = Number.parseInt(item.key, 10);
         return (
-          <TimelineMessage key={item.key} from="assistant" className="group/reply max-w-full" data-seq={seq} quotable={quotable(seq)}>
+          <TimelineMessage key={item.key} from="assistant" className="group/reply max-w-full" data-source={item.key} data-seq={seq} quotable={quotable(seq)}>
             {(actions) => <>
             <div className="flex min-w-0 flex-col gap-2" data-quotable>
             {item.text && <MessageContent className="w-full">
-              {onDashboard ? <span className="text-sm text-muted-foreground">Asked on the dashboard</span>
+              {onDashboard(item, shown) ? <span className="text-sm text-muted-foreground">Asked on the dashboard</span>
                 : <MessageResponse parseMarkdownIntoBlocksFn={parseChatBlocks} components={RESPONSE_COMPONENTS}>{item.text}</MessageResponse>}
             </MessageContent>}
             {item.optionalQuestions?.map(({ title, options }, i) => (
@@ -1219,7 +1318,7 @@ function TimelineMessage({ quotable, children, ...props }: Omit<ComponentProps<t
   return quotable ? <QuotableMessage {...props} {...quotable}>{children}</QuotableMessage> : <Message {...props}>{children(null)}</Message>;
 }
 
-/** Under a message that a Stop discarded before the agent read it. `queued`: it waits in the queue to be sent again. `dashboard`: where to send an answer again instead, or change it, but for what the user `edited` into it in the queue. */
+/** Under a message whose turn ended before the agent read it. `queued`: it waits in the queue to be sent again. `dashboard`: where to send an answer again instead, or change it, but for what the user `edited` into it in the queue. */
 export function NotRead({ unread, text, queued, dashboard, edited, onResend }: { unread: Unread; text: string; queued: boolean; dashboard?: string; edited?: boolean; onResend?: (uuid: string) => Promise<boolean> }) {
   const waiting = !unread.resent && !queued;
   // Not what it quotes, which can be all that fits.
@@ -1237,7 +1336,7 @@ export function NotRead({ unread, text, queued, dashboard, edited, onResend }: {
   };
   return (
     <div ref={row} tabIndex={-1} data-unringed className="flex flex-wrap items-center justify-end gap-x-2 gap-y-1 self-end text-xs text-muted-foreground">
-      <span role="status"><span className={cn("font-medium", !unread.resent && "text-warning")}>Not read</span> · {unread.resent ? dashboard ? "Answered again" : "Sent again" : queued ? "Waiting in the queue to be sent again" : dashboard ? `See ${dashboard} for this answer${edited ? ", without your edit" : ""}` : "The turn stopped first"}</span>
+      <span role="status"><span className={cn("font-medium", !unread.resent && "text-warning")}>Not read</span> · {unread.resent ? dashboard ? "Answered again" : "Sent again" : queued ? "Waiting in the queue to be sent again" : dashboard ? `See ${dashboard} for this answer${edited ? ", without your edit" : ""}` : "The turn ended first"}</span>
       {waiting && onResend && <Button variant="outline" size="xs" className="touch-target relative text-foreground" aria-label={words ? `Send again: ${words}` : undefined} disabled={sending} onClick={() => void resend()}>Send again</Button>}
     </div>
   );
@@ -1348,14 +1447,14 @@ function SubagentCard({ agent, ctx }: { agent: Subagent; ctx: Ctx }) {
 }
 
 /** A sub-agent's whole chat: its prompt, its messages and tool calls, and how it ended. */
-function SubagentChat({ agent, ctx }: { agent: Subagent; ctx: Ctx }) {
+function SubagentChat({ agent, ctx, focus }: { agent: Subagent; ctx: Ctx; focus?: MessageFocus }) {
   const status = ctx.statusOf(agent);
   const running = status === "running";
   const progress = running && ctx.intermediateText === "hide" ? progressStatus(agent.items, agent.liveAfter ?? -1, ctx.revealed) : undefined;
   const said = agent.items.some((i) => i.kind === "assistant-text");
   return (
     <Conversation className="min-h-0">
-      {/* A linked desktop's is on the page itself, not in the solid side panel. */}
+      {/* An older linked computer's is on the page itself (see PairedConversation), not in the solid side panel. */}
       <ConversationContent className={cn("gap-3.5 px-5 pt-5 pb-8", ctx.remote && "see-through")}>
         {agent.prompt && (
           <div className="flex flex-col gap-1">
@@ -1371,7 +1470,7 @@ function SubagentChat({ agent, ctx }: { agent: Subagent; ctx: Ctx }) {
         <ItemList items={agent.items} ctx={ctx} liveAfter={running ? agent.liveAfter ?? -1 : null} days={false} />
         {!said && agent.report && (
           // Sessions from before nimis asked for sub-agents' text only have their report.
-          <Message from="assistant" className="max-w-full">
+          <Message from="assistant" className="max-w-full" data-source={agent.reportKey}>
             <MessageContent className="w-full">
               <MessageResponse parseMarkdownIntoBlocksFn={parseChatBlocks} components={RESPONSE_COMPONENTS}>{agent.report}</MessageResponse>
             </MessageContent>
@@ -1388,6 +1487,7 @@ function SubagentChat({ agent, ctx }: { agent: Subagent; ctx: Ctx }) {
           </div>
         )}
       </ConversationContent>
+      <ScrollToMessage focus={focus} />
       <ConversationScrollButton />
     </Conversation>
   );

@@ -40,7 +40,7 @@ Turn the option off in the same menu. Removing the link or switching to implemen
 
 ## Automatic base conflict resolution
 
-**Settings → Pull requests → PR problems** chooses between fixing base conflicts, telling threads about failed checks and reviews, both, or neither. Fixing conflicts is on by default for existing and new implementation PRs, including standalone and assistant-created threads awaiting review. Telling threads is off by default, and covers only threads that no other thread started.
+**Settings → Pull requests → PR problems** chooses between fixing base conflicts, telling threads about failed checks and reviews, both, or neither. Fixing conflicts is on by default for existing and new implementation PRs, including standalone and assistant-created threads awaiting review. Telling threads is off by default, and covers only threads that no other thread started. A thread that is working hears in its running turn if it can.
 
 The PR menu pauses or resumes future attempts across links. A blocked attempt has a separate action to allow another paid retry when eligible, which can be later. You can pause future attempts even while blocked or at the limit. Stop a running turn separately. New assistant sessions, restarts and messages preserve the setting and budget, though after a stop a message can lift its pause. GitHub refreshes check existing conflicts too. Busy workers wait for another refresh. Review-only links never participate. An ambiguous checkout or multiple implementers require manual attention. So does a thread or coordinator that failed, was stopped or cut off, or has a paused queue. Nimis then alerts you and tells the thread’s coordinator, once per conflict.
 
@@ -56,7 +56,7 @@ Each conflict can start up to three paid attempts with the worker’s current pe
 - **Other pauses** stay until you resume the PR from its menu: a failed checkout check, a withdrawn follow-up, a deleted coordinator, or any pause from before Nimis recorded why. Threads held back before then also have PRs they take on later paused.
 - **If the stop interrupted an attempt,** check the worktree, then allow a paid retry from the PR menu.
 - **If several open threads implement a PR,** it stays paused while one of them is stopped. Reopening a settled thread that's still stopped pauses its PRs again.
-- **On linked computers** this works the same for the thread you stop or message and threads it started on that computer. Pressing Stop doesn't reach threads it started on another one. Sending it “stop” pauses the PRs it follows there until you resume them from the PR menu on that computer.
+- **On linked computers** this works the same for the thread you stop or message and threads it started on that computer. Pressing Stop doesn't reach threads it started on another one. Sending it “stop” pauses the PRs it follows there until you resume them from the PR menu in those threads.
 
 The conflict prompt asks the worker to verify the PR and revisions, preserve both sides, retest and get independent review of substantive resolutions. The user’s instructions determine what happens next.
 
@@ -84,7 +84,7 @@ An agent can also call `watch_thread` with `checks` to hear once when the checks
 
 - **The branch moves on:** Nimis follows it to the new head and says so. A run cancelled by a newer push is reported as cancelled, not failed.
 - **Nothing to report:** it stops and tells the agent if no checks appear within 15 minutes, they haven't finished, as far as it could see, after 3 hours, or the branch is deleted.
-- **While it waits:** it isn't background work, so it doesn't hold up an assistant's handoff, and it survives restarts. If Nimis quits just as the update comes in, a Codex thread is only told that updates were interrupted. It pauses, with its time limits, while the thread is snoozed or settled. Settling drops an update that already came but was still waiting for the thread. A thread that's waiting when its PRs merge won't settle by itself, even after the update. `unwatch_thread` with the same `checks` cancels it, but not an update already on its way.
+- **While it waits:** it isn't background work, so it doesn't hold up an assistant's handoff, and it survives restarts. If Nimis quits just as the update comes in, a Codex thread is only told that updates were interrupted. It pauses, with its time limits, while the thread is snoozed or settled. Settling drops an update that already came but was still waiting for the thread. If its PRs merge while it waits, a thread can settle automatically once the checks pass and it reports back. Failed, missing or cancelled checks leave it active. `unwatch_thread` with the same `checks` cancels it, but not an update already on its way.
 
 Nimis reads these together with linked PRs, about once a minute, and reports once two looks in a row agree. A thread can watch 10 at a time. They cover every check, not just required ones. Names come from the first 100 GitHub lists, and an update about failed or unfinished checks says when there are more. The watch runs on the computer hosting the thread. Agents see theirs in `current_thread`, but the assistant's **Watching** count doesn't include them.
 

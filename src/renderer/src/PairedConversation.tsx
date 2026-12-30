@@ -1,3 +1,7 @@
+// A linked computer's thread when that computer runs a version of Nimis from before PAIRED_CALLS_FEATURE. Newer
+// ones get this computer's own thread page (see PairedThread.tsx), so changes to that don't need repeating here.
+// RunOn, sharedProject and PeerView are for both.
+
 import { useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
 import { Monitor } from "lucide-react";
 import { toast } from "sonner";
@@ -6,12 +10,12 @@ import { Button } from "@/components/ui/button";
 import { Textarea } from "@/components/ui/textarea";
 import { cn } from "@/lib/utils";
 import { pickedTurn, TurnOptions, turnScope, turnTime } from "./turnChanges";
-import { desktopName, type DesktopConversation, type DesktopDirectory, type DesktopRequest, type DesktopResponse, type DesktopState } from "@shared/desktop";
+import type { DesktopConversation, DesktopDirectory, DesktopRequest, DesktopResponse, DesktopState } from "@shared/desktop";
 import {
   checkCommand,
   hasQueueActions,
   isBusy,
-  isCompactCommand,
+  isSlashCommand,
   type Settings,
   type Thread,
   isSettingUp,
@@ -31,16 +35,25 @@ import { ThreadNavContext } from "./ThreadRefs";
 import { LinksContext } from "./Links";
 import { Owner } from "./decisionOwner";
 import { errorText, showError } from "./errors";
+import { machineName } from "./pairedApi";
+import { pairedId } from "./pairedId";
 import { type DraftStore, newThreadDraftKey, threadDraftKey, useDraft } from "./drafts";
 import { PairedSettings } from "./PendingSettings";
 import { Timeline } from "./Timeline";
+import { ALTERNATIVE_KEYS, preferredAction, primaryShortcuts, runningActions } from "./composerActions";
+import { touchScreen } from "./narrow";
+import { shouldSubmitOnEnter } from "./promptEnter";
 import { queueHint } from "./queueView";
 import { resumeWaitText } from "./status";
 import { tellIfGone } from "./threadActions";
 import { useWindowFocused } from "./alerts";
 import { queuedResends } from "./timelineItems";
 
-export type PeerView = { kind: "peer"; trustId: string; id: string; create?: boolean };
+/** `create` starts a thread in the project `id`, or with `fork`, a fork of a thread there. `at` and `request` are as in App's View. */
+export type PeerView = {
+  kind: "peer"; from?: "dashboard"; trustId: string; id: string; create?: boolean;
+  at?: import("./Timeline").MessageFocus; fork?: { threadId: string; seq: number }; request?: number;
+};
 
 // Names and checkout paths aren't repository identities. Ambiguous clones
 // remain separate so there's never a guessed destination for new work.
@@ -88,12 +101,12 @@ export function RunOn({
           </option>
         ))}
         {remoteId && !peers.some(p => p.trustId === trustId && p.directory?.projects.some(item => item.id === remoteId)) &&
-          <option disabled value={trustId + "/" + remoteId}>Project unavailable on {desktopName(peers.find(p => p.trustId === trustId) ?? {})}</option>}
+          <option disabled value={trustId + "/" + remoteId}>Project unavailable on {machineName(peers.find(p => p.trustId === trustId))}</option>}
         {peers.map(state => (
-          <optgroup key={state.trustId} label={desktopName(state)}>
+          <optgroup key={state.trustId} label={machineName(state)}>
             {state.directory?.projects.filter(p => !p.assistant).map(p => (
               <option key={p.id} disabled={!state.online || !state.directory?.control} value={state.trustId + "/" + p.id}>
-                {desktopName(state)} · {p.name} {p.githubRepo ?? ""}{!state.directory?.control ? " (view only)" : ""}
+                {machineName(state)} · {p.name} {p.githubRepo ?? ""}{!state.online ? " (offline)" : !state.directory?.control ? " (view only)" : ""}
               </option>
             ))}
           </optgroup>
@@ -286,8 +299,7 @@ export function PeerNotice({ error }: { error: string }) {
 }
 
 export function PairedConversation({
-  collapseToolCalls,
-  intermediateText,
+  settings,
   onStatus,
   state,
   directory,
@@ -296,8 +308,7 @@ export function PairedConversation({
   open,
   error,
 }: {
-  collapseToolCalls: Settings["collapseToolCalls"] | undefined;
-  intermediateText: Settings["intermediateText"] | undefined;
+  settings: Settings | null;
   state: DesktopState;
   directory: DesktopDirectory;
   onStatus: (live?: LiveStatus) => void;
@@ -306,6 +317,7 @@ export function PairedConversation({
   open: (id: string) => void;
   error: string;
 }) {
+  const { collapseToolCalls, intermediateText } = settings ?? {};
   const { id, create, trustId } = view;
   const { device, online } = state;
   // This Mac's threads and other linked Macs', which agents there may have sent or answered from.
@@ -313,7 +325,7 @@ export function PairedConversation({
   const elsewhere = useMemo(() => [{ threads: outer.threads, where: "this computer", open: outer.open }, ...(outer.elsewhere ?? []).filter(e => e.trustId !== trustId)],
     [outer, trustId]);
   const { grant, control, defaults } = directory;
-  const machine = desktopName(state);
+  const machine = machineName(state);
   const call: Call = useCallback(
     (request) => window.nimis.desktop({ op: "thread", grant, trustId, device: device!, request }),
     [grant, trustId, device],
@@ -425,6 +437,10 @@ export function PairedConversation({
       : "";
   const blocked = disabled || (!create && !current?.delivery);
   const canMessage = !blocked && !unavailable;
+  const actions = busy && waiting ? runningActions(preferredAction(settings, thread.assistant), !!current.canSteer && !isSlashCommand(draft.trim())) : null;
+  const alternative = actions?.alternative;
+  const primary = actions?.primary ?? (create ? "create" : waiting ? "queue" : "send");
+  const ready = canMessage && !!draft.trim();
   const revision = current?.revision;
   /** Whether it got there. Says so if it may not have. */
   const submit = useCallback(async (run: () => Promise<void>) => {
@@ -563,7 +579,7 @@ export function PairedConversation({
           >
             <Owner.Provider value={{ device: device!, trustId, grant, disabled }}>
               <Timeline
-                threadId={"paired/" + trustId + "/" + id}
+                threadId={pairedId(trustId, id)}
                 title={current.thread.title}
                 agent={providerLabel(current.thread.provider)}
                 loaded
@@ -641,6 +657,13 @@ export function PairedConversation({
                 className="max-h-40"
                 value={draft}
                 disabled={sending}
+                onKeyDown={(e) => {
+                  if (!actions || e.key !== "Enter") return;
+                  const alternate = e.altKey && !e.metaKey && !e.ctrlKey;
+                  if (!shouldSubmitOnEnter(e.nativeEvent, !alternate && touchScreen(), false)) return;
+                  e.preventDefault();
+                  if (ready && !e.repeat) void act(alternate && alternative ? alternative : primary);
+                }}
                 onChange={(e) => write(e.target.value, undefined, e.target.selectionStart)}
               />
               <div className="flex flex-wrap justify-end gap-2">
@@ -659,22 +682,14 @@ export function PairedConversation({
                     Stop and pause
                   </Button>
                 )}
-                {current?.canSteer && (
-                  <Button
-                    size="sm"
-                    variant="outline"
-                    disabled={!canMessage || !draft.trim() || isCompactCommand(draft)}
-                    onClick={() => void act("steer")}
-                  >
-                    Steer
+                {alternative && (
+                  <Button size="sm" variant="outline" disabled={!ready} title={ALTERNATIVE_KEYS} aria-keyshortcuts="Alt+Enter"
+                    onClick={() => void act(alternative)}>
+                    {alternative === "steer" ? "Steer" : "Queue"}
                   </Button>
                 )}
-                <Button
-                  size="sm"
-                  disabled={!canMessage || !draft.trim()}
-                  onClick={() => void act(create ? "create" : waiting ? "queue" : "send")}
-                >
-                  {create ? "Start" : waiting ? "Queue" : "Send"} on {machine}
+                <Button size="sm" disabled={!ready} onClick={() => void act(primary)} aria-keyshortcuts={actions ? primaryShortcuts(alternative) : undefined}>
+                  {primary === "create" ? "Start" : primary === "queue" ? "Queue" : primary === "steer" ? "Steer" : "Send"} on {machine}
                 </Button>
               </div>
             </>

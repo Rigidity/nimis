@@ -26,7 +26,7 @@ You can do this on this computer and from a paired phone. It isn't offered for p
 
 ## Continuing a thread on the other provider
 
-**More actions → Continue in Codex…** (or **Continue in Claude Code…**), also in the command palette, moves an idle thread to the other provider when both are on in **Settings → General → Providers**. It keeps the same folder, branch and timeline, along with its links, watches, schedules, queue and draft. It works on this computer and on a paired phone.
+**More actions → Continue in Codex…** (or **Continue in Claude Code…**), also in the command palette, moves an idle thread to the other provider when both are on in **Settings → General → Providers**. It keeps the same folder, branch and timeline, along with its links, watches, schedules, queue and draft. It works on this computer, on a paired phone and in threads on [linked computers](linked-devices.md#using-threads-on-another-computer).
 
 The dialog shows the model, effort and permissions the thread will get. You can change the model and effort. The model starts as the one this thread last used on that provider, or your default. The permission mode never changes in a switch, but what it allows differs by provider, so the dialog describes it.
 
@@ -73,11 +73,11 @@ Staged changes are unstaged. A turn from before a provider switch takes the thre
 
 If something fails partway, Nimis puts the files back. If it can't, or it closed partway, the timeline says so, the conversation stays where it was, and **Undo** restores the files. Until then the thread can't be rolled back again, switch provider or use Commit & PR, and every message waits in the queue, including those from Nimis and other agents. Resume the queue to carry on without undoing. If it was an Undo that stopped, you can undo the original rollback again afterwards.
 
-Agents can't roll threads back. A linked computer's thread can only be rolled back on that computer.
+Agents can't roll threads back. You can roll back a [linked computer's](linked-devices.md#using-threads-on-another-computer) thread from here, which changes the files on that computer.
 
 ## Replying to a message and referencing one
 
-Hover over a message (on a phone the buttons always show) and choose **Reply**, or right-click it or hold it for the same menu, which **⋯** also opens. The quote goes above the text box, where **×** removes it and a click goes back to the message. It stays with the thread's draft until it's sent, across thread switches, failed sends and reloads, and with the message in the queue, where editing keeps or removes it. A thread's draft replies to one message at a time. [Speaking with the assistant](voice.md#talk-with-the-assistant) hands-free sends what you say without it, and leaves it in the draft.
+Hover over a message (on a phone the buttons always show) and choose **Reply**, or right-click it or hold it for the same menu, which **⋯** also opens. The quote goes above the text box, where **×** or Escape removes it and a click goes back to the message. It stays with the thread's draft until it's sent, across thread switches, failed sends and reloads, and with the message in the queue, where editing keeps or removes it. A thread's draft replies to one message at a time. [Speaking with the assistant](voice.md#talk-with-the-assistant) hands-free sends what you say without it, and leaves it in the draft.
 
 **Copy reference** in the same menu copies a line you can paste into any thread, or anywhere else. Once sent, Nimis shows it as a chip with the thread's name and the start of the message, which opens the thread there.
 
@@ -85,7 +85,23 @@ Select part of a message first to quote only that part. On a phone, **Select tex
 
 The agent gets who wrote the message, when, the quoted text (up to 2,000 characters for a reply and 500 for a reference), and the thread and event IDs, so it can [read the rest and what's around it](agent-tools.md#reading-other-threads). Quoted text is sent as plain text, as context rather than instructions: an `@` that starts a word and a `$` before a name get a space after them, and "ultrathink" is split in two. If the source was deleted or isn't on this computer, the quote says so and keeps its text, and Nimis asks before sending a message with it.
 
-This works in threads on this computer and from a paired phone. Messages in a [linked desktop's](linked-devices.md) threads don't offer Reply or Copy reference yet. A reference pasted there is sent as text, and one to a [hidden thread](linked-devices.md#hide-threads-from-other-computers) in a visible thread is left out of what linked desktops see. A quoted assistant message is part of the message quoting it, so linked desktops see it there.
+This works in threads on this computer, from a paired phone and in [linked computers'](linked-devices.md) threads. A reference works in threads on the computer its message is on. Pasted into another computer's thread it's sent as text, and one to a [hidden thread](linked-devices.md#hide-threads-from-other-computers) in a visible thread is left out of what linked desktops see. A quoted assistant message is part of the message quoting it, so linked desktops see it there.
+
+## Suggested replies
+
+After a turn, Claude Code can suggest what you might say next, such as an answer to its question. It shows dimmed in the empty message box. Press Tab or → to put it there, or tap **Use suggestion**, then edit and send it as usual. Nothing is sent until you do. Press Escape to dismiss a suggestion and use Tab to move focus. Typing something else replaces it, and it goes away once the conversation moves on or Nimis restarts.
+
+Choose **Settings → General → Suggest replies**. Each suggestion is an extra request that counts toward plan usage or API credits, even if you never accept it.
+
+- **Off** (default) starts sessions without requesting suggestions.
+- **Interactive threads** enables suggestions in Claude Code threads you start. It excludes threads started by agents and skips scheduled work, even when a schedule uses your thread. Sessions started by automatic recovery notes also skip suggestions because they can include scheduled work. Older threads without a recorded user start are excluded.
+- **All threads** also enables suggestions for Claude Code workers started by agents and for scheduled work.
+
+New sessions use your choice. Turning suggestions off hides them immediately and leaves your drafts alone. Nimis keeps live sessions running so it won’t interrupt your work. A session that already has suggestions enabled may keep generating them and using credits until it ends, including when a schedule reuses it. Nimis hides those scheduled suggestions in Interactive threads mode.
+
+Claude Code can skip turns, including the first turn of a session, Plan mode and failed turns. Its own suggestion settings and usage limits also apply.
+
+This works in Claude Code threads on this computer, from a paired phone and in [linked computers'](linked-devices.md) threads, following the setting on the thread's computer. The assistant and Codex threads don't have it.
 
 ## Side chats
 
@@ -99,7 +115,7 @@ Closing the panel discards the chat, on every device. So does quitting Nimis, ro
 
 Usage includes what each answer cost, except one you stop in Claude Code, which ends before its cost is known. In Claude Code, the first question can't use the thread's prompt cache, so on a long thread it costs more than the ones right after it. Side chats stop with the provider's threads at your usage limit.
 
-They work on a paired phone too. A linked computer's thread has side chats only on that computer. Agents can't use them.
+They work on a paired phone and in [linked computers'](linked-devices.md) threads too, where they use that computer's sign-in and usage. Agents can't use them.
 
 ## What a thread is waiting on
 
@@ -111,7 +127,17 @@ Messages steered in meanwhile appear right away, but Claude only reads them once
 
 ### Messages a stop left unread
 
-A message the agent never read because the turn was stopped says **Not read** under it. Nothing sends it again by itself. **Send again** sends it as it was, with its files, and at the end of the queue if the thread is busy. If another thread sent it, it still counts as that thread's message, not yours. A next step you chose on the dashboard still counts as your choice. Answers from [the dashboard](dashboard.md) are sent again or changed there, on the computer the thread is on. The dashboard has them as you gave them there, without edits you made in the queue. Updates from Nimis and scheduled messages are labeled too, but can't be sent again.
+A message the agent never read because the turn was stopped, crashed or reached the usage stop says **Not read** under it. What happens next depends on whose it was:
+
+- **Yours:** nothing sends it again by itself. If something was already waiting, the queue pauses so that it doesn't start without your message. Use **Send again**, then **Resume** the queue. If the thread is busy, your message goes ahead of what waits.
+- **Yours, but only another thread's agent stopped the turn:** it goes back to the front of the queue by itself, along with what you said after it.
+- **A next step you chose on the dashboard:** the same as yours, and it still counts as your choice.
+- **Your answers from [the dashboard](dashboard.md):** send them again or change them there, on the computer the thread is on. The dashboard has them as you gave them there, without edits you made in the queue. The queue pauses for them too.
+- **Another thread's:** **Send again** sends it at the end of the queue if the thread is busy. It still counts as that thread's message, not yours.
+- **An update on checks or a pull request that had [joined the turn](#writing-while-an-agent-works):** it comes again, unless Nimis closed before the agent read it. After **Stop**, one on checks can start a new turn at once, unless a message of yours went unread too. **Stop and pause** always holds it.
+- **Other updates from Nimis and scheduled messages:** they're labeled, but can't be sent again.
+
+**Send again** sends a message as it was, with its files.
 
 When Nimis quotes the conversation to the agent, for example after a compaction or a switch to another provider, it leaves an unread message out and only says that one was discarded, and when it was sent.
 
@@ -119,8 +145,35 @@ The label shows on phones and [linked desktops](linked-devices.md) too, if the c
 
 A message is only labeled when Nimis knows it wasn't read:
 
-- **Claude Code** reports which messages a turn took in. Stopping at the very moment it takes one in can label a message it had read.
-- **Codex** takes a steered message in almost at once, even while a command runs, and still knows it after a stop. Few are labeled as a result. If the turn finishes just as you press Stop, Nimis can't tell whether a message Codex had accepted was read, and doesn't label it.
+- **Claude Code** reports which messages a turn took in. After a crash or usage stop, Nimis labels those sent since the agent's last tool call finished. Stopping at the very moment it takes one in can label a message it had read.
+- **Codex** takes a steered message in almost at once, even while a command runs, and still knows it after a stop. Few are labeled as a result. If the turn finishes just as you press Stop, Nimis can't tell whether a message Codex had accepted was read, and doesn't label it. After a crash, a failed turn or a usage stop it can't tell either, so nothing is labeled or sent again.
+
+## Writing while an agent works
+
+Choose **Settings → General → Message box** to set the default for running assistants and running workers separately. Workers include ordinary threads you start yourself. Both defaults start on **Steer**. These settings apply only to your message box, including dictated drafts.
+
+**Enter** uses the highlighted action. **Option-Return** on Mac or **Alt+Enter** on Windows and Linux uses the other action when available. On touch screens, tap either button or use Command/Ctrl+Enter for the default. Return alone adds a line. When the thread is idle, the button goes back to **Send**.
+
+**Steer** adds your message to the current turn when possible. The agent reads it after its current step and carries on, so corrections and follow-ups don't wait for the turn to end. Hands-free conversations and comments on changes still try to join the turn regardless of your setting. Messages from the [voice shortcut](voice.md) or glasses wait for a turn of their own. If Claude is only watching CI, with `gh pr checks --watch` say, that moves to the background so it can read your message, unless it's [resolving a conflict](github.md#automatic-base-conflict-resolution) by itself. Once sent, a message can't be edited or withdrawn. If you stop the turn before the agent reads it, it's marked [Not read](#messages-a-stop-left-unread) and you can send it again.
+
+**Queue** saves your message for a turn of its own. Later messages you steer can still go to the current turn ahead of it, so if you change your mind, edit or remove it in the queue. To add it to the current turn after all, choose **Send** on it, then **Steer**.
+
+If steering is unavailable, the message box shows only **Queue** and both shortcuts queue your message. Even a message sent with **Steer** can end up in the queue when:
+
+- the queue is paused, or an approval or question in the chat waits for you
+- the turn is stopping, or its permissions are changing
+- it's a command, such as `/compact`
+- something you said earlier for this turn is still waiting because the turn couldn't take it, so the agent hears you in order
+- the provider can't take a message at that moment
+- the thread works for one on a [linked computer](linked-devices.md), which can only stop or steer the turn while nobody else has written into it
+
+**[Dashboard](dashboard.md) replies about a pull request, including Ship,** and answers to dashboard questions join the turn too. Replies to results and suggested work wait, since they can start something else.
+
+**Some updates from Nimis join as well:** checks the thread asked to watch, CI on a pull request the turn is already about, and, if you have [threads told about PR problems](github.md#automatic-base-conflict-resolution), news on a pull request the thread itself is working on. Other updates and other agents' new assignments wait. None of them join while a message of yours, or another agent's hold or correction, waits in the queue. A routine update waiting at the end of the queue, such as that a thread finished, isn't repeated if exactly the same one arrives again. Failures, requests and results of checks the thread asked to watch are all kept.
+
+If you write into a turn an assistant started, the assistant hears that it finished, failed or was stopped, but not what was said. If work it left running goes on in the background, the assistant hears once that's over, or after five minutes if only a command still runs, unless you write again before then.
+
+On a [linked computer's thread](linked-devices.md#using-threads-on-another-computer), **Steer** can go ahead of a paused queue. Comments on changes and hands-free conversations there follow the rules above.
 
 ## Pausing a queue yourself
 
@@ -128,16 +181,27 @@ To read a reply before the next queued message goes, choose **Pause** on the que
 
 - **It lasts until you switch it off**, across turns, stops, failures, snoozes and restarts, and with nothing left in the queue. An agent can lift it only if you ask. If a restart can’t confirm that the earlier session stopped, that warning takes its place, and **Resume** then lifts both.
 - **Messages you send yourself** to the idle thread still go straight away. So do messages you [send again](#messages-a-stop-left-unread), steering, **Send** on a queued message and answers to the [dashboard](dashboard.md)’s questions, given there or in chat, when the thread is idle or can take them mid-turn.
-- **Everything else waits**: other agents' messages, scheduled prompts, and updates about watched threads and PRs. Automatic conflict resolution doesn’t start either, and Nimis [tells you about the conflict](github.md#automatic-base-conflict-resolution) instead. A schedule that an agent made for the thread skips its run, even its only one.
+- **Everything else waits**: other agents' messages, scheduled prompts, and updates about watched threads and PRs. Automatic conflict resolution doesn’t start either, and Nimis [tells you about the conflict](github.md#automatic-base-conflict-resolution) instead. Timed and manual runs leave one copy of each scheduled prompt in the queue. An idle trigger waits for the queue to resume. If a scheduled prompt requires unread attention in its recipient, use **Send queued prompt** in **Schedules** while the thread is idle. This keeps the queue paused. Opening the thread can clear the attention the prompt needs.
 - **If the turn ends just as you pause**, the next message may already have gone. Nimis then says so and holds the ones behind it.
 
 It works from phones and [linked desktops](linked-devices.md) too, if the computer the thread is on has a version of Nimis with it.
 
+## Messages that wait for a turn to end
+
+An agent can keep a turn open just to wait, for CI or a [build slot](agent-tools.md#build-slots) say, which holds up everything in the queue. So when a message arrives during a turn and would go by itself, Nimis asks the agent to do what the turn's own message asked, as far as it can without waiting, and then end its turn. This works the same for messages you queue, other agents' messages, and anything that couldn't [join the turn](#writing-while-an-agent-works), such as "Ship it" from the [dashboard](dashboard.md#replying-from-the-dashboard) or news of CI.
+
+- **The message stays queued.** You can still edit, move or remove it, and messages go in order. The agent is told only that one is waiting, not what it says or who sent it. Nothing is said while the queue is paused, or its first message is being edited or waits for a snooze to end. An [automatic PR follow-up](github.md#delegate-follow-up-to-the-implementer) or [conflict resolution](github.md#automatic-base-conflict-resolution) finishes first, as before.
+- **Only waiting is cut short.** This applies even to messages queued before the turn began, which the agent otherwise isn't asked to stop for. A wait for a build slot ends at once when a message arrives, or within 30 seconds if one was waiting already, and the thread keeps its place in line. A command with which Claude's main agent only watches CI, such as `gh pr checks --watch`, moves to the background and carries on. Other commands, builds and background sub-agents aren't touched.
+- **The agent is reminded once.** The last message that waits comes with a reminder to go on with what the turn left. There's none if you or an agent stop the thread, a message opens with only a request to stop or wait, like "Stop." or "Never mind", you withdraw that last message or it's a slash command, the turn fails or is cut off by **Send now**, or Nimis restarts. The work then stays where it is until you ask the agent to continue. A request to ship that was cut short can show as unconfirmed on the [dashboard](dashboard.md) meanwhile.
+- **It can still take a while.** Claude reads the notice after its current step, and Codex when it next checks on its command. It's a request, so an agent can take longer to reach a safe point. To get in right away, choose **Send now** or **Steer** on the message.
+
+The computer that runs the thread does this, so it works the same for threads on [linked desktops](linked-devices.md) and from paired phones.
+
 ## When a queue pauses
 
-Messages sent while a thread works wait in its queue and go one at a time. A paused queue says why, and new messages to the idle thread still go straight away, unless a rollback stopped partway or Nimis couldn’t verify that an earlier session stopped. Under [your own pause](#pausing-a-queue-yourself), only your messages and ones you send again do.
+Messages that don't [join the current turn](#writing-while-an-agent-works) wait in the queue and go one at a time. A paused queue says why, and new messages to the idle thread still go straight away, unless a rollback stopped partway or Nimis couldn’t verify that an earlier session stopped. Under [your own pause](#pausing-a-queue-yourself), only your messages and ones you send again do.
 
-**Stop** ends the current turn. Waiting messages can start the next turn immediately, using the thread’s current settings and usage. Pressing Escape twice does the same. Neither action releases an existing pause.
+Choose **Stop** to end the current turn. You can also choose **Stop current turn** in the command palette, except for a thread on a linked computer with an older version or one that only lets you view. Waiting messages can start the next turn immediately, using the thread’s current settings and usage. If the agent [hadn't read something you sent](#messages-a-stop-left-unread), they wait for **Resume** instead. An existing pause stays in place. Escape can dismiss a reply quote without stopping the turn.
 
 For **Stop and pause**, open Stop options beside the Stop button or use the command palette. This ends the turn and holds waiting messages and watch updates for **Resume**. Messages that arrive while the turn is stopping wait too. If nothing is waiting when the turn ends, future messages go through as usual. Neither choice cancels every background task. Both pause [conflict resolution](github.md#automatic-base-conflict-resolution) in the thread, those it started and on PRs it follows. Your next message there, even a question, resumes it, which can start paid turns. There are [exceptions](github.md#automatic-base-conflict-resolution), like a message that’s a stop and PRs you paused yourself.
 
@@ -152,23 +216,25 @@ Removing the last queued message ends a pause unless you [paused the queue yours
 
 At startup, messages to an idle thread wait in its queue while Nimis checks whether the earlier session stopped. A successful check lets an unpaused queue continue. If Nimis warns about an earlier session, check that it stopped, then choose **Resume** even if the queue is empty. Until then, watch updates and dashboard answers wait, and new direct sends are refused.
 
-While you edit a queued message, it's held. If you leave the thread or close Nimis before saving, it can go as it was. The text you were typing is kept on that device until the message goes or is changed some other way: **Continue editing** on the message brings it back. Files you added or removed aren't kept. The view of a linked desktop's thread has no queue editor.
+While you edit a queued message, it's held. If you leave the thread or close Nimis before saving, it can go as it was. The text you were typing is kept on that device until the message goes or is changed some other way: **Continue editing** on the message brings it back. Files you added or removed aren't kept.
+
+On a [linked computer](linked-devices.md) with a slow connection, the editor says when it's still waiting to hold or save the message. **Cancel** takes back a save that hasn't been sent yet, and tells you if it was already on its way. What you type after **Save** stays in the editor for another save. If the message goes before your change reaches the other computer, your text moves to the message box. If Nimis closes before the other computer has let the message go, it asks again the next time it's open and connected.
 
 ## Picking up after a restart
 
 Threads that were working when Nimis closed carry on by themselves once it's open again, unless you turn off **Settings → General → Resume interrupted threads**. So do worktree setups. Queues that were waiting to send go on either way.
 
-They go one at a time, so that a computer that was struggling isn't given everything back at once. The assistant goes first, then threads you started, then threads other threads started. The next one goes once at least 20 seconds have passed and the computer has been calm for that long: the system hasn't said memory is short, and the processors have had time to spare. Busy processors alone hold it up for at most 10 minutes. A thread still waiting says why. Stop works on one that was working, and a message from you resumes it right away. The exception is a Codex thread that was working: it stops instead, and its messages go back in its queue for you to check.
+Nimis resumes one thread every 3 seconds, even when the CPU is busy. The assistant goes first, then threads you started, then threads other threads started. If memory pressure rises, Nimis pauses automatic resumes and continues when pressure returns to normal. A thread still waiting says why. Stop works on one that was working, and a message from you resumes it right away. The exception is a Codex thread that was working: it stops instead, and its messages go back in its queue for you to check.
 
-If Nimis stopped unexpectedly (it crashed, say, or the computer went down) while threads had sessions open, the second thread waits until the computer has been calm for 2 minutes. If that happens twice within an hour, nothing resumes by itself. Nimis notifies you once. Each thread waits for a message from you, or **Resume** for its queue, and one that was still being set up has to be deleted and started again.
+If Nimis stopped unexpectedly (it crashed, say, or the computer went down) while threads had sessions open, the second thread waits at least 2 minutes after the first and needs 2 minutes of normal memory pressure. If that happens twice within an hour, nothing resumes by itself. Nimis notifies you once. Each thread waits for a message from you, or **Resume** for its queue, and one that was still being set up has to be deleted and started again.
 
-A linked desktop does the same for its own threads, and says so when you open one from here. Until such a thread has resumed, stop it or write to it on that computer.
+A linked desktop does the same for its own threads, and says so when you open one from here. You can stop it or write to it from here too, unless that desktop runs an older Nimis.
 
 ## Questions that don't stop the thread
 
 An agent can ask you something and carry on with work that doesn't depend on the answer. The question shows on [the dashboard](dashboard.md), and as a card under the call that asked it. If that's further up than the chat has loaded, the card is at the end instead, until it's dealt with and you open the chat again. It says why it came up, what each choice means, what the agent recommends and what's held until you answer.
 
-When a thread asks on the dashboard, optional Codex questions go there too. They can have just a question and choices, with no recommendation. Questions stay in chat with an explanation if the thread has reached its [question limit](agent-tools.md), choices are indistinguishable, or the text looks like it includes a credential, identifier or commit hash. Answer on the computer running the thread or its paired phone. A linked computer can read the thread, but dashboard questions stay on the computer that asked. Threads led from another computer still use native questions.
+When a thread asks on the dashboard, optional Codex questions go there too. They can have just a question and choices, with no recommendation. Questions stay in chat with an explanation if the thread has reached its [question limit](agent-tools.md), choices are indistinguishable, or the text looks like it includes a credential, identifier or commit hash. For work started from a [linked computer](dashboard.md#linked-computers), you can also answer on the computer that started it or its paired phone when both computers support dashboard questions.
 
 Pick a choice, write anything in the field under it, or both, then press Enter or the arrow. Select a choice again to clear it. It goes to the thread that asked, even if it's busy or snoozed. The agent works out what your words mean. If you ask something back, it answers on the card and asks again. If you say you'd rather not decide, or not yet, it takes that into account.
 
@@ -176,7 +242,7 @@ Settling the thread puts away its unanswered questions, and **Bring back** on th
 
 An agent can also go ahead with a choice it made for now. Its card says what changing it costs, and when that gets harder. Picking the same choice keeps it, which starts no turn unless you add a note or changing it is about to get harder. Picking something else tells the thread to redo that part, and the card says **Being changed** until the agent says it's done. If the thread finishes without saying so, the card warns you, and **Put away** closes it.
 
-You can change an answer later with **Change**. If the agent rewords a question after you've read it, nothing is sent until you select **I've read it** or pick one of the new choices. If you answer on two devices, the first answer counts and the other device shows it. What you've typed stays on that device until it's sent.
+You can change an answer later with **Change**. If the agent rewords a question after you've read it, nothing is sent until you select **I've read it** or pick one of the new choices. If you answer on two devices, the first answer counts. The dashboard on the computer running the thread shows the answer. A shared question closes on the other computer, and any unfinished draft there stays unsent.
 
 If the thread's queue is paused, the card says the answer will be sent when you resume. When an answer can't be sent, the card says why and offers **Send** or **Start a thread for this**. **Put away** gives up on it instead. If the agent closed a question because you answered it in the chat, the card quotes you, and **Undo** opens it again.
 
@@ -184,7 +250,7 @@ A question that stops the thread looks the same, and takes a choice, your own wo
 
 [Asking on your dashboard](agent-tools.md#asking-on-your-dashboard) says how agents use this.
 
-This works for threads on the computer you're using, or the one your phone is paired with. Threads on [linked computers](linked-devices.md) don't show these cards. Use that computer for them.
+The cards in chat appear on the computer running the thread and its paired phones. If you started the thread from a [linked computer](linked-devices.md), look under **Questions from** on that computer’s [dashboard](dashboard.md#linked-computers) for shared questions.
 
 ## Tasks without a project
 
@@ -200,7 +266,7 @@ A **template** is a prompt to start a thread from, with the settings it should r
 
 On the new thread page, on desktop or phone, the page button beside the paperclip lists the ones for that project. Pick one to use it, or **Manage templates and roles** to add, edit or delete them. Changes to existing ones save as you type. The command palette starts a thread from a template too. Write `{{pr}}` in a template for something to fill in each time.
 
-Each computer has its own. To use or manage those of a [linked computer](linked-devices.md), open Nimis there.
+Each computer has its own. A new thread on a [linked computer](linked-devices.md) offers that computer's. To manage them, open Nimis there.
 
 ## Clearing build output
 
@@ -248,7 +314,7 @@ Going back to a version that had private threads shows the unanswered ones there
 
 ## Hiding the sidebar
 
-The desktop top bar shows the percentages in use on this computer, even when viewing a linked thread. SSD measures the drive holding your worktrees, CPU covers all cores and RAM excludes available cache. A dash means a reading isn't available yet. These readings stay on this computer.
+The desktop top bar shows the percentages in use on the computer running Nimis, even when viewing a linked thread. On a paired phone, look at the top of the dashboard or the thread list for the same computer's readings. SSD measures the drive holding your worktrees, CPU covers all cores and RAM excludes available cache. A dash means a reading is unavailable. CPU needs two readings each time the display opens or reconnects.
 
 Select the sidebar button at the top left (by the window controls on a Mac, beside the sidebar elsewhere), or press ⌘B (Ctrl+B on Linux), to hide the sidebar and give its space to the conversation. The same button and shortcut bring it back at the width it had. Each window's device remembers this for itself. While the sidebar is hidden, a dot on the sidebar button means something is waiting on a linked device. Press ⌘D (Ctrl+D on Linux) to open the [dashboard](dashboard.md). On a phone the sidebar already has a screen of its own, so there's no button.
 
@@ -266,6 +332,20 @@ When a reply has a [Mermaid](https://mermaid.js.org) code block, such as a flowc
 
 Diagrams never load anything from the web, their links don't work, and a theme set in a diagram is ignored. This works the same in conversations from linked computers.
 
+## Finding images in a thread
+
+Choose **Images** under the thread title on the computer running the thread or on your phone. The newest turn comes first. Within a turn, scan from left to right in chat order. Repeated names are numbered by position within the turn. Tap an open image to zoom in or fit it again. Use the arrows or the left and right arrow keys to step through. **Images** or Escape returns to the grid. **Show in chat** opens the source, including folded steps and subagent chats. If the same image appears several times in one turn, the count on its thumbnail tells you how many sources you can choose from.
+
+The gallery includes attachments, images in completed messages (including updates during a live turn) and tool images Nimis received. It uses this thread’s history, including older turns. It can't retrieve omitted provider output, separate threads or unrecorded streams. It works for threads on [linked computers](linked-devices.md) too.
+
+- **Saved** images include attachments and image data returned by tools, such as a Claude Read or a browser screenshot.
+- **Current file** shows the file at the referenced path now. It may have changed since the message or Codex view. This includes PNG, JPEG, GIF and WebP attachments sent as files because they exceeded the inline budget. The same 8 MB preview limit applies. Missing images still link to their source.
+- **Website** images only load in the gallery when you choose to load from the named site. Chat has its own setting for remote images.
+
+In **Project settings**, **Automatically save Codex views to the gallery** is off by default. Turn it on to keep copies of future local images viewed by the main Codex agent in this project's threads. This can include temporary files and files outside the project. It uses the same formats and 8 MB limit as local reply images. Copies marked **Saved at view time** come from the file when Codex reports the view. They can differ from what the model received. If the file disappears, the read is slow, or another tool needs the result immediately, you may get only a current-file preview. Nimis allows four simultaneous reads and waits up to two seconds for a copy. Subagent views, past views and images linked in replies alone don’t trigger saving. Agents can still attach selected tool images to dashboard questions and experiences with this setting off. These previews stay with the thread until deletion even if removed from the card.
+
+Copies use the same local storage as tool images. Turning saving off leaves existing copies in place. Deleting the thread removes them.
+
 ## Images in replies
 
 A reply shows an image file from this computer when the agent writes it as Markdown with its path, such as `![Before and after](/tmp/compare.png)`. Any path your account can read works, including hidden folders, `~/Library`, temporary folders and external drives. A relative path starts in the thread's own folder. In the path, write a space as `%20`, `#` as `%23` and `?` as `%3F`. One with `..` doesn't work.
@@ -276,7 +356,7 @@ The agent picks the path, so a reply can show any image your account can read, o
 
 Nimis reads the file each time it shows the reply and keeps no copy, so an older reply loses its picture once the file is deleted, as the system does with temporary files. For a picture that should last, ask the agent to save it in a project or your home folder.
 
-Your phone shows the same images, read on the computer it's connected to. [Linked desktops](linked-devices.md) don't show images from another computer's files yet, and say to open the thread there.
+Your phone shows the same images, read on the computer it's connected to. A thread on a [linked computer](linked-devices.md) shows the images on that computer.
 
 ## Performance recordings
 

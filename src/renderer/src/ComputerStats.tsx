@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { toast } from "sonner";
 import type { NimisApi } from "@shared/types";
+import { eventsConnected } from "./httpBridge";
 
 type Sample = Awaited<ReturnType<NimisApi["getComputerStats"]>>;
 
@@ -42,41 +43,47 @@ export function showMemoryWarning(warning: string | null, storage?: Pick<Storage
   });
 }
 
-export function ComputerStats({ narrow }: { narrow: boolean }) {
-  const [values, setValues] = useState(() => percentages(null, null));
-  useEffect(() => {
-    let timer: ReturnType<typeof setTimeout>;
-    let generation = 0;
-    function restart() {
-      const current = ++generation;
-      clearTimeout(timer);
-      setValues(percentages(null, null));
-      if (document.hidden) return;
-      let previous: Sample["cpu"] = null;
-      async function refresh() {
-        const sample = await window.nimis.getComputerStats().catch(() => null);
-        if (current !== generation) return;
-        if (sample) showMemoryWarning(sample.memoryWarning);
-        setValues(percentages(sample, previous));
-        previous = sample?.cpu ?? null;
-        timer = setTimeout(refresh, 2500);
-      }
-      timer = setTimeout(refresh, 0);
+export function watchComputerStats(setValues: (values: ReturnType<typeof percentages>) => void, warn: boolean) {
+  let timer: ReturnType<typeof setTimeout>;
+  let generation = 0;
+  function restart() {
+    const current = ++generation;
+    clearTimeout(timer);
+    setValues(percentages(null, null));
+    if (document.hidden || !eventsConnected()) return;
+    let previous: Sample["cpu"] = null;
+    async function refresh() {
+      const sample = await window.nimis.getComputerStats().catch(() => null);
+      if (current !== generation) return;
+      if (warn && sample) showMemoryWarning(sample.memoryWarning);
+      setValues(percentages(sample, previous));
+      previous = sample?.cpu ?? null;
+      timer = setTimeout(refresh, 2500);
     }
-    restart();
-    document.addEventListener("visibilitychange", restart);
-    return () => {
-      generation++;
-      clearTimeout(timer);
-      document.removeEventListener("visibilitychange", restart);
-    };
-  }, []);
+    timer = setTimeout(refresh, 0);
+  }
+  restart();
+  document.addEventListener("visibilitychange", restart);
+  const unsubscribe = window.nimis.onEvent((event) => {
+    if (event.type === "events-connected" || event.type === "events-disconnected" || event.type === "resync") restart();
+  });
+  return () => {
+    generation++;
+    clearTimeout(timer);
+    unsubscribe();
+    document.removeEventListener("visibilitychange", restart);
+  };
+}
 
-  if (narrow) return null;
+export function ComputerStats({ warn, hidden }: { warn: boolean; hidden?: boolean }) {
+  const [values, setValues] = useState(() => percentages(null, null));
+  useEffect(() => watchComputerStats(setValues, warn), [warn]);
+
+  if (hidden) return null;
   return (
-    <div className="flex gap-2 px-1 text-xs text-muted-foreground tabular-nums">
+    <div role="group" aria-label="Desktop usage" className="flex gap-1.5 text-xs text-muted-foreground tabular-nums max-md:tracking-tight max-[390px]:text-[11px] max-md:flex-wrap max-md:py-1 md:gap-2 md:px-1">
       {Object.entries(values).map(([label, value]) => (
-        <span key={label}>{label} <span className="inline-block w-8 text-right font-medium">{value}</span></span>
+        <span key={label} className="whitespace-nowrap">{label} <span className="inline-block min-w-[3ch] text-right font-medium md:w-8">{value}</span></span>
       ))}
     </div>
   );

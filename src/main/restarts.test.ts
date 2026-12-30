@@ -5,7 +5,7 @@ import { codexInput } from "./codex/events";
 import { DatabaseSync } from "node:sqlite";
 import { join } from "node:path";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
-import { type StoredEvent, type Thread, type ThreadEvent, USER_PAUSE } from "@shared/types";
+import { type StoredEvent, type Thread, type ThreadEvent, UNREAD_PAUSE, USER_PAUSE } from "@shared/types";
 import { buildItems, currentTurnStart } from "../renderer/src/timelineItems";
 import { FakeRunner } from "../sandbox/fakeRunner";
 import { commit, crash, isAlive, makeBackend, makeProject, sh, stubbornChildScript, tempDir, waitFor, waitForPid } from "../test/helpers";
@@ -283,6 +283,20 @@ describe("resuming after a restart", () => {
     // The follow-up went again with its own uuid, after the note.
     expect(answered(second, thread.id)).toEqual([resumed.uuid, followUp]);
     expect(second.eventKinds(thread.id).filter((k) => k === "user")).toHaveLength(2);
+  });
+
+  it.each(["claude", "codex"] as const)("holds unreceived scheduled input for live checks on %s after restart", async provider => {
+    const scheduled = { id: "removed", name: "Report", check: { task: "prior", mode: "auto", target: null } } as const;
+    const { dir } = cutOffThreads([{ id: "t", provider, sessionId: "session",
+      events: [{ kind: "user", uuid: "pending", text: "report", scheduled }] }]);
+    const t = await makeBackend(dir, { backend: { readTranscript: async () => ({ received: new Set(["earlier"]), compactedAt: null }) } });
+    await t.backend.resumeInterrupted();
+    expect(t.runnersCreated()).toBe(0);
+    expect(t.backend.getQueue("t").items).toMatchObject([{ staleSchedule: true, origin: { scheduled } }]);
+    t.backend.resumeQueue("t");
+    expect(t.backend.getQueue("t").paused).toMatch(/Schedule deleted/);
+    expect(t.runnersCreated()).toBe(0);
+    t.backend.shutdown();
   });
 
   it("sends the first message again when the session never started", async () => {
@@ -580,6 +594,62 @@ describe("resuming after a restart", () => {
     await resuming;
     await waitFor(() => second.backend.pendingApprovals().length === 1, "the resumed approval");
     expect(second.runnerThreads.map((r) => r.id)).toEqual([thread.id]);
+  });
+
+  /** A thread that Nimis quit on before its agent read "do not merge", with something queued. */
+  function cutOffUnread() {
+    const { dir, store } = cutOffThreads([{ id: "t", sessionId: "s", events: [
+      { kind: "user", text: "do it", uuid: "first", fromUser: true },
+      { kind: "reply", blocks: [{ type: "tool", id: "call", name: "Bash", input: {} }] } as never,
+      { kind: "user", text: "do not merge", uuid: "second", fromUser: true },
+    ] }]);
+    store.enqueue({ id: "q", threadId: "t", text: "then merge it", attachments: [], createdAt: 1, fromUser: true });
+    return { dir, store };
+  }
+
+  it("holds the queue if resuming fails with something of the user's unread", async () => {
+    const { dir } = cutOffUnread();
+    let failed = false;
+    const t = await makeBackend(dir, { runner: (thread, hooks) => {
+      if (!failed) { failed = true; throw new Error("Claude Code couldn't start."); }
+      return new FakeRunner(thread, hooks, { timeScale: 0.02 });
+    }, backend: { readTranscript: async () => ({ received: new Set(["first"]), compactedAt: null }) } });
+    await t.backend.resumeInterrupted();
+    await new Promise((r) => setTimeout(r, 50));
+    expect(failed).toBe(true);
+    expect([t.queued("t"), t.backend.getQueue("t").paused, t.statusOf("t")]).toEqual([["then merge it"], UNREAD_PAUSE, "idle"]);
+  });
+
+  it.each([false, true])("puts the user's unread words first if another agent stops the turn before it resumes (and pauses: %s)", async (pauseQueue) => {
+    const { dir } = cutOffUnread();
+    const t = await makeBackend(dir);
+    await t.backend.interruptThread("t", { fromThread: "lead", pauseQueue });
+    if (pauseQueue) return expect(t.queued("t")).toEqual(["do not merge", "then merge it"]);
+    await t.backend.resumeInterrupted();
+    await waitFor(() => !t.queued("t").length && t.statusOf("t") === "idle", "the queue");
+    expect(t.backend.getEvents("t").flatMap(({ event }) => (event.kind === "user" ? [event.text] : []))).toEqual(["do it", "do not merge", "do not merge", "then merge it"]);
+  });
+
+  it.each([undefined, "lead"])("still marks what went unread if something was typed before a stop ended the resume (by %s)", async (fromThread) => {
+    const { dir } = cutOffUnread();
+    const t = await makeBackend(dir);
+    t.store.dequeue("q");
+    t.backend.sendUserMessage("t", "and lint");
+    await t.backend.interruptThread("t", { fromThread, pauseQueue: true });
+    expect(t.store.unreadMessages("t").has("second")).toBe(true);
+    expect(t.queued("t")).toEqual([...(fromThread ? ["do not merge"] : []), "and lint"]);
+    expect(t.backend.getQueue("t").paused).toBe("The turn was stopped.");
+  });
+
+  it.each(["while it waits to resume", "as Nimis quit"])("holds the queue if the user stopped the turn %s with something of theirs unread", async (when) => {
+    const { dir, store } = cutOffUnread();
+    if (when === "as Nimis quit") store.setSetting("queuePauses", { reasons: {}, stopping: ["t"], failuresLift: true });
+    const t = await makeBackend(dir);
+    if (when !== "as Nimis quit") await t.backend.interruptThread("t");
+    await t.backend.resumeInterrupted();
+    await new Promise((r) => setTimeout(r, 50));
+    expect(t.store.unreadMessages("t").has("second")).toBe(true);
+    expect([t.queued("t"), !!t.backend.getQueue("t").paused, t.statusOf("t")]).toEqual([["then merge it"], true, "idle"]);
   });
 
   it("doesn't send again at a later restart a message the user gave up on by stopping", async () => {
@@ -1182,23 +1252,24 @@ describe("setting up again after a restart", () => {
   const ID = "c0ffee00-0000-4000-8000-000000000001";
 
   /** A project whose thread ID was cut off while its worktree was being fetched or created. Returns the folder its worktrees go in. */
-  async function cutOffCreating(uuid: string | null = "u-1", delegatedBy?: string) {
+  async function cutOffCreating(uuid: string | null = "u-1", delegatedBy?: string, startedFromSuggestion?: true) {
     const first = await makeProject();
     first.backend.shutdown();
     first.store.insertThread({ ...threadBase(first.dir), id: ID, projectId: first.project.id, workspace: "worktree", status: "creating", cwd: first.repo, sessionId: null, title: "hello" });
-    first.store.appendEvent(ID, { kind: "user", text: "hello", delegatedBy, ...(uuid ? { uuid } : {}) });
+    first.store.appendEvent(ID, { kind: "user", text: "hello", delegatedBy, startedFromSuggestion, ...(uuid ? { uuid } : {}) });
     return { ...first, worktrees: join(first.dir, "worktrees", "repo") };
   }
 
-  it.each(["sender", undefined])("uses stored origin after a worktree setup restart (%s)", async sender => {
-    const first = await cutOffCreating("u-1", sender);
+  it.each(["sender", "suggestion", undefined])("uses stored origin after a worktree setup restart (%s)", async sender => {
+    const first = sender === "suggestion" ? await cutOffCreating("u-1", undefined, true) : await cutOffCreating("u-1", sender);
     const calls = vi.spyOn(FakeRunner.prototype, "send");
     try {
       const second = await makeBackend(first.dir);
       await second.backend.resumeInterrupted();
       await waitFor(() => second.statusOf(ID) === "idle", "first delivery");
       const input = calls.mock.calls.find(([, uuid]) => uuid === "u-1")?.[0];
-      expect(input?.origin).toContain(sender ? "Recovered assignment from sender" : "Non-user input");
+      if (sender === "suggestion") expect(input?.origin).toMatch(/Another agent wrote the text.*ready-for-review PR/);
+      else expect(input?.origin).toContain(sender ? "Recovered assignment from sender" : "Non-user input");
       second.backend.shutdown();
     } finally {
       calls.mockRestore();

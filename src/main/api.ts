@@ -1,3 +1,4 @@
+import type { Handlers } from "@shared/apiCalls";
 import { existsSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename } from "node:path";
@@ -19,7 +20,7 @@ import type {
   LinkRole,
   NimisApi,
   PermissionMode,
-  Project,
+  ProjectPatch,
   QueuedMessagePatch,
   RemoteAccessPatch,
   QueueSend,
@@ -31,6 +32,8 @@ import type {
   StorageScope,
 } from "@shared/types";
 import { checkRemoteDownload } from "@shared/types";
+import type { AccountKey, ProviderAccount } from "@shared/accounts";
+import type { ProviderId } from "@shared/providers";
 import type { ThemeChoice } from "@shared/theme";
 import { cachedCodexModels } from "./codex/models";
 import type { Backend } from "./backend";
@@ -70,7 +73,7 @@ export interface HostServices {
   /** What speaks replies for Read aloud: Kokoro, or a stand-in in the fake sandbox. */
   readAloud?: ReadAloudEngine;
   /** Remote access to this nimis from paired devices (see remote.ts). */
-  remote?: Pick<RemoteAccess, "state" | "update" | "startPairing" | "revoke" | "createVoiceToken" | "revokeVoiceToken" | "createGlassesToken" | "revokeGlassesToken">;
+  remote?: Pick<RemoteAccess, "state" | "update" | "startPairing" | "revoke" | "createVoiceToken" | "revokeVoiceToken" | "createGlassesToken" | "revokeGlassesToken" | "createHubToken" | "revokeHubToken">;
 }
 
 /** The speech model Settings chose for voice input. Throws if voice input is off. */
@@ -145,7 +148,7 @@ const noRemote = () => {
   throw new Error("Remote access isn't available here.");
 };
 
-export type Handlers = { [K in Exclude<keyof NimisApi, "onEvent">]: (...args: Parameters<NimisApi[K]>) => unknown };
+export type { Handlers };
 
 /**
  * The request handlers behind `window.nimis`, independent of transport. Electron serves them
@@ -156,7 +159,7 @@ export function createHandlers(backend: Backend, host: HostServices): Handlers {
   const perf = new LoopSampler();
   const codexModels = cachedCodexModels(host.codexModels);
   backend.discoveredCodexModels = codexModels.peek;
-  return {
+  const handlers: Handlers = {
     listProjects: () => backend.listProjects(),
     addProject: async (path?: string) => {
       // A path comes from a device that has no folder dialog to show (a phone, the sandbox's page).
@@ -166,7 +169,7 @@ export function createHandlers(backend: Backend, host: HostServices): Handlers {
     },
     projectIssues: (projectId, filter, page) => backend.projectIssues(projectId, filter, page),
     projectIssue: (projectId, number) => backend.projectIssue(projectId, number),
-    updateProject: (id: string, patch: Partial<Pick<Project, "name" | "setupScript" | "defaults">>) => backend.updateProject(id, patch),
+    updateProject: (id: string, patch: ProjectPatch) => backend.updateProject(id, patch),
     removeProject: (id: string) => backend.removeProject(id),
     toggleProjectCollapsed: (id: string) => backend.toggleProjectCollapsed(id),
     reorderProjects: (ids: string[]) => backend.reorderProjects(ids),
@@ -192,19 +195,20 @@ export function createHandlers(backend: Backend, host: HostServices): Handlers {
     startNewSession: (...args) => backend.startNewSession(...args),
     getAssistantInstructions: id => backend.getAssistantInstructions(id),
     getAssistantTracking: id => backend.getAssistantTracking(id),
-    getDashboard: () => backend.dashboard.snapshot(),
+    getDashboard: () => backend.getDashboard(),
     dashboardDescription: target => backend.reviews.description(target),
     readyConflicts: () => backend.readyMerges.conflicts(backend.listProjects()),
     answerDashboardItem: (input, device) => backend.dashboard.answer(input, device),
     resendDashboardAnswer: (id) => backend.dashboard.resend(id),
-    dismissDashboardItem: (id) => backend.dashboard.dismiss(id),
+    dismissDashboardItem: (id, revision) => backend.dashboard.dismiss(id, revision),
+    organizeOutcome: (id, revision, action) => backend.dashboard.organizeOutcome(id, revision, action),
     reopenDashboardItem: (id) => backend.dashboard.reopen(id),
-    startDashboardItem: (id) => backend.dashboard.start(id),
+    startDashboardItem: (id, revision) => backend.dashboard.start(id, revision),
     dashboardReply: (threadId, input) => backend.dashboardReply(threadId, input),
     setQuestionMode: (...args) => backend.dashboard.setMode(...args),
     getAssistantPresetUpdate: id => backend.getAssistantPresetUpdate(id),
     keepAssistantInstructions: (id, version) => backend.keepAssistantInstructions(id, version),
-    sendMessage: (threadId: string, text: string, attachments?: AttachmentUpload[], duringSetup?: boolean, plainNames?: number[]) => backend.sendUserMessage(threadId, text, attachments, duringSetup, plainNames),
+    sendMessage: (threadId: string, text: string, attachments?: AttachmentUpload[], duringSetup?: boolean, plainNames?: number[], later?: boolean) => backend.sendUserMessage(threadId, text, attachments, duringSetup, plainNames, !later && !duringSetup),
     resendMessage: (threadId, uuid) => backend.resendMessage(threadId, uuid),
     startUpload: (size: number) => backend.startUpload(size),
     uploadChunk: (id: string, offset: number, data: string) => backend.uploadChunk(id, offset, data),
@@ -287,7 +291,9 @@ export function createHandlers(backend: Backend, host: HostServices): Handlers {
       if (!canPreviewText(file)) throw new Error("No text preview for this file.");
       return readTextPreview(file);
     },
-    previewLocalImage: (src: string, threadId: string) => previewLocalImage(src, homedir(), backend.getThread(threadId)?.cwd),
+    previewLocalImage: (src, threadId) => typeof src === "string"
+      ? previewLocalImage(src, homedir(), backend.getThread(threadId)?.cwd)
+      : previewLocalImage(src?.linked, { home: homedir(), ...backend.localFileRoots() }),
     previewLocalFile: (url: string) => previewLocalFile(url, { home: homedir(), ...backend.localFileRoots() }),
 
     reviewCommits: (id) => backend.reviewCommits(id),
@@ -342,6 +348,11 @@ export function createHandlers(backend: Backend, host: HostServices): Handlers {
       }
       return status;
     },
+    addAccount: (provider: ProviderId, label: string) => backend.addAccount(provider, label),
+    updateAccount: (key: AccountKey, patch: Partial<Pick<ProviderAccount, "label" | "automatic" | "off">>) => backend.updateAccount(key, patch),
+    removeAccount: (key: AccountKey) => backend.removeAccount(key),
+    accountSignIn: (key: AccountKey) => backend.accountSignIn(key),
+    checkAccount: (key: AccountKey) => backend.checkAccount(key),
     updateSettings: async (patch: Partial<Settings>, base?: Partial<Settings>) => {
       const settings = await backend.updateSettings(patch, base);
       if (patch.readAloud === false && !backend.getSettings().readAloud) host.readAloud?.reset();
@@ -401,6 +412,8 @@ export function createHandlers(backend: Backend, host: HostServices): Handlers {
     revokeVoiceToken: () => (host.remote ?? noRemote()).revokeVoiceToken(),
     createGlassesToken: () => (host.remote ?? noRemote()).createGlassesToken(),
     revokeGlassesToken: () => (host.remote ?? noRemote()).revokeGlassesToken(),
+    createHubToken: () => (host.remote ?? noRemote()).createHubToken(),
+    revokeHubToken: () => (host.remote ?? noRemote()).revokeHubToken(),
     perfStats: async (): Promise<MainPerfStats> => {
       const own = perf.sample();
       const fromMain = host.mainPerf ? await host.mainPerf() : null;
@@ -419,4 +432,6 @@ export function createHandlers(backend: Backend, host: HostServices): Handlers {
       return path;
     },
   };
+  backend.handlers = handlers;
+  return handlers;
 }

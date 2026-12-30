@@ -68,9 +68,14 @@ export class SlotRuns {
     private readonly release: (threadId: string, slotId: string) => boolean,
   ) {}
 
+  /** The sub-agent whose open request_slot call this is, or undefined for the main agent's. */
+  askedBy(toolUseId?: string): string | undefined {
+    return this.asking.get(toolUseId ?? "");
+  }
+
   /** The thread got a slot, which the tool call `toolUseId` asked for. */
   granted(threadId: string, slotId: string, hooked: boolean, toolUseId?: string): void {
-    const holder: Holder = { slotId, agent: this.asking.get(toolUseId ?? ""), hooked, before: new Set(this.tasksOf(threadId).keys()), running: new Map(), used: false };
+    const holder: Holder = { slotId, agent: this.askedBy(toolUseId), hooked, before: new Set(this.tasksOf(threadId).keys()), running: new Map(), used: false };
     this.holders.set(threadId, holder);
     this.notes.set(threadId, (this.notes.get(threadId) ?? []).filter((note) => note.agent !== toldFor(holder)));
   }

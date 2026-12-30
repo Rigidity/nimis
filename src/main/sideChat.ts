@@ -12,6 +12,8 @@ import { type SideExchange, SIDE_QUESTION_MAX } from "@shared/sideChat";
 import { NIMIS_NOTE } from "@shared/watchNote";
 import { agentName, type ProviderId } from "@shared/providers";
 import { type BackendEvent, type EffortLevel, isBusy, type Thread } from "@shared/types";
+import { type AccountKey, isExisting, threadAccount } from "@shared/accounts";
+import type { AccountLogin } from "./accounts";
 import type { AgentEvent, RunnerHooks } from "./runner";
 
 export interface SideRequest {
@@ -24,6 +26,9 @@ export interface SideRequest {
   prompt: string;
   /** Length of the current question at the end of the prompt. */
   questionLength?: number;
+  /** The added account the session is on (see RunnerHooks.account), and where those are. */
+  account?: AccountLogin;
+  accountsRoot?: string;
 }
 
 export interface SideHooks {
@@ -40,6 +45,8 @@ export type SideAsker = (request: SideRequest, hooks: SideHooks) => Promise<void
 export interface SideChatHost {
   /** The thread, or throws saying why it can't be asked about now. */
   thread(id: string): Thread & { sessionId: string };
+  /** What the copy needs to run on the thread's account. Throws if that can't be used. */
+  account(thread: Thread): Pick<SideRequest, "account" | "accountsRoot">;
   ask: SideAsker;
   track(threadId: string, provider: ProviderId): RunnerHooks["track"];
   emit(event: BackendEvent): void;
@@ -52,7 +59,7 @@ export interface SideChatHost {
 interface Running {
   threadId: string;
   exchange: SideExchange;
-  provider: ProviderId;
+  account: AccountKey;
   abort: AbortController;
   /** Settles once its process has exited. */
   ended: Promise<void>;
@@ -114,7 +121,7 @@ export class SideChats {
     const exchange: SideExchange = { question, answer: "", status: "running" };
     this.chats.set(threadId, [...earlier, exchange]);
     const abort = new AbortController();
-    const running: Running = { threadId, exchange, provider: thread.provider, abort, ended: Promise.resolve() };
+    const running: Running = { threadId, exchange, account: threadAccount(thread), abort, ended: Promise.resolve() };
     this.running.add(running);
     running.ended = this.answer(thread, running, sidePrompt(thread, earlier, question));
     this.changed(threadId);
@@ -145,8 +152,8 @@ export class SideChats {
     await Promise.all(all.map((r) => r.ended));
   }
 
-  stopProvider(provider: ProviderId, why: string): void {
-    for (const r of this.running) if (r.provider === provider && !r.abort.signal.aborted) void this.stop(r.threadId, why);
+  stopAccount(account: AccountKey, why: string): void {
+    for (const r of this.running) if (r.account === account && !r.abort.signal.aborted) void this.stop(r.threadId, why);
   }
 
   async shutdown(): Promise<void> {
@@ -172,6 +179,8 @@ export class SideChats {
       switch (event.type) {
         case "plan-usage":
           onPlan = true;
+          // A stopped answer's account may be signed in as someone else by now.
+          if (abort.signal.aborted && !isExisting(threadAccount(thread))) return;
         // falls through
         case "codex-tokens":
           this.host.usage(thread, event);
@@ -209,7 +218,7 @@ export class SideChats {
       }
     };
     try {
-      await this.host.ask({ provider, cwd: thread.cwd, sessionId: thread.sessionId, model: thread.model, effort: thread.effort, prompt, questionLength: exchange.question.length },
+      await this.host.ask({ provider, cwd: thread.cwd, sessionId: thread.sessionId, model: thread.model, effort: thread.effort, prompt, questionLength: exchange.question.length, ...this.host.account(thread) },
         { signal: abort.signal, onEvent, track: this.host.track(id, provider) });
       if (!finished) failure ??= `${agentName(provider)} stopped before answering.`;
     } catch (err) {

@@ -1,8 +1,10 @@
-import type { ApprovalRequest, Project, Thread, RelaunchInfo, StoredEvent } from "./types";
+import type { ApprovalRequest, Project, Thread, RelaunchInfo, Settings, StoredEvent } from "./types";
+import type { CallOutcome, ComputerSettings, PairedCall, PairedFetch } from "./pairedCalls";
 import type { PrAssignment } from "./workDecision";
 
 /** The longest message, denial reason or answer an agent sends to a paired desktop. */
 export const PAIRED_TEXT_MAX = 32000;
+export const LINKED_ANSWER_UNCONFIRMED = "Couldn’t confirm the answer. Check the owning computer before sending again.";
 
 export interface DesktopJob {
   activity?: { updatedAt: number; tasks: number; decisions: number };
@@ -19,7 +21,34 @@ export interface DesktopJob {
   pending?: string;
   error?: string;
 }
+/** A live question from the owning computer. The draft ID lasts for the pairing, the receipt for the current grant and wording. */
+export type LinkedQuestion = Pick<import("./dashboard").QuestionItem,
+  "id" | "revision" | "body" | "threadTitle" | "projectName" | "createdAt" | "stage" | "outdated" | "pr"> & { receipt: string; unanswered?: boolean };
+
+export interface LinkedReady {
+  readyAt?: number;
+  missingBase?: boolean;
+  noChecks?: boolean;
+  reviewRequired?: boolean;
+  snoozed?: boolean;
+  ref: string;
+  title: string;
+  threadId: string;
+  below: number | null;
+  into?: string;
+  note?: import("./dashboard").ReadyBody;
+  /** Only on controlling links. Identifies this revision under this grant. */
+  dismiss?: string;
+}
+
 export interface DesktopState {
+  /** Human dashboard only, including a paired phone without access to the full directory. */
+  questions?: LinkedQuestion[];
+  /** Absent while offline, on an older version or without thread sharing. */
+  readyPrs?: LinkedReady[];
+  /** A worker here owns these decisions, including any blocked or dismissed PRs. */
+  readyElsewhere?: string[];
+  readyBases?: string[];
   /** Per-device views. The top-level peer fields support the original two-Mac API. */
   peers?: DesktopState[];
   name?: string;
@@ -76,7 +105,15 @@ export interface DesktopUpdate {
   failed?: string;
 }
 export interface DesktopResponse {
+  answerDelivery?: import("./dashboard").AnswerDelivery;
+  sent?: import("./dashboardReview").ReplySent;
   missingThread?: true;
+  /** A `fetch`'s answer. */
+  value?: unknown;
+  /** A `call`'s, which can still be running on its computer. The page only sees how it ended. */
+  outcome?: CallOutcome;
+  /** It isn't known whether a `call` was carried out: contact was lost, or the thread's computer restarted. */
+  unconfirmed?: true;
   directory?: DesktopDirectory;
   conversation?: DesktopConversation;
   changes?: import("./types").ThreadChanges | null;
@@ -100,6 +137,10 @@ export type DesktopAction =
   /** `have` lists the directoryKeys of the directories the asker holds, which come back without the directory. */
   | { op: "state"; have?: string[] }
   | { op: "view"; device: string; trustId: string }
+  | { op: "answerLinked"; device: string; trustId: string; answer: {
+      receipt: string; response: { choice: string | null; note: string };
+    } }
+  | { op: "dismissReady"; device: string; trustId: string; dismiss: string }
   | { op: "endRolling"; id: string }
   | { op: "lan"; enabled: boolean; discovery: boolean; manual?: string }
   | { op: "invite"; local: string; remote: string; address?: string }
@@ -134,6 +175,7 @@ export type SidebarAction =
   | { action: "unsnooze" | "settle" | "unsettle" | "regenerate" };
 
 export interface DesktopDirectory extends Omit<DesktopView, "work"> {
+  questions?: LinkedQuestion[];
   /** Older hosts omit sidebar. View-only hosts omit mutation revisions. */
   sidebar?: {
     revisions?: Record<string, string>;
@@ -175,6 +217,25 @@ export interface DesktopConversation {
   more: boolean;
   /** What its recent turns changed (see NimisApi.turnChanges). A Mac on an older version doesn't say, and can't be asked for one's changes. */
   turns?: import("./types").TurnChanges[];
+  /** What else the thread's page shows. Only computers with PAIRED_CALLS_FEATURE send it. */
+  page?: DesktopThreadPage;
+}
+
+/** What a thread's page gets from its own computer besides the conversation. */
+export interface DesktopThreadPage {
+  /** What the owner's operating system calls itself (see NimisApi.hostPlatform). */
+  platform: string;
+  compacting: boolean;
+  tasks: import("./types").LiveTasks | null;
+  totals: import("./types").ChangeTotals | null;
+  /** Changes whenever the side chat does, for asking for it again. Null while it's empty, and where it isn't shared. */
+  sideChat: string | null;
+  /** Null without control too. */
+  browser: import("./types").BrowserState | null;
+  /** Only VIEW_SETTINGS when the thread is shared to view. */
+  settings: Partial<ComputerSettings>;
+  /** The plan usage of the thread's account, under its provider's name, with control. */
+  usage: import("./types").ProviderUsage;
 }
 export type DesktopRequest =
   | { kind: "read"; id: string; after: number }
@@ -183,9 +244,15 @@ export type DesktopRequest =
   | { kind: "diff"; id: string; section: import("./types").ChangeSection; path: string; untracked: boolean; turn?: number }
   | { kind: "dismiss"; id: string; approval: string; wake?: string }
   | { kind: "seen"; id: string; at: number | string; wake?: string }
+  /** One of the thread page's calls (see PAIRED_CALLS). `id` is the thread it's about, or the project for a new one, and isn't repeated in `args`. */
+  | { kind: "fetch"; id: string; call: PairedFetch; args: unknown[] }
+  | { kind: "call"; id: string; operation: string; call: PairedCall; args: unknown[]; /** The arguments instead, as JSON, when they're too long for a request (see startUpload). */ upload?: string }
+  /** How a call this computer sent stands (see CallOutcome). */
+  | { kind: "outcome"; id: string; operation: string }
   | ({ operation: string; revision: string; id: string } & (
       | { kind: "sidebar"; command: SidebarAction }
       | { kind: "create"; text: string; workspace: "worktree" | "local" }
+      | { kind: "replyReady"; mark: string; text: string }
       | { kind: "send" | "queue" | "steer"; text: string; plainNames?: number[] }
       /** Only a computer that marks messages as unread is asked to. */
       | { kind: "resend"; uuid: string }
@@ -209,7 +276,11 @@ export const heldDirectories = (state: DesktopState | undefined) =>
 export function withDirectories(had: DesktopState | undefined, next: DesktopState | undefined): DesktopState | undefined {
   if (!next?.peers?.length) return next;
   const held = new Map(had?.peers?.map((p) => [p.directoryKey, p.directory]));
-  const peers = next.peers.map((p) => (p.directoryKey && !p.directory ? { ...p, directory: held.get(p.directoryKey) } : p));
+  const peers = next.peers.map((p) => {
+    if (!p.directoryKey || p.directory) return p;
+    const directory = held.get(p.directoryKey);
+    return { ...p, directory, questions: directory?.questions };
+  });
   // The top level repeats the first Mac's fields.
-  return { ...next, peers, directory: peers[0].directory };
+  return { ...next, peers, directory: peers[0].directory, questions: peers[0].questions };
 }

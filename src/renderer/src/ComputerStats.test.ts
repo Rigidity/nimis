@@ -1,6 +1,10 @@
-import { expect, it, vi } from "vitest";
 import { toast } from "sonner";
-import { percentages, showMemoryWarning } from "./ComputerStats";
+import { expect, it, onTestFinished, vi } from "vitest";
+import type { BackendEvent } from "@shared/types";
+import { percentages, showMemoryWarning, watchComputerStats } from "./ComputerStats";
+import { eventsConnected } from "./httpBridge";
+
+vi.mock("./httpBridge", () => ({ eventsConnected: vi.fn() }));
 
 it("shows capacity used and CPU busy since the last visible sample", () => {
   const sample = { memoryWarning: null, disk: { free: 1, total: 3 }, cpu: { idle: 110, total: 240 }, ram: { free: 0, total: 100 } };
@@ -45,4 +49,64 @@ it("shows a warning once and remembers a dismissal in a reopened window until th
   showMemoryWarning("second", storage);
   expect(toast.warning).toHaveBeenCalledTimes(2);
   showMemoryWarning(null, storage);
+});
+
+it("samples only while visible and connected, dropping late results and restarting CPU on reconnect", async () => {
+  vi.mocked(toast.warning).mockClear();
+  vi.useFakeTimers();
+  onTestFinished(() => { vi.useRealTimers(); vi.unstubAllGlobals(); });
+  const page = Object.assign(new EventTarget(), { hidden: false });
+  vi.stubGlobal("document", page);
+  let emit!: (event: BackendEvent) => void;
+  const off = vi.fn();
+  let total = 0;
+  const sample = () => ({ memoryWarning: "remote", disk: null, cpu: { idle: 0, total: ++total }, ram: { free: 1, total: 4 } });
+  const read = vi.fn(async () => sample());
+  vi.stubGlobal("window", { nimis: { getComputerStats: read, onEvent: (fn: typeof emit) => { emit = fn; return off; } } });
+  const connected = vi.mocked(eventsConnected).mockReturnValue(false);
+  const show = vi.fn();
+  const stop = watchComputerStats(show, false);
+  await vi.advanceTimersByTimeAsync(5000);
+  expect(read).not.toHaveBeenCalled();
+  connected.mockReturnValue(true);
+  emit({ type: "events-connected" });
+  await vi.advanceTimersByTimeAsync(2500);
+  expect(show).toHaveBeenLastCalledWith({ SSD: "—", CPU: "100%", RAM: "75%" });
+  let finish!: (value: ReturnType<typeof sample>) => void;
+  read.mockReturnValueOnce(new Promise(resolve => { finish = resolve; }));
+  await vi.advanceTimersByTimeAsync(2500);
+  connected.mockReturnValue(false);
+  emit({ type: "events-disconnected" });
+  finish(sample());
+  await vi.advanceTimersByTimeAsync(5000);
+  expect(show).toHaveBeenLastCalledWith(percentages(null, null));
+  expect(read).toHaveBeenCalledTimes(3);
+  connected.mockReturnValue(true);
+  emit({ type: "resync" });
+  await vi.advanceTimersByTimeAsync(0);
+  expect(show).toHaveBeenLastCalledWith({ SSD: "—", CPU: "—", RAM: "75%" });
+  await vi.advanceTimersByTimeAsync(2500);
+  expect(show).toHaveBeenLastCalledWith({ SSD: "—", CPU: "100%", RAM: "75%" });
+  read.mockRejectedValueOnce(new Error("offline"));
+  await vi.advanceTimersByTimeAsync(2500);
+  expect(show).toHaveBeenLastCalledWith(percentages(null, null));
+  await vi.advanceTimersByTimeAsync(2500);
+  expect(show).toHaveBeenLastCalledWith({ SSD: "—", CPU: "—", RAM: "75%" });
+  page.hidden = true;
+  page.dispatchEvent(new Event("visibilitychange"));
+  await vi.advanceTimersByTimeAsync(5000);
+  expect(read).toHaveBeenCalledTimes(7);
+  page.hidden = false;
+  page.dispatchEvent(new Event("visibilitychange"));
+  await vi.advanceTimersByTimeAsync(0);
+  expect(show).toHaveBeenLastCalledWith({ SSD: "—", CPU: "—", RAM: "75%" });
+  expect(toast.warning).not.toHaveBeenCalled();
+  stop();
+  expect(off).toHaveBeenCalledOnce();
+  expect(vi.getTimerCount()).toBe(0);
+  const stopLocal = watchComputerStats(show, true);
+  await vi.advanceTimersByTimeAsync(2500);
+  expect(toast.warning).toHaveBeenCalledOnce();
+  stopLocal();
+  showMemoryWarning(null);
 });

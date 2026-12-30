@@ -1,5 +1,7 @@
-import { CircleCheck, CircleHelp, CircleMinus, Clock, TriangleAlert, Undo2, type LucideIcon } from "lucide-react";
+import { CircleCheck, CircleHelp, CircleMinus, Clock, TriangleAlert, Undo2, ZoomIn, type LucideIcon } from "lucide-react";
 import { type FormEvent, type ReactNode, type RefObject, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
+import type { QuestionImage } from "@shared/dashboard";
+import { Dialog, DialogClose, DialogContent, DialogTitle, DialogTrigger } from "@/components/ui/dialog";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
@@ -12,6 +14,7 @@ import { OptionCard, QUESTION_BOX, QUESTION_CHOICES, QuestionHeading, replyHint,
 import { ReplyField } from "./ReplyField";
 import { TONE } from "./status";
 import { timeAgo, useMinuteTick } from "./time";
+import { useImageUrl } from "./ToolImages";
 import { focusAtEnd } from "./typeToFocus";
 
 /**
@@ -84,9 +87,10 @@ function useLeavesFocus<T extends HTMLElement>(itemId: string, sent?: RefObject<
  * it, laid out like a question that stops its thread (see QuestionForm). `who` asked, left out under a line that
  * already says so and asks the question. `onDone` is for answering one that's no longer open, once that's sent or cancelled.
  */
-export function QuestionCard({ item, actions, who, onDone }: {
+export function QuestionCard({ item, actions, who, onDone, store = drafts }: {
   item: CardItem;
-  actions: CardActions;
+  actions: Pick<CardActions, "answer">;
+  store?: typeof drafts;
   who?: string;
   onDone?: () => void;
 }) {
@@ -96,7 +100,7 @@ export function QuestionCard({ item, actions, who, onDone }: {
   const form = useLeavesFocus<HTMLFormElement>(item.id, submitted);
   const heading = useRef<HTMLHeadingElement>(null);
   const field = useRef<HTMLTextAreaElement>(null);
-  const [raw] = useDraft(itemDraftKey(item.id));
+  const [raw] = useDraft(itemDraftKey(item.id), store);
   // What was sent before. A question back isn't an answer to start from.
   const sent = "answer" in item.state ? item.state.answer : undefined;
   const earlier = sent?.kind === "ask-back" ? undefined : sent;
@@ -120,7 +124,7 @@ export function QuestionCard({ item, actions, who, onDone }: {
     focusLeft = null;
   }, []);
 
-  const change = (next: Partial<typeof draft>) => saveCardDraft(item, { ...draft, ...next }, earlier);
+  const change = (next: Partial<typeof draft>) => saveCardDraft(item, { ...draft, ...next }, earlier, store);
   /** Writing goes on through a change of wording. Only this, or picking one of the new choices, takes it as read. */
   const accept = (next: Partial<typeof draft> = {}) => {
     versionsRead.set(item.id, item.revision);
@@ -139,10 +143,11 @@ export function QuestionCard({ item, actions, who, onDone }: {
         throw error;
       }
     });
-    if (done) finish();
+    // The row may have reopened and saved a new draft while the owner was answering.
+    if (done && store.get(itemDraftKey(item.id)) === raw) finish();
   };
   const finish = () => {
-    drafts.set(itemDraftKey(item.id), "");
+    store.set(itemDraftKey(item.id), "");
     versionsRead.delete(item.id);
     onDone?.();
   };
@@ -159,6 +164,7 @@ export function QuestionCard({ item, actions, who, onDone }: {
       {/* Takes the focus even where it isn't shown. */}
       <h3 ref={heading} id={`${id}-question`} tabIndex={-1} className={who ? "text-sm" : "sr-only"}>{body.question}</h3>
       {body.context && <p className={cn("text-sm whitespace-pre-wrap text-muted-foreground", who && "-mt-2")}>{body.context}</p>}
+      {preview(item, null)}
       {item.outdated && <Notice icon={Clock} tone={TONE.warning.text} says="May be out of date:">{item.outdated}</Notice>}
       <div role="status" className={cn(!reworded && "sr-only")}>
         {reworded && (
@@ -170,7 +176,7 @@ export function QuestionCard({ item, actions, who, onDone }: {
       </div>
       {item.reply && (
         <dl className="flex flex-col gap-0.5 rounded-md border px-3 py-2 text-[13px]">
-          <dt className="text-muted-foreground">You said: {item.reply.asked}</dt>
+          <dt className="text-muted-foreground">{item.reply.asked ? "You said: " + item.reply.asked : "Reply from the agent"}</dt>
           <dd className="whitespace-pre-wrap">{item.reply.answer ?? "The agent stopped without answering that. You can still answer."}</dd>
         </dl>
       )}
@@ -204,8 +210,49 @@ export function QuestionCard({ item, actions, who, onDone }: {
   );
 }
 
+function preview({ images, threadId }: CardItem, option: string | null) {
+  const image = images?.find(i => i.option === option);
+  return image && <Preview key={`${threadId}/${image.file}`} image={image} threadId={threadId} />;
+}
+
+function Preview({ image: { file, alt, option }, threadId }: { image: QuestionImage; threadId: string | null }) {
+  const url = useImageUrl({ kind: "file", threadId: threadId ?? "", name: file });
+  const [broken, setBroken] = useState(false);
+  const [actual, setActual] = useState(false);
+  const size = option ? "my-2 mr-2 w-[31%] self-center" : "max-w-[min(80%,36rem)] self-start";
+  if (!threadId || url === null || broken) return (
+    <span className={cn(size, "text-xs text-muted-foreground")}>Image unavailable. {alt}</span>
+  );
+  if (!url) return <span role="status" className={cn(size, "h-14 rounded-md bg-muted")}><span className="sr-only">Loading image. {alt}</span></span>;
+  return (
+    <Dialog onOpenChange={open => { if (!open) setActual(false); }}>
+      <DialogTrigger asChild>
+        <button type="button" aria-label={`Enlarge ${option ?? "question"} image: ${alt}`}
+          className={cn(size, "relative min-h-11 min-w-11 cursor-zoom-in overflow-hidden rounded-md border bg-muted hover:border-ring focus-visible:ring-2 focus-visible:ring-ring")}>
+          <img src={url} alt={alt} onError={() => setBroken(true)} className={cn("mx-auto object-contain", option ? "max-h-20" : "max-h-28")} />
+          <ZoomIn aria-hidden className="absolute right-0.5 bottom-0.5 size-4 rounded-sm bg-background/90 p-0.5" />
+        </button>
+      </DialogTrigger>
+      <DialogContent showCloseButton={false} aria-describedby={undefined}
+        className={cn("max-h-[94dvh] w-[94vw] max-w-[94vw] grid-cols-1 gap-2 overflow-auto p-2", option ? "sm:max-w-md" : "sm:max-w-5xl")}>
+        <div className="flex flex-wrap items-center justify-between gap-2 pl-2">
+          <DialogTitle className="text-sm wrap-anywhere">{option ?? "Question image"}</DialogTitle>
+          <div className="ml-auto flex gap-2">
+            <Button type="button" variant="outline" size="sm" className="pointer-coarse:h-11"
+              onClick={() => setActual(!actual)}>{actual ? "Fit" : "Actual size"}</Button>
+            <DialogClose asChild><Button type="button" variant="outline" size="sm" className="pointer-coarse:h-11">Close</Button></DialogClose>
+          </div>
+        </div>
+        <div className="max-h-[70dvh] w-full min-w-0 overflow-auto" tabIndex={actual ? 0 : undefined}>
+          <img src={url} alt={alt} className={cn("mx-auto rounded object-contain", actual ? "max-w-none" : "max-h-[70dvh] w-full")} />
+        </div>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
 /** The choices with what each means: one of them, or any where the question takes several. */
-function Options({ item: { body }, earlier, picked, questionId, disabled, onPick }: {
+function Options({ item, earlier, picked, questionId, disabled, onPick }: {
   item: CardItem;
   earlier?: CardAnswer;
   picked: string[];
@@ -214,11 +261,17 @@ function Options({ item: { body }, earlier, picked, questionId, disabled, onPick
   onPick: (labels: string[]) => void;
 }) {
   const id = useId();
+  const { body } = item;
   const { decided } = body;
   const before = earlier ? picksIn(body, earlier.choice) : [];
+  // With previews between radios, tab directly to the selected or first radio.
+  // Otherwise Shift+Tab from an earlier preview re-enters the group at the selection.
+  const illustrated = item.images?.some(i => i.option);
   const rows = body.options.map(({ label, consequence }, i) => {
     const on = picked.includes(label);
-    const control = { "aria-labelledby": `${id}-${i}`, "aria-describedby": consequence ? `${id}-${i}-means` : undefined, className: "mt-0.5 bg-background" };
+    const control = {
+      ...(illustrated && !body.multiSelect && { tabIndex: on || (!picked.length && i === 0) ? 0 : -1 }),
+      "aria-labelledby": `${id}-${i}`, "aria-describedby": consequence ? `${id}-${i}-means` : undefined, className: "mt-0.5 bg-background" };
     const badges = <>
       {label === body.recommended && (
         <Badge className={cn(SMALL_BADGE, decided ? TONE.info.badge : TONE.success.badge)}>{decided ? "Chosen for now" : "Recommended"}</Badge>
@@ -226,14 +279,16 @@ function Options({ item: { body }, earlier, picked, questionId, disabled, onPick
       {before.includes(label) && <Badge variant="outline" className={SMALL_BADGE}>Your answer</Badge>}
     </>;
     return (
-      <OptionCard key={label} option={{ label, description: consequence }} on={on} id={`${id}-${i}`} badges={badges}>
+      <OptionCard key={label} option={{ label, description: consequence }} on={on} id={`${id}-${i}`} badges={badges} preview={preview(item, label)}>
         {body.multiSelect
           ? <Checkbox {...control} checked={on} disabled={disabled} onCheckedChange={(checked) => onPick(checked === true ? [...picked, label] : picked.filter((l) => l !== label))} />
           : <RadioGroupItem {...control} value={label} {...unpicks(on, () => onPick([]))} />}
       </OptionCard>
     );
   });
-  const box = { "aria-labelledby": questionId, className: QUESTION_CHOICES };
+  // A sidebar can leave two illustrated choices too narrow even at tablet widths.
+  const layout = illustrated ? "grid gap-1.5 grid-cols-[repeat(auto-fit,minmax(min(100%,18rem),1fr))]" : QUESTION_CHOICES;
+  const box = { "aria-labelledby": questionId, className: layout, ...(illustrated && !body.multiSelect && { tabIndex: -1 }) };
   return body.multiSelect ? (
     <div className="flex flex-col gap-1.5">
       <span className="text-xs text-muted-foreground">Pick any</span>

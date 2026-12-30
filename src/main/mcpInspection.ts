@@ -96,7 +96,7 @@ function cutFromHidden(backend: Backend) {
   };
 }
 
-/** What marks a message among these, by its seq, as one a stop left unread, and says whether it was or is being sent again. */
+/** What marks a message among these, by its seq, as one left unread, and says whether it was or is being sent again. */
 export function unreadMarks(backend: Backend, id: string, messages: readonly { seq: number }[]) {
   const unread = new Map([...backend.unreadMessages(id, Math.min(...messages.map((m) => m.seq))).values()].map((m) => [m.seq, m]));
   // What waits in an assistant's queue isn't for other threads.

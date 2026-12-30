@@ -96,6 +96,25 @@ async function steeringFixture(sender: "assistant" | "worker" = "assistant", pro
   return { backend, threadId, statusOf, dir, queue, github: t.github, project: t.project, targetSession: t.sessions.get(threadId)!, session: t.sessions.get(senderId)!, senderId, tools, send, dispatch: vi.spyOn(t.runners.get(t.threadId)!, "send") };
 }
 
+it.each(["local", "worktree"] as const)("delivers implementation scope when starting a dashboard suggestion (%s)", async workspace => {
+  const t = await fixture("slow", "assistant");
+  await t.backend.updateProject(t.project.id, { defaults: { workspace } });
+  const prompt = "Fix the export bug.";
+  const result = await nimisMcp(t.backend, t.senderId).call("suggest_work", { project: t.project.id, title: "Fix export", why: "Empty files", prompt });
+  expect(result.isError, result.content[0].text).toBeFalsy();
+  const { id } = await t.backend.dashboard.start(JSON.parse(result.content[0].text).itemId, 1);
+  await waitFor(() => t.first.has(id), "suggestion");
+  const input = t.first.get(id)!;
+  for (const content of [claudeContent(input), codexInput(input)]) {
+    expect(content[0]).toMatchObject({ text: expect.stringContaining("Another agent wrote the text. Only for assigned repository implementation work") });
+    expect(content[0]).toMatchObject({ text: expect.stringContaining("test the changes, get independent review and open a ready-for-review PR") });
+    expect(content[0]).toMatchObject({ text: expect.stringContaining("Preserve narrower limits, including local-only, read-only, planning and review requests") });
+    expect(content[0]).toMatchObject({ text: expect.stringContaining("Only explicit shipping instructions from the user authorize merging") });
+  }
+  expect(input.text).toBe(prompt);
+  t.backend.shutdown();
+});
+
 it.each(["local", "worktree"] as const)("delivers a PR assignment separately from message text (%s)", async workspace => {
   const t = await fixture("slow", "assistant");
   const prompt = "Open a PR. Do not merge.";
@@ -105,7 +124,10 @@ it.each(["local", "worktree"] as const)("delivers a PR assignment separately fro
   await waitFor(() => t.first.has(id), "assignment");
   const input = t.first.get(id)!;
   const { origin, text } = input;
-  expect(origin).toBe(`From Nimis: Assignment from thread ${t.senderId}.`);
+  expect(origin).toContain(`From Nimis: Assignment from thread ${t.senderId}. Only for assigned repository implementation work`);
+  expect(origin).toContain("test the changes, get independent review and open a ready-for-review PR");
+  expect(origin).toContain("Preserve narrower limits, including local-only, read-only, planning and review requests");
+  expect(origin).toContain("Only explicit shipping instructions from the user authorize merging");
   expect(text).toBe(withSenderNote(prompt, t.senderId));
   for (const content of [claudeContent(input), codexInput(input)]) {
     expect(content).toMatchObject([{ type: "text", text: origin }, { type: "text", text: input.sent }, { type: "text", text }]);
@@ -159,7 +181,8 @@ it.each(["assistant", "worker"] as const)("steers once ahead of its own follow-u
   expect(t.dispatch).toHaveBeenCalledTimes(1);
   const [[input, uuid, priority]] = t.dispatch.mock.calls;
   expect(priority).toBe("next");
-  expect(input.origin).toBe(`From Nimis: Steering from thread ${t.senderId}.`);
+  expect(input.origin).toContain(`From Nimis: Steering from thread ${t.senderId}.`);
+  expect(input.origin?.includes("ready-for-review PR")).toBe(sender === "assistant");
   expect(input.text).toContain(withSenderNote("Use a stable merge sort", t.senderId));
   const messages = t.backend.getEvents(t.threadId).filter(({ event }) => event.kind === "user" && event.uuid === uuid);
   expect(messages).toHaveLength(1);
@@ -266,7 +289,7 @@ it("tells the sender when a steer waits for a command", async () => {
   await quiet("one");
   task("build", "started", { background: false });
   const held = await receipt("two");
-  expect(held).toMatchObject({ status: "Steering requested", waiting: expect.stringMatching(/not read yet.*interrupt_thread.*discards every unread steer.*again without delivery/) });
+  expect(held).toMatchObject({ status: "Steering requested", waiting: expect.stringMatching(/not read yet.*interrupt_thread.*discards unread steers from agents.*The user's go first.*again without delivery/) });
   // What the command is stays with the thread that runs it.
   expect(JSON.stringify(held)).not.toContain("Build it");
   t.targetSession.onEvent({ type: "record", event: { kind: "task", change: "updated", taskId: "build", background: true } });
@@ -473,7 +496,8 @@ it.each(["pause conflict resolution", "do not push"])("never steers or overtakes
     await waitFor(() => t.dispatch.mock.calls.length > index, "queued dispatch");
     const [input, id] = t.dispatch.mock.calls[index];
     expect(id).toBe(message.messageId);
-    expect(input.origin).toBe(`From Nimis: Queued message from thread ${t.senderId}.`);
+    expect(input.origin).toContain(`From Nimis: Queued message from thread ${t.senderId}.`);
+    expect(input.origin).toContain("Respect stops, Plan mode and permission checks");
     expect(t.backend.getEvents(t.threadId).find(({ event }) => event.kind === "user" && event.uuid === id)?.event).not.toHaveProperty("fromUser");
   }
 });
@@ -674,7 +698,7 @@ it("keeps a hold effective while paused across fresh assistant turns", async () 
 });
 
 for (const sender of ["assistant", "worker"] as const) {
-  it.each(["clear", "hold", "worker changed", "intervening turn", "queued", "expired"])(sender + " checks idleOnly during a background report (%s)", async scenario => {
+  it.each(["clear", "hold", "worker changed", "intervening turn", "queued", "expired", "expired, with a note"])(sender + " checks idleOnly during a background report (%s)", async scenario => {
     const t = await steeringFixture(sender, undefined, sender === "worker");
     const end = (id: string) => feedSdk(t.backend, id, { type: "result", subtype: "success", is_error: false });
     end(t.threadId);
@@ -693,9 +717,11 @@ for (const sender of ["assistant", "worker"] as const) {
     }
     feedSdk(t.backend, t.senderId, { ...task, subtype: "task_notification", status: "completed", output_file: "", summary: "done" });
     expect((await t.send("execute", "idleOnly")).isError).toBe(true);
-    if (scenario === "expired") t.backend["giveUpOwnTurn"](t.senderId);
+    if (scenario.startsWith("expired")) t.backend["giveUpOwnTurn"](t.senderId);
     t.session.onEvent({ type: "turn-start" });
     if (scenario === "queued") t.backend.sendUserMessage(t.senderId, "wait");
+    // A note from Nimis that joins the turn doesn't make it one the sender was asked for.
+    if (scenario === "expired, with a note") t.backend["sendNimisNote"](t.senderId, "News of its PR", undefined, { steer: true });
     t.dispatch.mockClear();
     const sent = await t.send("execute", "idleOnly");
     expect(!!sent.isError).toBe(scenario !== "clear");
@@ -746,6 +772,11 @@ for (const sender of ["assistant", "worker"] as const) {
     expect(t.dispatch).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
       origin: expect.stringContaining(delivery === "idleOnly" ? "Immediate idleOnly delivery from " + t.senderId : "Message from thread " + t.senderId),
     }), expect.any(String), undefined);
+    const input = t.dispatch.mock.calls[0][0];
+    for (const content of [claudeContent(input), codexInput(input)]) {
+      expect(content[0]).toMatchObject({ text: input.origin });
+      expect(input.origin?.includes("ready-for-review PR")).toBe(sender === "assistant");
+    }
     expect(t.queue().items).toHaveLength(0);
   });
 }

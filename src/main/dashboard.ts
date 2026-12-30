@@ -1,11 +1,12 @@
 // The dashboard's backend half (see src/shared/dashboard.ts): what the user does there, and getting
 // their answers to the threads that asked. dashboardAgents.ts has the agents' half.
 
+import { LINKED_CLIENT, questionSource } from "./linkedQuestions";
 import { randomUUID } from "node:crypto";
 import {
   DASHBOARD_LIMITS, isQuestion, QUESTION_MODES,
   type DashboardAnswer, type DashboardAnswerInput, type DashboardItem, type DashboardReply,
-  type DashboardResult, type DashboardSnapshot, type QuestionItem, type QuestionMode,
+  type DashboardResult, type DashboardSnapshot, type OutcomeAction, type QuestionItem, type QuestionMode,
 } from "@shared/dashboard";
 import { isUndone } from "@shared/rollback";
 import { NO_PROJECT, type BackendEvent, type Thread, type ThreadLink } from "@shared/types";
@@ -32,8 +33,8 @@ export interface DashboardHost {
   now(): number;
   update(id: string, patch: Partial<Thread>): void;
   emit(event: BackendEvent): void;
-  /** Whether a thread on a linked computer leads this one. */
-  ledElsewhere(id: string): boolean;
+  /** Whether the initiating computer can only receive questions in chat. */
+  needsNative(id: string): boolean;
   /** Why the thread can't be sent anything, now or once it's free, or null. */
   unreachable(id: string): string | null;
   /** The message with answers that waits in the thread's queue, untouched, if there is one. */
@@ -48,7 +49,7 @@ export interface DashboardHost {
   /** Where the message waits, the answers in it, and whether it's out of reach: edited by the user, being edited, or being sent. */
   queued(messageId: string): { threadId: string; paused: boolean; answers: DashboardReply[]; touched: boolean } | undefined;
   /** Whether the thread still has work running, or this message to answer. */
-  working(threadId: string, messageId: string | null): boolean;
+  working(threadId: string, messageId: string | null, changing: boolean): boolean;
   /** Whether the thread is in no turn, nor about to be in one. */
   idle(threadId: string): boolean;
   /** The last message the thread's turn got, or null if it began by itself. */
@@ -58,7 +59,7 @@ export interface DashboardHost {
   /** Settles the thread if only its question kept it from settling. */
   autoSettle(threadId: string): void;
   /** Starts a thread on this message, which can be `hidden` from linked desktops. Reports it through `delivered`. */
-  createThread(projectId: string, text: string, title: string, answers: DashboardReply[], hidden: boolean): Promise<Thread>;
+  createThread(projectId: string, text: string, title: string, answers: DashboardReply[], hidden: boolean, creator: string): Promise<Thread>;
   /** Starts the thread an agent suggested (see DashboardNotes.start). */
   startSuggestion(id: string): Promise<Thread>;
 }
@@ -85,7 +86,11 @@ export class Dashboard {
   /** Items a thread is being started for, so a second tap doesn't start another. */
   private starting = new Set<string>();
 
-  constructor(private readonly store: Store, private readonly host: DashboardHost) {}
+  constructor(private readonly store: Store, private readonly host: DashboardHost) {
+    store.dashboard.normalizeReady((key, owner) => {
+      if (!store.getValue(key)) store.setSetting(key, owner);
+    }, host.now());
+  }
 
   /** Tells every page to read the dashboard again. */
   changed(): void {
@@ -100,7 +105,8 @@ export class Dashboard {
   snapshot(): DashboardSnapshot {
     const { dashboard } = this.store;
     this.tidy();
-    return { items: dashboard.open().map(this.shown), closed: dashboard.closed().map(this.shown) };
+    const dismissed = dashboard.dismissedPrs();
+    return { ...(dismissed.length && { dismissed }), items: dashboard.open().map(this.shown), closed: dashboard.closed().map(this.shown) };
   }
 
   /** Folds away choices nobody reviewed in time, and forgets old closed items. */
@@ -112,9 +118,13 @@ export class Dashboard {
 
   /** An answer in a queue that's paused waits for the user to resume it. */
   private shown = (item: DashboardItem): DashboardItem => {
+    if (isQuestion(item) && item.threadId && this.store.getValue(questionSource(item.threadId))) item.linkedOrigin = true;
     const { answer } = item;
-    return answer?.delivery === "queued" && answer.messageId && this.host.queued(answer.messageId)?.paused
-      ? { ...item, answer: { ...answer, delivery: "saved" } } : item;
+    if (answer?.delivery !== "queued" || !answer.messageId) return item;
+    const queue = this.host.queued(answer.messageId);
+    if (!queue) return item;
+    return { ...item, answer: { ...answer, delivery: queue.paused ? "saved" : "queued",
+      ...(queue.threadId === item.leadId && { queuedOn: queue.threadId }) } };
   };
 
   private question(id: string): QuestionItem {
@@ -126,16 +136,38 @@ export class Dashboard {
 
   // What the user does
 
+  organizeOutcome(id: string, revision: number, action: OutcomeAction): void {
+    const item = this.store.dashboard.get(id);
+    if (item?.state !== "open" || item.body.kind !== "outcome" || item.revision !== revision) {
+      throw new Error("That result changed or was put away. Check the dashboard again.");
+    }
+    const body = { ...item.body, images: item.images };
+    if (action === "save") body.saved = true;
+    else if (action === "restore") delete body.saved;
+    else if (!body.experience && action === "try") body.movedToTry = true;
+    else if (!body.experience && action === "ready") delete body.movedToTry;
+    else throw new Error("Choose how to organize this result.");
+    // Invalidate stale actions on other devices without making the result look newer.
+    this.store.dashboard.reword(id, body, item.updatedAt);
+    this.changed();
+  }
+
   /**
    * Puts away an outcome, suggestion or note. A question needs an answer, or its agent to withdraw it. One
    * being changed can go once its thread stopped without confirming that, and an answer can if it wasn't sent.
    */
-  dismiss(id: string): void {
+  dismiss(id: string, revision?: number): void {
     const item = this.store.dashboard.get(id);
+    if (revision !== undefined && (item?.revision !== revision || item.state === "closed"))
+      throw Error("This note changed. Check the dashboard again.");
     if (!item) return;
     const unsent = item.answer?.delivery === "unsent";
     if (item.state === "closed" && !unsent) return;
     if (item.body.kind === "question" && item.state !== "closed" && !(item.state === "changing" && (item.unconfirmed || unsent))) throw new Error("Answer this question first.");
+    // Closed items age out. Taking a PR off the list must outlast that history.
+    if (item.body.kind === "ready" && item.pr) {
+      this.store.setSetting("dismissedReady:" + prIdentity(item.pr), this.store.dashboard.author(id));
+    }
     this.store.dashboard.close(id, "dismissed", this.host.now());
     this.changed();
   }
@@ -144,7 +176,7 @@ export class Dashboard {
   reopen(id: string): DashboardItem {
     const item = this.store.dashboard.get(id);
     if (!item) throw new Error("That item is no longer on the dashboard.");
-    if (item.state !== "closed") return item;
+    if (item.state !== "closed") return this.shown(item);
     if (!["chat", "settled", "dismissed", "unreviewed"].includes(item.closed!.reason)) throw new Error("Change its answer instead.");
     const chat = item.closed!.reason === "chat";
     // What another thread took for an answer mustn't reach the one that asked.
@@ -153,16 +185,17 @@ export class Dashboard {
       this.takeBack(id);
     }
     const open = this.store.dashboard.reopen(id, this.host.now());
+    if (open.id === id && open.body.kind === "ready" && open.pr) this.store.setSetting("dismissedReady:" + prIdentity(open.pr), null);
     if (isQuestion(open)) this.checkReview(open);
     // Its thread went ahead on an answer the user says they didn't give.
     if (chat && item.answer?.delivery === "sent" && isQuestion(open) && open.threadId) this.host.note(open.threadId, notAnsweredNote(open), true);
     this.changed();
-    return open;
+    return this.shown(open);
   }
 
   /** Throws if the thread can't ask that way. */
   checkMode(threadId: string, mode: QuestionMode | null): void {
-    if (mode !== "ask" && this.host.ledElsewhere(threadId)) throw new Error("A thread on a linked computer leads this one, so it always stops and asks. Its questions only get there that way.");
+    if (mode !== "ask" && this.host.needsNative(threadId)) throw new Error("A linked computer leads this thread and can only receive questions in chat. Check versions and control access.");
   }
 
   setMode(threadId: string, mode: QuestionMode | null): void {
@@ -216,8 +249,13 @@ export class Dashboard {
   }
 
   /** Starts a thread on work an agent suggested, or on an answer no thread can take, which has the question from then on. */
-  async start(id: string): Promise<Thread> {
-    if (this.store.dashboard.get(id)?.body.kind === "suggestion") return this.host.startSuggestion(id);
+  async start(id: string, revision?: number): Promise<Thread> {
+    const suggestion = this.store.dashboard.get(id);
+    if (suggestion?.body.kind === "suggestion") {
+      // Starting uses the exact prompt the user saw, including on a paired phone.
+      if (suggestion.revision !== revision) throw new Error("This suggestion changed. Check the latest wording before starting it.");
+      return this.host.startSuggestion(id);
+    }
     const item = this.question(id);
     const { answer } = item;
     if (this.starting.has(id)) throw new Error("A thread is already starting for this.");
@@ -230,9 +268,9 @@ export class Dashboard {
     try {
       // An assistant's project holds only the assistant.
       const project = this.store.getProject(item.projectId)?.assistant ? NO_PROJECT : item.projectId;
-      // Its title says what was asked, which linked desktops aren't shown while any thread is hidden.
+      // Its title could repeat a question from a hidden or deleted thread.
       const thread = await this.host.createThread(project, answersMessage([this.told(item, answer, "it's gone")]), item.body.question, [this.reply(item, answer)],
-        this.store.hasHiddenThreads());
+        this.store.hasHiddenThreads(), dashboard.author(id));
       dashboard.takeOut(id);
       return thread;
     } catch (err) {
@@ -257,7 +295,8 @@ export class Dashboard {
     const { dashboard } = this.store;
     const item = this.question(answer.itemId);
     const asker = from === item.threadId ? null : this.unreachable(item);
-    const to = asker === null ? item.threadId : item.leadId && this.host.unreachable(item.leadId) === null ? item.leadId : null;
+    const lead = item.leadId && this.canNotify(answer, item.leadId) ? item.leadId : null;
+    const to = asker === null ? item.threadId : lead && this.host.unreachable(lead) === null ? lead : null;
     if (to && to === from) {
       this.takeBack(item.id, answer.id);
       dashboard.assign(item.id, to);
@@ -326,7 +365,17 @@ export class Dashboard {
     return new Set([...sent.map((a) => a.answerId), ...answers.filter((a) => a.delivery === "sent").map((a) => a.id)]);
   }
 
+  // Only the owning computer can address hidden work. Check again when a queued answer arrives.
+  private canNotify(answer: DashboardAnswer, threadId: string): boolean {
+    return answer.client !== LINKED_CLIENT || !this.store.isHiddenFromComputers(threadId);
+  }
+
   private told(item: QuestionItem, answer: DashboardAnswer, passedOn: string | null): Told {
+    const { decided } = item.body;
+    if (decided && answer.client === LINKED_CLIENT) {
+      const reliedOnBy = decided.reliedOnBy.filter(r => !r.threadId || this.canNotify(answer, r.threadId));
+      item = { ...item, body: { ...item.body, decided: { ...decided, reliedOnBy } } };
+    }
     const others = this.store.dashboard.answers(item.id).filter((a) => a.id !== answer.id && a.revision === answer.revision && a.kind !== "ask-back" && !a.takenBack);
     const sent = others.length ? this.toldOf(item.id) : new Set();
     const earlier = others.filter((a) => sent.has(a.id));
@@ -350,7 +399,7 @@ export class Dashboard {
     const answer = this.store.dashboard.getAnswer(answerId);
     const item = answer && this.store.dashboard.get(answer.itemId);
     if (!item || !isQuestion(item)) return;
-    const relied = (item.body.decided?.reliedOnBy ?? []).filter((r) => r.threadId && r.threadId !== item.threadId);
+    const relied = (item.body.decided?.reliedOnBy ?? []).filter((r) => r.threadId && r.threadId !== item.threadId && this.canNotify(answer, r.threadId));
     for (const { threadId, label } of relied.slice(0, MAX_RELIED_TOLD)) this.host.note(threadId!, reliedOnNote({ item, answer }, label));
   }
 
@@ -493,7 +542,7 @@ export class Dashboard {
     let any = false;
     for (const { id, state, answer } of dashboard.open({ threadId }).filter(onAgent)) {
       if (answer?.delivery !== "sent") continue;
-      if (this.host.working(threadId, answer.messageId)) continue;
+      if (this.host.working(threadId, answer.messageId, state === "changing")) continue;
       if (state === "changing") dashboard.setUnconfirmed(id);
       else {
         dashboard.returnToUser(id);

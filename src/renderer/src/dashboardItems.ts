@@ -1,8 +1,11 @@
+import type { TaskCounts, Thread } from "@shared/types";
+import { prIdentity } from "@shared/workDecision";
 import { nanoid } from "nanoid";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useSyncExternalStore } from "react";
 import { toast } from "sonner";
 import { type DashboardItem, type DashboardResult, type DashboardSnapshot, isQuestion, type QuestionItem } from "@shared/dashboard";
-import { answerTitle, beingChanged, type CardItem, closedUnanswered, dropSent, isBeingChanged, type Started, startedBefore, toCard, type Viewer } from "./cardAnswer";
+import { answerTitle, beingChanged, type CardItem, currentCard, closedUnanswered, dropSent, isBeingChanged, type Started, startedBefore, toCard, type Viewer } from "./cardAnswer";
+import { isReply, sendAnswer, startItem, submissions, reconciled, subscribe as onSubmission } from "./dashboard/submissions";
 import { outcomes, suggestions } from "./dashboard/notes";
 import { drafts, itemDraftKey } from "./drafts";
 import { errorText, showError } from "./errors";
@@ -44,6 +47,7 @@ export class DashboardItems {
   private request = 0;
   /** The last request that ended. */
   private ended = 0;
+  private changedWhileReading = false;
   private stop: (() => void) | undefined;
 
   constructor(private readonly api: () => Pick<Window["nimis"], "getDashboard" | "onEvent">, private readonly loaded: (snapshot: DashboardSnapshot) => void = () => {}) {}
@@ -53,10 +57,24 @@ export class DashboardItems {
   readonly subscribe = (listener: () => void) => {
     this.listeners.add(listener);
     if (!this.stop) {
-      this.stop = this.api().onEvent((e) => {
-        // Whether an answer waits in a queue or for the user to resume it changes with the queue.
-        if (e.type === "dashboard-changed" || e.type === "resync" || (e.type === "queue-updated" && this.queued())) void this.load();
+      const unsubscribe = onSubmission(() => {
+        if (submissions().some(a => a.status !== "sending")) void this.load();
       });
+      const stop = this.api().onEvent((e) => {
+        // Whether an answer waits in a queue or for the user to resume it changes with the queue.
+        const active = this.state.snapshot?.actions;
+        // A turn can finish before the first snapshot containing its action arrives.
+        const reading = this.ended !== this.request;
+        const id = e.type === "thread-updated" ? e.thread.id : e.type === "tasks-changed" ? e.threadId : undefined;
+        const related = e.type === "thread-updated" && e.thread.links.some(link => {
+          const ref = prIdentity(link.ref);
+          return ref && (this.state.snapshot?.edits?.[ref] || active?.some(a => a.reviews.some(pr => pr.ref === ref)));
+        });
+        if (related || e.type === "dashboard-changed" || e.type === "resync" || (e.type === "queue-updated" && (reading || active?.length || this.queued()))
+          || (id && active?.some(a => a.threadId === id))) void this.load();
+        else if (reading && id) this.changedWhileReading = true;
+      });
+      this.stop = () => { stop(); unsubscribe(); };
       void this.load();
     }
     return () => {
@@ -69,13 +87,21 @@ export class DashboardItems {
 
   readonly load = async () => {
     const id = ++this.request;
+    this.changedWhileReading = false;
+    const before = submissions();
     try {
       const snapshot = await this.api().getDashboard();
       // A later read is on its way, and knows more.
       if (id !== this.request) return;
+      const previous = this.state.snapshot;
+      const checkNew = this.changedWhileReading && (snapshot.actions?.some(a =>
+        !previous?.actions?.some(old => old.threadId === a.threadId))
+        || Object.keys(snapshot.edits ?? {}).some(ref => !previous?.edits?.[ref]));
       this.ended = id;
       if (!this.state.snapshot) this.loaded(snapshot);
       this.set({ snapshot, failed: null, retrying: false });
+      reconciled(before);
+      if (checkNew && this.request === id) void this.load();
     } catch (error) {
       if (id !== this.request) return;
       this.ended = id;
@@ -87,6 +113,16 @@ export class DashboardItems {
     this.set({ ...this.state, retrying: true });
     void this.load();
   };
+
+  /** A phone can receive the updated queue or a finished turn before the
+   * answer call returns. Don't replace that snapshot with the older response. */
+  async applyResponse<T extends DashboardResult | DashboardItem>(response: Promise<T>) {
+    const before = this.state.snapshot;
+    const result = await response;
+    if (before !== this.state.snapshot) await this.load();
+    else this.apply("item" in result ? result.item : result);
+    return result;
+  }
 
   /** Shows items as a call just returned them, without waiting to read everything again. */
   apply(...changed: DashboardItem[]): void {
@@ -196,22 +232,31 @@ export type SavedCards = Omit<State, "retrying"> & { cards: DashboardCards | nul
 export function useDashboardItems(): SavedCards {
   const state = useSyncExternalStore(dashboardItems.subscribe, dashboardItems.get, dashboardItems.get);
   const { snapshot, failed, retrying } = state;
+  const local = useSyncExternalStore(onSubmission, submissions, submissions);
+  const shown = useMemo(() => {
+    if (!snapshot || !local.length) return snapshot;
+    const pending = new Set(local.flatMap(a => "card" in a ? [a.card.id] : []));
+    return { items: snapshot.items.filter(i => !pending.has(i.id)), closed: snapshot.closed.filter(i => !pending.has(i.id)),
+      actions: [...snapshot.actions ?? [], ...local.filter(isReply)] };
+  }, [snapshot, local]);
   const all = snapshot ? [...snapshot.items, ...snapshot.closed].map((i) => i.id) : [];
   const drafted = useDraftsOf(all.map(itemDraftKey));
   const changing = useDraftsOf(all, beingChanged);
   const last = useRef<DashboardCards | null>(null);
   const cards = useMemo(() => {
-    if (!snapshot) return null;
+    if (!shown) return null;
     const me = viewer();
-    const next = dashboardCards(snapshot, me, startedBefore);
+    const next = dashboardCards(shown, me, startedBefore);
     return (last.current = leftInPlace(next, last.current, (card, part) => isBeingChanged(card)
       // A choice goes to Waiting once it isn't open, unless the user was busy with it.
       || (part === "decided" && overtaken(card, me, startedBefore))));
-  }, [snapshot, drafted, changing]);
+  }, [shown, drafted, changing]);
   useLayoutEffect(() => {
     if (snapshot) dropSent([...snapshot.items, ...snapshot.closed].filter(isQuestion));
   }, [snapshot]);
-  return { snapshot, failed, cards, retry: retrying ? undefined : dashboardItems.retry };
+  // The original open questions still block Ship until the answer is confirmed.
+  const current = useMemo(() => snapshot && shown !== snapshot ? { ...snapshot, actions: shown?.actions } : snapshot, [snapshot, shown]);
+  return { snapshot: current, failed, cards, retry: retrying ? undefined : dashboardItems.retry };
 }
 
 /** Says once why saved items never loaded, unless the dashboard is there to say it. */
@@ -235,7 +280,6 @@ export function useDraftsOf(keys: readonly string[], store = drafts): string {
 
 /** Shows what an answer came to, and says when something else happened first. Returns whether it was sent. */
 function settled({ status, item }: DashboardResult): boolean {
-  dashboardItems.apply(item);
   if (status === "done") return true;
   // The open card shows the new wording itself.
   if (status === "reworded") return false;
@@ -251,18 +295,22 @@ function settled({ status, item }: DashboardResult): boolean {
 export function cardActions(openThread?: (threadId: string) => void): CardActions {
   const { client } = viewer();
   return {
-    answer: async ({ id, revision }, answer, replaces) => settled(await window.nimis.answerDashboardItem({ id, revision, ...answer, ...(replaces && { replaces }), client })),
-    resend: async ({ state }) => {
-      if ("answer" in state) dashboardItems.apply(await window.nimis.resendDashboardAnswer(state.answer.id));
-    },
-    start: async ({ id }) => {
-      const thread = await window.nimis.startDashboardItem(id);
+    answer: (item, answer, replaces) => sendAnswer(item, async () =>
+      settled(await dashboardItems.applyResponse(window.nimis.answerDashboardItem({ id: item.id, revision: item.revision, ...answer, ...(replaces && { replaces }), client })))),
+    resend: item => sendAnswer(item, async () => {
+      if ("answer" in item.state) await dashboardItems.applyResponse(window.nimis.resendDashboardAnswer(item.state.answer.id));
+      return true;
+    }),
+    start: async item => {
+      const thread = await startItem(item);
+      if (!thread) return false;
       // Its title is the question, which doesn't read well in a sentence. The question goes with it, so its card leaves the chat it was in.
       if (openThread) openThread(thread.id);
       else toast.success("Started a new thread with your answer.");
+      return true;
     },
     dismiss: ({ id }) => window.nimis.dismissDashboardItem(id),
-    reopen: async ({ id }) => dashboardItems.apply(await window.nimis.reopenDashboardItem(id)),
+    reopen: async ({ id }) => { await dashboardItems.applyResponse(window.nimis.reopenDashboardItem(id)); },
     ...(openThread && { openThread }),
   };
 }
@@ -277,10 +325,10 @@ export const askedIn = (threadId: string, { items, closed }: DashboardSnapshot, 
   [...items, ...closed].filter(isQuestion).filter((i) => i.threadId === threadId).sort((a, b) => a.createdAt - b.createdAt).map((i) => toCard(i, me));
 
 /** A thread's questions, for showing each in its chat in the order they were asked. Undefined while there are none. */
-export function useAsked(threadId: string): Asked | undefined {
+export function useAsked(thread: Thread, tasks?: TaskCounts): Asked | undefined {
   const { snapshot } = useSyncExternalStore(dashboardItems.subscribe, dashboardItems.get, dashboardItems.get);
   return useMemo(() => {
-    const items = snapshot ? askedIn(threadId, snapshot, viewer()) : [];
+    const items = snapshot ? askedIn(thread.id, snapshot, viewer()).map(card => currentCard(card, thread, tasks)) : [];
     return items.length ? { items, actions: cardActions() } : undefined;
-  }, [snapshot, threadId]);
+  }, [snapshot, thread, tasks]);
 }

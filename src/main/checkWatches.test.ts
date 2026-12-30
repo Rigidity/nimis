@@ -1,8 +1,9 @@
 import { describe, expect, it, onTestFinished, vi } from "vitest";
+import { FakeRunner } from "../sandbox/fakeRunner";
 import { FakeGitHub } from "../sandbox/fakeGitHub";
-import { makeBackend, makeClone, sh, tempDir, waitFor } from "../test/helpers";
+import { holdNextTurn, makeBackend, makeClone, sh, tempDir, waitFor } from "../test/helpers";
 import { buildItems } from "../renderer/src/timelineItems";
-import { type CommitChecks, GitHubUnavailable } from "./github";
+import { type CommitChecks, GitHubUnavailable, parseAnswer } from "./github";
 import { nimisMcp, type NimisToolName } from "./mcp";
 
 const MINUTE = 60_000;
@@ -10,13 +11,13 @@ const [A, B, C] = ["a", "b", "c"].map((c) => c.repeat(40));
 const MAIN = "refs/heads/main";
 
 /** An idle thread in a project whose repository is acme/app, whose main is at A with one check running. */
-async function setUp() {
+async function setUp(watchBatchMs = 20) {
   const github = new FakeGitHub({ repo: "acme/app" });
   const dir = tempDir();
   const { clone } = makeClone(dir);
   sh(clone, "config", "remote.origin.gh-resolved", "acme/app");
   let clock = Date.now();
-  const options = { github, backend: { now: () => clock } };
+  const options = { github, backend: { now: () => clock, watchBatchMs } };
   let t = await makeBackend(dir, options);
   onTestFinished(() => t.backend.shutdown());
   const project = await t.backend.addProject(clone);
@@ -85,6 +86,35 @@ describe("watching a branch's checks", () => {
     await s.look();
     expect(s.github.queries).toEqual([]);
     expect(s.reports()).toHaveLength(1);
+  });
+
+  it.each([MAIN, A])("waits for a workflow without jobs on %s even after other checks pass", async expression => {
+    const s = await setUp();
+    const q = { repo: "acme/app", numbers: [], heads: [], commits: [expression] };
+    const update = (status: string, state: string, jobs: object[]) => {
+      const c0 = {
+        oid: A,
+        checkSuites: { nodes: [
+          { status: "QUEUED", workflowRun: null },
+          { status: "COMPLETED", workflowRun: { __typename: "WorkflowRun" } },
+          { status, workflowRun: { __typename: "WorkflowRun" } },
+        ] },
+        statusCheckRollup: { state, contexts: { nodes: [
+          { __typename: "CheckRun", name: "website", status: "COMPLETED", conclusion: "SUCCESS" }, ...jobs,
+        ] } },
+      };
+      s.checks(expression, parseAnswer(q, JSON.stringify({ data: { repository: { c0 } } })).commits![expression]!);
+    };
+    update("PENDING", "SUCCESS", []);
+    await s.call("watch_thread", { checks: expression });
+    await s.looks(4);
+    expect(s.watching()).toHaveLength(1);
+    update("IN_PROGRESS", "PENDING", [{ __typename: "CheckRun", name: "CI", status: "IN_PROGRESS" }]);
+    await s.look();
+    expect(s.reports()).toEqual([]);
+    update("COMPLETED", "FAILURE", [{ __typename: "CheckRun", name: "CI", status: "COMPLETED", conclusion: "FAILURE" }]);
+    await s.looks(2);
+    await s.reported(/Checks failed .*"CI"/);
   });
 
   it("waits out a gap between jobs", async () => {
@@ -354,11 +384,27 @@ describe("who hears of the checks", () => {
     await s.reported(/Checks passed/);
   });
 
+  it("puts a report into the turn that's running", async () => {
+    const s = await setUp();
+    await s.call("watch_thread", { checks: "main" });
+    s.checks(MAIN, PASSED);
+    await s.look();
+    const release = holdNextTurn(s.t.runners.at(-1)!);
+    s.t.backend.sendMessage(s.self, "work");
+    await s.look();
+    expect([s.reports().length, s.t.backend.getQueue(s.self).items.length, s.t.statusOf(s.self)]).toEqual([1, 0, "running"]);
+    release();
+    await s.idle();
+    await s.reported(/Checks passed/);
+  });
+
   it("keeps a report queued behind a turn through a snooze", async () => {
     const s = await setUp();
     await s.call("watch_thread", { checks: "main" });
     s.checks(MAIN, PASSED);
     await s.look();
+    // A turn that can take the report gets it at once (see steering.test.ts).
+    vi.spyOn(s.t.backend as unknown as { canJoinTurn(): boolean }, "canJoinTurn").mockReturnValue(false);
     s.t.backend.sendMessage(s.self, "slow work");
     await waitFor(() => s.t.statusOf(s.self) === "running", "busy");
     await s.look();
@@ -381,6 +427,8 @@ describe("who hears of the checks", () => {
     await s.call("watch_thread", { checks: "main" });
     s.checks(MAIN, PASSED);
     await s.look();
+    // A turn that can take the report gets it at once (see steering.test.ts).
+    vi.spyOn(s.t.backend as unknown as { canJoinTurn(): boolean }, "canJoinTurn").mockReturnValue(false);
     s.t.backend.sendMessage(s.self, "slow work");
     await waitFor(() => s.t.statusOf(s.self) === "running", "busy");
     await s.look();
@@ -458,6 +506,127 @@ describe("who hears of the checks", () => {
     expect(s.watching()).toBeUndefined();
   });
 
+  it.each(["pass", "failure", "user input"])("delivers the actual checks alongside pending worker and PR reports when safe (%s)", async scenario => {
+    const s = await setUp(60_000);
+    const { backend } = s.t;
+    const { id } = await backend.createAssistant({});
+    const status = { head: A, checks: "pending" as const, failed: [], running: 1, review: null, unresolved: 0 };
+    s.github.put("acme/app", { kind: "github-pr", number: 1, title: "Search", state: "open", status });
+    await backend.addLink(s.self, "acme/app#1", "implementing");
+    backend.watchThread(id, s.self, ["finished", "pr-ci"]);
+    s.checks(A, {});
+    expect((await s.call("watch_thread", { checks: "acme/app@" + A }, id)).error).toBe(false);
+    const outcome = scenario === "failure" ? FAILED : PASSED;
+    s.checks(A, outcome);
+    await s.look();
+    backend.sendMessage(s.self, "Ready at " + A, id);
+    await s.idle();
+    await waitFor(() => backend["watchDelivery"].gathering(id), "worker report pending");
+    if (scenario === "user input") {
+      backend.sendUserMessage(id, "Do not ship");
+      await waitFor(() => s.t.statusOf(id) === "idle", "direct turn");
+    }
+    s.github.setStatus("acme/app", 1, outcome);
+    await s.look();
+    expect(s.watching(id)).toBeUndefined();
+    expect(s.reports(id)[0]).toContain(scenario === "failure" ? "Checks failed" : "Checks passed");
+    await waitFor(() => s.t.statusOf(id) === "idle", "check turn finished");
+    // Fire the existing deadline if the batch still needs a turn.
+    backend["watchDelivery"]["sendWatchNews"](id);
+    await waitFor(() => s.t.statusOf(id) === "idle", "watch turns finished");
+    const rows = backend.getEvents(id).flatMap(({ event }) => event.kind === "user" ? event.watchUpdates ?? [] : []);
+    expect(rows).toHaveLength(3);
+    expect(rows).toContainEqual(expect.objectContaining({ id: s.self, status: "Finished", body: expect.stringContaining(A) }));
+    expect(rows).toContainEqual(expect.objectContaining({ id: s.self, rollup: { kind: "ci", ref: "acme/app#1", head: A } }));
+    expect(rows).toContainEqual(expect.objectContaining({ github: expect.stringContaining(A), warning: scenario === "failure" }));
+    expect(s.reports(id)).toHaveLength(scenario === "pass" ? 1 : 2);
+    expect(s.t.results(id)).toHaveLength(s.reports(id).length + Number(scenario === "user input"));
+    if (scenario === "pass") {
+      expect(s.reports(id)[0]).toMatch(/finished:.*Ready[^]*CI rollup passing[^]*Checks passed/);
+      const before = s.reports(id);
+      await s.restart();
+      await s.look();
+      expect(s.reports(id)).toEqual(before);
+      expect(s.watching(id)).toBeUndefined();
+    }
+  });
+
+  it("keeps the worker report on its timer if the combined check turn cannot start", async () => {
+    const s = await setUp(60_000);
+    const { backend } = s.t;
+    const { id } = await backend.createAssistant({});
+    backend.watchThread(id, s.self, ["finished"]);
+    expect((await s.call("watch_thread", { checks: "acme/app@main" }, id)).error).toBe(false);
+    s.checks(MAIN, PASSED);
+    await s.look();
+    const delivery = backend["watchDelivery"];
+    delivery.tellWatchers(s.self, { kind: "finished", lastReply: "Finding to investigate" });
+    const create = backend["createRunner"];
+    backend["createRunner"] = () => { throw new Error("No session"); };
+    try {
+      await s.look();
+    } finally {
+      backend["createRunner"] = create;
+    }
+    expect(s.reports(id)[0]).toContain("Finding to investigate");
+    expect(s.watching(id)).toHaveLength(1);
+    expect(delivery.gathering(id)).toBe(true);
+    const sent = vi.spyOn(FakeRunner.prototype, "send");
+    onTestFinished(() => { sent.mockRestore(); });
+    delivery["sendWatchNews"](id);
+    await waitFor(() => s.t.statusOf(id) === "idle", "worker report delivered");
+    await s.look();
+    expect(sent.mock.calls.map(([input]) => input.text)).toEqual([
+      expect.stringContaining("Finding to investigate"), expect.stringContaining("Checks passed"),
+    ]);
+    expect(s.watching(id)).toBeUndefined();
+  });
+
+  it("keeps both PR revisions when a queued report starts the next turn", async () => {
+    const s = await setUp(60_000);
+    const { backend } = s.t;
+    const { id } = await backend.createAssistant({});
+    const status = { head: A, checks: "pending" as const, failed: [], running: 1, review: null, unresolved: 0 };
+    s.github.put("acme/app", { kind: "github-pr", number: 1, title: "Search", state: "open", status });
+    await backend.addLink(s.self, "acme/app#1", "implementing");
+    backend.watchThread(id, s.self, ["pr-ci"]);
+    await s.look();
+    backend.sendUserMessage(id, "Follow this");
+    await waitFor(() => s.t.statusOf(id) === "idle", "assistant");
+    const release = holdNextTurn(s.t.runners.at(-1)!);
+    backend.sendUserMessage(id, "Check progress");
+    s.github.setStatus("acme/app", 1, PASSED);
+    await s.look();
+    backend["watchDelivery"]["sendWatchNews"](id);
+    expect(s.t.queued(id)).toEqual([expect.stringContaining(A)]);
+    s.github.setStatus("acme/app", 1, { head: B });
+    await s.look();
+    release();
+    await waitFor(() => s.t.statusOf(id) === "idle" && !s.t.queued(id).length, "watch turn finished");
+    expect(s.reports(id)).toHaveLength(1);
+    expect(s.reports(id)[0]).toContain(A);
+    expect(s.reports(id)[0]).toContain(B);
+    expect(s.reports(id)[0].indexOf(A)).toBeLessThan(s.reports(id)[0].indexOf(B));
+  });
+
+  it("leaves a direct status request in charge when checks join the assistant's turn", async () => {
+    const s = await setUp();
+    const { id } = await s.t.backend.createAssistant({ permissionMode: "auto" });
+    expect((await s.call("watch_thread", { checks: "acme/app@main" }, id)).error).toBe(false);
+    s.t.backend.sendUserMessage(id, "hello");
+    await waitFor(() => s.t.statusOf(id) === "idle", "assistant ready");
+    const runner = s.t.runners.at(-1)!;
+    const release = holdNextTurn(runner);
+    s.t.backend.sendUserMessage(id, "What's the status?");
+    s.checks(MAIN, PASSED);
+    await s.looks(2);
+    await s.reported(/Checks passed/, id);
+    const [input, , priority] = vi.mocked(runner.send).mock.calls[1];
+    expect(priority).toBe("next");
+    expect(input.origin).toBe("From Nimis: Automated input.");
+    release();
+  });
+
   it("reaches the assistant's fresh session, which hears of the watch, and needs a repository there", async () => {
     const s = await setUp();
     const { id } = await s.t.backend.createAssistant({ permissionMode: "auto" });
@@ -489,24 +658,124 @@ describe("alongside linked PRs", () => {
     expect(s.github.queries).toEqual([expect.objectContaining({ numbers: [7], commits: [MAIN] })]);
   });
 
-  it("keeps a thread open when its PR merges while it watches, even after the report", async () => {
+  async function endUnsuccessfully(s: Awaited<ReturnType<typeof setUp>>, stop: boolean) {
+    s.t.backend.sendMessage(s.self, stop ? "slow" : "fail");
+    if (stop) await s.t.backend.interruptThread(s.self);
+    await waitFor(() => s.t.statusOf(s.self) === (stop ? "idle" : "error"), "earlier turn ended");
+  }
+
+  function silenceReport(s: Awaited<ReturnType<typeof setUp>>) {
+    const runner = s.t.runners[0];
+    const send = runner.send.bind(runner);
+    vi.spyOn(runner, "send").mockImplementationOnce((input, uuid) => send({ ...input, text: "silent" }, uuid));
+  }
+
+  it("rechecks a finished PR without carrying an unmerged closure through checks", async () => {
+    const s = await setUp();
+    await s.t.backend.updateSettings({ autoLink: false });
+    s.github.put("acme/app", { kind: "github-pr", number: 7, title: "Seven", state: "open" });
+    await s.call("link", { target: "acme/app#7" });
+    await s.look();
+    await s.call("watch_thread", { checks: "main" });
+    s.github.setState("acme/app", 7, "closed");
+    await s.look();
+    expect(s.t.thread(s.self)!.links).toMatchObject([{ state: "closed" }]);
+    s.github.setState("acme/app", 7, "open");
+    s.checks(MAIN, PASSED);
+    await s.looks(2);
+    await s.reported(/Checks passed/);
+    await s.idle();
+    expect(s.t.thread(s.self)!.settledAt).toBeNull();
+  });
+
+  it.each(["warning", "warning then pass", "stop", "error", "both pass", "silent"])("rechecks a merge first seen after a report (%s)", async outcome => {
     const s = await setUp();
     s.github.put("acme/app", { kind: "github-pr", number: 7, title: "Seven", state: "open" });
     await s.call("link", { target: "acme/app#7" });
     await s.look();
     await s.call("watch_thread", { checks: "main" });
-    s.github.put("acme/app", { kind: "github-pr", number: 7, title: "Seven", state: "merged" });
+    const another = outcome !== "warning";
+    if (another) {
+      s.checks(B, { oid: B });
+      await s.call("watch_thread", { checks: B });
+    }
+    if (outcome === "stop" || outcome === "error") await endUnsuccessfully(s, outcome === "stop");
+    if (outcome === "silent") silenceReport(s);
+    const warning = outcome.startsWith("warning");
+    s.checks(MAIN, warning ? FAILED : PASSED);
+    await s.looks(2);
+    await s.idle();
+    expect(s.reports()[0]).toMatch(warning ? /Checks failed/ : /Checks passed/);
+    expect(!!s.t.store.finalReply(s.self, s.t.store.lastSuccessfulEnd(s.self))).toBe(outcome !== "silent");
+    s.github.setState("acme/app", 7, "merged");
     await s.look();
     expect(s.t.thread(s.self)!.links).toMatchObject([{ state: "merged" }]);
-    s.checks(MAIN, PASSED);
-    await s.looks(2);
-    await s.reported(/Checks passed/);
-    await s.idle();
-    await s.look();
-    expect(s.t.thread(s.self)!.settledAt).toBeNull();
-    expect((await s.call("settle_thread", { threadId: s.self })).error).toBe(false);
-    await waitFor(() => s.t.thread(s.self)!.settledAt !== null, "settled");
+    if (another) {
+      s.checks(B, { oid: B, ...PASSED });
+      await s.looks(2);
+      await s.idle();
+      expect(s.reports()[1]).toMatch(/Checks passed/);
+    }
+    expect(s.t.thread(s.self)!.settledAt !== null).toBe(outcome === "both pass");
   });
+
+  it.each(["pass", "fail", "cancel", "new input", "opt out", "default off", "same poll failure", "restart", "no reply", "prior failure", "prior stop", "restart after stop"])(
+    "rechecks a merge after the watch report (%s)", async outcome => {
+      const s = await setUp();
+      s.github.put("acme/app", { kind: "github-pr", number: 7, title: "Seven", state: "open" });
+      await s.call("link", { target: "acme/app#7" });
+      await s.look();
+      await s.call("watch_thread", { checks: "main" });
+      if (outcome === "prior failure" || outcome === "prior stop" || outcome === "restart after stop") {
+        await endUnsuccessfully(s, outcome !== "prior failure");
+      }
+      if (outcome === "restart after stop") {
+        await s.restart();
+        expect(s.t.store.stoppedSinceMessage(s.self)).toBe(true);
+      }
+      const fails = outcome === "fail" || outcome === "same poll failure";
+      if (outcome === "same poll failure") {
+        s.checks(MAIN, FAILED);
+        await s.look();
+      }
+      s.github.setState("acme/app", 7, "merged");
+      await s.look();
+      expect(s.t.thread(s.self)!.links).toMatchObject([{ state: "merged" }]);
+      expect(s.t.thread(s.self)!.settledAt).toBeNull();
+      if (outcome === "restart") await s.restart();
+      if (outcome === "opt out") {
+        s.t.backend.setAutoSettle(s.self, false);
+        s.t.backend.setAutoSettle(s.self, true);
+      }
+      if (outcome === "default off") {
+        await s.t.backend.updateSettings({ autoSettleMerged: false });
+        await s.t.backend.updateSettings({ autoSettleMerged: true });
+      }
+      if (outcome === "no reply") silenceReport(s);
+      if (outcome === "new input") {
+        s.t.backend.sendMessage(s.self, "Another assignment");
+        await s.idle();
+      }
+      if (outcome === "cancel") await s.call("unwatch_thread", { checks: "main" });
+      else {
+        s.checks(MAIN, fails ? FAILED : PASSED);
+        await s.looks(2);
+        await s.reported(fails ? /failed/i : /Checks passed/);
+        await s.idle();
+      }
+      await s.look();
+      if (outcome === "no reply") {
+        expect(s.t.store.lastTurnSucceeded(s.self)).toBe(true);
+        expect(s.t.store.listMessageEvents(s.self, 1)[0].event.kind).toBe("user");
+      }
+      const done = outcome === "pass" || outcome === "restart";
+      expect(s.t.thread(s.self)!.settledAt !== null).toBe(done);
+      expect(s.t.eventKinds(s.self).filter(k => k === "auto-settled")).toHaveLength(done ? 1 : 0);
+      if (!done) {
+        expect((await s.call("settle_thread", { threadId: s.self })).error).toBe(false);
+        await waitFor(() => s.t.thread(s.self)!.settledAt !== null, "settled");
+      }
+    });
 
   it("is named when the thread is settled at the user's request", async () => {
     const s = await setUp();

@@ -1,5 +1,6 @@
 import { type ReactNode, useEffect, useRef, useState } from "react";
 import type { TurnUsage } from "@shared/types";
+import { accountLabel, type AccountKey, accountProvider, type ProviderAccount } from "@shared/accounts";
 import { isProviderId, PROVIDER_IDS, type ProviderId, providerLabel } from "@shared/providers";
 import { CodexHistoryView } from "./CodexHistoryView";
 import { PrOutcomesView } from "./PrOutcomesView";
@@ -24,7 +25,7 @@ import {
   type UsageMeasure,
   type UsageSummary,
   type UsageTotal,
-  usageMeasures,
+  accountHistory,
 } from "./usageHistory";
 
 /** A provider's own history, or what merged PRs took with either. */
@@ -87,7 +88,7 @@ function useHistory<T>(provider: HistoryTab, load: (since: number) => Promise<T>
       // A paired device that reconnects may have missed some.
       if (e.type === "resync" || (e.type === "thread-updated" && (provider === "prs" || e.thread.provider === provider))) later();
       if (e.type === "thread-deleted" || e.type === "projects-changed") later();
-      if (provider === "codex" && (e.type === "codex-tokens-updated" || (e.type === "usage-updated" && e.provider === provider))) later();
+      if (provider === "codex" && (e.type === "codex-tokens-updated" || (e.type === "usage-updated" && accountProvider(e.account) === provider))) later();
     });
     timer = setTimeout(refresh, 0);
     return () => {
@@ -100,12 +101,13 @@ function useHistory<T>(provider: HistoryTab, load: (since: number) => Promise<T>
 }
 
 interface HistoryProps {
+  accounts: ProviderAccount[] | undefined;
   provider: HistoryTab;
   onProviderChange: (provider: HistoryTab) => void;
   onOpenThread: (threadId: string) => void;
 }
 
-export function UsageHistoryView({ provider, onProviderChange, onOpenThread }: HistoryProps) {
+export function UsageHistoryView({ accounts, provider, onProviderChange, onOpenThread }: HistoryProps) {
   useMinuteTick();
   const [days, setDays] = useState<number>(HISTORY_RANGES[0]);
   return (
@@ -126,15 +128,15 @@ export function UsageHistoryView({ provider, onProviderChange, onOpenThread }: H
           ))}
         </ToggleGroup>
       </div>
-      {provider === "prs" ? <PrHistory days={days} /> : provider === "codex" ? <CodexHistory days={days} onOpenThread={onOpenThread} /> : <ClaudeHistory days={days} onOpenThread={onOpenThread} />}
+      {provider === "prs" ? <PrHistory days={days} /> : provider === "codex" ? <CodexHistory accounts={accounts} days={days} onOpenThread={onOpenThread} /> : <ClaudeHistory accounts={accounts} days={days} onOpenThread={onOpenThread} />}
     </>
   );
 }
 
-function CodexHistory({ days, onOpenThread }: Pick<HistoryProps, "onOpenThread"> & { days: number }) {
+function CodexHistory({ accounts, days, onOpenThread }: Pick<HistoryProps, "accounts" | "onOpenThread"> & { days: number }) {
   const [chosen, setChosen] = useState<string>();
   const [history, waiting] = useHistory("codex", window.nimis.getCodexHistory, dayStart(Date.now(), days - 1));
-  return !history ? waiting : <CodexHistoryView onOpenThread={onOpenThread} history={history} days={days} chosen={chosen} onChoose={setChosen} />;
+  return !history ? waiting : <CodexHistoryView accounts={accounts} onOpenThread={onOpenThread} history={history} days={days} chosen={chosen} onChoose={setChosen} />;
 }
 
 function PrHistory({ days }: { days: number }) {
@@ -146,11 +148,12 @@ async function loadClaude(since: number): Promise<TurnUsage[]> {
   return (await window.nimis.getUsageHistory(since)).filter((turn) => turn.provider === "claude");
 }
 
-function ClaudeHistory({ days, onOpenThread }: Pick<HistoryProps, "onOpenThread"> & { days: number }) {
-  const [turns, waiting] = useHistory("claude", loadClaude, dayStart(Date.now(), Math.max(...HISTORY_RANGES) - 1));
+function ClaudeHistory({ accounts, days, onOpenThread }: Pick<HistoryProps, "accounts" | "onOpenThread"> & { days: number }) {
+  const [all, waiting] = useHistory("claude", loadClaude, dayStart(Date.now(), Math.max(...HISTORY_RANGES) - 1));
   const [chosen, setChosen] = useState<string | null>(null);
-  if (!turns) return waiting;
-  const measures = usageMeasures(turns);
+  const [pickedAccount, setAccount] = useState<AccountKey>();
+  if (!all) return waiting;
+  const { used, account, turns, limits, measures } = accountHistory(all, pickedAccount);
   const measure = measures.find((m) => measureKey(m) === chosen) ?? measures[0];
   const now = Date.now();
   const summary = summarizeUsage(turns, measure, days, now);
@@ -158,6 +161,15 @@ function ClaudeHistory({ days, onOpenThread }: Pick<HistoryProps, "onOpenThread"
   return (
     <>
       <div className="flex flex-wrap items-center gap-2">
+        {used.length > 1 && (
+          <Select value={account ?? "all"} onValueChange={(v) => setAccount(v === "all" ? undefined : (v as AccountKey))}>
+            <SelectTrigger size="sm" aria-label="Account"><SelectValue /></SelectTrigger>
+            <SelectContent>
+              <SelectItem value="all">All accounts</SelectItem>
+              {used.map((key) => <SelectItem key={key} value={key}>{accountLabel(key, accounts)}</SelectItem>)}
+            </SelectContent>
+          </Select>
+        )}
         <Select value={measureKey(measure)} onValueChange={setChosen}>
           <SelectTrigger size="sm" className="ml-auto" aria-label="Measure">
             <SelectValue />
@@ -179,7 +191,7 @@ function ClaudeHistory({ days, onOpenThread }: Pick<HistoryProps, "onOpenThread"
           </span>
         </div>
         <DayChart summary={summary} measure={measure} now={now} />
-        <p className="mt-3 text-xs text-muted-foreground">{measureNote(measure, summary, measures.length > 1)}</p>
+        <p className="mt-3 text-xs text-muted-foreground">{measureNote(measure, summary, limits, !account && used.length > 1)}</p>
       </Card>
       {summary.total.turns > 0 && (
         <>
@@ -208,9 +220,9 @@ function ClaudeHistory({ days, onOpenThread }: Pick<HistoryProps, "onOpenThread"
 }
 
 /** `limits`: there are limits to pick instead of cost, so the turns were on a plan. */
-function measureNote(measure: UsageMeasure, summary: UsageSummary, limits: boolean): string {
+function measureNote(measure: UsageMeasure, summary: UsageSummary, limits: boolean, allAccounts: boolean): string {
   if (measure.kind === "cost") {
-    const plan = limits ? " On a claude.ai plan, turns use your plan's limits instead; pick a limit above to see an estimate of that." : "";
+    const plan = limits ? ` On a claude.ai plan, turns use your plan's limits instead; pick ${allAccounts ? "an account" : "a limit"} above to see an estimate of that.` : "";
     return `What each turn cost at API list prices, as Claude Code reports it.${plan} Naming threads isn't counted.`;
   }
   const left = summary.unestimated ? ` ${count(summary.unestimated, "turn")} in this range had no estimate (from before Nimis had learned enough, or on an API key) and aren't counted.` : "";

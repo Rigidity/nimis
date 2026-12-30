@@ -29,6 +29,18 @@ A thread's permission mode sets the limits:
 
 Claude Code or Codex may still ask before a tool runs, whatever Nimis allows.
 
+In **Plan**, Claude Code and Codex skip the ordinary permission prompt for the main agent to:
+
+- Check thread status and active tasks it can already see, including on linked computers.
+- Read the dashboard, share results and suggest work. Choosing a result button sends its visible text back to that thread. Starting a suggestion creates a new thread. Posting the card does neither.
+- Update or close its own questions and choices, or withdraw its own results and suggestions. New questions still stop for your answer in the thread.
+- Read and edit its own checklist and set its own title. Clearing a title can use the naming model and still needs the usual permission.
+- Watch or stop watching CI with `checks` alone. The update can wake the same thread and spend usage. Watching a thread or delegating paid PR follow-up gets no exemption.
+
+Results, suggestions and checklists don’t sync to other desktops. A phone paired with the computer running the thread can show its dashboard and assistant checklists. Eligible questions and choices still appear on the [linked computer](dashboard.md#linked-computers) that started the thread.
+
+These Plan permissions don’t allow project edits, marking a PR ready or approving a tool. Explicit ask rules, hooks and safety checks still apply. An older Claude Code that cannot identify the built-in Nimis server still prompts.
+
 These rules hold in every mode:
 
 - **A thread can't hand out more than it has.** Threads it starts and schedules it makes run at its own permission mode or lower.
@@ -95,9 +107,9 @@ The other requests in the table ignore this setting.
 | [Schedule work](#schedules) | `list_schedules`, `preview_schedule`, `create_schedule`, `update_schedule`, `set_schedule_paused`, `run_schedule_now`, `delete_schedule` | Its own schedules. Others: when you ask, except `run_schedule_now` |
 | [Take turns at builds](#build-slots) | `request_slot`, `release_slot`, `list_slots`, `prioritize_slot` | Outside Bypass, moving a request to the front or releasing another thread's slot asks you, unless you asked for it |
 | Track tasks | `list_checklist`, `edit_checklist` | Its own [checklist](assistant.md#checklists-and-thread-instructions) only |
-| [Add to the dashboard](dashboard.md) | `mark_ready`, `share_outcome`, `suggest_work` | Which of its own and its workers' PRs are ready for you, with a note, and results with one to four next steps you can send back to their thread. Results without a next step stay in chat. Up to five suggestions at once. This computer only |
+| [Add to the dashboard](dashboard.md) | `mark_ready`, `share_outcome`, `suggest_work` | Which of its own and its workers' PRs are ready for you, with a note, or [reviewed while CI still runs](dashboard.md#what-it-lists), and results with one to four next steps you can send back to their thread. Use `experience` for hands-on results, with a shared `group` for related options, `combined` for a joint session and `seconds` only when known. A safe `image` from the current turn can illustrate it. Results without a next step stay in chat. Up to five suggestions at once. Writes stay here. Ready PRs also appear on linked dashboards |
 | Reach you | `notify_user`, [`wake_user`](assistant.md#wake-up-alarms) | Needs phone notifications or wake-up alarms set up |
-| [Ask on your dashboard](#asking-on-your-dashboard) | `ask_user`, `list_dashboard`, `close_item` | Its own items, and closing those of threads it coordinates. This computer only |
+| [Ask on your dashboard](#asking-on-your-dashboard) | `ask_user`, `list_dashboard`, `close_item` | Its own items, and closing those of threads it coordinates here. With scope `all`, also lists ready PRs on linked computers sharing control |
 | [Settings and themes](#settings-and-themes) | `change_settings`, `get_themes`, `change_theme` | Changes: when you ask |
 | [Propose assistant changes and worker roles](assistant.md#proposals) | `propose_assistant_settings`, `propose_worker_role` | Outside Bypass, you review them first |
 | Check usage | `get_usage` | |
@@ -127,8 +139,8 @@ Two labels matter when reading:
 ## Starting and steering threads
 
 - **Starting:** nothing from the conversation is passed along, so the prompt has to say everything the new thread needs. It gets its own worktree unless the project's default or the agent says otherwise.
-- **Messaging:** a message to a busy thread waits in its queue. With `delivery: "steer"` it goes into the running turn when possible, and with `"idleOnly"` it's sent only if the thread is idle with nothing queued. An agent reads a steered message only between steps. When Claude Code is known to be waiting for a command or sub-agent, the receipt says the message probably hasn't been read. A receipt without that doesn't mean it has. If a stop [left it unread](conversations.md#messages-a-stop-left-unread), `get_thread`, `get_events` and `search_thread` mark it `notRead: true`, with `sendingAgain: true` while it waits in the queue to be sent again and `sentAgain: true` once it was. Whether it waits isn't shown for an assistant. A sender on this computer that watches the thread is told with the news that it stopped, unless it did the stopping itself. Both deliveries reach only threads with the sender's permissions or lower, unless you ask.
-- **Watching:** the watcher hears when a thread finishes, fails, is stopped, needs input or has PR news. It can also hear once about [a branch's or commit's checks](github.md#watch-a-branch-or-commit), such as `main` after a merge. News arrives after the watcher's own turn, and can start a paid one.
+- **Messaging:** a message to a busy thread waits in its queue. With `delivery: "steer"` it goes into the running turn when possible, and with `"idleOnly"` it's sent only if the thread is idle with nothing queued. An agent reads a steered message only between steps. When Claude Code is known to be waiting for a command or sub-agent, the receipt says the message probably hasn't been read. A receipt without that doesn't mean it has. If the turn ended before the agent [read it](conversations.md#messages-a-stop-left-unread), `get_thread`, `get_events` and `search_thread` mark it `notRead: true`, with `sendingAgain: true` while it waits in the queue to be sent again and `sentAgain: true` once it was. Whether it waits isn't shown for an assistant. A sender on this computer that watches the thread is told with the news that it stopped, unless it did the stopping itself. Both deliveries reach only threads with the sender's permissions or lower, unless you ask.
+- **Watching:** the watcher hears when a thread finishes, fails, is stopped, needs input or has PR news. It can also hear once about [a branch's or commit's checks](github.md#watch-a-branch-or-commit), such as `main` after a merge. News arrives after the watcher's own turn, and can start a paid one. While it works, results of checks it asked about, and of CI on the PR its turn is about, arrive in that turn.
 - **Past the usage stop:** when you ask, `overrideUsageStop` starts one turn anyway. The stop itself stays on.
 - **Plain text:** messages and prompts from agents are sent as written. An @-mention doesn't attach its file, and a command such as `/review` doesn't run.
 
@@ -145,6 +157,8 @@ While it's on, an agent that starts a thread says whether the task is simple or 
 
 If no choice has room, Nimis runs the closest one that still can: one under the usage stop first, then the one with the most left. It never uses a model whose limit is used up, or a provider that's stopped, turned off or not installed. A complex task never gets a simple choice. Usage that's missing or over 3 hours old doesn't change the order, unless it already showed too much use.
 
+With [several accounts](accounts.md), room means room on the account the worker would run on. Agents can't pick or change accounts. One that edits a schedule you picked an account for keeps it, and is refused if the change wouldn't fit that account. One whose own work stays on an account can't rewrite the prompt of a schedule that starts threads on another, or make a schedule start them there.
+
 An agent can name a model, effort or provider itself, within your limits. That choice runs even when it's ahead of the week. At the usage stop, or if it can't run, Nimis uses the task's choices instead.
 
 While it's on, an agent can also change the model or effort of an idle worker it started, to any you allow. This doesn't check usage. Nimis doesn't record who picked a thread's model, so tell the assistant if a worker should keep the one you chose.
@@ -157,17 +171,17 @@ An agent can schedule work in any project. It sees every schedule in the project
 
 - **Limits:** a run never gets more permissions than the thread that made the schedule, and is skipped once that thread is settled or deleted. Recurring runs can spend usage while you're away.
 - **Times** follow the computer's time zone, which can differ from your phone's. `preview_schedule` shows the exact local time first.
-- **Where it runs:** a new thread each time, or an existing one, which has to be idle with an empty queue.
+- **Where it runs:** a new thread each time, or an existing one. Timed messages queue once when busy and respect queue pauses. Nimis checks access again before sending queued work. Editing the task or deleting the schedule can hold a queued message for review. Remove the old message and resume the queue.
 - **Missed runs:** if Nimis was closed at the time, a schedule runs once when it's back, not once per missed time.
-- **Run now** works for ordinary schedules the thread made, even paused ones, and leaves the next time as it was.
+- **Run now** works for schedules the thread manages, including paused schedules and assistant follow-ups. It checks the same conditions, can queue a message, and leaves the next time and pause state unchanged.
 
 ### Assistant follow-ups
 
 These are schedules that go through an assistant (`primaryId`). A follow-up reports to the assistant, messages a thread or starts a worker.
 
-- **It waits** until the assistant, and the thread it follows if there is one, are ready. It can also wait for that thread to need attention, or for a usage limit to reset.
+- **Once when idle** waits for both conversations to be idle with empty queues. Timed follow-ups can run while either is busy. Snoozes, a usage stop or a requirement for attention can still hold delivery.
 - **It pauses** if the thread that made it is settled, or if the last turn of that thread, the assistant or the followed thread failed or was stopped, including by the usage stop. Reopen or continue that thread, then resume the follow-up.
-- **It also pauses** if the assistant's provider has changed, or the permission mode of the assistant or the followed thread. Ask an agent to update the follow-up and resume it. After a change of browser profile or folder, it needs a new schedule.
+- **It follows provider switches** and accepts lower permissions within the assistant’s current limit. Higher permissions pause it. Ask an agent to update the follow-up and resume it. After a change of browser profile or folder, it needs a new schedule.
 - **Model and usage:** reports to the assistant and new workers use the assistant's current model and effort. A message to a thread uses that thread's own.
 
 ### What a schedule sends
@@ -187,10 +201,10 @@ Several full builds or test runs at once can slow the computer down. Turn on **S
 - While memory is short, Nimis gives out fewer slots than you allow. It keeps 4 GB for each run, less the estimated memory use of commands started since it got the slot, and lets another start only when 4 GB more is free and the system hasn't said memory is short in the last 30 seconds. With no slot in use, one run can go however little is free, unless the system said memory was critically short in those 30 seconds. On a Mac, Nimis estimates command sizes from resident memory, which can include mapped files and leaves out compressed or swapped memory. A request held back for this shows "waiting for memory" in `list_slots`. If Nimis hasn't been able to read memory for 30 seconds, it goes by your limit alone.
 - With more than one slot, each agent is told how many parallel jobs to use, based on its share of the processor cores. Sessions also start with that as the default for Cargo, Rust's own test runner and nextest (`CARGO_BUILD_JOBS`, `RUST_TEST_THREADS` and `NEXTEST_TEST_THREADS`), so it holds for builds started without a slot too. A command can still ask for another number, such as `cargo build -j 8`. A limit already set in your environment or in Cargo's or nextest's settings stays as it is. Nimis looks for those in your Cargo folder, the thread's folder, those above it and those directly inside it, but not deeper or in files they include. Builds in your own terminal aren't affected, and neither are worktree setup scripts or side chats. A session keeps the number it started with if you change how many slots there are.
 - If no slot is free within 30 seconds, the agent keeps its place in line and carries on with other work. It gets a slot when it asks again, and until then others can go ahead of it, so no slot sits idle.
-- An agent that asks again waits until it gets a slot. A message you steer in ends that wait so the agent can read it. If a sub-agent is the one waiting, the main agent may still have to wait for the sub-agent to finish.
+- An agent that asks again waits until it gets a slot. A message you steer in ends that wait so the agent can read it. If a sub-agent is the one waiting, the main agent may still have to wait for the sub-agent to finish. A message [queued for the end of the turn](conversations.md#messages-that-wait-for-a-turn-to-end) ends the wait too, but not that of a background sub-agent or of any Codex sub-agent. The thread keeps its place.
 - A slot can name something only one thread may use at a time, such as `"ios-simulator"` or `"port 5173"`.
 - Threads you started or are talking to go first. Others move up after waiting 10 minutes.
-- Nimis frees a thread's slot when its turn ends, unless a background task it started after getting the slot, or a background sub-agent, is still running. A thread still waiting gives up its place too, unless a background sub-agent is still running or you stopped the turn. After a stop it keeps the place for your next message, for as long as its session stays open.
+- Nimis frees a thread's slot when its turn ends, unless a background task it started after getting the slot, or a background sub-agent, is still running. A thread still waiting gives up its place too, unless a background sub-agent is still running, you stopped the turn or a queued message goes next. It then keeps the place through the turns that follow, for as long as its session stays open.
 - A restart frees every slot. A resumed thread is told to ask again.
 - Slots rely on agents asking. Nimis doesn't stop a build started without one, and limits only how many jobs Rust builds use. It also can't see a command detached with `&` or `nohup`, and doesn't count one a sub-agent runs on its parent's slot. The slot may then last until the turn ends, or be freed too soon by the agent's next command of 5 seconds or longer. When you move a Claude command to the background, Nimis may not see it end, and the slot lasts until it's released or the turn ends.
 - A freed slot is reported to the agent that asked for it. Codex sub-agents can't be told, so their main agent is.
@@ -222,9 +236,11 @@ Each linked computer keeps its own settings and themes, so these tools change on
 
 **Snoozing** a thread holds its notifications but doesn't stop its work. It can last up to 365 days. Waking a thread, or giving it an earlier time, can let held work start and spend usage. For “snooze these PRs until tomorrow”, the agent finds the thread implementing each PR and asks you if there's more than one, or if a thread also covers other PRs. See [what snoozing holds](github.md#snoozing-a-thread).
 
-**Settling** archives a thread. An agent can't settle one with work pending, an open PR or an active schedule, unless you ask it to settle another thread. Even then, running work has to be stopped first. PRs, issues and schedules stay as they are.
+**Settling** archives a thread. With `settle_thread`, an open PR, pending work or an active delegated schedule keeps the thread active unless you ask the agent to settle another thread. Even then, running work has to be stopped first. PRs, issues and schedules stay as they are.
 
-`complete_worker` is for a worker's finished assignment that the lead has reviewed. Nimis checks it again after the lead's report, then settles the worker if nothing is left.
+At handoff or on a later update, compare the assignment and final report in the full `get_thread` result. Check the history for remaining commitments. If the work is complete, use its `completionToken` with `complete_worker` before reporting back. A one-off PR review can finish while the PR stays open. Automatic re-review, open implementation work and outstanding decisions keep the thread active.
+
+This works for direct, single-turn assignments in a worktree or local folder, including on a linked computer. Nimis checks again after the lead reports. A restart or another assignment ends eligibility. To keep a worker active, turn off **Settle when PRs are done** in its thread menu, even for tasks without a PR.
 
 ## Asking on your dashboard
 
@@ -237,12 +253,22 @@ Whether an agent stops, asks here or decides cheap things itself is [your choice
 - **Your answer reaches the agent as a message**, with your words marked as yours. If the agent is working, it gets it during the turn when its provider allows, or next in its queue. If its thread is gone, the thread that coordinates it gets the answer. If there's none, you can start a new thread with it.
 - **An answer isn't permission.** It approves no tool or permission request, and lifts no pause, usage limit or snooze on other work.
 - **Agents can't answer for you.** With `close_item`, an agent can withdraw its question, close a choice it has redone as you asked, or record what you told it in chat. For that it has to quote whole sentences from your own messages, and you can bring the question back.
-- **A thread with an unanswered question isn't finished.** It doesn't settle by itself, and other agents can't settle it unless you ask. Choices made for now don't hold it. One leaves your dashboard a week after its PR merges or closes or, if it has no PR, after its thread is settled.
+- **A thread with an unanswered question isn't finished.** It doesn't settle by itself, and other agents can't settle it unless you ask. An open choice made for now also prevents automatic settlement. One leaves your dashboard a week after its PR merges or closes or, if it has no PR, after its thread is settled.
 - **Limits.** A thread can have three questions and three choices made for now open at once. An assistant can have twelve of each.
 
-`ask_user` and `close_item` don't ask for permission first, because they only save text in Nimis and send messages between your threads. They still ask from a subagent, in Plan mode, and when a rule of yours or a safety check says so. In Plan mode, `ask_user` can only update a question that's already on the dashboard, such as to reply when you ask something back. The agent asks you anything new directly.
+An agent can illustrate the question and each choice with one image. Tap or click a preview to enlarge it without choosing an answer. For a large screenshot, choose Actual size to scroll through the details, then Fit to see the whole image. Close it with Close or Escape. Images appear on the computer running the thread and its paired phones. Linked desktops get no previews. Images stay with the thread that supplied them. After a handoff, or if an image is unavailable, the card can show its description instead.
 
-The dashboard covers threads on this computer. Agents can't ask through it for threads on [linked computers](linked-devices.md), which have dashboards of their own. While any thread is hidden from them, or once you've deleted a hidden one, a thread you start with an answer or from a suggestion is hidden too, because its title says what was asked or suggested. It stays hidden until you show it.
+Pass `image` on the question or an option, for example `{"source":"attachment","number":1,"alt":"The blue button says Ship"}`. Only the main agent can add images. Count images from 1 in order, either those attached as images to the message that started this turn (`attachment`) or those returned by the agent's own completed tools since that message (`tool`, such as browser screenshots). Attachments on follow-ups sent into a running turn, paths, URLs and images from other threads aren't accepted. Only use images safe to share on the dashboard. Keep the question and choices understandable without them. Updating a question replaces its images, so omit them to remove them.
+
+In a new Codex session and subsequent turns on the same connection, finish the `view_image` call first. When using `functions.exec`, return each image with `image(...)` and wait for the result before calling `ask_user` separately. Count the images in the order returned, once each. Nimis holds these outputs for this turn only (PNG, JPEG, GIF or WebP up to 8 MB each, 20 MB of encoded images per turn). Only selected previews are saved with the thread. This is separate from optional gallery copies. After a restart or reconnect, Codex can resume an assistant or ordinary thread without returning local image data to Nimis. Forks can have the same limitation. A new turn on that connection still supplies only paths. Without wrapper outputs, Nimis refuses uncertain tool numbers, including nested screenshots. Use a starting message attachment, take a direct screenshot outside the wrapper in a fresh turn if available, or leave the image off. Markdown in question fields is plain text.
+
+`ask_user` and each question in `list_dashboard` report `images.question` and `images.options` in the stored option order. Each position says `none`, `saved` (a file is present on the owner) or `unavailable` (a reference remains but its file is missing). This cannot confirm display on any device. The list covers questions on this computer. Only work started from a linked desktop can send open questions back to that desktop under [the sharing rules](linked-devices.md).
+
+`ask_user` and `close_item` don't ask for permission first, because they work with text and images already returned to the thread or attached to its message, and send messages between your threads. Selected dashboard images are saved with the thread even if automatic gallery saving is off. Removing a preview from a card leaves its file until the thread is deleted. The exemption excludes subagents, explicit ask rules, hooks and safety checks. In Plan, `close_item` is limited to the thread's own questions, choices, results and suggestions. In Plan mode, `ask_user` can only update a question that's already on the dashboard, such as to reply when you ask something back. The agent asks you anything new directly.
+
+Before telling you a PR is ready, an agent must make sure it's on the dashboard. For a linked worker, `list_dashboard` with scope `all` includes `linkedReady` with the computer, PR and worker ID on online control links. Only the worker or a coordinator on its computer can mark it. Ask that worker to use `mark_ready` if needed. Don't link its PR to a different thread to put it on the dashboard. A passing CI reminder requests a decision and grants no additional authority.
+
+Agents manage dashboard questions on the computer running their thread. For work started from a [linked computer](dashboard.md#linked-computers), you can also answer there when sharing is available. While any thread is hidden from them, or once you've deleted a hidden one, a thread you start with an answer or from a suggestion is hidden too, because its title says what was asked or suggested. It stays hidden until you show it.
 
 ## The browser
 

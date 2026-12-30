@@ -2,13 +2,16 @@ import { ROUTINE_UPDATES } from "@shared/attention";
 import { notificationOrigin } from "@shared/notificationOrigin";
 import { signsBuild } from "@shared/packageSeal";
 import { ChevronRight, Plus, X } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
+import { Fragment, useEffect, useRef, useState } from "react";
+import { accountsOf } from "@shared/accounts";
 import {
   CLEANUP_DELAYS,
   DEFAULT_SNOOZE_MINUTES,
   snoozeLabel,
   BYPASS_ASKS,
   RELAUNCH_POLICIES,
+  COMPOSER_ACTIONS,
+  SUGGESTED_REPLIES,
   VOICE_MODELS,
   type Project,
   type ProviderUsage,
@@ -42,11 +45,14 @@ import { useLoadOnce } from "./firstLoad";
 import { LoadFailure } from "./LoadFailure";
 import { findSettings, SETTINGS_SECTIONS, type SettingsSection, type ShowSetting } from "./settingsIndex";
 import { SettingsSearch } from "./SettingsSearch";
+import { ProviderAccounts } from "./ProviderAccounts";
+import { remoteClient } from "./sidebarLayout";
 import { settingOn, showSetting } from "./showSetting";
 import { githubState, reReviewRules } from "./linkView";
 import { PR_PROBLEMS, type PrProblemsChoice, prProblemsChoice, prProblemsPatch } from "./prProblems";
+import { accountStopped } from "./accountUsage";
 import { defaultAssistantHome } from "./assistantHome";
-import { AssistantCard, GlassesCard, PhoneNotificationsCard, VoiceShortcutCard } from "./Assistant";
+import { AssistantCard, GlassesCard, HubCard, PhoneNotificationsCard, VoiceShortcutCard } from "./Assistant";
 import { CUSTOM_APP, openAppOptions } from "@shared/openIn";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
 import { Autosave, settingGroup, useEdits } from "./settingsDraft";
@@ -299,7 +305,7 @@ export function SettingsView({
         return (
           <>
             <Heading>Providers</Heading>
-            <ProvidersCard draft={draft} set={set} />
+            <ProvidersCard draft={draft} set={set} usage={usage} remote={remoteClient(desktops.state)} />
             <Heading>New threads</Heading>
             <Card className="gap-0 py-0">
               <SettingRow title="Model">
@@ -314,6 +320,23 @@ export function SettingsView({
             </Card>
             <Heading>Questions</Heading>
             <QuestionSettings value={draft.questionModes} onChange={(v) => set("questionModes", v)} />
+            <Heading>Message box</Heading>
+            <Card className="gap-0 py-0">
+              <SettingRow id="assistant-action" title="Messages to running assistants" description="Steer adds to the current turn when possible. Queue waits for a separate turn.">
+                <OptionSelect id="assistant-action" label="Messages to running assistants" options={COMPOSER_ACTIONS} value={draft.assistantAction} onChange={(v) => set("assistantAction", v)} />
+              </SettingRow>
+              <SettingRow id="worker-action" title="Messages to running workers" description="Includes threads you start. Use Enter on desktop or Ctrl/Command+Enter on touch screens. Option/Alt+Enter uses the other action when available.">
+                <OptionSelect id="worker-action" label="Messages to running workers" options={COMPOSER_ACTIONS} value={draft.workerAction} onChange={(v) => set("workerAction", v)} />
+              </SettingRow>
+              <SettingRow
+                id="suggest-replies"
+                title="Suggest replies"
+                description="Each Claude Code suggestion uses your plan or API credits. Choose Interactive threads for threads you start, or All threads to include agents and schedules."
+                details="Tab or → puts a suggestion in the empty message box to edit. Escape dismisses it. New sessions use your choice. Interactive mode skips scheduled turns, automatic recovery notes and threads without a recorded user start. Turning this off hides suggestions immediately, but enabled sessions can keep generating them and using credits until they end, even on scheduled turns. Assistants and Codex don’t show suggestions."
+              >
+                <OptionSelect id="suggest-replies" label="Suggest replies" options={SUGGESTED_REPLIES} value={draft.suggestReplies} onChange={(v) => set("suggestReplies", v)} />
+              </SettingRow>
+            </Card>
             <Heading>Apps and startup</Heading>
             <Card className="gap-0 py-0">
               <OpenAppSetting target="editor" draft={draft} set={set} />
@@ -323,7 +346,7 @@ export function SettingsView({
                 title="Resume interrupted threads"
                 description="Continue active threads when Nimis reopens. Resumed turns use your plan or API credit."
                 details={
-                  <p>This includes threads waiting on background tasks that stopped when Nimis quit. They resume one at a time without a new message, and wait while this computer is busy. If Nimis stops unexpectedly twice within an hour, they wait for you instead.</p>
+                  <p>This includes threads waiting on background tasks that stopped when Nimis quit. Nimis resumes one thread every 3 seconds and pauses while memory is low. After an unexpected stop, it waits at least 2 minutes before the second thread. If Nimis stops unexpectedly twice within an hour, they wait for you instead.</p>
                 }
                 compact
               >
@@ -457,7 +480,7 @@ export function SettingsView({
               details={<>
                 <p>A PR’s status stays visible whatever you choose.</p>
                 <p><strong>Fixing conflicts</strong> takes up to three paid turns per conflict with the base branch, with the thread’s own permissions, even while the PR awaits review. Assistants and threads in Plan mode don’t get any. Pause or resume it for one PR from the PR’s menu. Stopping a thread pauses it there, in threads it started and on PRs it follows. Your next message there that isn’t a stop, even a question, resumes it, except in threads stopped on their own, on PRs it only follows and on PRs you paused yourself. Turning it off prevents future attempts. Stop a running turn separately.</p>
-                <p><strong>Telling threads</strong> sends the thread a message, which starts a turn, when checks fail, a reviewer requests changes or new review comments arrive. It covers PRs opened from the thread’s branch or marked as implementing. A thread that started another can set a paid follow-up budget for its PR instead, three turns by default, which works even when this is off. Send that thread new instructions to cancel it.</p>
+                <p><strong>Telling threads</strong> sends the thread a message, which joins its turn or starts one, when checks fail, a reviewer requests changes or new review comments arrive. It covers PRs opened from the thread’s branch or marked as implementing. A thread that started another can set a paid follow-up budget for its PR instead, three turns by default, which works even when this is off. Send that thread new instructions to cancel it.</p>
               </>}
             >
               <OptionSelect<PrProblemsChoice> id="pr-problems" label="PR problems" options={[...PR_PROBLEMS]} value={prProblemsChoice(draft)}
@@ -508,12 +531,12 @@ export function SettingsView({
                 title="Stop a provider's work near its weekly limit"
                 description={
                   onPlan
-                    ? "Stops that provider's threads and starts none of its work until the limit resets. Only the main weekly limit counts for Codex. Other providers' threads carry on. If usage is already past it, work stops immediately."
+                    ? "Stops the threads on that provider's account and starts none of its work until the limit resets. Only the main weekly limit counts for Codex. Other providers and other accounts carry on. If usage is already past it, work stops immediately."
                     : "Available after a thread reports subscription usage. API keys don’t report plan limits."
                 }
                 details={
                   onPlan &&
-                  "Each provider's threads stop, sub-agents and all, and none of its work starts (your messages, agents' messages and threads, and names and summaries if its model writes them) until its limit resets or you raise or turn off this setting. Usage is reported in whole points, so it can stop a point late."
+                  "The account's threads stop, sub-agents and all, and none of its work starts (your messages, agents' messages and threads, and names and summaries if its model writes them) until its limit resets or you raise or turn off this setting. Usage is reported in whole points, so it can stop a point late."
                 }
               >
                 <OptionSelect
@@ -531,7 +554,7 @@ export function SettingsView({
                 </Button>
               </SettingRow>
             </Card>
-            <WorkerModelsCard rules={draft.workerModels} providers={draft.providers} usage={usage} stopPercent={draft.usageStopPercent} onChange={(v) => set("workerModels", v)} />
+            <WorkerModelsCard rules={draft.workerModels} providers={draft.providers} accounts={settings.accounts} usage={usage} stopPercent={draft.usageStopPercent} onChange={(v) => set("workerModels", v)} />
             <Card className="gap-0 py-0">
               <SettingRow
                 id="build-slots"
@@ -706,25 +729,30 @@ export function SettingsView({
                 <Checkbox id="hide-from-computers" checked={draft.hideFromComputers} onCheckedChange={(v) => set("hideFromComputers", v === true)} />
               </SettingRow>
             </Card>
+            <Heading>Ask the assistant</Heading>
             {threads.some(t => t.assistant) && (
               <>
-                <Heading>Ask the assistant</Heading>
                 <VoiceShortcutCard recipient={assistantRecipient} />
-                <GlassesCard recipient={assistantRecipient}>
+                <GlassesCard recipient={assistantRecipient} />
+              </>
+            )}
+            <HubCard recipient={assistantRecipient}>
+              {({ glasses, hub }) => (glasses || hub) && (
+                <Card className="gap-0 py-0">
                   <SettingRow
                     id="glasses-phone-replies"
                     title="Copy glasses replies to your phone"
                     description={glassesPhoneBlocked
-                      ?? "Send an ntfy notification for replies shown on the glasses. Late replies are sent either way."}
+                      ?? "Send an ntfy notification for replies to “Hey Even” and “Hey Nimis”. Late replies are sent either way."}
                     details="Copies use the title “Nimis”. To hear them on AirPods, enable Announce Notifications for ntfy on your iPhone."
                     compact
                   >
                     <Checkbox id="glasses-phone-replies" checked={draft.glassesPhoneReplies && !glassesPhoneBlocked} disabled={!!glassesPhoneBlocked}
                       onCheckedChange={(v) => set("glassesPhoneReplies", v === true)} />
                   </SettingRow>
-                </GlassesCard>
-              </>
-            )}
+                </Card>
+              )}
+            </HubCard>
           </>
         );
       case "assistant": {
@@ -920,7 +948,7 @@ function AlarmTest() {
  * The providers new threads can run with. Turning one off moves the default model and the one for names to a
  * provider that's on; its threads keep running.
  */
-function ProvidersCard({ draft, set }: { draft: Settings; set: <K extends keyof Settings>(key: K, value: Settings[K]) => void }) {
+function ProvidersCard({ draft, set, usage, remote }: { usage: ProviderUsage; remote: boolean; draft: Settings; set: <K extends keyof Settings>(key: K, value: Settings[K]) => void }) {
   const [status, setStatus] = useState<ProviderStatus[] | null>(null);
   const missing = useLoadOnce(() => window.nimis.providerStatus().then(setStatus));
   const toggle = (provider: ProviderId, on: boolean) => {
@@ -937,8 +965,8 @@ function ProvidersCard({ draft, set }: { draft: Settings; set: <K extends keyof 
         const on = draft.providers.includes(provider);
         const lastEnabled = on && draft.providers.length === 1;
         return (
+          <Fragment key={provider}>
           <SettingRow
-            key={provider}
             id={`provider-${provider}`}
             title={providerLabel(provider)}
             description={
@@ -959,6 +987,8 @@ function ProvidersCard({ draft, set }: { draft: Settings; set: <K extends keyof 
               onCheckedChange={(v) => toggle(provider, v === true)}
             />
           </SettingRow>
+          {draft.accounts && <ProviderAccounts provider={provider} on={on} accounts={accountsOf(provider, draft.accounts)} stopped={(key) => accountStopped(key, usage, draft.usageStopPercent, Date.now())} remote={remote} />}
+          </Fragment>
         );
       })}
       {missing && <div className="border-t px-4.5 py-3 text-xs"><LoadFailure text={`Couldn't check which of these are installed. ${missing.reason}`} retry={missing.retry} /></div>}

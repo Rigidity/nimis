@@ -8,13 +8,15 @@ import { EventEmitter } from "node:events";
 import type Bonjour from "bonjour-service";
 import { randomUUID } from "node:crypto";
 import { join } from "node:path";
-import { withhold, githubRemotes, makeBackend, makeProject, makeRepo, rerunPermissionUpgrade, sh, waitFor } from "../test/helpers";
+import { withhold, githubRemotes, makeBackend, makeProject, makeRepo, rerunPermissionUpgrade, sh, waitFor, liveHead } from "../test/helpers";
 import { Store } from "./db";
 import { approve, setup, unpaired } from "../test/pairedDesktops";
 import { handleAgentRequest } from "./pairedAgents";
 import { replyCursor } from "./replyPage";
 import { parseForm } from "@shared/elicitation";
-import { Desktops } from "./desktops";
+import { createHandlers } from "./api";
+import { Desktops, packHistory, unpackHistory } from "./desktops";
+import { deflateRawSync } from "node:zlib";
 import { type DesktopDirectory, type DesktopState, heldDirectories, withDirectories } from "@shared/desktop";
 import { DEFAULT_WORKER_MODELS } from "@shared/workerModels";
 import * as desktopLan from "./desktopLan";
@@ -660,6 +662,25 @@ it("rejects legacy optional answers on paired desktops", async () => {
   await expect(answer(choice)).rejects.toThrow();
   expect(b.backend.getEvents(choice)).toEqual(history);
 }, 30000);
+it.each<[string, (worker: string, b: Awaited<ReturnType<typeof setup>>["b"]) => void]>([
+  ["news of checks", (worker, b) => b.backend["watchDelivery"].deliverWatchNews(worker, [{ checks: true, event: "finished", source: "checks:acme/app@main", key: "k", line: "Checks passed on acme/app@main.", urgent: false }])],
+  ["what the user writes there", (worker, b) => createHandlers(b.backend, {} as never).sendMessage(worker, "use tabs")],
+])("keeps a lead in charge of its worker's turn as %s comes in, which waits", async (_, send) => {
+  const { a, b, x, y } = await setup();
+  const owner = await a.backend.createThread({ projectId: a.project.id, workspace: "local", prompt: "lead" });
+  const id = randomUUID(), device = y.state().id;
+  x.submit(owner.id, { action: "start", request: id, project: b.project.id, text: "slow", reason: "only there", device });
+  await x.poll();
+  const [worker] = b.backend.listThreads();
+  await waitFor(() => b.statusOf(worker.id) === "running", "worker running");
+  send(worker.id, b);
+  expect(b.backend.getQueue(worker.id)).toMatchObject({ items: [{}], ownTurns: true });
+  // A note on its own PR asks the same.
+  expect(b.backend["canJoinTurn"](worker.id)).toBe(false);
+  x.submit(owner.id, { action: "stop", request: randomUUID(), id, device });
+  await x.poll();
+  expect(x.state().jobs[0].status).toBe("stopped");
+});
 it("lets a human stop the same worker after its mode changes without granting the agent that permission", async () => {
   const { a, b, x, y } = await setup();
   const owner = await a.backend.createThread({ projectId: a.project.id, workspace: "local", prompt: "lead" });
@@ -815,11 +836,58 @@ it("doesn't roll back a linked desktop's thread, and says where it is", async ()
   await expect(a.backend.rollbacks.run(id, 1, "")).rejects.toThrow(reason);
 });
 
+it("compresses only large history pages, accepts plain pages and caps expansion", () => {
+  const small = { events: [{ threadId: "t", seq: 1, at: 1, event: { kind: "error" as const, text: "hello" } }] };
+  expect(packHistory(small)).toBe(small);
+  const page = { events: Array.from({ length: 300 }, (_, seq) => ({ ...small.events[0], seq })) };
+  const packed = packHistory(page);
+  expect(JSON.stringify(packed).length).toBeLessThan(JSON.stringify(page).length / 2);
+  expect(unpackHistory(packed)).toEqual(page);
+  expect(unpackHistory(page)).toEqual(page);
+  const empty = (bytes: number) => ({ deflatedEvents: deflateRawSync("[" + " ".repeat(bytes - 2) + "]").toString("base64") });
+  expect(unpackHistory(empty(4 * 1024 * 1024))).toEqual({ events: [] });
+  expect(() => unpackHistory(empty(4 * 1024 * 1024 + 1))).toThrow();
+});
+
+it("filters before packing and still serves plain history to an older linked reader", async () => {
+  const { x, y, a } = await legacy();
+  const input = { projectId: a.project.id, workspace: "local" as const, prompt: "hello" };
+  const secret = await a.backend.createThread({ ...input, hideFromComputers: true });
+  const { id } = await a.backend.createThread(input);
+  a.store.appendEvent(id, { kind: "error", text: "Hidden " + secret.id });
+  a.store.appendEvent(id, { kind: "error", text: "Visible ".repeat(2000) });
+  const { call } = await share(x, y, "view");
+  const wire = y.transport;
+  let older = false;
+  let compressed = false;
+  y.transport = async (url, channel, bearer, body) => {
+    if (channel !== "human" || (body as { op?: string }).op !== "thread") return wire(url, channel, bearer, body);
+    const answer = await wire(url, channel, bearer, older ? { ...body as object, acceptDeflatedEvents: undefined } : body);
+    compressed = !!answer.deflatedEvents;
+    return answer;
+  };
+  const read = () => call({ kind: "read", id, after: 0 });
+  const first = await read();
+  expect(compressed).toBe(true);
+  expect(JSON.stringify(first.events)).not.toContain(secret.id);
+  expect(first.events).toEqual(a.backend.desktopView.events(a.backend.getEvents(id)));
+  older = true;
+  expect((await read()).events).toEqual(first.events);
+  expect(compressed).toBe(false);
+  // A single oversized event still advances the cursor on its own.
+  const large = a.store.appendEvent(id, { kind: "error", text: "x".repeat(2 * 1024 * 1024) });
+  const last = a.store.appendEvent(id, { kind: "error", text: "after" });
+  expect((await read()).events).toEqual(first.events);
+  expect((await call({ kind: "read", id, after: first.events!.at(-1)!.seq })).events).toEqual([large]);
+  expect((await call({ kind: "read", id, after: large.seq })).events).toEqual([last]);
+  await expect(call({ kind: "read", id: secret.id, after: 0 })).resolves.toEqual({ missingThread: true });
+});
+
 it("pages history and streams in the other direction, steering, queuing and refusing stale delivery", async () => {
   const { x, y, a, b, sessions } = await setup(true);
   const { id } = await a.backend.createThread({ projectId: a.project.id, prompt: "first", workspace: "local" });
   const { call, read } = await share(x, y, "control");
-  for (let i = 0; i < 180; i++) a.store.appendEvent(id, { kind: "error", text: String(i) });
+  for (let i = 0; i < 620; i++) a.store.appendEvent(id, { kind: "error", text: String(i) });
   sessions.get(id)!.onEvent({ type: "stream-start", text: true });
   sessions.get(id)!.onEvent({ type: "stream-text", text: "uncommitted text" });
   const first = await call({ kind: "read", id, after: 0 });
@@ -887,7 +955,7 @@ it("a paired user can pause the queue while the turn runs, whatever has moved on
 
 it("a paired user can pause and resume the queue while nothing can be sent yet", async () => {
   const { x, y, a } = await setup(true);
-  // Setup lasts until the end of the test. Once the first turn runs, a message can be queued.
+  // Hold setup through both queue operations. The first turn allows messages to be queued.
   const gate = join(a.dir, "ready");
   onTestFinished(() => writeFileSync(gate, ""));
   a.backend.updateProject(a.project.id, { setupScript: `while [ ! -f "${gate}" ]; do sleep 0.05; done` });
@@ -901,8 +969,10 @@ it("a paired user can pause and resume the queue while nothing can be sent yet",
   expect(paused.delivery).toBeNull();
   await call({ kind: "resume", id, revision: paused.revision, operation: randomUUID() });
   expect(a.backend.getQueue(id).paused).toBeNull();
+  expect((await read(id)).delivery).toBeNull();
   writeFileSync(gate, "");
   await waitFor(() => a.statusOf(id) === "running", "the first turn");
+  expect((await read(id)).delivery).toBe("queue");
 });
 
 it("a paired user sees which messages a stop left unread, and sends one again", async () => {
@@ -922,6 +992,10 @@ it("a paired user sees which messages a stop left unread, and sends one again", 
   // A phone paired with the other Mac gets only the latest messages, and what marks these.
   const latest = await y.ui({ op: "human", trustId: y.state().trustId!, device: x.state().id, method: "getEvents", args: [id, null] });
   expect([...unreadMessages(latest.events!).keys()]).toEqual([uuid]);
+  // An error is among the latest messages itself, so it isn't sent twice.
+  a.store.appendEvent(id, { kind: "error", text: "The session ended.", closes: [uuid], unread: [uuid] });
+  const failed = await y.ui({ op: "human", trustId: y.state().trustId!, device: x.state().id, method: "getEvents", args: [id, null] });
+  expect(failed.events!.filter(({ event }) => event.kind === "error")).toHaveLength(1);
   const operation = randomUUID();
   await resend(operation);
   expect(a.backend.getEvents(id).at(-1)!.event).toMatchObject({ kind: "user", text: "use the $docs", plainNames: [8], fromUser: true, resends: uuid });
@@ -3463,6 +3537,39 @@ it("checks paired create requests on the owning desktop as for a local caller", 
   expect((await start({ args: { ...args, overrideUsageStop: true } })).result).toMatchObject({ usage: expect.stringMatching(/First turn only/) });
 });
 
+it("starts work from another computer on this one's Automatic account, never a picked one", async () => {
+  const { a, b, x, y } = await setup();
+  const work = b.backend.addAccount("claude", "Work");
+  await b.backend.checkAccount(work);
+  const threads = () => b.backend.listThreads();
+  const start = async () => {
+    const { result } = await handleAgentRequest(b.backend, { kind: "create", project: b.project.name, sender: { thread: randomUUID(), permissionMode: "auto" }, args: { prompt: "quiet: use a tool", workspace: "local" } });
+    return b.backend.getThread((result as { id: string }).id)!;
+  };
+  // Not ticked, it's no one's but the user's to use.
+  const first = await start();
+  expect(first).not.toHaveProperty("account");
+  await waitFor(() => b.backend.pendingApprovals().some((p) => p.threadId === first.id), "the first thread's approval");
+  b.backend.updateAccount(work, { automatic: true });
+  const second = await start();
+  expect(second).toMatchObject({ account: work });
+  expect(second.accountPinned).toBeFalsy();
+  await expect(handleAgentRequest(b.backend, { kind: "create", project: b.project.name, sender: { thread: randomUUID(), permissionMode: "auto" }, args: { prompt: "Work", workspace: "local", account: work } })).rejects.toThrow(/Unrecognized key/);
+  // The same goes for work it delegates.
+  b.backend.removeAccount(work);
+  const other = b.backend.addAccount("claude", "Other");
+  await b.backend.checkAccount(other);
+  b.backend.updateAccount(other, { automatic: true });
+  const had = threads().length;
+  const owner = await a.backend.createThread({ projectId: a.project.id, workspace: "local", prompt: "lead" });
+  x.submit(owner.id, { request: randomUUID(), action: "start", project: b.project.id, device: y.state().id, text: "one task", reason: "Only there" });
+  await x.poll();
+  await waitFor(() => threads().length === had + 1, "the delegated thread");
+  const delegated = threads().find((t) => t.account === other)!;
+  expect(delegated.accountPinned).toBeFalsy();
+  expect(JSON.stringify(x.state().jobs)).not.toMatch(/Other|account/);
+});
+
 it("checks paired add_project requests on the owning desktop, whatever the sender's Mac let through", async () => {
   const { b } = await setup();
   const github = githubRemotes(b.dir);
@@ -3969,4 +4076,163 @@ it("forgets an offline Mac's thread titles when it comes back no longer sharing 
   expect(restarted.state().peers![0]).toMatchObject({ online: true, peerSharing: "off" });
   expect(restarted.state().peers![0]).not.toHaveProperty("known");
   expect(JSON.stringify(a.store.getValue<{ knownThreads?: unknown }>("pairedDesktops.v1")?.knownThreads ?? {})).not.toContain(worker.id);
+});
+
+it.each(["pr-ci", "revoke", "role change", "relink", "followPr", "other decision", "coordinator hold", "coordinator dismissal", "coordinator budget", "coordinator", "ci hold", "ci dismissal", "dismissed", "held", "disconnect", "queued"])("routes paired reminders through %s and only acknowledges actual delivery", async mode => {
+  const { a, b, x, y, sessions } = await setup();
+  const { call, lead } = await pairedLead(a, sessions);
+  const runner = a.backend["runners"].get(lead.id)!;
+  const send = vi.spyOn(runner, "send");
+  const { id } = await b.backend.createThread({ projectId: b.project.id, workspace: "local", permissionMode: "auto", prompt: "work" });
+  await waitFor(() => b.statusOf(id) === "idle", "worker");
+  const ref = "acme/app#1";
+  b.github.put("acme/app", { kind: "github-pr", number: 1, title: "Change", state: "open",
+    status: { head: "a", checks: "pending", running: 1, conflicts: false, unresolved: 0, review: null, failed: [] } });
+  await b.backend.addLink(id, ref, "implementing");
+  await b.backend.refreshLinks(id);
+  await x.poll();
+  const blocked = ["other decision", "coordinator hold", "coordinator dismissal", "coordinator budget"].includes(mode);
+  const reassigned = mode === "role change" || mode === "relink";
+  const follow = mode === "followPr" || mode === "coordinator" || blocked || reassigned;
+  const options = mode === "coordinator" || reassigned ? { events: ["pr", "finished"] } : !follow ? { events: ["pr-ci"] }
+    : { events: ["finished", "failed", "stopped", "needs-input", "pr"], followPr: "ACME/App#1", userRequested: true };
+  const result = await call("watch_thread", { threadId: id, ...options });
+  expect(result.error, result.text).toBe(false);
+  const finish = () => feedSdk(a.backend, lead.id, { type: "result", subtype: "success", is_error: false });
+  const dismissOnLead = async () => {
+    a.github.put("acme/app", { kind: "github-pr", number: 1, title: "Change", state: "open" });
+    expect(await a.backend.addLink(lead.id, ref, "implementing")).toMatchObject({ kind: "github-pr" });
+    const item = await a.backend.notes.markReady(lead.id, { pr: ref, changed: "Change", tested: "Tests", reviewedHead: liveHead(a.backend, lead.id, ref) });
+    a.backend.dashboard.dismiss(item.id);
+  };
+  if (mode === "ci dismissal") await dismissOnLead();
+  if (mode === "ci hold") a.store["db"].prepare("INSERT INTO dashboard_holds (target, at) VALUES (?, 1)").run("pr:" + ref);
+  if (mode === "pr-ci" || mode === "revoke" || mode === "ci hold" || mode === "ci dismissal" || follow) {
+    finish();
+    await waitFor(() => a.statusOf(lead.id) === "idle", "lead");
+  }
+  b.github.setStatus("acme/app", 1, { checks: "passing", running: 0 });
+  await b.backend.refreshLinks(id);
+  await x.poll();
+  const receipt = () => b.store.getValue("readyReminder:" + ref + ":a");
+  if (mode === "ci hold" || mode === "ci dismissal") {
+    expect(send.mock.calls[0][0].preferences ?? "").not.toContain("No readiness decision");
+    await x.poll();
+    for (const since of b.backend["linkStatus"]["passingSince"].values()) since.at -= 60_001;
+    await b.backend.refreshLinks(id);
+    expect(b.backend.getEvents(id).filter(e => e.event.kind === "user")).toHaveLength(1);
+    if (mode === "ci dismissal") return;
+    a.store["db"].prepare("DELETE FROM dashboard_holds WHERE target = ?").run("pr:" + ref);
+    await x.poll();
+    await b.backend.refreshLinks(id);
+    expect(receipt()).toBe(id);
+    return;
+  }
+  if (reassigned) {
+    for (const since of b.backend["linkStatus"]["passingSince"].values()) since.at -= 60_001;
+    await b.backend.refreshLinks(id);
+    expect(Object.values(y["data"].prNews ?? {}).flat().some(i => i.decisionOnly)).toBe(true);
+    expect(b.backend.pairedReadyReceipt(id, ref, "a")).toBeTruthy();
+    const link = b.backend.getThread(id)!.links[0];
+    if (mode === "role change") {
+      b.backend.setLinkRole(id, link.id, "reviewing");
+      b.backend.setLinkRole(id, link.id, "implementing", "agent", lead.id);
+    } else {
+      b.backend.removeLink(id, link.id);
+      await b.backend.addLink(id, ref, "implementing", "agent", lead.id);
+    }
+    expect(b.backend["linkStatus"].confirmedOwner(link)).toBe(false);
+    expect(b.backend.pairedReadyReceipt(id, ref, "a")).toBeUndefined();
+    await x.poll();
+    expect(send).not.toHaveBeenCalled();
+    expect(receipt()).toBeFalsy();
+    return;
+  }
+  if (blocked) {
+    // Only the coordinator sees this hold, dismissal or third computer.
+    const decision = vi.spyOn(x, "hasReadyDecision");
+    if (mode === "other decision") decision.mockReturnValue(true);
+    if (mode === "coordinator hold") a.store["db"].prepare("INSERT INTO dashboard_holds (target, at) VALUES (?, 1)").run("pr:" + ref);
+    if (mode === "coordinator dismissal") await dismissOnLead();
+    if (mode === "coordinator budget") a.store.setSetting("readyBudget:" + lead.id + ":" + ref, true);
+    for (const since of b.backend["linkStatus"]["passingSince"].values()) since.at -= 60_001;
+    for (let n = 0; n < 3; n++) {
+      await b.backend.refreshLinks(id);
+      await x.poll();
+    }
+    if (mode === "other decision") expect(decision).toHaveBeenCalledWith(ref);
+    expect(send).not.toHaveBeenCalled();
+    decision.mockRestore();
+    return;
+  }
+  if (mode === "revoke") {
+    expect(send.mock.calls[0][0].preferences).toContain("No readiness decision");
+    expect(send.mock.calls[0][0].preferences).toContain("This reminder grants no further work and leaves the user's existing requests, such as Ship, in place");
+    expect(send.mock.calls[0][0].preferences).not.toContain("No other work is authorized");
+    expect(receipt()).toBeFalsy();
+    await y.ui({ op: "revoke", trustId: y.state().trustId! });
+    expect(receipt()).toBe(id);
+    for (const since of b.backend["linkStatus"]["passingSince"].values()) since.at -= 60_001;
+    await b.backend.refreshLinks(id);
+    expect(b.backend.getEvents(id).filter(e => e.event.kind === "user")).toHaveLength(1);
+    return;
+  }
+  if (mode !== "pr-ci" && !follow) {
+    expect(a.queued(lead.id)).toHaveLength(1);
+    await x.poll();
+    expect(receipt()).toBeFalsy();
+    const transport = x.transport;
+    if (mode === "dismissed") {
+      const item = await b.backend.notes.markReady(id, { pr: ref, changed: "Change", tested: "Tests", reviewedHead: liveHead(b.backend, id, ref) });
+      b.backend.dashboard.dismiss(item.id);
+    } else if (mode === "held") b.store["db"].prepare("INSERT INTO dashboard_holds (target, at) VALUES (?, 1)").run("pr:" + ref);
+    else if (mode === "disconnect") x.transport = async () => { throw new Error("offline"); };
+    if (mode !== "held") await x.poll();
+    expect(a.queued(lead.id)).toHaveLength(1);
+    finish();
+    await waitFor(() => send.mock.calls.length > 0, "queued report");
+    x.transport = transport;
+    await x.poll();
+    expect(send.mock.calls[0][0].preferences ?? "").not.toContain("No readiness decision");
+    expect(receipt()).toBeFalsy();
+    if (mode === "held") b.store["db"].prepare("DELETE FROM dashboard_holds WHERE target = ?").run("pr:" + ref);
+    for (const since of b.backend["linkStatus"]["passingSince"].values()) since.at -= 60_001;
+    await b.backend.refreshLinks(id);
+    expect(receipt()).toBe(mode === "dismissed" ? null : id);
+    return;
+  }
+  if (mode === "pr-ci") {
+    expect(send.mock.calls[0][0].preferences).toContain("No readiness decision");
+    // Delivery succeeded. Disconnect before acknowledging it, then change
+    // permission mode before the first successful exchange.
+    const transport = y.transport;
+    y.transport = async () => { throw new Error("offline"); };
+    await y.poll();
+    y.transport = transport;
+    // A rerun replaces the report while the acknowledgement is in flight.
+    b.github.setStatus("acme/app", 1, { checks: "failing" });
+    await b.backend.refreshLinks(id);
+    a.store.updateThread(lead.id, { permissionMode: "plan" });
+    await x.poll();
+    expect(receipt()).toBe(id);
+    b.github.setStatus("acme/app", 1, { checks: "passing" });
+    await b.backend.refreshLinks(id);
+  }
+  for (const since of b.backend["linkStatus"]["passingSince"].values()) since.at -= 60_001;
+  await b.backend.refreshLinks(id);
+  if (mode === "coordinator") await b.backend.refreshLinks(id);
+  await x.poll();
+  await x.poll();
+  await b.backend.refreshLinks(id);
+  await x.poll();
+  expect(send.mock.calls.filter(([input]) => input.preferences?.includes("No readiness decision"))).toHaveLength(1);
+  expect(b.store.getValue("readyReminder:" + ref + ":a")).toBe(id);
+  expect(b.backend.getEvents(id).filter(e => e.event.kind === "user")).toHaveLength(1);
+});
+
+it("answers another computer's refused request without naming this one's accounts", async () => {
+  const { x, y } = await setup();
+  vi.spyOn(y as unknown as { dispatch(): Promise<unknown> }, "dispatch").mockRejectedValue(new Error("Claude Code (Secret (Client)) is turned off. Turn it on in Settings → General on the computer Nimis runs on."));
+  await expect(x.ui({ op: "human", trustId: x.state().trustId!, device: y.state().id, method: "getEvents", args: [randomUUID(), null] }))
+    .rejects.toThrow("The Claude Code account this uses is turned off. Turn it on in Settings → General on the computer Nimis runs on.");
 });

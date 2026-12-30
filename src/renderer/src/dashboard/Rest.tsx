@@ -5,6 +5,8 @@ import type { ReactNode } from "react";
 import type { TaskCounts } from "@shared/types";
 import { cn } from "@/lib/utils";
 import { shortRef } from "../linkView";
+import type { CardActions } from "../QuestionCard";
+import { SavedQuestion } from "./Questions";
 import { TONE } from "../status";
 import { ThreadStatusIcon, threadIndicator } from "../ThreadStatusIcon";
 import { sinceLabel, timeAgoPhrase } from "../time";
@@ -14,20 +16,25 @@ import { ReadyNote } from "./ReadyNote";
 import { Report, type ReportContext } from "./Report";
 
 /** What agents are working on, or what waits for GitHub, by project. */
-export function InProgress({ items, nameOf, tasks, reading, setReading, context }: {
+export function InProgress({ starting = [], actions, items, nameOf, tasks, reading, setReading, context }: {
   items: readonly ProgressItem[];
+  actions?: CardActions;
+  starting?: readonly { id: string; title: string; detail: string }[];
   nameOf: NameOf;
   tasks: Readonly<Record<string, TaskCounts>>;
   reading: string | null;
   setReading: (id: string | null) => void;
   context: ReportContext;
 }) {
-  if (!items.length) return null;
+  if (!items.length && !starting.length) return null;
   return (
-    <Fold id="progress" icon={<CircleDashed className="text-muted-foreground" />} heading="h2" title="In progress" count={items.length} summary={projectSummary(items, nameOf)}>
+    <Fold id="progress" icon={<CircleDashed className="text-muted-foreground" />} heading="h2" title="In progress" count={items.length + starting.length} summary={projectSummary(items, nameOf)}>
+      {starting.map(item => <Row key={item.id} icon={<CircleDashed className="text-info" />} title={item.title} detail={item.detail} />)}
       {byProject(items, nameOf).map((group) => (
         <ProjectRows key={group.key} label={group.label}>
-          {group.items.map((item) => (
+          {group.items.map((item) => item.question && actions
+            ? <SavedQuestion key={item.id} item={item.question} open={reading === item.id} onToggle={() => setReading(reading === item.id ? null : item.id)} actions={actions} />
+            : (
             <ProgressRow key={item.id} item={item} project={group.key === "others" ? nameOf(item.thread.projectId) : null} tasks={tasks[item.thread.id]} open={reading === item.id} onToggle={() => setReading(reading === item.id ? null : item.id)} context={context} />
           ))}
         </ProjectRows>
@@ -50,7 +57,8 @@ function ProgressRow({ item, project, tasks, open, onToggle, context }: { item: 
   // Only how it stands is coloured.
   const prs = item.prs && ` · ${item.prs}`;
   // A report comes once it stops. A note can be read before that.
-  const opens = !working || item.notes.length > 0;
+  const report = !working && !item.skipReport && !item.action;
+  const opens = report || item.notes.length > 0;
   return (
     <Row
       icon={<ThreadStatusIcon indicator={threadIndicator(thread.status, unread, tasks)} />}
@@ -61,7 +69,7 @@ function ProgressRow({ item, project, tasks, open, onToggle, context }: { item: 
       onOpen={() => context.onOpen(thread.id)}
     >
       {item.notes.map((note) => <ReadyNote key={note.id} note={note} pr={shortRef(note.pr!, context.repoOf(thread.projectId))} />)}
-      {!working && <Report thread={thread} context={context} canReply={thread.status === "idle"} />}
+      {report && <Report thread={thread} context={context} canReply={thread.status === "idle"} />}
     </Row>
   );
 }

@@ -114,6 +114,7 @@ export interface FakeRunnerOptions {
  * - "browse"   drives the thread's browser with nimis's real browser tools: navigate to the demo
  *              page, snapshot it, click its About link and take a screenshot (each needs approval
  *              in Auto)
+ * - "whatnext" suggests a reply after the turn, as Claude Code can (Settings.suggestReplies)
  * - "quiet"    moves no usage limit by a whole point, so no usage report is sent (on a plan, every
  *              other completed turn moves the 5-hour limit 4 points and the weekly one 1 point)
  * - "burn"     moves the weekly limit 30 points instead of 1, to reach the usage at which nimis stops
@@ -329,9 +330,10 @@ export class FakeRunner implements AgentRunner {
       w.used += step;
       return { utilization: w.used, resetsAt: w.resetsAt, status: "allowed" };
     };
+    const { fiveHour, weekly } = fakeUsage(this.hooks.account?.key);
     this.emit({
       type: "rate_limit_event",
-      rate_limit_info: { status: "allowed", unifiedWindows: { five_hour: window(fakeUsage.fiveHour), seven_day: window(fakeUsage.weekly, burn ? 0.3 : undefined) } },
+      rate_limit_info: { status: "allowed", unifiedWindows: { five_hour: window(fiveHour), seven_day: window(weekly, burn ? 0.3 : undefined) } },
     });
   }
 
@@ -593,6 +595,10 @@ export class FakeRunner implements AgentRunner {
         modelUsage: { [FAKE_MODEL]: { contextWindow: FAKE_CONTEXT_WINDOW } },
         ...fields,
       });
+      // Like Claude Code, a moment after the result.
+      if (this.hooks.suggestReplies && !this.codex && !fields.is_error && lower.includes("whatnext")) {
+        void delay(300 * this.timeScale).then(() => this.emit({ type: "prompt_suggestion", suggestion: "Use the first option, and add a test for it" }));
+      }
     };
 
     /**
@@ -823,11 +829,12 @@ export class FakeRunner implements AgentRunner {
         steps++;
         const [, word, rest] = /\b(recordpr|markready|notready|suggest|shareresult)\b\s*(.*)/i.exec(text)!;
         const pr = rest.split(/\s/)[0];
+        const head = this.github?.get("octo/demo", Number(pr.split("#")[1]))?.status?.head;
         // "recordpr octo/demo#30 3 fixes octo/demo#12": its review rounds and the PR whose bug it fixes, either left out.
         const [, rounds, fixes] = /^\S+(?: (\d+))?(?: fixes (\S+))?/i.exec(rest) ?? [];
         const calls: Record<string, [NimisToolName, Record<string, unknown>]> = {
           recordpr: ["record_pr_outcome", { pr, ...(rounds && { reviewRounds: Number(rounds) }), ...(fixes && { fixes: [fixes] }) }],
-          markready: ["mark_ready", { pr, changed: "Adds a line to the README.", tested: "The unit tests. Nothing in a browser.", lookClosely: "the new line's wording", stackTitle: "CSV import" }],
+          markready: ["mark_ready", { pr, changed: "Adds a line to the README.", tested: "The unit tests. Nothing in a browser.", lookClosely: "the new line's wording", stackTitle: "CSV import", ...(head && { reviewedHead: head }) }],
           notready: ["mark_ready", { pr, notReady: "the last test is still missing" }],
           suggest: ["suggest_work", { project: "demo", title: rest || "Speed up the first run", why: "it reads every file twice", prompt: "Read each file once on the first run, then measure it." }],
           shareresult: ["share_outcome", { choices: ["Add CSV export", "Compare Excel support"], title: rest || "Export formats compared", text: "Use **CSV**. Every tool we tried reads it, and JSON files came out three times larger." }],
@@ -1334,7 +1341,7 @@ const PR_TRIGGERS = {
 } as const;
 
 /** A commit after `head`, for checks that ran again on a new push. */
-const nextCommit = (head: string | null) => `c${Number(head?.slice(1) || 0) + 1}`;
+const nextCommit = (head: string | null) => `c${String((Number(head?.slice(1)) || 0) + 1).padStart(39, "0")}`;
 
 /** The fake agent's CI and review triggers: what each does to the thread's open PR in the fake GitHub. */
 const CI_TRIGGERS: Record<"redci" | "greenci" | "changesreq" | "approvepr" | "conflictpr" | "resolvepr" | "stackpr", { say: string; change: (s: PrStatus, number: number) => Partial<PrStatus> }> = {
@@ -1364,27 +1371,40 @@ type PrOutcome = { text: string; failed: boolean; changed?: FakeItem };
 /** A tool result's content: plain text, or content blocks as MCP tools return. */
 type ToolOutput = string | Record<string, unknown>[];
 
-/** The fake account's plan usage, shared by every fake session like a real account's is. */
+/** The fake account's plan usage, shared by every fake session on it like a real account's is. */
 interface FakeWindow {
   used: number;
   perTurn: number;
   resetsAt: number;
   periodSeconds: number;
 }
-const fakeUsage = { fiveHour: {} as FakeWindow, weekly: {} as FakeWindow };
+/** Each added account's, and the existing sign-ins' under "". */
+const fakeUsages = new Map<string, { fiveHour: FakeWindow; weekly: FakeWindow }>();
 
-/** Puts the fake account's usage back where it starts: 42% of the 5-hour limit halfway through it (in reserve, and over pace after three turns), 15% of the weekly one. */
+/** 42% of the 5-hour limit halfway through it (in reserve, and over pace after three turns), 15% of the weekly one. Added accounts start lower. */
+function fakeUsage(account = "") {
+  let usage = fakeUsages.get(account);
+  if (!usage) {
+    const now = Date.now() / 1000;
+    usage = {
+      fiveHour: { used: account ? 0.1 : 0.42, perTurn: 0.04, resetsAt: now + (account ? 4 : 2.5) * 3600, periodSeconds: 5 * 3600 },
+      weekly: { used: account ? 0.05 : 0.15, perTurn: 0.01, resetsAt: now + (account ? 5.5 : 3.2) * 86400, periodSeconds: 7 * 86400 },
+    };
+    fakeUsages.set(account, usage);
+  }
+  return usage;
+}
+
+/** Puts every fake account's usage back where it starts. */
 export function resetFakeUsage(): void {
-  const now = Date.now() / 1000;
-  fakeUsage.fiveHour = { used: 0.42, perTurn: 0.04, resetsAt: now + 2.5 * 3600, periodSeconds: 5 * 3600 };
-  fakeUsage.weekly = { used: 0.15, perTurn: 0.01, resetsAt: now + 3.2 * 86400, periodSeconds: 7 * 86400 };
+  fakeUsages.clear();
 }
 /** Sets how much of the fake account's limits the next turn reports as used, after its step (for tests). */
-export function setFakeUsage(used: { fiveHour?: number; weekly?: number }): void {
-  if (used.fiveHour !== undefined) fakeUsage.fiveHour.used = used.fiveHour - fakeUsage.fiveHour.perTurn;
-  if (used.weekly !== undefined) fakeUsage.weekly.used = used.weekly - fakeUsage.weekly.perTurn;
+export function setFakeUsage(used: { fiveHour?: number; weekly?: number }, account?: string): void {
+  const { fiveHour, weekly } = fakeUsage(account);
+  if (used.fiveHour !== undefined) fiveHour.used = used.fiveHour - fiveHour.perTurn;
+  if (used.weekly !== undefined) weekly.used = used.weekly - weekly.perTurn;
 }
-resetFakeUsage();
 
 /** A long, markdown-heavy reply for checking rendering and scrolling. */
 const LONG_REPLY = [

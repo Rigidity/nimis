@@ -1,5 +1,5 @@
 // How this computer is coping, as its system reports it: whether memory is short, what each process uses,
-// and from that, whether there's room for another heavy run and whether it's calm.
+// and from that, whether there's room for another heavy run.
 
 import { execFile } from "node:child_process";
 import { randomUUID } from "node:crypto";
@@ -90,9 +90,6 @@ export const EASE_MS = 30_000;
 /** What a heavy run is taken to need until it uses more. */
 export const RUN_BYTES = 4 * 1024 ** 3;
 
-/** The share of the processors' time that's idle below which the computer is busy. */
-const BUSY_IDLE = 0.15;
-
 /** How long the processors have been idle and running in all, since the computer started. */
 export interface CpuTimes {
   idle: number;
@@ -111,7 +108,7 @@ export interface CommandUse {
   bytes: number;
 }
 
-/** Follows how much memory is left and how busy the processors are, for deciding whether more work may start. */
+/** Tracks free memory and pressure to decide whether more work may start. */
 export class MachineMonitor {
   private available = Infinity;
   /** One identity through escalation and short lulls, even while the window is closed. */
@@ -122,9 +119,6 @@ export class MachineMonitor {
   /** When memory was last short at all, and when critically. */
   private raisedAt = -Infinity;
   private criticalAt = -Infinity;
-  /** When the processors were last busy, and what they had done by the last look. */
-  private busyAt = -Infinity;
-  private cpu: (CpuTimes & { at: number }) | null = null;
   /** When it last read memory, and when it last tried to. */
   private readAt = -Infinity;
   private triedAt = -Infinity;
@@ -142,7 +136,6 @@ export class MachineMonitor {
     private readonly needed: () => boolean,
     /** Unlike the time of day, setting the computer's clock doesn't change it. */
     private readonly clock: () => number = () => performance.now(),
-    private readonly cpuTimes: () => CpuTimes = realCpuTimes,
   ) {}
 
   start(): void {
@@ -158,10 +151,9 @@ export class MachineMonitor {
     this.timer = null;
   }
 
-  /** Reads memory and how busy the processors are once, or waits for the reading in progress. */
+  /** Reads memory once, or waits for the reading in progress. */
   read(): Promise<void> {
     if (this.reading) return this.reading;
-    this.readCpu();
     const uses = this.commands();
     return (this.reading = Promise.all([this.memory.pressure(), this.memory.available()])
       .then(([level, available]) => {
@@ -186,10 +178,7 @@ export class MachineMonitor {
       }));
   }
 
-  /** Reuse a recent scheduler sample without triggering a scheduling decision. */
-  async availableForDisplay(): Promise<number> {
-    return this.lately(this.readAt, SAMPLE_MS) && !this.failed ? this.available : this.memory.available();
-  }
+  private displayMemory?: { at: number; reading: Promise<number> };
 
   private updateWarning(level: MemoryPressure): void {
     if (level !== "normal") {
@@ -209,22 +198,17 @@ export class MachineMonitor {
     return this.warning;
   }
 
-  /** Notes whether the processors have been busy since the last look, if that was long enough ago to tell. */
-  private readCpu(): void {
-    const at = this.clock();
-    if (this.cpu && at - this.cpu.at < 1_000) return;
-    const now = this.cpuTimes();
-    if (this.cpu && now.total > this.cpu.total && (now.idle - this.cpu.idle) / (now.total - this.cpu.total) < BUSY_IDLE) this.busyAt = at;
-    this.cpu = { ...now, at };
+  /** Reuse scheduler samples, or share one vm_stat call between the desktop and phones without affecting scheduling. */
+  async availableForDisplay(): Promise<number> {
+    if (this.lately(this.readAt, SAMPLE_MS) && !this.failed) return this.available;
+    if (!this.displayMemory || !this.lately(this.displayMemory.at, 2500)) {
+      this.displayMemory = { at: this.clock(), reading: this.memory.available() };
+    }
+    return this.displayMemory.reading;
   }
 
   private lately(at: number, ms = EASE_MS): boolean {
     return this.clock() - at < ms;
-  }
-
-  /** Whether no reading in the last `ms` found memory short, nor the processors busy if `cpu`. */
-  quietFor(ms: number, cpu: boolean): boolean {
-    return !this.lately(this.raisedAt, ms) && !(cpu && this.lately(this.busyAt, ms));
   }
 
   /**

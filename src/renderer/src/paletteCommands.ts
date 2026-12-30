@@ -54,9 +54,9 @@ import {
   type Workspace,
 } from "@shared/types";
 import { capabilities, type ProviderId, providerLabel } from "@shared/providers";
-import { openLabel, type OpenTarget } from "@shared/openIn";
+import type { OpenTarget } from "@shared/openIn";
 import type { PromptTemplate } from "@shared/templates";
-import { hostPlatform } from "./hostPlatform";
+import { offered } from "./pairedApi";
 import { rankBy, rankThreads, type ThreadTier } from "./paletteSearch";
 import { type PanelAction, panelActionLabel } from "./panelLayout";
 import { perfMonitorEnabled, togglePerfMonitor } from "./perfMonitor";
@@ -66,6 +66,7 @@ import {
   autoSettleDefault,
   compactThread,
   interruptThread,
+  openInLabel,
   openThreadIn,
   regenerateTitle,
   setAutoSettle,
@@ -171,6 +172,8 @@ export interface PaletteInput {
   /** Threads stopped until the user acts, the one that has waited longest first: what the dashboard lists as waiting. */
   attention: Thread[];
   settings: Settings | null;
+  /** The settings `currentThread` goes by: a linked thread's are its own computer's. */
+  threadSettings: Settings | null;
   /** The project ⌘N starts a thread in. */
   defaultProjectId: string | null;
   openThread: (threadId: string) => void;
@@ -201,7 +204,7 @@ export function paletteGroups(input: PaletteInput): PaletteGroup[] {
     return [{ ...page, items: findCommands(page.items, input.search) }].filter((g) => g.items.length > 0);
   }
   if (input.page && t) {
-    const page = pageGroup(input.page, t, input.settings, input.codexModels);
+    const page = pageGroup(input.page, t, input.threadSettings, input.codexModels);
     return [{ ...page, items: findCommands(page.items, input.search) }].filter((g) => g.items.length > 0);
   }
   return rootGroups(input).filter((g) => g.items.length > 0);
@@ -259,7 +262,7 @@ function settingItems({ search, settings, threads, openSetting }: PaletteInput):
 }
 
 /** What can be done to the thread on screen. Rename and the browser need its view. */
-function threadItems(t: Thread, { view, titling, compacting, settings, codexModels }: PaletteInput): PaletteItem[] {
+function threadItems(t: Thread, { view, titling, compacting, threadSettings: settings, codexModels }: PaletteInput): PaletteItem[] {
   const items: PaletteItem[] = [];
   if (view) items.push({ id: "rename", label: "Rename thread", icon: Pencil, focuses: true, run: view.rename });
   if (!t.assistant) items.push({ id: "regenerate", label: "Regenerate name", icon: Sparkles, disabled: titling.has(t.id), run: () => void regenerateTitle(t.id) });
@@ -300,7 +303,7 @@ function threadItems(t: Thread, { view, titling, compacting, settings, codexMode
     items.push({ id: "unsettle", label: "Unsettle thread", icon: Undo2, run: () => void unsettleThread(t.id) });
   }
   const hide = threadHidden(t, settings?.hideFromComputers ?? false);
-  if (!t.assistant) items.push({
+  if (!t.assistant && offered(t.id, "setHideFromComputers")) items.push({
     id: "hide-from-computers",
     label: hide ? "Show on other computers" : "Hide from other computers",
     keywords: ["linked", "desktop", "visibility"],
@@ -326,7 +329,7 @@ function threadItems(t: Thread, { view, titling, compacting, settings, codexMode
     });
   }
   for (const target of ["editor", "terminal", "finder"] as const) {
-    items.push({ id: `open-${target}`, label: openLabel(target, settings, hostPlatform()), keywords: OPEN_KEYWORDS[target], icon: OPEN_ICONS[target], run: () => void openThreadIn(t.id, target, settings) });
+    items.push({ id: `open-${target}`, label: openInLabel(t.id, target, settings), keywords: OPEN_KEYWORDS[target], icon: OPEN_ICONS[target], run: () => void openThreadIn(t.id, target, settings) });
   }
   return items;
 }

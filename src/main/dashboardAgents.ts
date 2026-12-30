@@ -1,12 +1,13 @@
 // The agents' half of the dashboard: asking without stopping, recording a choice made for now, seeing
-// what's open and closing it. These tools only save and send text inside Nimis. None can approve anything
-// or answer for the user, which is why ask_user and close_item skip the ordinary permission check
+// what's open and closing it. Selected previews stay with the thread inside Nimis.
+// None can approve anything or answer for the user, which is why ask_user and close_item skip the ordinary permission check
 // (see RunnerHooks.requestApproval in backend.ts).
 
 import { z } from "zod";
 import {
-  DASHBOARD_LIMITS as MAX, isQuestion, questionMode,
+  DASHBOARD_LIMITS as MAX, isQuestion,
   type DashboardItem, type QuestionBody, type QuestionItem,
+  type QuestionImage,
 } from "@shared/dashboard";
 import { hasCredential } from "@shared/credentialMarkers";
 import { itemAtUrl, parseGitHubRef } from "@shared/links";
@@ -32,11 +33,19 @@ const reliedOn = z.strictObject({
   pr: z.string().trim().min(1).optional().describe("Its pull request, if it has one: a URL or owner/repo#12."),
 });
 
+export const dashboardImage = z.strictObject({
+  source: z.enum(["attachment", "tool"]).describe("Main agent only. Images attached to the message that started this turn, or images returned by your completed tools since then. With functions.exec, forward images with image(...) and finish the call before asking. Resumed or forked Codex sessions may omit image data and wrapped outputs. Use a starting attachment or a direct screenshot outside functions.exec."),
+  number: z.number().int().positive().describe("Which image from that source, starting at 1 in conversation order."),
+  alt: line(MAX.consequence).describe("Describe the relevant visual difference for someone who can't see it. Leave out secrets."),
+}).optional().describe("Show an existing image from this thread. Use only images safe for the dashboard. Keep the text understandable alone. On update, omit to remove.");
+
 const askShape = {
+  image: dashboardImage,
   question: line(MAX.question).describe('One plain question about what the user will notice, ending in "?". Like "Should guests still see a booking after they cancel it?"'),
   context: z.string().trim().min(1).max(MAX.context).describe("Why it came up, for someone who hasn't seen this conversation. No jargon, ids or commit hashes."),
   options: z.array(z.strictObject({
     label: line(MAX.label),
+    image: dashboardImage,
     consequence: line(MAX.consequence).describe("What picking it means for the user, not how it's built."),
   })).min(2).max(4).describe('The choices that really differ. Not "Other": the user can always write their own.'),
   recommended: line(MAX.label).describe("The label of the choice you recommend. With decidedForNow, the one you made."),
@@ -108,6 +117,7 @@ export function questionBody(args: AskArgs, instructed: boolean): { body: Questi
   if (decided && decided.until !== "never" && !decided.costLater) throw new Error("decidedForNow.costLater: say what changing it takes later, or set until to never.");
   if (decided?.until === "step" && !decided.step) throw new Error("decidedForNow.step: name the step.");
   const texts = {
+    images: [args.image, ...args.options.map(o => o.image)].map(i => i && flat(i.alt)).join("\n"),
     question, context, options: options.flatMap((o) => [o.label, o.consequence]).join("\n"), why, held, carryingOn, reply,
     decidedForNow: decided && [decided.costNow, decided.costLater, decided.step, ...(decided.reliedOnBy ?? []).map((r) => r.label)].filter(Boolean).join("\n"),
   };
@@ -145,7 +155,7 @@ export class DashboardAgents {
     const caller = this.backend.activeCaller(self, adds);
     const before = args.itemId === undefined ? null : this.own(self, args.itemId);
     if (args.reply && !before) throw new Error("reply goes with the itemId of the question it's about.");
-    const mode = questionMode(caller, this.backend.getSettings());
+    const mode = caller.permissionMode === "plan" ? "ask" : this.backend.questionStep(caller);
     const asked = !!args.userRequested;
     // @prompt Question setting refusals
     if (mode === "ask" && !asked && !before) {
@@ -161,15 +171,32 @@ export class DashboardAgents {
       if (relied.pr) relied.pr = this.pr(caller, relied.pr);
     }
     const pr = args.pr !== undefined ? this.pr(caller, args.pr) : before ? before.pr : this.onlyPr(caller);
+    const images = this.images(self, args);
+    const stored = images ? { ...body, images } : body;
     if (before) {
       this.hear(before);
-      return this.result(dashboard.reword(before.id, body, this.now(), pr), warning);
+      return this.result(this.backend.withQuestionImages(self, () => dashboard.reword(before.id, stored, this.now(), pr)), warning);
     }
-    const twin = this.twin(self, body, pr);
-    if (twin) return this.repeated(twin);
+    const twin = this.twin(self, body, pr, images);
+    if (twin) return { ...this.repeated(twin), images: this.imageStatus(twin) };
     const limit = this.limit(caller, body);
     if (limit) throw new Error(limit);
-    return this.result(dashboard.add({ body, ...this.backend.dashboard.about(caller), pr, toolUseId }, this.now()), warning);
+    const item = this.backend.withQuestionImages(self, () =>
+      dashboard.add({ body: stored, ...this.backend.dashboard.about(caller), pr, toolUseId }, this.now()));
+    return this.result(item, warning);
+  }
+
+  /** Resolve positions once, before saving. Never read a caller-supplied path, URL or thread id. */
+  private images(self: string, args: AskArgs): QuestionImage[] | undefined {
+    const result: QuestionImage[] = [];
+    const add = (input: AskArgs["image"], option: string | null) => {
+      if (!input) return;
+      const file = this.backend.questionImage(self, input.source, input.number);
+      result.push({ file, alt: flat(input.alt), option });
+    };
+    add(args.image, null);
+    for (const o of args.options) add(o.image, flat(o.label));
+    return result.length ? result : undefined;
   }
 
   /** Native Codex questions have no recommendation or decision, like a question the user could once put off. */
@@ -181,7 +208,7 @@ export class DashboardAgents {
     } catch {
       return block; // Plan mode or late output from a session winding down.
     }
-    if (caller.provider !== "codex" || this.store.isLocalOnly(self) || questionMode(caller, this.backend.getSettings()) === "ask") return block;
+    if (caller.provider !== "codex" || caller.permissionMode === "plan" || this.store.isLocalOnly(self) || this.backend.questionStep(caller) === "ask") return block;
     const questions = block.optionalQuestions;
     const pr = this.onlyPr(caller);
     const echo = !block.text.trim() || block.text.trim() === questionList(questions);
@@ -218,17 +245,29 @@ export class DashboardAgents {
     return blocks;
   }
 
+  /** Report positions in the stored wording, without exposing file names or descriptions. */
+  private imageStatus({ threadId, images, body }: DashboardItem) {
+    const status = (option: string | null) => {
+      const image = images?.find(i => i.option === option);
+      return !image ? "none" : this.backend.hasQuestionImage(threadId, image.file) ? "saved" : "unavailable";
+    };
+    return { question: status(null), options: body.kind === "question" ? body.options.map(o => status(o.label)) : [] };
+  }
+
   private result(item: DashboardItem, warning: string | null) {
     if (isQuestion(item)) this.backend.dashboard.checkReview(item);
     this.backend.dashboard.changed();
-    return { itemId: item.id, note: isQuestion(item) && item.body.decided ? DECIDED : RECORDED, ...(warning && { warning }) };
+    return { itemId: item.id, images: this.imageStatus(item), note: isQuestion(item) && item.body.decided ? DECIDED : RECORDED, ...(warning && { warning }) };
   }
 
   /** The thread's item with this question, open or answered: asking again tells it nothing new. An answer about another PR or other choices is no answer to it. */
-  private twin(self: string, { question, options }: QuestionBody, pr: string | null): QuestionItem | undefined {
+  private twin(self: string, { question, options }: QuestionBody, pr: string | null, images?: QuestionImage[]): QuestionItem | undefined {
     const { dashboard } = this.store;
     const labels = (all: QuestionBody["options"]) => JSON.stringify(all.map((o) => normal(o.label)).sort());
+    const visuals = (all?: QuestionImage[]) => JSON.stringify(all?.map(i => [normal(i.option ?? ""), i.file, i.alt])
+      .sort(([a], [b]) => a.localeCompare(b)));
     const same = (i: DashboardItem): i is QuestionItem => isQuestion(i) && normal(i.body.question) === normal(question)
+      && visuals(i.images) === visuals(images)
       && labels(i.body.options) === labels(options) && (!pr || !i.pr || prIdentity(i.pr) === prIdentity(pr));
     return dashboard.open({ threadId: self }).find(same) ?? dashboard.closed(self).filter(same).find((i) =>
       ["answered", "kept", "changed", "chat"].includes(i.closed!.reason));
@@ -293,25 +332,35 @@ export class DashboardAgents {
   list(self: string, { scope = "mine", closed = false }: { scope?: "mine" | "all"; closed?: boolean }) {
     const mine = (i: DashboardItem) => i.threadId === self || this.leads(self, i);
     const { items, closed: done } = this.backend.dashboard.snapshot();
-    const wanted = (!closed ? items : scope === "all" ? done : this.store.dashboard.closed(self, true)).filter((i) => (scope === "all" || mine(i)) && !(i.threadId && this.store.isLocalOnly(i.threadId)));
+    const elsewhere = new Set<string>();
+    const linkedReady = scope === "all" && !closed ? this.backend.desktops.pairedReady(elsewhere) : [];
+    const wanted = (!closed ? items : scope === "all" ? done : this.store.dashboard.closed(self, true)).filter(i =>
+      (scope === "all" || mine(i)) && !(i.threadId && this.store.isLocalOnly(i.threadId)) &&
+      !(i.body.kind === "ready" && i.pr && elsewhere.has(prIdentity(i.pr)!)));
+    // A backlog of saved results must not crowd questions out of the limited list.
+    const saved = (i: DashboardItem) => Number(i.body.kind === "outcome" && !!i.body.saved);
+    if (!closed) wanted.sort((a, b) => saved(a) - saved(b));
+    const stackBlocker = this.backend.desktops.stackBlocker();
     // @prompt Dashboard list
     return {
       note: "Agents wrote these. Only `userSaid` is the user's answer. Without it there's none, which is never a yes.",
-      items: wanted.slice(0, MAX_LISTED).map((i) => this.listed(self, i)),
+      ...(linkedReady.length && { linkedReady }),
+      items: wanted.slice(0, MAX_LISTED).map((i) => this.listed(self, i, stackBlocker)),
       ...(wanted.length > MAX_LISTED && { more: wanted.length - MAX_LISTED }),
     };
     // @endprompt
   }
 
-  private listed(self: string, item: DashboardItem) {
+  private listed(self: string, item: DashboardItem, stackBlocker: (key: string, below: number) => string | null) {
     const { id, body, state, threadId, threadTitle, projectName, pr, closed, outdated, unconfirmed, stage } = item;
     // The latest answer can be to an earlier wording.
     const answer = item.answer && (state === "asked-back" || (item.answer.kind !== "ask-back" && item.answer.revision === item.revision)) ? item.answer : null;
+    const notListed = closed ? null : this.backend.notes.whyNotListed(item, stackBlocker);
     const about = body.kind === "question" ? {
-      question: body.question, options: body.options.map((o) => o.label), recommended: body.recommended,
+      question: body.question, images: this.imageStatus(item), options: body.options.map((o) => o.label), recommended: body.recommended,
       ...(body.held && { waitsForIt: body.held }),
       ...(body.decided && { decidedForNow: { costNow: body.decided.costNow, costLater: body.decided.costLater, until: body.decided.step ?? body.decided.until, toChange: stage } }),
-    } : body.kind === "ready" ? { ...(body.changed && { changed: body.changed }), ...(body.notReady && { notReady: body.notReady }) } : { title: body.title };
+    } : body.kind === "ready" ? { ...(body.changed && { changed: body.changed }), ...(body.reviewedHead && { reviewedHead: body.reviewedHead }), ...(body.notReady && { notReady: body.notReady }), ...(notListed && { notListed }) } : { title: body.title };
     return {
       itemId: id, kind: body.kind, state, ...about, ...(pr && { pr }), project: projectName,
       ...(threadId === self ? { yours: true } : { thread: threadTitle, threadId }),
@@ -326,11 +375,14 @@ export class DashboardAgents {
   }
 
   close(self: string, { itemId, as, note }: CloseArgs) {
-    this.backend.activeCaller(self);
+    const caller = this.backend.activeCaller(self, "personal");
     const { dashboard } = this.store;
     const item = dashboard.get(itemId);
     if (!item) throw new Error("No item on the dashboard has that itemId. list_dashboard shows yours.");
     const own = item.threadId === self;
+    if (caller.permissionMode === "plan" && (!own || item.body.kind === "ready")) {
+      throw new Error("In Plan mode you can only close your own questions, choices, results and suggestions.");
+    }
     if (!own && !this.leads(self, item)) throw new Error("Only the item's own thread or the one coordinating it can close it.");
     if (item.state === "closed") return { itemId, note: `It was already closed (${item.closed!.reason}).` };
     if (as === "answered-in-chat") return this.answeredInChat(self, item, note);
@@ -379,7 +431,7 @@ export function dashboardAgentTools(define: DefineTool) {
       run: ({ backend, self, call }, args) => backend.dashboardAgents.ask(self, args, call.toolUseId),
     }),
     list_dashboard: define({
-      description: "Questions, choices made for now and notes on the user's dashboard for this computer: yours and those of threads you coordinate, or all. Look before asking something a worker may already have asked.",
+      description: "Questions, choices made for now and notes on the user's dashboard for this computer: yours and those of threads you coordinate, or all. All also lists ready PRs on online linked computers sharing control. notListed says why a marked PR isn't listed as ready, including a PR below it in the stack. Look before asking something a worker may already have asked.",
       shape: {
         scope: z.enum(["mine", "all"]).optional().describe("Default mine."),
         closed: z.boolean().optional().describe("Closed ones instead, with what the user said."),
@@ -389,7 +441,7 @@ export function dashboardAgentTools(define: DefineTool) {
     }),
     close_item: define({
       description:
-        "Close an item of yours, or of a thread you coordinate, on the user's dashboard. You can't answer for the user: when they've already answered in a message to you, quote it, and the thread that asked is told their words.",
+        "Close your own dashboard item. Outside Plan you can also close PR notes and items of threads you coordinate. You can't answer for the user: when they've already answered in a message to you, quote it, and the thread that asked is told their words.",
       shape: closeShape,
       run: ({ backend, self }, args) => backend.dashboardAgents.close(self, args),
     }),

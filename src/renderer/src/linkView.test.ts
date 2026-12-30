@@ -49,19 +49,20 @@ describe("githubState", () => {
 
 describe("linkTooltip", () => {
   it("says what it is, its title and state, the role and who linked it", () => {
-    expect(linkTooltip(link({ title: "Fix the parser", state: "open", role: "reviewing" }))).toEqual([
+    expect(linkTooltip(link({ title: "Fix the parser", state: "open", role: "reviewing" }), null)).toEqual([
       "Pull request acme/app#12",
       "Fix the parser",
       "Open · Reviewing · Linked by Nimis",
     ]);
-    expect(linkTooltip(link({ kind: "jira", ref: "CLD-9", url: "https://acme.atlassian.net/browse/CLD-9", source: "user" }))).toEqual([
+    expect(linkTooltip(link({ kind: "jira", ref: "CLD-9", url: "https://acme.atlassian.net/browse/CLD-9", source: "user" }), null)).toEqual([
       "Jira ticket CLD-9",
       "Implementing · Linked by you",
     ]);
   });
 
   it("explains why a Jira ticket with no site can't be opened", () => {
-    expect(linkTooltip(link({ kind: "jira", ref: "CLD-9", url: null })).at(-1)).toMatch(/doesn't know your Jira site/);
+    expect(linkTooltip(link({ kind: "jira", ref: "CLD-9", url: null }), null).at(-1)).toMatch(/doesn't know your Jira site.* Set it in Settings\.$/);
+    expect(linkTooltip(link({ kind: "jira", ref: "CLD-9", url: null }), "Studio").at(-1)).toMatch(/Set it in Settings on Studio\.$/);
   });
 });
 
@@ -83,8 +84,8 @@ describe("prStatus", () => {
     expect(prStatusLines({ ...pr, checks: null, failed: [], review: "changes-requested", unresolved: 0 })).toEqual(["Changes requested"]);
     expect(prStatusLines({ head: null, checks: null, failed: [], running: 0, review: null, unresolved: 0 })).toEqual([]);
     expect(prStatusLines({ ...pr, conflicts: true })).toEqual(["Conflicts with the base branch", "Checks failed: test", "Approved · 2 unresolved comments"]);
-    expect(linkTooltip(link({ state: "open", pr })).slice(-2)).toEqual(["Checks failed: test", "Approved · 2 unresolved comments"]);
-    expect(linkTooltip(link({ state: "merged", pr })).at(-1)).toBe("Merged · Implementing · Linked by Nimis");
+    expect(linkTooltip(link({ state: "open", pr }), null).slice(-2)).toEqual(["Checks failed: test", "Approved · 2 unresolved comments"]);
+    expect(linkTooltip(link({ state: "merged", pr }), null).at(-1)).toBe("Merged · Implementing · Linked by Nimis");
   });
 });
 

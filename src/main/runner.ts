@@ -13,18 +13,21 @@ import type { SessionChild } from "./sessionProcesses";
 import type { ReturnedCall } from "./slotRuns";
 import type { Transcript } from "./resume";
 import { ASSISTANT_INSTRUCTIONS } from "./assistant";
+import type { AccountLogin } from "./accounts";
 
 /**
  * Tools that act on the user's message the current turn answers. Only the
  * main agent, in the turn itself, may call them: never a sub-agent (they share the MCP server), a
  * Codex child thread, or a call that arrives after its turn moved on.
  */
-export const TURN_BOUND_TOOLS: readonly string[] = ["manage_thread", "manage_project", "add_project", "create_thread", "notify_user", "complete_worker", "watch_thread", "manage_desktop_work", "propose_assistant_settings", "send_message", "snooze_thread", "unsnooze_thread"] satisfies NimisToolName[];
+export const TURN_BOUND_TOOLS: readonly string[] = ["ask_user", "manage_thread", "manage_project", "add_project", "create_thread", "notify_user", "complete_worker", "watch_thread", "manage_desktop_work", "propose_assistant_settings", "send_message", "snooze_thread", "unsnooze_thread"] satisfies NimisToolName[];
 
 // Ordinary sends retain their existing behavior, including from helpers.
 export function needsCurrentTurn(name: string, input: unknown): boolean {
   const args = input as Record<string, unknown> | undefined;
   switch (name) {
+    case "share_outcome": return args?.image !== undefined;
+    case "ask_user": return args?.image !== undefined || (Array.isArray(args?.options) && args.options.some(o => o?.image !== undefined));
     case "send_message": return args?.delivery !== undefined || args?.overrideUsageStop === true;
     case "create_thread": return args?.overrideUsageStop === true;
     case "add_project": return args?.repo !== undefined || args?.device !== undefined;
@@ -48,7 +51,7 @@ export type PlanUsageReport = Omit<Extract<AgentEvent, { type: "plan-usage" }>, 
  */
 export type AgentEvent =
   /** A deferred interrupt belongs to a later provider turn already on the wire. */
-  | { type: "record"; event: AgentRecord; deferInterrupt?: true; providerFailed?: true; unreadInput?: string }
+  | { type: "record"; event: AgentRecord; deferInterrupt?: true; providerFailed?: true; unreadInput?: string; lateImages?: true; viewedImage?: string }
   /** The session began a turn of the thread's own (not a sub-agent's): its first output is on its way. */
   | { type: "turn-start" }
   | { type: "turn-settings" }
@@ -64,7 +67,9 @@ export type AgentEvent =
    */
   | { type: "plan-usage"; windows: UsageWindow[]; complete: boolean; codex?: { readAt?: number } }
   /** The session started or stopped compacting its conversation. */
-  | { type: "compacting"; active: boolean };
+  | { type: "compacting"; active: boolean }
+  /** What the user might say next, which Claude Code can suggest once a turn is over. */
+  | { type: "prompt-suggestion"; text: string };
 
 /** A tool call's approval: allowed (with its input, which answering a question adds to) or denied, with why. */
 export type ApprovalDecision = { allow: true; input: Record<string, unknown> } | { allow: false; message: string; userReason?: string; bypassDenied?: true };
@@ -122,11 +127,21 @@ export interface RunnerHooks {
    * when that's a Claude model. Runners that can't run it as a sub-agent ignore it.
    */
   lookupModel?: string;
+  /** Asks for a suggested next message after each turn (see Settings.suggestReplies). Codex has none and ignores it. */
+  suggestReplies?: boolean;
   /** Added to the session's environment, which its commands inherit (see buildJobsEnv). */
   env?: Record<string, string>;
+  /** The added account the session runs on, which it confirms before anything is sent. The provider's existing sign-in without it. */
+  account?: AccountLogin;
+  /** The folder of added accounts, which a Codex sandbox that hides sign-ins hides too. */
+  accountsRoot?: string;
   /** Starts a new session even for a fork without one: the thread moved here from another provider, with a handoff. */
   freshSession?: boolean;
   onEvent(event: AgentEvent): void;
+  /** A model-visible tool image. Keep only for selection in this turn. Null means a gap. */
+  previewToolImage?(image: { mediaType: string; data: string } | null): void;
+  /** Only for an actual live Codex imageView. Undefined when the project hasn't opted in. */
+  readViewedImage?(path: string): Promise<import("@shared/types").StoredImage | null> | undefined;
   /** Asks the user to approve a tool call; resolves with their decision. */
   requestApproval(
     toolName: string,
@@ -185,6 +200,9 @@ export interface RunnerHooks {
 
 /** A message as a session is sent it: its text (with any attached files' paths listed), and its images. */
 export interface AgentInput {
+  /** An automatic notice for the current turn only. On refusal the backend
+   * will recheck eligibility instead of the runner starting a fresh turn. */
+  onSteerRefused?: () => void;
   /** Positions of plain names in a message that also has the user's own words. */
   plainNames?: number[];
   /** Ephemeral dispatch provenance. Never reconstructed from message text. */
@@ -207,6 +225,8 @@ export interface InterruptOptions {
 
 /** One live agent session for a thread. Each provider has its own; the sandbox can swap in a fake. */
 export interface AgentRunner {
+  /** Starting message for previews when the provider can reorder turns. Null for its own turns. */
+  readonly previewInput?: string | null;
   readonly activeSettings?: Thread["activeSettings"];
   composerCommands?(timeoutMs?: number): Promise<import("../shared/types").ProviderCommand[]>;
   /** False keeps agent corrections in the backend queue, where Stop can pause them. */
@@ -230,6 +250,8 @@ export interface AgentRunner {
   setModel(model: string): Promise<void>;
   /** Stops one task (a sub-agent, say) without ending the turn. */
   stopTask(taskId: string, recheck?: () => void): Promise<void>;
+  /** Offers the agent RunnerHooks.note now, for a session that can add to a turn while a tool runs. Others wait for its result. */
+  checkNotes?(): void;
   /** Moves the foreground task the tool call started to the background; false if there was none. */
   backgroundTask(toolUseId: string): Promise<boolean>;
   /**
@@ -261,13 +283,18 @@ export function deferredRunner(ready: Promise<unknown>, make: () => AgentRunner,
   return {
     composerCommands: async timeoutMs => active?.composerCommands?.(timeoutMs) ?? [],
     get activeSettings() { return active?.activeSettings; },
+    get previewInput() { return active ? active.previewInput : null; },
     get canClose() { return active?.canClose; },
     get canSteer() { return !!active && !stopped && active.canSteer !== false; },
-    send: (input, uuid, priority) => void later((r) => r.send(input, uuid, priority)).catch(() => {}),
+    send: (input, uuid, priority) => {
+      if (active && input.onSteerRefused) return active.send(input, uuid, priority);
+      void later((r) => r.send(input, uuid, priority)).catch(() => {});
+    },
     interrupt: (options) => later((r) => r.interrupt(options)),
     setPermissionMode: (mode) => real.then(r => r ? r.setPermissionMode(mode) : null),
     setEffort: (effort) => later((r) => r.setEffort(effort)),
     setModel: (model) => later((r) => r.setModel(model)),
+    checkNotes: () => active?.checkNotes?.(),
     stopTask: (taskId, recheck) => later((r) => r.stopTask(taskId, recheck)),
     backgroundTask: (toolUseId) => real.then((r) => r?.backgroundTask(toolUseId) ?? false),
     stop() {
@@ -277,8 +304,8 @@ export function deferredRunner(ready: Promise<unknown>, make: () => AgentRunner,
   };
 }
 
-/** Reads what a session's transcript shows it received; nothing if the transcript can't be found. */
-export type TranscriptReader = (thread: Pick<Thread, "provider" | "sessionId" | "cwd">) => Promise<Transcript>;
+/** Reads what a session's transcript shows it received; nothing if the transcript can't be found. `home` is its account's folder, if that was added. */
+export type TranscriptReader = (thread: Pick<Thread, "provider" | "sessionId" | "cwd">, home?: string) => Promise<Transcript>;
 
 /** A thread as its session is started, with what only nimis's settings say about it. */
 export type SessionThread = Thread & { assistantInstructions?: string; questionStep?: QuestionMode };
@@ -295,12 +322,45 @@ The user reads your replies in the Nimis app, on a computer or a paired phone, n
 - Tool calls and their output are usually collapsed, so put what the user needs to see in your reply.`;
 
 /** Every session's way to add to the user's dashboard. The tools say the rest. */
-export const DASHBOARD_NOTES = "The user's dashboard is the Nimis page listing their threads and the PRs agents marked ready. Only add items the user can act on from the dashboard. Use share_outcome with concrete next steps, and keep results without one in chat. When a PR is ready for them, put it there with mark_ready, and update that if it changes. If you come across other work worth their time, use suggest_work.\nDon't end your turn with assigned work left and nobody on it. Finish it, or ask for what you need. Stop early only to wait for something that will wake you, such as an answer, a background task or a thread you watch, and say what you're waiting for.";
+export const DASHBOARD_NOTES = `The user's dashboard is the Nimis page listing their threads and the PRs agents marked ready. Only add items the user can act on from the dashboard. Use share_outcome with concrete next steps, and keep results without one in chat. For playtests, demos and samples include experience, a safe image when available and seconds only when known. Group related options under the same name, marking the combined session. Choices send messages, so say exactly what you should do. If you come across other work worth their time, use suggest_work.
+For your own and delegated PRs, Ready and Ship both require clean independent review covering the current changes and passing CI on the live head. Once review is clean, call mark_ready with reviewedHead without waiting for CI. Nimis lists the PR once that commit's checks pass. Until then, report it as reviewed with CI running. Before Ship, verify that CI passed or the repository has no CI configured. Missing or pending results don't count as passing.
+Confirm every required review focus is covered and no blockers or major findings remain. Reuse valid review evidence for unchanged work. Every substantive change, including a fix after the final pass, needs fresh independent review and retesting. Self-review can't clear this requirement.
+Publish requested PRs even if review stops without a clean result. In that case, including no progress or a round limit, call mark_ready with a clear notReady reason and report the gap without restarting the loop. Use notReady as soon as work resumes or readiness lapses. Before reporting a PR ready, make sure it is listed. For linked work, verify the entry with list_dashboard (scope all) or have the worker mark it. Never add a duplicate link.
+Ship only with the user's authorization. It covers the named PRs or tasks through in-scope rebases, conflict resolution, fixes, retesting, review and merge. A new commit alone needs no fresh approval. Ask before taking on new scope, another PR or a version outside a limit they set. Stop if they cancel. Separately, at merge time verify that required approvals are in, GitHub reports the PR MERGEABLE and CLEAN, and the live head is the exact revision tested, with independent review covering its current changes.
+For a GitHub stack, the normal path is one atomic request through the highest authorized PR. Verify the live repository, stack membership, order and destination on GitHub via the Stacks API. Require exactly the authorized contiguous PRs from the lowest unmerged one. Ask before including any missing dependency. Never include later additions or infer a GitHub stack from branch names.
+Immediately before submitting a stack, recheck scope, limits, cancellation and every member's base, exact tested head, independent review, passing configured CI, required approvals, unresolved threads, conflicts and MERGEABLE and CLEAN status. Stop on any blocker or change and revalidate the whole group before proceeding. If the exact scope is uncertain, don't submit. Never bypass protections.
+Submit with gh api -X PUT repos/OWNER/REPO/pulls/PR/merge-async -f sha=TESTED_HEAD, naming the verified repository, the highest authorized PR and its tested head. It takes every open PR below that one and none above. Set the route yourself, never the default: -f merge_action=merge_queue if the destination branch has a merge queue, otherwise -f merge_action=direct_merge with the allowed -f merge_method the repository usually uses. Don't use gh stack merge unless its help shows it can require an expected head SHA. Through 0.3.0 it can't, reads a bare number as a stack number first and can merge the whole stack.
+The sha pins only that PR. GitHub can't lock the lower heads or the stack's membership, so your recheck covers those. Use stronger locks if it offers them, but missing ones are no reason to merge separately or hold the stack back. Merge separately only if an atomic stack merge is genuinely unavailable before submission, as for ordinary dependency chains outside GitHub stacks or a repository without the merge-async API, and separate merges are allowed. A 404 from that PUT submitted nothing, but means unavailable only once you've confirmed the repository, PR and your access. Then explain why and merge one verified bottom PR at a time with the same safeguards. Confirm each merge and recheck the new base and remaining PRs before continuing. If unsafe, stop and report.
+Never split a failed or uncertain request. Only after a direct merge is confirmed failed with nothing landed, fix what's in scope, revalidate the whole group and submit it together again. If a failed request landed any PR or a queue removed one, stop and report. If the outcome is uncertain or a request is already pending, don't submit another. Follow it if its expected head and options match yours. Otherwise check each PR's state, stop and report.
+Queued PRs can land separately. If the user requires all or nothing, don't submit to a queue or force a direct merge around one. Stop and ask. Track pending requests by UUID and follow merge queues without resubmitting. Verify each PR actually merged at its expected revision into the intended destination before claiming success. Report partial results or failures and use watch_thread with checks for CI on the combined result.
+At handoff and on later completion updates, use full get_thread to compare your worker's final report with the assignment, history and remaining commitments. Use read_message for truncated replies. Idle alone proves nothing.
+If fully resolved, use its completionToken with complete_worker before your final report. A one-off review can finish while the PR stays open. Leave uncertain or held work active. Without a token, don't substitute settle_thread unless the user asked.
+Don't end your turn with assigned work left and nobody on it. Finish it, or ask for what you need. Stop early only to wait for something that will wake you, such as an answer, a background task or a thread you watch, and say what you're waiting for.
+Queued messages, such as the user asking to ship, wait until your turn ends. So don't hold it open for CI, with gh pr checks --watch or by checking again and again. Use watch_thread with checks and end your turn.`;
+
+export const DESKTOP_GUIDANCE = `Default new work to this computer. If the user chose a computer or authorized automatic selection for this task or as a standing rule, follow that instruction without asking again. Otherwise, ask and wait for approval before using another computer for new work, including create_thread with device or manage_desktop_work start. Routing suggestions, unrelated past use, capacity and convenience grant no permission.`;
+
 /** Not for an assistant, whose replies aren't on the dashboard. */
 export const REPORT_NOTES = "Finished work is read on the dashboard from your last message. Unless they asked for detail, keep it short: what came of it, and what they need to know or do.";
+/** Applies even with blank or custom instructions. Ordinary workers already own their assignments. */
+export const ASSISTANT_ROUTING = `## Work in visible Nimis threads
+Unless the user explicitly asks you to do the work here, delegate these tasks to a visible Nimis thread from the start:
+- Substantial creative work or asset production, including standalone soundtrack samples. Hand off before making even a first sample, whether or not a repository edit is planned.
+- Every user-requested code or PR review, even a quick read-only review. A review request alone authorizes findings only. Keep it read-only without edits, posting or merging.
+Handle simple lookups and status checks here. Reuse a compatible worker with send_message or start one with create_thread in the right project (@no-project for general tasks). Pass along the user's limits.
+Native subagents cannot replace the visible thread. Have the worker run any independent review within its own session.
+
+## Implementation
+For implementation work, including dashboard suggestions, carry changes through testing, independent review and a ready-for-review PR unless I explicitly request local-only work. Wait for explicit shipping instructions before merging.
+Write that scope into implementation prompts for suggest_work, create_thread, send_message and other handoffs. Preserve narrower requests, including local-only work. Keep read-only, planning and review requests within their stated scope. Respect Plan mode and all permission checks.`;
+
 /** How an assistant uses the dashboard. Its replies aren't listed there, since they're conversation. */
-export const ASSISTANT_DASHBOARD = `The user looks at the dashboard more than this chat. It already lists stopped threads, PRs marked ready, work in progress and merges, so add only what Nimis can't know, and don't repeat in chat what it shows. A turn with nothing to say can end quietly.
-Your replies aren't on the dashboard. When a result needs action, use share_outcome with the next steps they can choose and sum it up here. Otherwise leave it here.
+export const ASSISTANT_DASHBOARD = `## When to update the user
+Always answer direct requests, even if nothing changed or automated news joins the turn. Honor requested status reports, notifications and wake-ups when their conditions are met.
+On automated updates, start with the work. Skip preambles and progress narration. Verify live state and follow through promptly on assigned work, including failures, reviews, questions, handoffs and authorized Ship requests. Keep watches and the dashboard current.
+For routine coordination, end without a visible reply. Skip acknowledgments, unchanged CI, repeated waits and dashboard recaps. Worker completion and CI can describe the same Ready result for one PR and commit. Don't announce it twice.
+Report new material findings, unresolved blockers, decisions and meaningful outcomes promptly. Combine related results into one update, including a stack's PRs. Always give a final report after complete_worker so Nimis can settle the assignment.
+The dashboard already lists stopped threads, PRs marked ready, work in progress and merges. Your replies aren't listed there. When a result needs action, use share_outcome with the next steps they can choose and sum it up here.
 If the user answers a worker's dashboard question in this chat, close it with close_item, quoting whole sentences of theirs. If they'd already answered before the worker asked, send the worker their words instead. Never make up an answer for them.`;
 
 /**
@@ -309,7 +369,7 @@ If the user answers a worker's dashboard question in this chat, close it with cl
  * (see forkPrompt).
  */
 export function sessionPrompt(thread: Pick<SessionThread, "cwd" | "branch" | "forkedFrom" | "assistant" | "assistantInstructions" | "questionStep">): string {
-  const parts = [questionGuidance(thread.questionStep ?? "ask", thread.assistant), INTERFACE_NOTES, DASHBOARD_NOTES, ...(thread.assistant ? [thread.assistantInstructions ?? ASSISTANT_INSTRUCTIONS, ASSISTANT_DASHBOARD] : [REPORT_NOTES]), ...(thread.forkedFrom ? [forkPrompt(thread, thread.forkedFrom)] : [])];
+  const parts = [questionGuidance(thread.questionStep ?? "ask", thread.assistant), INTERFACE_NOTES, DASHBOARD_NOTES, DESKTOP_GUIDANCE, ...(thread.assistant ? [thread.assistantInstructions ?? ASSISTANT_INSTRUCTIONS, ASSISTANT_ROUTING, ASSISTANT_DASHBOARD] : [REPORT_NOTES]), ...(thread.forkedFrom ? [forkPrompt(thread, thread.forkedFrom)] : [])];
   return parts.filter(Boolean).join("\n\n");
 }
 

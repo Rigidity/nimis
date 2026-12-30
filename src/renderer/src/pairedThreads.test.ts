@@ -16,6 +16,7 @@ const base: DesktopState = {
 const thread = {
   id: "remote", title: "Investigate sync", settledAt: null, projectId: "p", status: "awaiting-approval", provider: "claude",
 } as Thread;
+const layout = { flags: { "peer/thread-pin/i": true, "peer/thread-pin/old": true }, orders: {}, flag() {}, order() {} };
 const request = { threadId: thread.id, id: "a", toolUseId: "tool", toolName: "Bash", input: { command: "echo hello" } } as ApprovalRequest;
 const view = { threads: [thread], approvals: [request], projects: [{ id: "p", name: "app" } as Project] };
 
@@ -71,14 +72,15 @@ it("lists a basic-sharing Mac's open threads and those awaiting an answer, and a
   const settled = { ...thread, id: "old", title: "Finished", settledAt: 1 } as Thread;
   const asking = { ...thread, id: "asking", title: "Settled but asking", settledAt: 1 } as Thread;
   const rowsView = { ...view, threads: [thread, settled, asking], approvals: [request, { ...request, id: "b", threadId: "asking" }] };
-  const rows = renderToStaticMarkup(createElement(LimitedRows, { view: rowsView, selected: "remote", open: () => {} }));
+  const rows = renderToStaticMarkup(createElement(LimitedRows, { layout, mac: "peer", view: rowsView, selected: "remote", open: () => {} }));
   expect(rows).toContain("Investigate sync");
   expect(rows).toContain("Settled but asking");
   expect(rows).toContain("1 pending");
   expect(rows).toContain('aria-current="page"');
   expect(rows).not.toContain("Finished");
-  const running = renderToStaticMarkup(createElement(LimitedRows, { view: { ...view, approvals: [], threads: [{ ...thread, status: "running" }, { ...thread, id: "i", title: "Quiet", status: "idle" }] }, selected: null, open: () => {} }));
+  const running = renderToStaticMarkup(createElement(LimitedRows, { layout, mac: "peer", view: { ...view, approvals: [], threads: [{ ...thread, status: "running" }, { ...thread, id: "i", title: "Quiet", status: "idle" }] }, selected: null, open: () => {} }));
   expect(running).toContain(">running<");
+  expect(running).toMatch(/Quiet.*Unpin thread.*Investigate sync.*Pin thread/);
   expect(running).not.toContain(">idle<");
 
   const page = (stale: boolean, state = base, remote = false) =>
@@ -280,7 +282,7 @@ it("joins only unique GitHub identities and makes remote-only projects, attentio
   expect(sharedProject(local, [local], [{ ...local, githubRepo: null }])).toBeUndefined();
   const state = {
     url: "https://laptop.demo.ts.net", trustId: "peer", device: "other", online: false,
-    directory: { control: true, projects: [remote], threads: [
+    name: "laptop", directory: { control: true, projects: [remote], threads: [
       { id: "local", title: "Needs a decision", projectId: remote.id, status: "awaiting-approval", settledAt: null, snoozedUntil: null },
     ] },
   } as DesktopState;
@@ -382,7 +384,7 @@ it("says which messages a stop left unread, and offers to send again the ones it
   const steer: ThreadEvent = { kind: "user", uuid: "s", text: "Use the dev build", fromUser: true };
   const end: ThreadEvent = { kind: "turn-end", ok: false, durationMs: 1, turns: 1, sessionCostUsd: null, answers: ["s"], unread: ["s"] };
   const shown = (events: ThreadEvent[], control = true, queuedResends?: string) => renderPairedTimeline(events, "routine", { control, queuedResends });
-  expect(shown([steer, end])).toMatch(/Use the dev build[\s\S]*Not read<\/span> · The turn stopped first[\s\S]*Send again<\/button>/);
+  expect(shown([steer, end])).toMatch(/Use the dev build[\s\S]*Not read<\/span> · The turn ended first[\s\S]*Send again<\/button>/);
   expect(shown([steer, { ...end, unread: undefined } as ThreadEvent])).not.toMatch(/Not read|Send again/);
   // View only, or already sent again.
   expect(shown([steer, end], false)).toMatch(/Not read/);
@@ -399,7 +401,7 @@ it("says which messages a stop left unread, and offers to send again the ones it
   expect(news).toMatch(/Build[\s\S]*Not read/);
   expect(news).not.toContain("Send again</button>");
   const note = shown([{ ...steer, text: "From Nimis: Free up some disk space.", fromUser: undefined, fromNimis: true } as ThreadEvent, end]);
-  expect(note).toContain("Not read</span> · The turn stopped first");
+  expect(note).toContain("Not read</span> · The turn ended first");
   expect(note).not.toContain("Send again</button>");
   // A next step the user chose is theirs to send again.
   const chosen = { ...steer, text: chosenStep("Add CSV"), fromUser: undefined, fromNimis: true } as ThreadEvent;
@@ -650,6 +652,9 @@ it("renders the shared sidebar rows with the owning Mac's status and access", as
   const rows = () => renderToStaticMarkup(createElement(TooltipProvider, { children: createElement(MacRows, props) }));
   for (const text of ["clone", "Needs approval", "Needs a decision", "View only"]) expect(rows()).toContain(text);
   expect(rows()).not.toContain("New thread");
+  expect(rows()).toContain('aria-label="Pin thread"');
+  props.layout.flags["peer/thread-pin/t"] = true;
+  expect(rows()).toContain('aria-label="Unpin thread"');
   thread.status = "idle";
   props.tasks = { t: { subagents: 1, otherTasks: 0 } };
   expect(rows()).toContain("Waiting on");
@@ -708,7 +713,7 @@ it("renders the shared sidebar rows with the owning Mac's status and access", as
 
 it("shows a linked Mac's status, basic rows or loading in its sidebar section, and routes its threads", () => {
   const section = (props: Partial<Parameters<typeof MacStatus>[0]>) => renderToStaticMarkup(createElement(MacStatus, {
-    state: base, remote: false, folded: false, selected: null, open() {}, ...props,
+    layout, state: base, remote: false, folded: false, selected: null, open() {}, ...props,
   }));
   expect(section({})).toContain("Loading threads…");
   expect(section({ folded: true })).not.toContain("Loading threads…");
@@ -748,6 +753,16 @@ it("shows a linked Mac's status, basic rows or loading in its sidebar section, a
   expect(kind(full, undefined, "remote", false, false, opened)).toBe("loading");
   expect(kind(full, undefined, "project", true, false, opened)).toBe("loading");
   expect(kind({ ...full, online: false }, undefined, "remote", false, false, opened)).toBe("unavailable");
+  // The open thread stays while its Mac can't be reached or reconnects, but not once it isn't shared.
+  const last = { trustId: "t", directory };
+  const kept = (peer: DesktopState | undefined, of = last) =>
+    peerRoute({ state: { ...base, localName: "Desk", peers: peer ? [peer] : [] }, error: "", limited: {} }, { trustId: "t", id: "remote" }, opened, of);
+  expect(kept({ ...full, online: false })).toMatchObject({ kind: "full", directory, peer: { online: false } });
+  expect(kept(full)).toMatchObject({ kind: "full", directory });
+  expect(kept({ ...full, online: false, peerSharing: "off" }).kind).toBe("unavailable");
+  expect(kept({ ...full, peerSharing: "off" }).kind).not.toBe("full");
+  expect(kept(undefined).kind).toBe("unavailable");
+  expect(kept({ ...full, online: false }, { ...last, trustId: "other" }).kind).toBe("unavailable");
   const failing = { ...full, error: "Incompatible work protocol" };
   // Then it falls back to the basic list.
   expect(needsLimitedView(failing, false)).toBe(true);

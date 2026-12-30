@@ -3,6 +3,7 @@
 import type { OpenTarget } from "./openIn";
 import type { Issue, IssueFilter, IssuePage } from "./issues";
 import { parseSenderNote } from "./threadRefs";
+import type { AccountCheck, AccountKey, ProviderAccount } from "./accounts";
 import { type ModelChoice, type ProviderId, providerLabel } from "./providers";
 import type { ScheduleWhen } from "./schedule";
 import type { ThemeChoice, ThemeState } from "./theme";
@@ -68,6 +69,19 @@ export function permissionWithin(mode: PermissionMode, limit: PermissionMode): b
 export function leastPermissive(a: PermissionMode, b: PermissionMode): PermissionMode {
   return permissionWithin(a, b) ? a : b;
 }
+
+export type ComposerAction = "steer" | "queue";
+export const COMPOSER_ACTIONS: { value: ComposerAction; label: string }[] = [
+  { value: "steer", label: "Steer" },
+  { value: "queue", label: "Queue" },
+];
+
+export type SuggestedReplies = "off" | "interactive" | "all";
+export const SUGGESTED_REPLIES: { value: SuggestedReplies; label: string }[] = [
+  { value: "off", label: "Off" },
+  { value: "interactive", label: "Interactive threads" },
+  { value: "all", label: "All threads" },
+];
 
 export type RelaunchPolicy = "never" | "ask" | "approve";
 export const RELAUNCH_POLICIES: { value: RelaunchPolicy; label: string }[] = [
@@ -224,7 +238,11 @@ export interface Project {
   defaultAssistant?: boolean;
   /** New threads' settings in this project, each overriding Settings › New threads when set (see newThreadDefaults). */
   defaults?: ProjectDefaults;
+  /** Opt in to keeping copies of future local image views with this project's threads. */
+  saveCodexImages?: boolean;
 }
+
+export type ProjectPatch = Partial<Pick<Project, "name" | "setupScript" | "defaults" | "saveCodexImages">>;
 
 /** A project's own defaults for new threads. A missing key uses the global default. The model also picks the provider. */
 export interface ProjectDefaults {
@@ -255,8 +273,8 @@ export function workspaceLabel(workspace: Workspace): string {
 export type TitleSource = "prompt" | "auto" | "user";
 
 /**
- * What a thread waits for before it's resumed after a restart: its turn, as they go one at a time, a
- * computer that's busy, or a while after Nimis stopped unexpectedly.
+ * What a thread waits for before it's resumed after a restart: its turn, as they go one at a time, memory
+ * pressure to ease, or a while after Nimis stopped unexpectedly.
  */
 export type ResumeWait = "turn" | "busy" | "crash";
 
@@ -274,6 +292,8 @@ export interface Thread {
   listeningPorts?: number[];
   /** Why the thread hasn't been picked up yet since Nimis restarted, while it waits for that. Never persisted. */
   resumeWait?: ResumeWait;
+  /** What Claude Code suggests the user says next, until the conversation moves on. Never persisted. */
+  suggestedReply?: string;
   id: string;
   projectId: string;
   title: string;
@@ -291,6 +311,10 @@ export interface Thread {
   sessionId: string | null;
   /** The coding agent the thread runs with, fixed when it's created. */
   provider: ProviderId;
+  /** The added account it runs on, or absent on the provider's existing sign-in (see threadAccount). It changes only with the provider. */
+  account?: AccountKey;
+  /** The user picked its account, or whoever started it had to stay on it, so the threads it starts stay on it too. */
+  accountPinned?: true;
   model: string | null;
   permissionMode: PermissionMode;
   effort: EffortLevel;
@@ -724,7 +748,7 @@ export type ThreadEvent =
    * timeline may summarize it. Unset on history from before it was recorded.
    * `resends`: the uuid of the unread message this is, sent again (see "turn-end").
    */
-  | { kind: "user"; resends?: string; text: string; plainNames?: number[]; watchUpdates?: import("./watchUpdate").WatchDisplay[]; uuid?: string; attachments?: MessageAttachment[]; welcome?: true; requeued?: true; fromUser?: true; sentAt?: number; directEdit?: true; /** When the user last changed its text in the queue. */ editedAt?: number; delegatedBy?: string; scheduled?: ScheduledInput; fromNimis?: true; dashboardAnswers?: import("./dashboard").DashboardReply[] }
+  | { kind: "user"; resends?: string; text: string; plainNames?: number[]; watchUpdates?: import("./watchUpdate").WatchDisplay[]; uuid?: string; attachments?: MessageAttachment[]; welcome?: true; requeued?: true; fromUser?: true; sentAt?: number; directEdit?: true; /** When the user last changed its text in the queue. */ editedAt?: number; delegatedBy?: string; scheduled?: ScheduledInput; fromNimis?: true; /** The user chose an agent-written dashboard suggestion. */ startedFromSuggestion?: true; dashboardAnswers?: import("./dashboard").DashboardReply[] }
   /** The session started (or resumed): its id, to resume it later, and the model it reported. */
   | { kind: "session"; sessionId: string; model: string | null; toolsRefreshed?: boolean }
   /**
@@ -771,9 +795,9 @@ export type ThreadEvent =
   /**
    * `during: "setup"` marks a failure to create or set up the worktree (or setup cut short by a quit).
    * `closes` lists the messages a turn that ended here without a result gave up on, so a later
-   * restart doesn't send them again.
+   * restart doesn't send them again. `unread` are those the agent certainly never read.
    */
-  | { kind: "error"; text: string; during?: "setup"; closes?: string[]; restoredSeqs?: number[]; /** It cut work off, rather than being a notice. */ cutOff?: true; /** Work Nimis no longer does, so nothing waits to be continued. */ gone?: true }
+  | { kind: "error"; text: string; during?: "setup"; closes?: string[]; unread?: string[]; restoredSeqs?: number[]; /** It cut work off, rather than being a notice. */ cutOff?: true; /** Work Nimis no longer does, so nothing waits to be continued. */ gone?: true }
   /** The user denied this tool call. `reason` is what they wrote with it, if anything. */
   | { kind: "denied"; toolUseId: string; reason?: string }
   /**
@@ -829,7 +853,7 @@ export type ThreadEvent =
    * before it. The next message starts a new session with a handoff, except with `resumed`: then the
    * thread went back to the session it had, since the other provider's never got to work.
    */
-  | { kind: "provider-switched"; from: { provider: ProviderId; model: string | null }; provider: ProviderId; model: string | null; resumed?: true }
+  | { kind: "provider-switched"; from: { provider: ProviderId; model: string | null } & Pick<Thread, "account" | "accountPinned">; provider: ProviderId; model: string | null; resumed?: true }
   /**
    * The thread went back to an earlier turn (see main/rollback.ts): the conversation carries on from the
    * event `to`, and what came between is undone (see undoneRanges). `prompt` is the start of the message
@@ -838,7 +862,7 @@ export type ThreadEvent =
    * `cutShort`: restoring the files failed partway, or Nimis closed during it, and says why. The
    * conversation didn't go back then, so `to` is the event before this one.
    */
-  | { kind: "rolled-back"; to: number; prompt: string | null; undo?: true; cutShort?: string; from?: { provider: ProviderId; model: string | null }; provider?: ProviderId; model?: string | null }
+  | { kind: "rolled-back"; to: number; prompt: string | null; undo?: true; cutShort?: string; from?: { provider: ProviderId; model: string | null } & Pick<Thread, "account" | "accountPinned">; provider?: ProviderId; model?: string | null }
   /**
    * A message of a session the user started outside Nimis and imported (see main/sessionImport.ts), kept in
    * a kind of its own so that nothing takes it for one sent here: it's no instruction or permission,
@@ -892,10 +916,14 @@ export type RollbackPreview = { blocked: string } | {
 export interface ProviderSwitchPreview {
   model: string;
   blocked: string | null;
+  /** The account it would be on there, if one can be used now. */
+  account?: AccountKey;
 }
 
 /** The schedule that sent a message, as it was when it fired. */
 export interface ScheduledInput {
+  /** Pins a queued or recovered delivery to its original task and permission ceilings. */
+  check?: { task: string; mode: PermissionMode; target: PermissionMode | null };
   id: string;
   name: string | null;
 }
@@ -952,11 +980,13 @@ export interface ApprovalRequest {
  * the running turn or sends it now.
  */
 export interface QueuedMessage {
+  /** The saved schedule changed or was removed before this message could go. */
+  staleSchedule?: true;
   fromUser?: boolean;
   /** The user edited it, so its text is theirs. */
   directEdit?: boolean;
-  /** `dashboard`: the user's answers from the dashboard it carries. `resends`: the unread message it sends again (see the "user" event). */
-  origin?: { plainNames?: number[]; resends?: string; dashboard?: import("./dashboard").DashboardReply[] };
+  /** `dashboard`: the user's answers from the dashboard it carries. `resends`: the unread message it sends again (see the "user" event). `current`: it was meant for the running turn, which couldn't take it. */
+  origin?: { plainNames?: number[]; resends?: string; current?: true; dashboard?: import("./dashboard").DashboardReply[] };
   id: string;
   threadId: string;
   /** Can be empty when it has attachments. */
@@ -976,6 +1006,8 @@ export interface QueuedMessage {
 
 /** A thread's queued messages, in order. */
 export interface ThreadQueue {
+  /** The next message waits for its scheduling computer to reconnect. */
+  waitingForCreator?: true;
   threadId: string;
   items: QueuedMessage[];
   /**
@@ -990,6 +1022,8 @@ export interface ThreadQueue {
   heldUpdates?: boolean;
   /** Its thread updates wait for the assistant's background work, to reach a fresh session (see Backend.holdingForHandoff). */
   holdingForHandoff?: boolean;
+  /** The thread works for one on a linked desktop, so messages wait for a turn of their own (see Backend.canJoinTurn). */
+  ownTurns?: true;
 }
 
 /** Persisted even without queue rows. Only Resume clears this startup safety hold. */
@@ -997,6 +1031,9 @@ export const SESSION_CHECK_PAUSE = "Check that the earlier session stopped befor
 
 /** The user paused the queue without stopping the turn. It holds an empty queue too, until they resume it. Saved, so don't reword it. */
 export const USER_PAUSE = "You paused the queue.";
+
+/** Something the user sent went unread, so what waited holds until they resume it. Saved too. */
+export const UNREAD_PAUSE = "Something you sent wasn't read. Send it again if you still want it, then resume.";
 
 /** Whether a pause for this reason also holds an empty queue. Only Resume ends it. */
 export const holdsEmptyQueue = (reason: string | null | undefined) => reason === SESSION_CHECK_PAUSE || reason === USER_PAUSE;
@@ -1061,6 +1098,11 @@ export const MAX_ATTACHMENTS = 50;
 export const MAX_ATTACHMENT_BYTES = 2 * 1024 ** 3;
 /** The largest file sent inline as base64 (InlineUpload); bigger ones are copied in pieces (StagedUpload). */
 export const MAX_INLINE_UPLOAD_BYTES = 8 * 1024 * 1024;
+/**
+ * The most one message sends inline, in bytes, so its call stays well under remote access's 64 MB
+ * (as base64). Files past it are copied in pieces first.
+ */
+export const MAX_INLINE_MESSAGE_BYTES = 24 * 1024 * 1024;
 /** The most bytes one `uploadChunk` call carries. */
 export const UPLOAD_CHUNK_BYTES = 4 * 1024 * 1024;
 /** The largest image sent to the session as an image, in bytes (5 MB as base64, the Messages API's limit). */
@@ -1090,8 +1132,8 @@ export function base64Bytes(data: string): number {
   return Math.floor((data.length * 3) / 4) - (data.endsWith("==") ? 2 : data.endsWith("=") ? 1 : 0);
 }
 
-/** How to send a queued message before its turn: into the running turn, or by stopping it. */
-export type QueueSend = "steer" | "now";
+/** Send early by steering, interrupting, or sending an unchanged scheduled message while idle. */
+export type QueueSend = "steer" | "now" | "scheduled";
 
 /** Whether a provider's agent is installed where nimis runs, and where. */
 export interface ProviderStatus {
@@ -1162,6 +1204,11 @@ export interface Settings {
   autoSettleMerged: boolean;
   /** What agents do with a question for the user: in the assistant and threads agents start, and in threads the user starts. A thread can override it (Thread.questionMode). */
   questionModes: import("./dashboard").QuestionModes;
+  /** Primary message box action while a turn is running, chosen on the computer showing it. */
+  assistantAction: ComposerAction;
+  workerAction: ComposerAction;
+  /** Show Claude Code's suggested next message in the empty message box of an ordinary thread. */
+  suggestReplies: SuggestedReplies;
   /** Hide threads from linked desktops, though not from phones connected to this one. A thread can override this (Thread.hideFromComputers). */
   hideFromComputers: boolean;
   /**
@@ -1193,8 +1240,8 @@ export interface Settings {
   /** The user's own instructions for the commit messages and PRs the utility model writes for Commit & PR; empty for none. */
   commitInstructions: string;
   /**
-   * Stop a provider's work once one of its weekly plan limits reaches this percentage (see
-   * usageStopFor), or null for never. Each provider stops on its own: the others' threads carry on.
+   * Stop an account's work once one of its weekly plan limits reaches this percentage (see
+   * usageStopFor), or null for never. Each account stops on its own: the others' threads carry on.
    * Has no effect with an API key, which reports no plan usage.
    */
   usageStopPercent: number | null;
@@ -1226,6 +1273,8 @@ export interface Settings {
   glassesPhoneReplies: boolean;
   /** Daily local times on the Mac, in HH:mm. */
   phoneQuietHours: { enabled: boolean; start: string; end: string };
+  /** The accounts of every provider, only to read: they change through addAccount and the calls after it. Absent from older hosts. */
+  accounts?: ProviderAccount[];
   /** Older hosts lack home-specific settings and ignore profile arguments. */
   assistantProfiles?: boolean;
 }
@@ -1252,6 +1301,8 @@ export interface CreateThreadInput {
   workspace?: Workspace;
   /** The coding agent to run it with: the provider of `model` when not given, else the default model's. */
   provider?: ProviderId;
+  /** The account of `provider` to run it on. Automatic picks one when not given (see automaticAccount). */
+  account?: AccountKey;
   model?: string;
   permissionMode?: PermissionMode;
   effort?: EffortLevel;
@@ -1305,6 +1356,12 @@ export interface ScheduleRoute {
 export interface Schedule {
   /** Live view only. A persisted claim without a running launch needs inspection. */
   launching?: true;
+  /** Live only, while a dispatched message waits in a thread's queue. */
+  queuedThreadId?: string;
+  /** Send this attention-dependent prompt without opening the recipient and clearing unread. */
+  queuedAttentionId?: string;
+  /** A previous task is still waiting in this thread. */
+  reviewQueue?: string;
   /** Pinned at save. Assistant routes never send phone notifications. */
   route?: ScheduleRoute & { accessRevision: string };
   id: string;
@@ -1320,6 +1377,10 @@ export interface Schedule {
   model: string;
   permissionMode: PermissionMode;
   effort: EffortLevel;
+  /** For a new thread: the account it runs on, or absent for Automatic to pick one each time. */
+  account?: AccountKey;
+  /** With none picked: the one its runs stay on all the same, as other work of the thread that made it does. Not stored. */
+  staysOn?: AccountKey;
   /** A paused schedule doesn't run until it's resumed; runs it misses meanwhile are skipped. */
   paused: boolean;
   /** When it runs next, or null while paused or once a one-off schedule has run. */
@@ -1337,7 +1398,7 @@ export interface Schedule {
 }
 
 /** What the user sets on a schedule. An empty name is filled in from the prompt. */
-export type ScheduleInput = Pick<Schedule, "projectId" | "name" | "prompt" | "when" | "threadId" | "workspace" | "model" | "permissionMode" | "effort"> & { route?: ScheduleRoute };
+export type ScheduleInput = Pick<Schedule, "projectId" | "name" | "prompt" | "when" | "threadId" | "workspace" | "model" | "permissionMode" | "effort" | "account"> & { route?: ScheduleRoute };
 
 export interface CodexHistory {
   /** Observed requests grouped by turn and minute for local calendar boundaries. Cached input and reasoning are already included. */
@@ -1354,11 +1415,11 @@ export interface CodexHistory {
     reasoning: number | null;
   }[];
   /** Account-wide observations, never additive or attributed to a thread. */
-  snapshots: { source: "summary" | "report"; at: number; windowId: string; utilization: number; resetsAt: number | null }[];
+  snapshots: { source: "summary" | "report"; account: AccountKey; at: number; windowId: string; utilization: number; resetsAt: number | null }[];
 }
 
-/** Plan usage by provider, for the providers that have reported it. */
-export type ProviderUsage = Partial<Record<ProviderId, PlanUsage>>;
+/** Plan usage by account, for those that have reported it. A provider's existing sign-in goes by the provider's id. */
+export type ProviderUsage = Partial<Record<AccountKey, PlanUsage>>;
 
 /** One of a claude.ai plan's usage limits, such as the 5-hour or the weekly one. */
 export interface UsageWindow {
@@ -1411,7 +1472,7 @@ export const USAGE_REFRESH_NOTES: Record<NonNullable<PlanUsage["notRefreshed"]> 
   read: "Nimis checks every few minutes and as threads run.",
   unavailable: "This login doesn't share usage between turns, so it updates only as threads run.",
   failed: "Nimis couldn't check it between turns, so it updates as threads run until a check works.",
-  off: "Nimis doesn't check it while the provider is turned off in Settings.",
+  off: "Nimis doesn't check it while it's turned off in Settings.",
 };
 
 /**
@@ -1429,6 +1490,8 @@ export interface TurnUsage {
   projectName: string | null;
   /** The provider whose plan (or API key) the turn used. */
   provider: ProviderId;
+  /** The account it ran on (see threadAccount). */
+  account: AccountKey;
   /** When the turn finished. */
   at: number;
   /** What the turn cost at API list prices. On a plan it's spent from the plan's limits instead. */
@@ -1522,10 +1585,10 @@ export const USAGE_STOP_PERCENTS = [80, 90, 95];
 /** Whether a window is one of the plan's weekly limits: the overall one or a model's ("seven_day_opus"...). */
 const isWeeklyWindow = (id: string) => id.startsWith("seven_day");
 
-/** Why nimis has stopped a provider's work (see usageStopFor). */
+/** Why nimis has stopped an account's work (see usageStopFor). */
 export interface UsageStop {
-  /** The provider whose threads are stopped. */
-  provider: ProviderId;
+  /** What to call whose threads are stopped: the provider, or one of its accounts (see accountName). */
+  name: string;
   /** The threshold it stopped at, as a percentage (Settings.usageStopPercent). */
   percent: number;
   /** The weekly window closest to its limit, at or past the threshold. */
@@ -1539,27 +1602,30 @@ export interface UsageStop {
  * since the last report) has reached it. Null otherwise, and always for an API key, which reports
  * no usage. The backend and the UI both decide by this.
  */
-export function usageStopFor(provider: ProviderId, usage: PlanUsage | null | undefined, percent: number | null, now: number): UsageStop | null {
+export function usageStopFor(provider: ProviderId, usage: PlanUsage | null | undefined, percent: number | null, now: number, name = providerLabel(provider)): UsageStop | null {
   if (!usage || percent === null) return null;
   const over = usageAt(usage, now).windows.filter((w) => (provider === "codex" ? w.id === "seven_day" : isWeeklyWindow(w.id)) && w.utilization * 100 >= percent - 1e-9);
   const window = tightestWindow({ windows: over, at: usage.at });
   if (!window) return null;
   const liftsAt = over.every((w) => w.resetsAt !== null) ? Math.max(...over.map((w) => w.resetsAt!)) : null;
-  return { provider, percent, window, liftsAt };
+  return { name, percent, window, liftsAt };
 }
 
 /**
  * Why work is stopped and how it can start again, for a stopped thread's timeline, a refused
- * message or thread, and the UI. `resetsIn` says when the limit resets ("3d 4h"), if known.
+ * message or thread, and the UI. `resetsIn` says when the limit resets ("3d 4h"), if known, and
+ * `machine` which linked computer it's about.
  */
-export function describeUsageStop(stop: UsageStop, resetsIn?: string): string {
-  const name = providerLabel(stop.provider);
-  const limit = `${name}'s ${usageWindowLabel(stop.window.id).toLowerCase()} limit`;
+export function describeUsageStop(stop: UsageStop, resetsIn?: string, machine?: string): string {
+  const { name } = stop;
+  const limit = `${usageWindowLabel(stop.window.id).toLowerCase()} limit`;
   const again =
     stop.liftsAt === null
-      ? `Its threads can start again when you raise or turn off that setting (${name} didn't say when the limit resets).`
-      : `Its threads can start again when ${limit} resets${resetsIn ? ` in ${resetsIn}` : ""}, or when you raise or turn off that setting.`;
-  return `Nimis stopped ${name}'s threads: ${limit} is at ${formatPercent(stop.window.utilization)}, and Settings say to stop at ${stop.percent}%. ${again}`;
+      ? `They can start again when you raise or turn off that setting (${name} didn't say when the limit resets).`
+      : `They can start again when the ${limit} resets${resetsIn ? ` in ${resetsIn}` : ""}, or when you raise or turn off that setting.`;
+  const why = `${limit} is at ${formatPercent(stop.window.utilization)}, and Settings${machine ? ` on ${machine}` : ""} say to stop at ${stop.percent}%. ${again}`;
+  // Its other accounts' threads may carry on there, which that computer doesn't say.
+  return machine ? `Threads using this ${name} plan are stopped: its ${why}` : `Nimis stopped ${name}'s threads: its ${why}`;
 }
 
 /**
@@ -1723,12 +1789,15 @@ export function reviewKey({ source, path, separateDeletion }: ReviewRequest) {
   // with an untracked replacement at the same path.
   return JSON.stringify([source, path, !!separateDeletion]);
 }
+/** For binary comparisons each side is a raster data URL, a fallback message,
+ * or an empty string for an absent side. Only text can be marked viewed. */
 export interface ReviewFile {
   mode?: string;
   oldMode?: string;
   before: string;
   after: string;
   binary?: boolean;
+  binaryVersion?: string;
 }
 export interface ReviewList {
   files: FileChange[];
@@ -1736,6 +1805,8 @@ export interface ReviewList {
   warning?: string;
 }
 export interface ReviewRequest {
+  /** If this matches binaryVersion, the viewer already has both sides and they come back empty. */
+  knownBinary?: string;
   separateDeletion?: boolean;
   source: string;
   path: string;
@@ -1993,7 +2064,7 @@ export type BackendEvent =
   /** A template or worker role was added, changed or deleted, or went with its project. */
   | { type: "templates-changed" }
   | { type: "codex-tokens-updated" }
-  | { type: "usage-updated"; provider: ProviderId; usage: PlanUsage }
+  | { type: "usage-updated"; account: AccountKey; usage: PlanUsage }
   /** Building nimis from a branch made progress (desktop app only; not persisted). */
   | { type: "relaunch-updated"; state: RelaunchState }
   | { type: "queue-updated"; queue: ThreadQueue }
@@ -2095,6 +2166,8 @@ export interface RemoteAccessState {
   voice: { createdAt: number; lastUsedAt: number | null } | null;
   /** Even G2 glasses' token, when one has been made (see NimisApi.createGlassesToken). */
   glasses: { createdAt: number; lastUsedAt: number | null } | null;
+  /** Dedicated Even Hub audio token. Never interchangeable with the Custom agent. */
+  hub: { createdAt: number; lastUsedAt: number | null } | null;
   /** The id of the paired device that asked, when a paired device asked (never in events, which every device gets). */
   thisDevice?: string;
 }
@@ -2187,7 +2260,7 @@ export interface NimisApi {
   /** A page of the issues in the project's GitHub repository. `refresh` asks again even if it was just asked. */
   projectIssues(projectId: string, filter: IssueFilter, page?: { after?: string | null; refresh?: boolean }): Promise<IssuePage>;
   projectIssue(projectId: string, number: number): Promise<Issue>;
-  updateProject(id: string, patch: Partial<Pick<Project, "name" | "setupScript" | "defaults">>): Promise<Project>;
+  updateProject(id: string, patch: ProjectPatch): Promise<Project>;
   removeProject(id: string): Promise<void>;
   toggleProjectCollapsed(id: string): Promise<void>;
   /** Puts the projects in the sidebar in this order. */
@@ -2234,11 +2307,13 @@ export interface NimisApi {
   /** Tries again to send an answer that couldn't be (AnswerDelivery "unsent"). */
   resendDashboardAnswer(answerId: string): Promise<import("./dashboard").DashboardItem>;
   /** Puts away an outcome, suggestion or ready note, an answer that wasn't sent, or a change its thread never confirmed. */
-  dismissDashboardItem(id: string): Promise<void>;
+  dismissDashboardItem(id: string, revision?: number): Promise<void>;
+  /** Move an open result without answering or dismissing it. */
+  organizeOutcome(id: string, revision: number, action: import("./dashboard").OutcomeAction): Promise<void>;
   /** Undoes a close from chat, with the thread's settling, or by dismissDashboardItem. */
   reopenDashboardItem(id: string): Promise<import("./dashboard").DashboardItem>;
   /** Starts a thread for a suggestion, or for an answer with no thread left to take it. */
-  startDashboardItem(id: string): Promise<Thread>;
+  startDashboardItem(id: string, revision: number): Promise<Thread>;
   /** Sends the user's reply to a dashboard item to its thread, as their own message with the item quoted. */
   dashboardReply(threadId: string, input: import("./dashboardReview").ReplyInput): Promise<import("./dashboardReview").ReplySent>;
   /** How the thread's agent asks, or null to follow Settings.questionModes. */
@@ -2261,19 +2336,22 @@ export interface NimisApi {
   /** Sends a test notification to the ntfy topic in Settings (saved or not), to check it reaches the phone. */
   testNotification(topic: string, token: string): Promise<void>;
   /**
-   * Sends the message, or queues it if the thread is busy (or other messages are waiting their turn).
+   * Sends the message. If the thread is busy it goes into the running turn, or waits in the queue if the turn
+   * can't take it now or it's for `later`. On a linked computer's thread, false is the user's choice to steer, which
+   * goes ahead of what waits in the queue. Left out, the usual rules apply.
    * The text can be empty when there are attachments. Preserve setup intent if uploads
    * finish after setup fails, so a follow-up can't start a turn on its own.
    */
-  sendMessage(threadId: string, text: string, attachments?: AttachmentUpload[], duringSetup?: boolean, plainNames?: number[]): Promise<void>;
-  /** Sends a message again that a Stop discarded before the agent read it (see the "turn-end" event's `unread`), as sendMessage would. */
+  sendMessage(threadId: string, text: string, attachments?: AttachmentUpload[], duringSetup?: boolean, plainNames?: number[], later?: boolean): Promise<void>;
+  /** Sends a message again that the agent never read (see `unread` on the "turn-end" and "error" events). If the thread is busy, it waits in the queue. */
   resendMessage(threadId: string, uuid: string): Promise<void>;
   /**
    * Starts copying a file too big to send inline (over MAX_INLINE_UPLOAD_BYTES) to nimis, `size`
    * bytes long, and returns its id. Send it with uploadChunk, then attach it as a StagedUpload, which
-   * names it. One left untouched for a day is deleted.
+   * names it. One left untouched for a day is deleted. `threadId` is the thread or project it's for,
+   * whose computer it's copied to.
    */
-  startUpload(size: number): Promise<string>;
+  startUpload(size: number, threadId: string | null | undefined): Promise<string>;
   /** Adds the next piece (at most UPLOAD_CHUNK_BYTES, as base64) of an upload, which starts at byte `offset`. */
   uploadChunk(id: string, offset: number, data: string): Promise<void>;
   /** Deletes an upload that won't be attached. Unknown ones are ignored. */
@@ -2433,14 +2511,16 @@ export interface NimisApi {
   /**
    * A bounded UTF-8 prefix of a local text file a message links to (a file: URL), on the Mac or a
    * paired device. Refuses hidden, secret-looking, executable and symlinked files, anything outside
-   * the home folder and the projects' and threads' folders, and ~/Library.
+   * the home folder and the projects' and threads' folders, and ~/Library. `threadId` is the thread the
+   * message is in, whose computer has the file.
    */
-  previewLocalFile(url: string): Promise<import("./textPreview").TextPreview>;
+  previewLocalFile(url: string, threadId: string | null | undefined): Promise<import("./textPreview").TextPreview>;
   /**
    * A PNG, JPEG, GIF or WebP file as a data URL, from any path the user can read, on the computer the thread is
-   * on. Relative paths use the thread's folder. Fails with why it can't be shown.
+   * on. Relative paths use the thread's folder. Images inside linked HTML use file URLs with the same
+   * location and link restrictions as previewLocalFile. Fails with why it can't be shown.
    */
-  previewLocalImage(src: string, threadId: string): Promise<string>;
+  previewLocalImage(src: string | { linked: string }, threadId: string): Promise<string>;
 
   reviewCommits(id: string): Promise<{ sha: string; title: string }[]>;
   reviewList(id: string, source: string): Promise<ReviewList>;
@@ -2485,9 +2565,9 @@ export interface NimisApi {
   /**
    * Removes a worktree no thread has, or a settled thread's (which keeps the thread, settled, with its
    * history). Refuses if that would lose work; a branch with commits that aren't merged, or checked out elsewhere, is kept, and
-   * named in the result.
+   * named in the result. `threadId` is the thread that has it, if one does.
    */
-  removeDiskWorktree(path: string): Promise<{ keptBranch: string | null }>;
+  removeDiskWorktree(path: string, threadId: string | null): Promise<{ keptBranch: string | null }>;
   /**
    * What builds left in the worktrees of this computer's threads, settled or not. Sizes are measured in
    * the background as in getStorage. Never includes a linked desktop's threads.
@@ -2499,7 +2579,7 @@ export interface NimisApi {
    * or its folder is in use.
    */
   clearBuildOutput(threadId: string): Promise<{ freedBytes: number }>;
-  /** Local desktop only. CPU counters are cumulative so each window measures its own visible interval. */
+  /** The computer serving this window or paired phone. Cumulative CPU counters let each measure its own visible interval. */
   getComputerStats(): Promise<{
     disk: { free: number; total: number } | null;
     cpu: { idle: number; total: number } | null;
@@ -2553,6 +2633,17 @@ export interface NimisApi {
   /** Whether each provider's agent is installed on the machine running nimis. */
   providerStatus(includeModels?: boolean): Promise<ProviderStatus[]>;
   updateSettings(patch: Partial<Settings>, base?: Partial<Settings>): Promise<Settings>;
+  /**
+   * Adds an account of a provider: a folder of its own, which the user signs in to with the provider's own
+   * CLI (see accountSignIn). Nothing runs on it until checkAccount has seen who that is.
+   */
+  addAccount(provider: ProviderId, label: string): Promise<AccountKey>;
+  updateAccount(key: AccountKey, patch: Partial<Pick<ProviderAccount, "label" | "automatic" | "off">>): Promise<void>;
+  /** Forgets an added account and stops its threads. Its folder stays on disk, with its sign-in and sessions. */
+  removeAccount(key: AccountKey): Promise<void>;
+  accountSignIn(key: AccountKey): Promise<string>;
+  /** Asks the provider who the account is signed in as, without a turn, and has it stay that. Throws if it can't be used. */
+  checkAccount(key: AccountKey): Promise<AccountCheck>;
   /** The saved themes and what's picked. Remote access fills in `device`, the paired device asking. */
   themeState(device?: string): Promise<ThemeState>;
   /**
@@ -2646,6 +2737,8 @@ export interface NimisApi {
   createGlassesToken(): Promise<{ token: string; state: RemoteAccessState }>;
   /** Turns the glasses' token off. */
   revokeGlassesToken(): Promise<RemoteAccessState>;
+  createHubToken(): Promise<{ token: string; state: RemoteAccessState }>;
+  revokeHubToken(): Promise<RemoteAccessState>;
 
   /** The main process's and the machine's numbers since the last call, for the performance monitor. */
   perfStats(): Promise<MainPerfStats>;

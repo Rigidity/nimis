@@ -11,7 +11,7 @@ import { SILENCE } from "./audio";
 import { BrowserMicrophone, BrowserSpeaker, conversationReadings, conversationThread, followThread, setConversationThread, subscribeConversationThread } from "./conversation";
 import { showError } from "./errors";
 import { player } from "./ReadAloud";
-import { isPlainEscape } from "./stopShortcut";
+import { isPlainEscape } from "./chatEscape";
 import { holdsKeys, OVERLAY } from "./typeToFocus";
 import { useSpeechState } from "./VoiceInput";
 import { speechProgressText } from "./voice";
@@ -51,6 +51,7 @@ export function VoiceConversationControl({
   waiting,
   readAloud,
   disabled,
+  held = false,
 }: {
   threadId: string;
   busy: boolean;
@@ -59,6 +60,8 @@ export function VoiceConversationControl({
   /** Whether Read aloud is on in Settings: replies are spoken only then. */
   readAloud: boolean;
   disabled?: boolean;
+  /** Nothing can be sent to the thread now, so what's said would be lost. */
+  held?: boolean;
 }) {
   const [silent, setSilent] = useState(false);
   const [hasMore, setHasMore] = useState(false);
@@ -128,12 +131,16 @@ export function VoiceConversationControl({
   useEffect(() => conversation.current?.setSpeech(readAloud && !silent), [readAloud, silent]);
   useEffect(() => conversation.current?.setBusy(busy, waiting), [busy, waiting]);
 
+  useEffect(() => {
+    if (!held || !conversation.current) return;
+    end();
+    toast("The conversation ended, as nothing can be sent to this thread right now.", { position: "top-center" });
+  }, [held]);
+
   // Leaving the thread (or the composer) ends the conversation.
   useEffect(() => end, [threadId]);
 
-  // Escape stops speaking, or ends the conversation when it isn't speaking. Caught first (capture), and
-  // marked handled, so it doesn't also arm Escape's "stop this turn" (stopShortcut.ts). Left alone while
-  // a menu, list or dialog is open, or in another field that takes keys (renaming, search): theirs.
+  // Handle Escape before the reply quote. Leave it to menus, lists, dialogs and other fields.
   const active = status !== "off";
   useEffect(() => {
     if (!active) return;
@@ -201,7 +208,7 @@ export function VoiceConversationControl({
             className={cn("rounded-full", active ? ACTIVE : "text-muted-foreground")}
             aria-label={active ? "End conversation" : "Talk with the assistant"}
             aria-pressed={active}
-            disabled={!active && disabled}
+            disabled={!active && (disabled || held)}
             onClick={() => (active ? end() : start())}
           >
             <AudioLines />

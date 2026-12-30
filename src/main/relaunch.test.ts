@@ -10,6 +10,7 @@ import { realPath } from "./git";
 import { SessionProcesses } from "./sessionProcesses";
 import { DEFAULT_SETTINGS } from "./backend";
 import { APPLIED_MIGRATIONS_KEY, MIGRATIONS, migrationHash, Store } from "./db";
+import { accountEnv } from "./accounts";
 import {
   type BuildOptions,
   type BuiltApp,
@@ -476,6 +477,11 @@ describe("running commands", () => {
       const env = cleanEnv();
       expect(session.filter((key) => key in env)).toEqual([]);
       expect(own.filter((key) => env[key] !== "x")).toEqual([]);
+      // A session on an added account runs in that one's folder, which isn't the new Nimis's.
+      const account = accountEnv({ provider: "codex", home: "/accounts/work" });
+      for (const [key, value] of Object.entries(account)) vi.stubEnv(key, value);
+      expect(process.env.CODEX_HOME).toBe("/accounts/work");
+      expect(cleanEnv().CODEX_HOME).toBe("x");
       // Set by a session or by the user: only a session's own value goes, and only in one.
       vi.stubEnv("GIT_EDITOR", "true");
       vi.stubEnv("PAGER", "less");

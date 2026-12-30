@@ -57,6 +57,24 @@ async function setup({ askSide, provider = "claude" }: { askSide?: SideAsker; pr
 }
 
 describe("side chats", () => {
+  it("keeps a reviewed assignment active while a side answer runs", async () => {
+    const t = await setup();
+    const lead = await t.start();
+    const { id } = await t.backend.createThread({ projectId: t.project.id, workspace: "local", prompt: "Investigate" }, lead);
+    await waitFor(() => t.results(id).length === 1, "worker report");
+    const release = holdNextTurn(t.runners[0]);
+    t.backend.sendMessage(lead, "Report");
+    const token = t.backend.reviewWorker(lead, id);
+    expect(token).toBeTruthy();
+    t.backend.confirmWorker(lead, id, token!);
+    await t.side.ask(id, "What did you find?");
+    release();
+    await waitFor(() => t.results(lead).length === 2, "lead report");
+    expect(t.thread(id)?.settledAt).toBeNull();
+    expect(t.last(id)?.status).toBe("running");
+    t.asks[0].finish();
+  });
+
   it("answers while the thread's turn runs, leaving no trace in the thread", async () => {
     const t = await setup();
     const id = await t.start();
@@ -416,17 +434,36 @@ describe("side chats", () => {
     await waitFor(() => t.results(codex).length === 1 && t.statusOf(codex) === "idle", "the Codex thread");
     await t.side.ask(claude, "First?");
     await t.side.ask(codex, "First?");
-    t.side.stopProvider("claude", "Enough.");
+    t.side.stopAccount("claude", "Enough.");
     expect([t.last(claude)?.status, t.last(codex)?.status]).toEqual(["stopped", "running"]);
     // One that was stopped but hasn't exited doesn't take down the thread's next answer, on another provider.
     await t.backend.switchProvider(claude, { provider: "codex" });
     t.store.updateThread(claude, { sessionId: "moved" });
     await t.side.ask(claude, "Second?");
-    t.side.stopProvider("claude", "Enough.");
+    t.side.stopAccount("claude", "Enough.");
     expect(t.last(claude)?.status).toBe("running");
     t.asks[2]!.finish();
     t.asks[0]!.exit();
     t.asks[1]!.finish();
+  });
+
+  it("stops only that account's side chats, not the provider's other account's", async () => {
+    const t = await setup();
+    const own = await t.start();
+    const work = t.backend.addAccount("claude", "Work");
+    await t.backend.checkAccount(work);
+    const { id } = await t.backend.createThread({ projectId: t.project.id, prompt: "hello", workspace: "local", provider: "claude", model: MODELS.claude, account: work });
+    await waitFor(() => t.results(id).length === 1 && t.statusOf(id) === "idle", "the Work thread");
+    await t.side.ask(own, "First?");
+    await t.side.ask(id, "First?");
+    t.backend.updateAccount(work, { off: true });
+    expect([t.last(own)?.status, t.last(id)?.status]).toEqual(["running", "stopped"]);
+    // Whoever is signed in there by now, a stopped answer's last word on usage doesn't count.
+    const usage = (key: "claude" | typeof work) => t.backend.getUsage()[key]?.windows.find((w) => w.id === "seven_day")?.utilization;
+    const before = usage(work);
+    for (const ask of t.asks) ask!.hooks.onEvent({ type: "plan-usage", windows: [{ id: "seven_day", utilization: 0.77, resetsAt: Date.now() + 3_600_000, status: "allowed" }], complete: false });
+    expect([usage("claude"), usage(work)]).toEqual([0.77, before]);
+    for (const ask of t.asks) ask!.finish();
   });
 
   it("learns each provider's rate apart, and nothing from an answer that isn't on a plan", async () => {

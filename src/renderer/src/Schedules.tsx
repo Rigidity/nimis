@@ -5,6 +5,7 @@ import { useEffect, useState } from "react";
 import { toast } from "sonner";
 import { describeCron, WEEKDAYS } from "@shared/schedule";
 import type { Project, Schedule, Settings, Thread } from "@shared/types";
+import { accountName, automaticBlocked, pickedFor, unusable, type ProviderAccount } from "@shared/accounts";
 import { providerLabel, type ProviderId } from "@shared/providers";
 import {
   AlertDialog,
@@ -22,13 +23,14 @@ import { Card } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
+import { cn } from "@/lib/utils";
 import { drafts, openDraftKey, scheduleDraftKey, useDraft } from "./drafts";
 import { errorText, showError } from "./errors";
 import { useKeptForm } from "./keptForm";
 import { LoadFailure } from "./LoadFailure";
-import { EffortSelect, FormPage, IconButton, ModelSelect, PermissionSelect, SettingRow } from "./FormParts";
+import { AccountSelect, EffortSelect, FormPage, IconButton, ModelSelect, PermissionSelect, SettingRow } from "./FormParts";
 import { OptionSelect } from "./OptionSelect";
-import { draftFrom, draftInput, draftNextRun, draftRouteError, dropBriefings, moveDraft, NEW_THREAD, newDraft, REPEATS, type ScheduleDraft } from "./scheduleDraft";
+import { draftAccount, draftFrom, draftInput, draftNextRun, draftRouteError, dropBriefings, moveDraft, NEW_THREAD, newDraft, REPEATS, type ScheduleDraft } from "./scheduleDraft";
 import { clockTime, timeAgoPhrase, timeUntil, useMinuteTick } from "./time";
 
 /** Every schedule, kept current from the backend's schedules-changed events, and why they couldn't be loaded. */
@@ -50,7 +52,8 @@ function useSchedules(): { schedules: Schedule[] | null; error: string | null; r
     };
     load();
     const off = window.nimis.onEvent((e) => {
-      if (e.type === "resync") return load();
+      // An account's settings can change which one a schedule stays on.
+      if (e.type === "resync" || e.type === "queue-updated" || e.type === "settings-changed") return load();
       if (e.type !== "schedules-changed") return;
       latest++;
       setError(null);
@@ -178,18 +181,19 @@ export function SchedulesView({
       {schedules?.map(
         (s) =>
           s.id !== editing?.id && (
-            <ScheduleCard roleLabel={roleLabel(s)} key={s.id} schedule={s} projects={projects} threads={threads} onEdit={() => setOpen(s.id)} openThread={openThread} />
+            <ScheduleCard roleLabel={roleLabel(s)} key={s.id} schedule={s} projects={projects} threads={threads} accounts={settings.accounts} onEdit={() => setOpen(s.id)} openThread={openThread} />
           ),
       )}
     </FormPage>
   );
 }
 
-function ScheduleCard({
+export function ScheduleCard({
   roleLabel,
   schedule: s,
   projects,
   threads,
+  accounts,
   onEdit,
   openThread,
 }: {
@@ -197,6 +201,7 @@ function ScheduleCard({
   schedule: Schedule;
   projects: Project[];
   threads: Thread[];
+  accounts?: ProviderAccount[];
   onEdit: () => void;
   openThread: (threadId: string) => void;
 }) {
@@ -209,13 +214,23 @@ function ScheduleCard({
   const idle = s.when.kind === "idle";
   const owner = s.route && threads.find(t => t.id === s.route?.primaryId && t.assistantId === s.route?.assistantId);
   const checksReadiness = idle || !!s.route;
+  // The one its new threads run on, if that's settled, and what's wrong with it, or with Automatic.
+  const accountKey = s.account ?? s.staysOn;
+  const account = accounts?.find((a) => a.key === accountKey);
   const done = (!!s.route || s.when.kind !== "cron") && s.nextRunAt === null && !s.paused;
+  const accountProblem = done ? null : accountKey ? (account ? unusable(account)?.toLowerCase() : "")
+    : s.threadId === null && !s.route && automaticBlocked(providerOfModel(s.model), accounts, () => null) ? "no account is ready" : null;
 
+  const unconfirmed = checksReadiness && s.lastError?.startsWith("Delivery unconfirmed.");
   const runNow = async () => {
     setRunning(true);
     try {
       const thread = await window.nimis.runScheduleNow(s.id);
-      toast.success(s.threadId === null ? "Started a thread." : "Sent the prompt.", { action: { label: "Open", onClick: () => openThread(thread.id) } });
+      if (s.route?.condition === "attention" && s.route.delivery === "thread") {
+        toast.success("Sent or queued the prompt. You can send a queued prompt here without clearing unread attention.");
+        return;
+      }
+      toast.success((s.route ? s.route.delivery === "worker" : s.threadId === null) ? "Started a thread." : "Sent or queued the prompt.", { action: { label: "Open", onClick: () => openThread(thread.id) } });
     } catch (err) {
       showError(err);
     } finally {
@@ -227,10 +242,11 @@ function ScheduleCard({
     <Card className="gap-1.5 px-4.5 py-4">
       <div className="flex items-start gap-3">
         <div className="min-w-0 flex-1">
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             <span className="truncate font-medium">{s.name}</span>
+            {s.queuedThreadId && <Badge variant="secondary">Queued</Badge>}
             {s.paused && <Badge variant="secondary">Paused</Badge>}
-            {done && <Badge variant="secondary">{s.launching ? "Starting worker" : checksReadiness && s.lastError ? "Unconfirmed" : s.lastError?.startsWith("Skipped") ? "Skipped" : s.lastError ? "Failed" : "Done"}</Badge>}
+            {(unconfirmed || (done && !s.queuedThreadId)) && <Badge variant="secondary">{s.launching ? "Starting worker" : unconfirmed ? "Unconfirmed" : s.lastError?.startsWith("Skipped") ? "Skipped" : s.lastError ? "Failed" : "Dispatched"}</Badge>}
           </div>
           <p className="mt-0.5 text-xs text-muted-foreground">
             {whenText(s)} · {project?.name ?? "Unknown project"} ·{" "}
@@ -246,10 +262,11 @@ function ScheduleCard({
             ) : (
               s.route && s.route.delivery !== "thread" ? "watching a deleted thread" : "to a deleted thread"
             )}
+            {(accountKey || accountProblem) && <> · <span className={cn(accountProblem != null && "text-warning")}>{[accountKey ? accountName(accountKey, accounts) : "Automatic", accountProblem].filter(Boolean).join(": ")}{accountProblem != null && ", so this won't run"}</span></>}
           </p>
         </div>
         <div className="flex shrink-0 items-center gap-0.5">
-          {!checksReadiness && <IconButton label="Run now" onClick={() => void runNow()} disabled={running}>
+          {(!idle || s.route) && <IconButton label="Run now" onClick={() => void runNow()} disabled={running || !!s.launching || !!unconfirmed}>
             <Zap />
           </IconButton>}
           <IconButton label={s.paused ? "Resume" : "Pause"} onClick={() => window.nimis.setSchedulePaused(s.id, !s.paused).catch(showError)} disabled={done}>
@@ -267,12 +284,12 @@ function ScheduleCard({
       <div className="flex flex-wrap gap-x-4 text-xs">
         {s.nextRunAt !== null && (
           <span>
-            {checksReadiness ? "Next check" : "Next run"} {clockTime(s.nextRunAt)} <span className="text-muted-foreground">(in {timeUntil(s.nextRunAt)})</span>
+            {checksReadiness ? "Next check" : accountProblem != null ? "Next try" : "Next run"} {clockTime(s.nextRunAt)} <span className="text-muted-foreground">(in {timeUntil(s.nextRunAt)})</span>
           </span>
         )}
         {!s.launching && s.lastRunAt !== null && (
           <span className="text-muted-foreground">
-            {s.lastError && (!checksReadiness || done) ? "Last attempted" : "Last ran"} {timeAgoPhrase(s.lastRunAt)}
+            {s.lastError && (!checksReadiness || done || unconfirmed || s.lastError.startsWith("Skipped:")) ? "Last attempted" : "Last dispatched"} {timeAgoPhrase(s.lastRunAt)}
             {lastThread && s.lastError === null && (
               <>
                 {" · "}
@@ -284,13 +301,37 @@ function ScheduleCard({
           </span>
         )}
       </div>
-      {creator && creator.settledAt !== null && (!done || s.lastError) && (
+      {s.queuedThreadId && <p className="text-xs">
+        {idle && "This follow-up needs idle conversations and resumed queues. "}
+        {!idle && s.queuedAttentionId && <>
+          <button type="button" className="underline" disabled={running} onClick={async () => {
+            setRunning(true);
+            try {
+              await window.nimis.sendQueuedMessage(s.queuedAttentionId!, "scheduled");
+              toast.success("Sent the queued prompt.");
+            } catch (err) {
+              showError(err);
+            } finally {
+              setRunning(false);
+            }
+          }}>Send queued prompt</button> while idle. This leaves any queue pause in place.{" "}
+        </>}
+        <button type="button" className="underline" onClick={() => openThread(s.queuedThreadId!)}>View queued prompt</button>
+        {s.paused && ". Resuming this schedule only affects future runs."}
+        {s.route?.condition === "attention" && s.route.delivery === "thread" && " Opening this thread clears unread attention and may hold the prompt."}
+      </p>}
+      {s.reviewQueue && <p className="text-xs">
+        An earlier prompt is still queued. <button type="button" className="underline" onClick={() => openThread(s.reviewQueue!)}>Open the conversation</button>
+        {s.route || s.creatorId ? " to remove it and resume the queue." : " to remove it. Otherwise it will still run."}
+      </p>}
+      {creator && creator.settledAt !== null && (!done || s.lastError || s.queuedThreadId) && (
         <p className="text-xs">
           Unsettle the creator{" "}
           <button type="button" className="underline" onClick={() => openThread(creator.id)}>{creator.title}</button>.
+          {s.queuedThreadId && " Then resume the recipient’s queue if paused."}
           {s.route && s.paused && (s.when.kind === "once" ? " Edit the time if it has passed, then choose Resume." : " Choose Resume for future checks.")}
-          {!s.route && s.paused && (s.when.kind === "cron" ? " Choose Resume for future runs." : " Choose Run now or edit the time if it has passed.")}
-          {!s.route && s.lastError && " Choose Run now to retry."}
+          {!s.route && !s.queuedThreadId && s.paused && (s.when.kind === "cron" ? " Choose Resume for future runs." : " Choose Run now or edit the time if it has passed.")}
+          {!s.route && !s.queuedThreadId && s.lastError && " Choose Run now to retry."}
         </p>
       )}
       {s.skippedAt != null && <p className="text-xs">Skipped while paused from {clockTime(s.skippedAt)}. Use Run now to catch up.</p>}
@@ -300,7 +341,10 @@ function ScheduleCard({
         <AlertDialogContent>
           <AlertDialogHeader>
             <AlertDialogTitle>Delete this schedule?</AlertDialogTitle>
-            <AlertDialogDescription>"{s.name}" won't run again. Threads it already started are kept.</AlertDialogDescription>
+            <AlertDialogDescription>"{s.name}" won't run again. Threads it already started are kept.
+              {((s.reviewQueue || s.queuedThreadId) && (s.route || s.creatorId)) && " Remove outdated prompts from the queue to let other messages through."}
+              {(s.queuedThreadId || s.reviewQueue) && !s.route && !s.creatorId && " The queued prompt will still run unless you remove it from the queue."}
+            </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
             <AlertDialogCancel>Cancel</AlertDialogCancel>
@@ -352,7 +396,7 @@ function ScheduleEditor({
   const fixedOwner = !!(current?.creatorId && current.route);
   const owner = route && assistants.find(t => t.id === route.primaryId && t.assistantId === route.assistantId);
   // The threads it can write to: the project's open ones, and the one it writes to now, wherever that is.
-  const targets = threads.filter(t => t.projectId === draft.projectId && (!fixedOwner || t.id !== current?.creatorId) &&
+  const targets = threads.filter(t => t.projectId === draft.projectId &&
     (route || draft.repeat === "idle" ? !t.assistant && t.settledAt === null : t.settledAt === null || t.id === initial.target));
   const next = draftNextRun(draft, Date.now(), current);
   const input = draftInput(draft);
@@ -360,7 +404,7 @@ function ScheduleEditor({
   const target = targets.find(t => t.id === draft.target);
   if (input?.route && owner) {
     input.permissionMode = owner.permissionMode;
-    input.route = { ...input.route, targetMode: target?.permissionMode ?? null };
+    input.route = { ...input.route, provider: owner.provider, targetMode: target?.permissionMode ?? null };
   } else if (idle && input && target) input.permissionMode = target.permissionMode;
   const roles = templatesFor(templates, "role", draft.projectId);
   const worker = route?.delivery === "worker";
@@ -387,7 +431,7 @@ function ScheduleEditor({
       </SettingRow>
       {(route || (!scheduleId && assistants.length > 0)) && (
         <SettingRow id="schedule-owner" title="Owner" description={owner
-          ? `Uses ${providerLabel(owner.provider)} with ${permissionModeLabel(owner.permissionMode)}. Provider, permission or browser profile changes pause delivery. Both conversations must be idle and awake with empty queues. Nimis checks every minute after the trigger.`
+          ? `Uses ${providerLabel(owner.provider)} with ${permissionModeLabel(owner.permissionMode)}. Follows provider changes. Higher permissions or a different browser profile pause delivery. ${idle ? "Waits for idle conversations with empty queues." : worker ? "Each run can start a worker while the assistant is busy." : "Messages queue once if the recipient is busy."}`
           : fixedOwner ? "The original assistant is unavailable. Restore it or create a new schedule." : "Choose an assistant to own this follow-up."}>
           <OptionSelect id="schedule-owner" label="Owner" disabled={fixedOwner} value={route?.primaryId ?? "none"}
             options={[...(!scheduleId ? [{ value: "none", label: "No assistant" }] : []),
@@ -425,12 +469,12 @@ function ScheduleEditor({
         />
       </SettingRow>
       {route && <>
-        <SettingRow title="Condition" description="Wait for readiness alone, or also require unread attention on the watched thread.">
+        <SettingRow title="Condition" description="Optionally require unread attention on the watched thread.">
           <OptionSelect label="Condition" value={route.condition} options={[{ value: "ready", label: "Ready" }, { value: "attention", label: "Ready and needs attention" }]} onChange={condition => set("route", { ...route, condition })} />
         </SettingRow>
         <SettingRow title="Delivery" description={<>
           {worker && "Start a fresh worker each time. "}
-          {target && `Watched thread uses ${permissionModeLabel(target.permissionMode)}. Changing its permissions pauses delivery. `}
+          {target && `Watched thread uses ${permissionModeLabel(target.permissionMode)}. Increasing its permissions pauses delivery. `}
           No phone delivery.
         </>}>
           <OptionSelect label="Delivery" value={route.delivery} options={[{ value: "assistant", label: "Assistant conversation" }, { value: "thread", label: "Watched thread" }, { value: "worker", label: "New worker" }]} onChange={delivery => set("route", { ...route, delivery, roleId: undefined })} />
@@ -445,7 +489,7 @@ function ScheduleEditor({
         </SettingRow>}
       </>}
       {(worker || (!route && draft.target === NEW_THREAD)) && (
-        <SettingRow title="New thread" description={worker ? "Where the worker runs." : "Where it runs, and its model, permission mode and reasoning effort. Tool approvals can pause a scheduled run."}>
+        <SettingRow title="New thread" description={worker ? "Where the worker runs." : "Where it runs, and its model, account, permission mode and reasoning effort. Tool approvals can pause a scheduled run."}>
           <div className="flex flex-col gap-2">
             {draft.projectId === NO_PROJECT ? <p className="text-xs">Each new thread runs in its own folder without Git.</p> : <ToggleGroup type="single" variant="outline" size="sm" value={draft.workspace} onValueChange={(v) => v && set("workspace", v as ScheduleDraft["workspace"])} aria-label="Where the thread runs">
               <ToggleGroupItem value="worktree" className="gap-1.5 text-xs">
@@ -457,6 +501,7 @@ function ScheduleEditor({
             </ToggleGroup>}
             {!worker && <>
             <ModelSelect value={draft.model} onChange={(v) => set("model", v)} providers={providers} />
+            <AccountSelect provider={providerOfModel(draft.model)} accounts={settings.accounts} staysOn={pickedFor(providerOfModel(draft.model), current?.staysOn)} value={draftAccount(draft)} onChange={(v) => set("account", v)} />
             <PermissionSelect provider={providerOfModel(draft.model)} value={draft.permissionMode} onChange={(v) => set("permissionMode", v)} />
             <EffortSelect value={draft.effort} onChange={(v) => set("effort", v)} />
             </>}

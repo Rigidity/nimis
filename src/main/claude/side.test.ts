@@ -5,18 +5,20 @@ import { join } from "node:path";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { isAlive, readAfterExit, tempDir } from "../../test/helpers";
 import type { AgentEvent } from "../runner";
+import { identityOf } from "../accounts";
 import type { SideRequest } from "../sideChat";
 
 type Options = Record<string, unknown> & { abortController: AbortController; spawnClaudeCodeProcess(options: SpawnOptions): ChildProcess };
 /** A stand-in SDK that starts a process which only ends when it's stopped, and gives what `messages` says. */
-const sdk = vi.hoisted(() => ({ calls: [] as { prompt: string; options: Record<string, unknown> }[], messages: [] as unknown[], hang: false, command: process.execPath, crash: undefined as string | undefined }));
+const sdk = vi.hoisted(() => ({ who: {} as Record<string, unknown>, calls: [] as { prompt: unknown; options: Record<string, unknown> }[], messages: [] as unknown[], hang: false, command: process.execPath, crash: undefined as string | undefined }));
 vi.mock("@anthropic-ai/claude-agent-sdk", () => ({
-  query: ({ prompt, options }: { prompt: string; options: Options }) => {
+  query: ({ prompt, options }: { prompt: string | AsyncIterable<unknown>; options: Options }) => {
     sdk.calls.push({ prompt, options });
     const { signal } = options.abortController;
     const child = options.spawnClaudeCodeProcess({ command: sdk.command, args: ["-e", sdk.crash ?? "setTimeout(() => {}, 60000)"], cwd: options.cwd as string, env: { ...process.env }, signal }).on("error", () => {});
     if (sdk.crash) readAfterExit(child);
-    return (async function* () {
+    const answers = (async function* () {
+      if (typeof prompt !== "string" && (await prompt[Symbol.asyncIterator]().next()).done) return;
       yield* sdk.messages;
       if (sdk.crash) {
         const code = await new Promise((exited) => child.once("exit", exited));
@@ -25,6 +27,7 @@ vi.mock("@anthropic-ai/claude-agent-sdk", () => ({
       if (sdk.hang && !signal.aborted) await new Promise((stop) => signal.addEventListener("abort", stop));
       signal.throwIfAborted();
     })();
+    return Object.assign(answers, { accountInfo: async () => sdk.who, close: () => {} });
   },
 }));
 
@@ -121,6 +124,25 @@ describe("askClaudeSide", () => {
     expect(events).toContainEqual(expect.objectContaining({ type: "record", event: expect.objectContaining({ kind: "turn-end", ok: true }) }));
     expect(pids).toHaveLength(1);
     expect(isAlive(pids[0]!)).toBe(false);
+  });
+
+  it("runs as the added account the thread is on, or not at all", async () => {
+    const account = { key: "claude:work" as const, provider: "claude" as const, label: "Work", home: "/accounts/work", identity: identityOf("me@example.com", null) };
+    const run = async (email: string) => {
+      sdk.who = { email, subscriptionType: "max", apiProvider: "firstParty" };
+      const seen = join(tempDir(), "folder");
+      Object.assign(sdk, { hang: false, crash: `require("fs").writeFileSync(${JSON.stringify(seen)}, process.env.CLAUDE_CONFIG_DIR)`, command: process.execPath, messages: [] });
+      const request: SideRequest = { provider: "claude", cwd: tempDir(), sessionId: "original", model: null, effort: "low", prompt: "hi", account };
+      const failed = await askClaudeSide(request, { signal: new AbortController().signal, onEvent: () => {}, track: () => {} }).then(() => null, (err: Error) => err.message);
+      return { failed, ran: () => readFileSync(seen, "utf8") };
+    };
+    const asked = await run("me@example.com");
+    // It got the question, and its process ended by itself.
+    expect(asked.failed).toBe("Claude Code process exited with code 0");
+    expect(asked.ran()).toBe("/accounts/work");
+    expect(sdk.calls.at(-1)!.options.settings).toMatchObject({ disableAllHooks: true, customHeadersHelper: "", env: { ANTHROPIC_BASE_URL: "https://api.anthropic.com", ANTHROPIC_CUSTOM_HEADERS: "", CLAUDE_CONFIG_DIR: "/accounts/work", CLAUDE_SECURESTORAGE_CONFIG_DIR: "/accounts/work" } });
+    const other = await run("you@example.com");
+    expect(other.failed).toMatch(/Someone else/);
   });
 
   it("ends its process when it's stopped", async () => {

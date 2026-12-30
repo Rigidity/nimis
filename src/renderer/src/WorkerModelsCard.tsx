@@ -2,7 +2,9 @@ import { Card } from "@/components/ui/card";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Label } from "@/components/ui/label";
 import { modelLabel, modelOptions, providerOfModel, type ProviderId } from "@shared/providers";
-import { EFFORT_LEVELS, type EffortLevel, type ProviderUsage, usageStopFor } from "@shared/types";
+import { type ProviderAccount } from "@shared/accounts";
+import { EFFORT_LEVELS, type EffortLevel, type ProviderUsage } from "@shared/types";
+import { automaticHalted, automaticUsage } from "./accountUsage";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 import { ArrowDown, ArrowUp, Plus, X } from "lucide-react";
@@ -35,13 +37,15 @@ import { OptionSelect } from "./OptionSelect";
 export function WorkerModelsCard({
   rules,
   providers,
-  usage,
+  accounts,
+  usage: reported,
   stopPercent,
   onChange,
 }: {
   rules: WorkerModels;
   /** The providers that are on. */
   providers: readonly ProviderId[];
+  accounts?: ProviderAccount[];
   usage: ProviderUsage;
   stopPercent: number | null;
   onChange: (rules: WorkerModels) => void;
@@ -53,8 +57,10 @@ export function WorkerModelsCard({
   for (const m of rules.allowedModels) if (!models.some((o) => o.value === m)) models.push({ value: m, label: modelLabel(m, codexModels) });
   const locked = rules.allowedModels.length ? choiceModels(rules) : [];
   const now = Date.now();
+  const usage = automaticUsage(providers, accounts, reported, stopPercent, now);
   // Installed or not is the backend's to check when a worker starts; this shows what's known here.
-  const unavailable = (provider: ProviderId) => providerUnavailable(provider, { providers, stopped: (p) => usageStopFor(p, usage[p], stopPercent, now) !== null });
+  const unavailable = (provider: ProviderId) =>
+    providerUnavailable(provider, { providers, halted: automaticHalted(provider, accounts, reported, stopPercent, now) });
 
   const choicesRow = (complexity: TaskComplexity, title: string, description: string) => {
     const choices = rules[complexity];

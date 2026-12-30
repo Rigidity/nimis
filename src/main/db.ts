@@ -1,4 +1,6 @@
+import { requeueAction } from "./dashboardActions";
 import { isOrdinary } from "@shared/privacy";
+import { type AccountKey, accountProvider, isExisting, threadAccount } from "@shared/accounts";
 import { NO_PROJECT, TURN_BOUNDARY_KINDS, turnSource, type ReplyBlock } from "@shared/types";
 import { type UnreadMessage, unreadMessages } from "@shared/unreadMessages";
 import { cleanProjectDefaults } from "@shared/projectDefaults";
@@ -13,8 +15,9 @@ import { existsSync, readdirSync, renameSync, rmSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { importedMessage, replyText as eventReplyText } from "@shared/types";
+import type { WatchDisplay } from "@shared/watchUpdate";
 import { DatabaseSync } from "node:sqlite";
-import { DEFAULT_PROVIDER, isProviderId, type ProviderId } from "@shared/providers";
+import { DEFAULT_PROVIDER, isProviderId, PROVIDER_IDS, type ProviderId } from "@shared/providers";
 import { claudeRecord, taskType } from "./claude/events";
 import type {
   CodexHistory,
@@ -29,6 +32,7 @@ import type {
   PermissionMode,
   PrStatus,
   Project,
+  ProjectPatch,
   QueuedMessage,
   Schedule,
   ScheduledInput,
@@ -1206,6 +1210,38 @@ export const MIGRATIONS = [
   BRIEFINGS_GONE,
   SNIPPETS_GONE,
   SETTINGS_TRIMMED,
+  // An older build must not consume scheduled work without rechecking authority.
+  // Allow thread deletion to cascade. Current builds clear origin inside the claim.
+  `CREATE TRIGGER checked_schedule BEFORE DELETE ON queued_messages
+   WHEN OLD.direct_edit = 0 AND json_valid(OLD.origin) AND json_extract(OLD.origin, '$.scheduled.check') IS NOT NULL
+     AND EXISTS (SELECT 1 FROM threads WHERE id = OLD.thread_id)
+   BEGIN SELECT RAISE(ABORT, 'Update Nimis to send this scheduled message.'); END;`,
+  `ALTER TABLE projects ADD COLUMN save_codex_images INTEGER NOT NULL DEFAULT 0;`,
+  // The account a thread, a schedule or a turn is on (see shared/accounts.ts). NULL is the provider's existing
+  // sign-in, which everything from before there were others was on.
+  `ALTER TABLE threads ADD COLUMN account TEXT;
+   ALTER TABLE threads ADD COLUMN account_pinned INTEGER;
+   ALTER TABLE schedules ADD COLUMN account TEXT;
+   ALTER TABLE turn_usage ADD COLUMN account TEXT;
+   -- Those of added accounts. codex_snapshots keeps its shape, as an older build inserts into it by position.
+   CREATE TABLE codex_account_snapshots (
+     minute INTEGER NOT NULL, window_id TEXT NOT NULL, at INTEGER NOT NULL,
+     utilization REAL NOT NULL, resets_at INTEGER, account TEXT NOT NULL,
+     PRIMARY KEY (minute, window_id, account)
+   );
+   -- See Store.workAccount. Whatever a thread there already, or one it comes from, ran on was the existing sign-in.
+   CREATE TABLE account_lineage (thread_id TEXT PRIMARY KEY, accounts TEXT NOT NULL);
+   WITH RECURSIVE source AS MATERIALIZED (
+     SELECT thread_id AS id, lead_id AS source FROM thread_leads
+     UNION SELECT id, json_extract(forked_from, '$.threadId') FROM threads WHERE json_valid(forked_from)
+   ), line AS (
+     SELECT id, id AS source FROM threads UNION SELECT thread_id, thread_id FROM dashboard_items
+     UNION SELECT line.id, source.source FROM line JOIN source ON source.id = line.source
+   ), ran AS MATERIALIZED (SELECT id, provider FROM threads UNION SELECT thread_id, provider FROM turn_usage
+     -- Codex turns have no cost, so turn_usage hasn't got them.
+     UNION SELECT thread_id, 'codex' FROM codex_requests)
+   INSERT INTO account_lineage SELECT id, json_group_object(provider, json_object('key', provider, 'pinned', json('false')))
+     FROM (SELECT DISTINCT line.id, ran.provider FROM line JOIN ran ON ran.id = line.source) GROUP BY id;`,
 ];
 
 /**
@@ -1427,6 +1463,8 @@ const HITS_PER_THREAD = 3;
 export interface QueuedOrigin {
   plainNames?: number[];
   waitForWake?: boolean;
+  /** The user meant it for the running turn, which couldn't take it. What they say next waits behind it. */
+  current?: true;
   targetPr?: string;
   scheduled?: ScheduledInput;
   /** See the "user" event. */
@@ -1462,6 +1500,7 @@ function toProject(r: Row): Project {
     githubRepo: null,
     assistant: r.assistant === 1,
     ...(r.default_assistant === 1 && { defaultAssistant: true }),
+    ...(r.save_codex_images === 1 && { saveCodexImages: true }),
     ...projectDefaultsField(r.thread_defaults),
   };
 }
@@ -1577,6 +1616,11 @@ function toThread(r: Row, links: ThreadLink[]): Thread {
     branch: (r.branch as string | null) ?? null,
     sessionId: (r.session_id as string | null) ?? null,
     provider: isProviderId(r.provider) ? r.provider : DEFAULT_PROVIDER,
+    // A build from before accounts can have moved it to the other provider since.
+    ...((typeof r.account !== "string" || accountProvider(r.account as AccountKey) === r.provider) && {
+      ...(typeof r.account === "string" && { account: r.account as AccountKey }),
+      ...(r.account_pinned === 1 && { accountPinned: true as const }),
+    }),
     model: (r.model as string | null) ?? null,
     permissionMode: r.permission_mode as PermissionMode,
     effort: r.effort as EffortLevel,
@@ -1648,11 +1692,19 @@ interface CodexTools {
   alike?: string[];
 }
 
+/** A thread's account, and whether it's pinned. Both absent on an existing sign-in that nobody picked. */
+export type ThreadAccount = Pick<Thread, "account" | "accountPinned">;
+/** The account a thread's work goes by on a provider: its own, or the one of whichever thread started it. */
+type WorkAccount = { key: AccountKey; pinned: boolean };
+
+/** What an event keeps of the session a thread leaves. */
+export const leaving = ({ provider, model, account, accountPinned }: Thread) => ({ provider, model, ...(account && { account }), ...(accountPinned && { accountPinned }) });
+
 /** What a rollback, or a provider switch since, changes of a thread, and undoing it puts back. */
-const SESSION_COLUMNS = ["provider", "model", "effort", "session_id", "cost_usd", "assistant_continuity", "switched_from", "codex_tools", "session_instructions", "headline"];
+const SESSION_COLUMNS = ["provider", "account", "account_pinned", "model", "effort", "session_id", "cost_usd", "assistant_continuity", "switched_from", "codex_tools", "session_instructions", "headline"];
 
 // A thread's provider changes only with its session (see switchProvider), so it isn't one of the columns an update can change.
-const THREAD_COLUMNS: Record<keyof Omit<Thread, "privacy" | "id" | "projectId" | "workspace" | "provider" | "position" | "createdAt" | "links" | "forkedFrom" | "parentId" | "assistant" | "assistantId" | "activeSettings" | "permissionChange" | "listeningPorts" | "resumeWait" | "watchedThreadIds" | "assistantDisabled" | "headline" | "startedByAgent">, string> = {
+const THREAD_COLUMNS: Record<keyof Omit<Thread, "privacy" | "id" | "projectId" | "workspace" | "provider" | "account" | "accountPinned" | "position" | "createdAt" | "links" | "forkedFrom" | "parentId" | "assistant" | "assistantId" | "suggestedReply" | "activeSettings" | "permissionChange" | "listeningPorts" | "resumeWait" | "watchedThreadIds" | "assistantDisabled" | "headline" | "startedByAgent">, string> = {
   title: "title",
   titleSource: "title_source",
   titledAtTurn: "titled_at_turn",
@@ -1700,6 +1752,7 @@ function toSchedule(r: Row): Schedule {
     model: r.model as string,
     permissionMode: r.permission_mode as PermissionMode,
     effort: r.effort as EffortLevel,
+    ...(typeof r.account === "string" && { account: r.account as AccountKey }),
     paused: r.paused === 1,
     nextRunAt: ((routed ? checkAt : r.idle_check_at === -1 ? null : r.idle_check_at ?? r.delegated_next_run_at ?? r.next_run_at) as number | null) ?? null,
     lastRunAt: (r.last_run_at as number | null) ?? null,
@@ -1732,6 +1785,8 @@ export const promptStart = (text: string) => ownWords(text.trim()).trim().split(
  * levels, and one such row makes every query over its thread's events fail.
  */
 const MAX_INPUT_DEPTH = 900;
+/** An event of a thread leaving the provider that's given. Their kind comes first, so no other event is parsed, which one nested too deep can't be. */
+const LEFT_PROVIDER = `CASE WHEN json LIKE '{"kind":"provider-switched"%' OR json LIKE '{"kind":"rolled-back"%' THEN json_extract(json, '$.from.provider') END = ?`;
 
 function nestsOver(value: unknown, levels: number): boolean {
   if (typeof value !== "object" || value === null) return false;
@@ -1966,11 +2021,13 @@ export class Store {
     }
   }
 
-  updateProject(id: string, patch: Partial<Pick<Project, "name" | "setupScript" | "defaults">>): void {
+  updateProject(id: string, patch: ProjectPatch): void {
     if (this.isPrivateHome(id)) throw new Error("Project not found.");
     if (patch.name !== undefined) this.db.prepare("UPDATE projects SET name = ? WHERE id = ?").run(patch.name, id);
     if (patch.setupScript !== undefined)
       this.db.prepare("UPDATE projects SET setup_script = ? WHERE id = ?").run(patch.setupScript, id);
+    if (typeof patch.saveCodexImages === "boolean")
+      this.db.prepare("UPDATE projects SET save_codex_images = ? WHERE id = ? AND assistant = 0").run(Number(patch.saveCodexImages), id);
     if (patch.defaults !== undefined) {
       const defaults = cleanProjectDefaults(patch.defaults);
       this.db.prepare("UPDATE projects SET thread_defaults = ? WHERE id = ?").run(Object.keys(defaults).length ? JSON.stringify(defaults) : null, id);
@@ -1986,8 +2043,12 @@ export class Store {
   deleteProject(id: string): void {
     this.assertRemovable(id);
     if (id === NO_PROJECT) throw new Error("Unknown project.");
-    this.db.prepare("DELETE FROM projects WHERE id = ?").run(id);
-    this.hiddenIds = undefined;
+    this.deletingThreads(() => {
+      for (const row of this.db.prepare("SELECT id FROM threads WHERE project_id = ?").all(id)) this.saveLineage(String(row.id));
+      // Removing a project cascades to its threads without calling deleteThread.
+      this.db.prepare("DELETE FROM settings WHERE key IN (SELECT 'questionSource:' || id FROM threads WHERE project_id = ?)").run(id);
+      this.db.prepare("DELETE FROM projects WHERE id = ?").run(id);
+    });
   }
 
   // Threads
@@ -2290,6 +2351,8 @@ export class Store {
     forkedFrom?: ForkOrigin | null;
     parentId?: string | null;
     assistant?: boolean;
+    /** The thread whose work on a provider this one carries on, if any (see workAccount). */
+    workOf?: (provider: ProviderId) => string | undefined;
   }): Thread {
     if (!isOrdinary(t)) throw new Error("Private threads can't be created.");
     if ([t.id, t.parentId, t.forkedFrom?.threadId].some(id => id && this.isLocalOnly(id))) throw new Error("Thread unavailable.");
@@ -2317,7 +2380,9 @@ export class Store {
         t.permissionMode, t.effort, t.costUsd, t.error, ...fork.params, ...parent.params, ...provider.params, t.projectId, t.createdAt, t.updatedAt,
       );
     if (t.questionMode) this.db.prepare("UPDATE threads SET question_mode = ? WHERE id = ?").run(t.questionMode, t.id);
+    if (t.account || t.accountPinned) this.db.prepare("UPDATE threads SET account = ?, account_pinned = ? WHERE id = ?").run(t.account ?? null, t.accountPinned ? 1 : null, t.id);
     if (t.startedByAgent) this.db.prepare("UPDATE threads SET started_by_agent = 1 WHERE id = ?").run(t.id);
+    if (t.workOf) this.saveLineage(t.id, t.workOf);
     this.hiddenIds = undefined;
     return this.getThread(t.id)!;
   }
@@ -2427,15 +2492,15 @@ export class Store {
    * What it had is kept until the new session gets to work, for goBack. The running cost starts again,
    * since it's the session's.
    */
-  switchProvider(id: string, to: { provider: ProviderId; model: string; effort: EffortLevel }, seed: string, note?: string): StoredEvent {
+  switchProvider(id: string, to: { provider: ProviderId; model: string; effort: EffortLevel } & ThreadAccount, seed: string, note?: string): StoredEvent {
     this.db.exec("BEGIN");
     try {
-      const { provider, model } = this.getThread(id)!;
-      const event = this.appendEvent(id, { kind: "provider-switched", from: { provider, model }, provider: to.provider, model: to.model });
+      const was = this.getThread(id)!;
+      const event = this.appendEvent(id, { kind: "provider-switched", from: leaving(was), provider: to.provider, model: to.model });
       this.db.prepare(`UPDATE threads SET switched_from = json_object('seq', ?1, 'provider', provider, 'model', model, 'effort', effort,
-          'sessionId', session_id, 'costUsd', cost_usd, 'continuity', assistant_continuity),
-        provider = ?2, model = ?3, effort = ?4, session_id = NULL, cost_usd = 0, assistant_continuity = ?5, updated_at = ?6 WHERE id = ?7`)
-        .run(event.seq, to.provider, to.model, to.effort, JSON.stringify({ seq: event.seq, summary: note ? `${note}\n\n${seed}` : seed, pending: true, note }), Date.now(), id);
+          'sessionId', session_id, 'costUsd', cost_usd, 'continuity', assistant_continuity, 'account', account, 'accountPinned', account_pinned),
+        account = ?8, account_pinned = ?9, provider = ?2, model = ?3, effort = ?4, session_id = NULL, cost_usd = 0, assistant_continuity = ?5, updated_at = ?6 WHERE id = ?7`)
+        .run(event.seq, to.provider, to.model, to.effort, JSON.stringify({ seq: event.seq, summary: note ? `${note}\n\n${seed}` : seed, pending: true, note }), Date.now(), id, to.account ?? null, to.accountPinned ? 1 : null);
       this.db.exec("COMMIT");
       this.invalidateProposals(id);
       return event;
@@ -2478,10 +2543,40 @@ export class Store {
     this.db.prepare("UPDATE threads SET switched_from = NULL WHERE id = ?").run(id);
   }
 
+  /** The account the thread last had on a provider it has left, or null if it never was on that provider. */
+  lastAccountOn(id: string, provider: ProviderId): ThreadAccount | null {
+    const row = this.db.prepare(`SELECT json_extract(json, '$.from.account') AS account, json_extract(json, '$.from.accountPinned') AS pinned FROM events WHERE thread_id = ?
+      AND ${LEFT_PROVIDER} ORDER BY seq DESC LIMIT 1`).get(id, provider);
+    return row ? { ...(typeof row.account === "string" && { account: row.account as AccountKey }), ...(row.pinned === 1 && { accountPinned: true as const }) } : null;
+  }
+
+  /**
+   * The account the thread's work on the provider goes by: the one it has there or had before it left, or
+   * else the one of the thread whose work it carries on. Known for a deleted thread too, as what it
+   * suggested can still be started. Undefined if none of them was ever on that provider.
+   */
+  workAccount(id: string, provider: ProviderId): WorkAccount | undefined {
+    const thread = this.getThread(id);
+    const on = thread && (thread.provider === provider ? thread : this.lastAccountOn(id, provider));
+    if (on) return { key: threadAccount({ provider, account: on.account }), pinned: !!on.accountPinned };
+    const row = this.db.prepare("SELECT accounts FROM account_lineage WHERE thread_id = ?").get(id);
+    return row && (JSON.parse(String(row.accounts)) as Partial<Record<ProviderId, WorkAccount>>)[provider];
+  }
+
+  /** Has `id`'s work go by the accounts `from`'s does now, where its own events don't say. */
+  private saveLineage(id: string, from: (provider: ProviderId) => string | undefined = () => id): void {
+    const accounts = Object.fromEntries(PROVIDER_IDS.flatMap((provider) => {
+      const source = from(provider);
+      const account = source === undefined ? undefined : this.workAccount(source, provider);
+      return account ? [[provider, account]] : [];
+    }));
+    this.db.prepare("INSERT OR REPLACE INTO account_lineage VALUES (?, ?)").run(id, JSON.stringify(accounts));
+  }
+
   /** The model the thread last worked with on a provider it has left. */
   lastModelOn(id: string, provider: ProviderId): string | null {
     const row = this.db.prepare(`SELECT json_extract(json, '$.from.model') AS model FROM events WHERE thread_id = ?
-      AND json_extract(json, '$.kind') IN ('provider-switched', 'rolled-back') AND json_extract(json, '$.from.provider') = ? AND json_extract(json, '$.resumed') IS NULL ORDER BY seq DESC LIMIT 1`).get(id, provider);
+      AND ${LEFT_PROVIDER} AND json_extract(json, '$.resumed') IS NULL ORDER BY seq DESC LIMIT 1`).get(id, provider);
     return typeof row?.model === "string" ? row.model : null;
   }
 
@@ -2516,9 +2611,10 @@ export class Store {
       const restored = this.requeue(id, sent);
       this.db.prepare(`UPDATE threads SET provider = switched_from ->> '$.provider', model = COALESCE(?1, switched_from ->> '$.model'),
         effort = COALESCE(?2, switched_from ->> '$.effort'), session_id = switched_from ->> '$.sessionId', cost_usd = switched_from ->> '$.costUsd',
+        account = switched_from ->> '$.account', account_pinned = switched_from ->> '$.accountPinned',
         assistant_continuity = switched_from ->> '$.continuity', switched_from = NULL, updated_at = ?3 WHERE id = ?4`)
         .run(to?.model ?? null, to?.effort ?? null, Date.now(), id);
-      const event = this.appendEvent(id, { kind: "provider-switched", from: { provider: was.provider, model: was.model },
+      const event = this.appendEvent(id, { kind: "provider-switched", from: leaving(was),
         provider: from.provider, model: to?.model ?? from.model, resumed: true });
       this.db.exec("COMMIT");
       this.invalidateProposals(id);
@@ -2534,7 +2630,7 @@ export class Store {
    * message. What it had is kept for undoRollback. The running cost starts again, since it's the
    * session's. Without `to`, only the files changed, so what an earlier rollback kept stays.
    */
-  rollBack(id: string, rolled: Omit<Extract<ThreadEvent, { kind: "rolled-back" }>, "kind" | "undo">, to: { provider: ProviderId; model: string | null; sessionId: string; from: string; note: string } | null): StoredEvent {
+  rollBack(id: string, rolled: Omit<Extract<ThreadEvent, { kind: "rolled-back" }>, "kind" | "undo">, to: ({ provider: ProviderId; model: string | null; sessionId: string; from: string; note: string } & ThreadAccount) | null): StoredEvent {
     this.db.exec("BEGIN");
     try {
       const event = this.appendEvent(id, { kind: "rolled-back", ...rolled });
@@ -2542,8 +2638,8 @@ export class Store {
       // What the copy was last told of Nimis's instructions isn't known, so it's told them again.
       else this.db.prepare(`UPDATE threads SET rolled_back_from = json_object('seq', ?1, ${SESSION_COLUMNS.map((c) => `'${c}', ${c}`).join(", ")}),
         provider = ?2, model = ?3, session_id = ?4, cost_usd = 0, assistant_continuity = ?5, switched_from = NULL, session_instructions = NULL, headline = NULL,
-        codex_tools = ?6, updated_at = ?7 WHERE id = ?8`)
-        .run(event.seq, to.provider, to.model, to.sessionId, JSON.stringify({ seq: event.seq, summary: to.note, pending: true }), this.copiedCodexTools(id, to.from, to.sessionId), Date.now(), id);
+        codex_tools = ?6, updated_at = ?7, account = ?9, account_pinned = ?10 WHERE id = ?8`)
+        .run(event.seq, to.provider, to.model, to.sessionId, JSON.stringify({ seq: event.seq, summary: to.note, pending: true }), this.copiedCodexTools(id, to.from, to.sessionId), Date.now(), id, to.account ?? null, to.accountPinned ? 1 : null);
       this.forgetQuestionNote(id);
       this.db.exec("COMMIT");
       this.invalidateProposals(id);
@@ -2573,7 +2669,7 @@ export class Store {
       const now = this.getThread(id);
       if (!changes || !was || !now) throw new Error("The thread changed meanwhile.");
       const event = this.appendEvent(id, { kind: "rolled-back", to: seq - 1, prompt: null, undo: true,
-        ...(was.provider !== now.provider && { from: { provider: was.provider, model: was.model }, provider: now.provider, model: now.model }) });
+        ...(was.provider !== now.provider && { from: leaving(was), provider: now.provider, model: now.model }) });
       this.forgetQuestionNote(id);
       this.db.exec("COMMIT");
       this.invalidateProposals(id);
@@ -2776,10 +2872,17 @@ export class Store {
   deleteThread(id: string): void {
     this.invalidateProposals(id);
     // The memory note, one a former private assistant left, goes with it. Also called inside replaceAssistant's transaction.
+    this.deletingThreads(() => {
+      this.db.prepare("DELETE FROM settings WHERE key IN (?, ?, ?)").run("pairedLead:" + id, "questionSource:" + id, privateMemoryKey(id));
+      this.saveLineage(id);
+      this.db.prepare("DELETE FROM threads WHERE id = ?").run(id);
+    });
+  }
+
+  private deletingThreads(remove: () => void): void {
     this.db.exec("SAVEPOINT delete_thread");
     try {
-      this.db.prepare("DELETE FROM settings WHERE key IN (?, ?)").run("pairedLead:" + id, privateMemoryKey(id));
-      this.db.prepare("DELETE FROM threads WHERE id = ?").run(id);
+      remove();
     } catch (error) {
       this.db.exec("ROLLBACK TO delete_thread");
       throw error;
@@ -3070,6 +3173,7 @@ export class Store {
   beginQueuedTurn(threadId: string, message: Extract<ThreadEvent, { kind: "user" }> & { uuid: string }): StoredEvent {
     const event = { ...message };
     return this.beginTurn(threadId, event, () => {
+      if (message.scheduled?.check) this.setQueuedOrigin(message.uuid, null);
       const removed = this.db.prepare("DELETE FROM queued_messages WHERE id = ? AND thread_id = ? RETURNING id").get(message.uuid, threadId);
       if (!removed) throw new Error("This message is no longer queued.");
     });
@@ -3226,14 +3330,15 @@ export class Store {
 
   // A cursor avoids repeatedly reading an entire transcript during live desktop polling.
   desktopEvents(threadId: string, after: number): StoredEvent[] {
-    const rows = this.db.prepare("SELECT seq, at, json FROM events WHERE thread_id = ? AND seq > ? ORDER BY seq LIMIT 128")
+    const rows = this.db.prepare("SELECT seq, at, json FROM events WHERE thread_id = ? AND seq > ? ORDER BY seq LIMIT 512")
       .iterate(threadId, after);
     const events: StoredEvent[] = [];
     let bytes = 0;
     for (const row of rows) {
-      events.push(storedEvent(threadId, row as Row));
+      // Amortize round trips without combining a single oversized event with an already full page.
       bytes += Buffer.byteLength(String(row.json));
-      if (bytes >= 1024 * 1024) break;
+      if (events.length && bytes > 2 * 1024 * 1024) break;
+      events.push(storedEvent(threadId, row as Row));
     }
     return events;
   }
@@ -3272,6 +3377,33 @@ export class Store {
    * the backend's in-memory stop markers don't survive a restart. */
   lastTurnSucceeded(threadId: string): boolean {
     return this.lastSuccessfulEnd(threadId) !== undefined;
+  }
+
+  /** A merge may be seen between checks updates, or even after them all.
+   * Each update needs a passing result and a final reply. A successful report
+   * can't resolve a Stop or failure since the last ordinary input. */
+  checksReported(threadId: string): boolean {
+    const rows = this.db.prepare(`SELECT seq, json FROM events WHERE thread_id = ?
+      AND json_extract(json, '$.agent') IS NULL
+      AND json_extract(json, '$.kind') IN ('user', 'turn-end', 'interrupted', 'error')${this.notUndone(threadId)}
+      ORDER BY seq DESC`).iterate(threadId);
+    let end: number | undefined;
+    let reported = false;
+    let failed = false;
+    for (const row of rows) {
+      const event = JSON.parse(String(row.json)) as ThreadEvent;
+      if (event.kind === "user") {
+        const checks = event.watchUpdates?.filter(update => "github" in update);
+        if (!checks?.length) break;
+        if (checks.some(update => update.warning) || !end || !this.finalReply(threadId, end, this.listMessageEvents(threadId, 1, end)[0])) return false;
+        reported = true;
+      } else if (event.kind === "turn-end" && event.ok) {
+        end = Number(row.seq);
+      } else {
+        failed = true;
+      }
+    }
+    return !reported || !failed;
   }
 
   /** Whether the thread's last work was cut off for good, being something Nimis no longer does. */
@@ -3319,11 +3451,12 @@ export class Store {
   }
 
   // A provider can start a new turn without any new user input.
-  desktopTurnBoundary(threadId: string): number {
+  desktopTurnBoundary(threadId: string, joined: string[] = []): number {
     const row = this.db.prepare(`SELECT seq FROM events WHERE thread_id = ?
       AND json_extract(json,'$.agent') IS NULL AND json_extract(json,'$.kind') IN
         (${TURN_BOUNDARY_KINDS.map(() => "?").join(",")})
-      ORDER BY seq DESC LIMIT 1`).get(threadId, ...TURN_BOUNDARY_KINDS);
+      AND COALESCE(json_extract(json,'$.uuid'), '') NOT IN (SELECT value FROM json_each(?))
+      ORDER BY seq DESC LIMIT 1`).get(threadId, ...TURN_BOUNDARY_KINDS, JSON.stringify(joined));
     return Number(row?.seq ?? 0);
   }
 
@@ -3458,6 +3591,13 @@ export class Store {
       .all(threadId, limit, offset) as { id: string; createdAt: number; attachmentCount: number }[];
   }
 
+  /** A change of ceiling never makes another copy of the same task due.
+   * Keep the waiting input's own authorization until delivery or removal. */
+  pendingSchedule(threadId: string, scheduled: ScheduledInput, prompt: string) {
+    return this.listQueue(threadId).find(q => !q.directEdit && q.origin?.scheduled?.id === scheduled.id &&
+      q.origin.scheduled.check?.task === scheduled.check?.task && (scheduled.check || q.text === prompt));
+  }
+
   listQueue(threadId: string): StoredQueuedMessage[] {
     return this.db.prepare("SELECT * FROM queued_messages WHERE thread_id = ? ORDER BY position, created_at").all(threadId).map((r) => toQueued(r as Row));
   }
@@ -3475,7 +3615,7 @@ export class Store {
   /** After the queue pause is durable, close the interrupted batch and put its
    * unresolved inputs first together. Preserve restrictions on direct input
    * without granting fresh consent or promoting automated reports to edits. */
-  holdInterrupted(threadId: string, text: string, closes: string[], messages: { seq: number; direct: boolean; unsentUser?: boolean; report: boolean; text: string; attachments?: MessageAttachment[]; origin?: QueuedOrigin }[]): StoredEvent {
+  holdInterrupted(threadId: string, text: string, closes: string[], messages: { seq: number; direct: boolean; unsentUser?: boolean; report: boolean; text: string; attachments?: MessageAttachment[]; origin?: QueuedOrigin }[], unread: string[] = []): StoredEvent {
     this.db.exec("BEGIN");
     try {
       // Only inputs typed by the user and still waiting in memory can carry
@@ -3483,7 +3623,7 @@ export class Store {
       const restored = this.requeue(threadId, messages.map(m => ({ ...m, fromUser: m.unsentUser, directEdit: m.direct && !m.unsentUser,
         origin: m.direct ? { plainNames: m.origin?.plainNames, resends: m.origin?.resends, dashboard: m.origin?.dashboard, editedAt: m.origin?.editedAt } : m.origin })));
       const restoredSeqs = restored.map(m => m.seq);
-      const event = this.appendEvent(threadId, { kind: "error", text, closes, restoredSeqs, cutOff: true });
+      const event = this.appendEvent(threadId, { kind: "error", text, closes, restoredSeqs, ...(unread.length && { unread }), cutOff: true });
       this.db.exec("COMMIT");
       return event;
     } catch (err) {
@@ -3502,10 +3642,20 @@ export class Store {
     return messages.flatMap((m, i) => {
       const row = mark.get(threadId, m.seq) as Row | undefined;
       if (m.report) return [];
+      // A later tick can already be waiting when the first session fails.
+      // Keep that queued delivery, including its position and current checks.
+      const scheduled = m.origin?.scheduled;
+      // Legacy inputs recorded only the display name and have no identity to match.
+      if (scheduled?.id && !m.directEdit) {
+        const waiting = this.pendingSchedule(threadId, scheduled, m.text);
+        if (waiting) return [{ ...m, id: waiting.id }];
+      }
       const id = randomUUID();
       insert.run(id, threadId, m.text, JSON.stringify(m.attachments ?? []), first - messages.length + i, Date.now(), m.fromUser ? 1 : 0, m.directEdit ? 1 : 0);
       // It keeps when it was first sent, for the agent and the timeline, without moving its place in the queue.
-      const sentAt = row && eventSentAt({ at: row.at as number, event: JSON.parse(row.json as string) as ThreadEvent });
+      const event = row && JSON.parse(row.json as string) as ThreadEvent;
+      if (event?.kind === "user" && event.uuid) requeueAction(this, threadId, event.uuid, id);
+      const sentAt = row && event && eventSentAt({ at: row.at as number, event });
       const origin = { ...m.origin, ...(sentAt !== undefined && { sentAt }) };
       if (Object.keys(origin).length) this.setQueuedOrigin(id, origin);
       return [{ ...m, id }];
@@ -3537,7 +3687,16 @@ export class Store {
   }
 
   dequeue(id: string): void {
-    this.db.prepare("DELETE FROM queued_messages WHERE id = ?").run(id);
+    this.db.exec("SAVEPOINT dequeue");
+    try {
+      this.setQueuedOrigin(id, null);
+      this.db.prepare("DELETE FROM queued_messages WHERE id = ?").run(id);
+    } catch (err) {
+      this.db.exec("ROLLBACK TO dequeue");
+      throw err;
+    } finally {
+      this.db.exec("RELEASE dequeue");
+    }
   }
 
   /** Puts these queued messages of one thread in this order. Its messages not listed keep their place after them. */
@@ -3580,10 +3739,9 @@ export class Store {
     if (!result.changes) throw new Error("Schedule request already used. Check list_schedules before retrying.");
   }
 
-  hasActiveDelegatedSchedule(id: string): boolean {
-    return !!this.db.prepare(`SELECT 1 FROM schedules s JOIN schedule_delegations d ON s.id = d.schedule_id
-      WHERE (d.owner = ? OR s.thread_id = ?) AND NOT s.paused
-      AND COALESCE(NULLIF(s.delegated_check_at, -1), s.delegated_next_run_at, s.next_run_at) IS NOT NULL LIMIT 1`).get(id, id);
+  queuedSchedules(): StoredQueuedMessage[] {
+    return this.db.prepare(`SELECT * FROM queued_messages WHERE direct_edit = 0 AND json_valid(origin)
+      AND json_extract(origin, '$.scheduled.id') IS NOT NULL`).all().map(row => toQueued(row as Row));
   }
 
   scheduleDelegation(id: string) {
@@ -3704,6 +3862,16 @@ export class Store {
     return lostAt || null;
   }
 
+  /** Old schedules and orphaned workers can lack every agent marker. Require a known
+   * user start, even after a provider switch or rollback. Imports begin with wrapped history. */
+  startedManually(threadId: string): boolean {
+    const row = this.db.prepare(`SELECT json_extract(json, '$.kind') = 'import-end'
+      OR json_extract(json, '$.fromUser') = 1 OR json_extract(json, '$.startedFromSuggestion') = 1
+      OR json_extract(json, '$.dashboardAnswers') IS NOT NULL AS manual
+      FROM events WHERE thread_id = ? AND json_extract(json, '$.kind') IN ('user', 'import-end') ORDER BY seq LIMIT 1`).get(threadId);
+    return row?.manual === 1;
+  }
+
   /** A message in the thread's log by its uuid, as stored. */
   userEvent(threadId: string, uuid: string): (Extract<ThreadEvent, { kind: "user" }> & { seq: number; at: number }) | undefined {
     const row = this.db.prepare(`SELECT seq, at, json FROM events WHERE thread_id = ? AND json_extract(json, '$.kind') = 'user'
@@ -3712,15 +3880,15 @@ export class Store {
   }
 
   /** What matters of one: the user's own when `fromUser`, and from Nimis, but not news of other threads, when `note`. */
-  userMessage(threadId: string, uuid: string): { seq: number; sentAt: number; text: string; plainNames?: number[]; fromUser: boolean; welcome: boolean; note: boolean; directEdit?: boolean; resends?: string; dashboardAnswers?: DashboardReply[] } | undefined {
+  userMessage(threadId: string, uuid: string): { seq: number; sentAt: number; text: string; plainNames?: number[]; fromUser: boolean; welcome: boolean; note: boolean; scheduled?: true; directEdit?: boolean; resends?: string; dashboardAnswers?: DashboardReply[]; watchUpdates?: WatchDisplay[] } | undefined {
     const event = this.userEvent(threadId, uuid);
     if (!event) return undefined;
-    return { seq: event.seq, sentAt: eventSentAt({ at: event.at, event }), text: event.text, ...(event.plainNames && { plainNames: event.plainNames }), fromUser: event.fromUser === true, directEdit: event.directEdit, resends: event.resends, welcome: event.welcome === true, note: !!event.fromNimis && !event.watchUpdates, ...(event.dashboardAnswers && { dashboardAnswers: event.dashboardAnswers }) };
+    return { seq: event.seq, sentAt: eventSentAt({ at: event.at, event }), text: event.text, ...(event.plainNames && { plainNames: event.plainNames }), fromUser: event.fromUser === true, directEdit: event.directEdit, resends: event.resends, welcome: event.welcome === true, note: !!event.fromNimis && !event.watchUpdates, ...(event.scheduled && { scheduled: true }), ...(event.fromNimis && event.watchUpdates && { watchUpdates: event.watchUpdates }), ...(event.dashboardAnswers && { dashboardAnswers: event.dashboardAnswers }) };
   }
 
   /** The turns' ends from event `from` on that name messages left unread. */
   unreadEnds(threadId: string, from: number): StoredEvent[] {
-    return this.db.prepare("SELECT seq, at, json FROM events WHERE thread_id = ? AND seq >= ? AND json_extract(json, '$.kind') = 'turn-end' AND json_extract(json, '$.unread') IS NOT NULL ORDER BY seq")
+    return this.db.prepare("SELECT seq, at, json FROM events WHERE thread_id = ? AND seq >= ? AND json_extract(json, '$.kind') IN ('turn-end', 'error') AND json_extract(json, '$.unread') IS NOT NULL ORDER BY seq")
       .all(threadId, from).map((r) => storedEvent(threadId, r as Row));
   }
 
@@ -3728,18 +3896,18 @@ export class Store {
   unreadMessages(threadId: string, from = 0, until?: number): Map<string, UnreadMessage> {
     // Most threads have none.
     if (!this.unreadEnds(threadId, from).length) return new Map();
-    return unreadMessages(this.db.prepare("SELECT seq, at, json FROM events WHERE thread_id = ? AND seq >= ? AND json_extract(json, '$.kind') IN ('user', 'turn-end', 'rolled-back') ORDER BY seq")
+    return unreadMessages(this.db.prepare("SELECT seq, at, json FROM events WHERE thread_id = ? AND seq >= ? AND json_extract(json, '$.kind') IN ('user', 'turn-end', 'error', 'rolled-back') ORDER BY seq")
       .all(threadId, from).map((r) => storedEvent(threadId, r as Row)), until);
   }
 
-  /** How many messages from each thread its last turn was stopped before reading. */
+  /** How many messages from each thread its last turn ended before reading. */
   lastUnreadFrom(threadId: string): Record<string, number> {
     const from: Record<string, number> = {};
-    // A turn cut off by settling or a crash has an error, not an end. Then the last end is an earlier turn's.
+    // A turn cut off by settling, a crash or a usage stop has an error, not an end.
     const row = this.db.prepare(`SELECT json FROM events WHERE thread_id = ? AND json_extract(json, '$.kind') IN ('turn-end', 'error', 'user')
       AND json_extract(json, '$.agent') IS NULL ORDER BY seq DESC LIMIT 1`).get(threadId);
     const end = row && JSON.parse(row.json as string) as ThreadEvent;
-    if (end?.kind !== "turn-end") return from;
+    if (end?.kind !== "turn-end" && end?.kind !== "error") return from;
     for (const uuid of end.unread ?? []) {
       const sender = this.userEvent(threadId, uuid)?.delegatedBy;
       if (sender) from[sender] = (from[sender] ?? 0) + 1;
@@ -3786,8 +3954,8 @@ export class Store {
       .prepare(
         `INSERT OR REPLACE INTO schedules (id, project_id, name, prompt, run_at, cron, thread_id, workspace, model, permission_mode, effort,
            paused, idle_check_at, next_run_at, delegated_next_run_at, last_run_at, last_thread_id, last_error, skipped_at, created_at, updated_at,
-           assistant_home, assistant_primary, assistant_delivery, assistant_condition, assistant_access_revision, assistant_target_mode, assistant_provider, assistant_check_at, assistant_role_id, delegated_check_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+           assistant_home, assistant_primary, assistant_delivery, assistant_condition, assistant_access_revision, assistant_target_mode, assistant_provider, assistant_check_at, assistant_role_id, delegated_check_at${s.account ? ", account" : ""})
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?${s.account ? ", ?" : ""})`,
       )
       .run(
         s.id,
@@ -3821,6 +3989,7 @@ export class Store {
         route && !delegated ? s.nextRunAt : null,
         route?.roleId ?? null,
         route && delegated ? s.nextRunAt ?? -1 : null,
+        ...(s.account ? [s.account] : []),
       );
   }
 
@@ -3839,9 +4008,9 @@ export class Store {
 
   /** Keep the last observation per minute and window, even when several threads report it. */
   insertCodexSnapshot(snapshot: Omit<CodexHistory["snapshots"][number], "source">): void {
-    const { at, windowId, utilization, resetsAt } = snapshot;
-    this.db.prepare("INSERT OR REPLACE INTO codex_snapshots VALUES (?, ?, ?, ?, ?, 'report')")
-      .run(Math.floor(at / 60000), windowId, at, utilization, resetsAt);
+    const { account, at, windowId, utilization, resetsAt } = snapshot;
+    this.db.prepare(isExisting(account) ? "INSERT OR REPLACE INTO codex_snapshots VALUES (?, ?, ?, ?, ?, 'report')" : "INSERT OR REPLACE INTO codex_account_snapshots VALUES (?, ?, ?, ?, ?, ?)")
+      .run(Math.floor(at / 60000), windowId, at, utilization, resetsAt, ...(isExisting(account) ? [] : [account]));
   }
 
   getCodexHistory(since: number): CodexHistory {
@@ -3851,8 +4020,9 @@ export class Store {
         CASE WHEN count(r.reasoning) = count(*) THEN sum(r.reasoning) END AS reasoning
       FROM codex_requests r LEFT JOIN threads t ON t.id = r.thread_id LEFT JOIN projects p ON p.id = t.project_id
       WHERE r.at >= ? GROUP BY r.thread_id, r.turn_id, r.at / 60000 ORDER BY at`).all(since) as CodexHistory["tokens"];
-    const snapshots = this.db.prepare(`SELECT source, at, window_id AS windowId, utilization, resets_at AS resetsAt
-      FROM codex_snapshots WHERE minute >= ? AND at >= ? ORDER BY at`).all(Math.floor(since / 60000), since) as CodexHistory["snapshots"];
+    const snapshots = this.db.prepare(`SELECT source, account, at, window_id AS windowId, utilization, resets_at AS resetsAt
+      FROM (SELECT *, 'codex' AS account FROM codex_snapshots UNION ALL SELECT minute, window_id, at, utilization, resets_at, 'report', account FROM codex_account_snapshots)
+      WHERE minute >= ? AND at >= ? ORDER BY at`).all(Math.floor(since / 60000), since) as CodexHistory["snapshots"];
     return { tokens, snapshots };
   }
 
@@ -3860,8 +4030,9 @@ export class Store {
   insertTurnUsage(usage: Omit<TurnUsage, "projectName" | "threadExists"> & { startedAt?: number; model?: string | null }): void {
     if (this.isLocalOnly(usage.threadId)) return;
     this.db
-      .prepare("INSERT INTO turn_usage (thread_id, project_id, thread_title, provider, at, cost_usd, shares, started_at, model) VALUES (?1, ?, ?, ?, ?, ?, ?, ?, coalesce(?, (SELECT model FROM threads WHERE id = ?1)))")
-      .run(usage.threadId, usage.projectId, usage.threadTitle, usage.provider, usage.at, usage.costUsd, usage.shares === null ? null : JSON.stringify(usage.shares), usage.startedAt ?? usage.at, usage.model ?? null);
+      .prepare("INSERT INTO turn_usage (thread_id, project_id, thread_title, provider, at, cost_usd, shares, started_at, model, account) VALUES (?1, ?, ?, ?, ?, ?, ?, ?, coalesce(?, (SELECT model FROM threads WHERE id = ?1)), ?)")
+      .run(usage.threadId, usage.projectId, usage.threadTitle, usage.provider, usage.at, usage.costUsd, usage.shares === null ? null : JSON.stringify(usage.shares), usage.startedAt ?? usage.at, usage.model ?? null,
+        isExisting(usage.account) ? null : usage.account);
   }
 
   /**
@@ -3872,7 +4043,7 @@ export class Store {
     return this.db
       .prepare(
         `SELECT u.thread_id, u.project_id, coalesce(t.title, u.thread_title) AS title, t.id IS NOT NULL AS thread_exists, ${USAGE_PROJECT_NAME} AS project_name,
-           u.provider, u.at, u.cost_usd, u.shares
+           u.provider, u.account, u.at, u.cost_usd, u.shares
          FROM turn_usage AS u LEFT JOIN threads AS t ON t.id = u.thread_id LEFT JOIN projects AS p ON p.id = u.project_id
          WHERE u.at >= ? ORDER BY u.at, u.id`,
       )
@@ -3886,6 +4057,7 @@ export class Store {
           threadExists: r.thread_exists === 1,
           projectName: (r.project_name as string | null) ?? null,
           provider: isProviderId(r.provider) ? r.provider : DEFAULT_PROVIDER,
+          account: (r.account as AccountKey | null) ?? (isProviderId(r.provider) ? r.provider : DEFAULT_PROVIDER),
           at: r.at as number,
           costUsd: r.cost_usd as number,
           shares: parseShares(r.shares),
@@ -3897,7 +4069,7 @@ export class Store {
 
   getSettings(defaults: Settings): Settings {
     const out = { ...defaults } as Record<string, unknown>;
-    for (const r of this.db.prepare("SELECT key, value FROM settings WHERE key NOT GLOB 'privateAssistantMemory:*' AND key NOT GLOB 'pairedLead:*'").all()) {
+    for (const r of this.db.prepare("SELECT key, value FROM settings WHERE key NOT GLOB 'privateAssistantMemory:*' AND key NOT GLOB 'pairedLead:*' AND key NOT GLOB 'questionSource:*'").all()) {
       const row = r as Row;
       if ((row.key as string) in out) out[row.key as string] = JSON.parse(row.value as string);
     }

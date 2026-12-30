@@ -1,9 +1,10 @@
 // Runs before every test file: isolate tests from the user's own git and shell configuration,
 // and remove the temporary folders they create.
 
-import { tmpdir } from "node:os";
+import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll } from "vitest";
+import { Accounts } from "../main/accounts";
 import { GhCli, GitHubUnavailable } from "../main/github";
 import { removeTempDirs, stopBackends, tempDir } from "./helpers";
 
@@ -44,6 +45,12 @@ for (const name of ["branchPr", "createPr"] as const) {
     return this.gh ? real.apply(this, args) : Promise.reject(new GitHubUnavailable("Tests don't call the real gh."));
   };
 }
+
+// Nor make a folder for accounts in the user's home, which one made without accountsDir would on Linux.
+const guarded = Accounts.prototype.guarded;
+Accounts.prototype.guarded = function (this: Accounts) {
+  return this.root.startsWith(join(homedir(), ".nimis")) ? this.root : guarded.call(this);
+};
 
 // Deleting many folders on a loaded machine can take longer than a hook's usual 10 seconds.
 afterAll(async () => {

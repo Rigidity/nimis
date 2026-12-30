@@ -50,6 +50,8 @@ export interface CheckWatchesHost {
   lookUp(query: GitHubQuery, cwd: string): Promise<GitHubAnswer>;
   /** Whether the thread takes news now: it's neither settled nor snoozed. */
   ready(id: string): boolean;
+  /** A cancelled or inconclusive watch cannot finish pending PR work. */
+  abandon(id: string): void;
   /** Throws if the thread can't be told now. */
   deliver(id: string, items: WatchItem[]): void;
 }
@@ -150,6 +152,7 @@ export class CheckWatches {
     const kept = this.watches.filter((w) => w.owner !== owner || w.repo.toLowerCase() !== repo.toLowerCase()
       || !(isCommit(w) ? ref.length >= 7 && w.head.startsWith(ref.toLowerCase()) : w.expression === BRANCH + ref));
     if (kept.length === this.watches.length) return false;
+    this.host.abandon(owner);
     this.save(kept);
     return true;
   }
@@ -176,6 +179,7 @@ export class CheckWatches {
     }
     for (const [owner, ended] of over) {
       const told = this.tell(owner, ended.map(({ item }) => item));
+      if (!told || ended.some(({ item }) => item.urgent)) this.host.abandon(owner);
       // One that can't be told (its thread's folder is gone, say) isn't tried for ever.
       this.watches = this.watches.filter((w) => !ended.some(({ watch }) => watch === w && (told || w.waited >= 2 * FINISH_MS)));
     }

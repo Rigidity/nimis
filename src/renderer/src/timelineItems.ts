@@ -19,10 +19,15 @@ import {
 } from "@shared/types";
 import { type ProviderId, providerLabel } from "@shared/providers";
 import { isPutOff, questionList } from "@shared/questions";
-import { resultItemId } from "@shared/dashboard";
+import { type QuestionItem, resultItemId } from "@shared/dashboard";
 import { isAgentTool, toolLabel, toolSummary } from "@shared/tools";
 import { sameDay } from "./time";
 import { inputSummary, type InputOrigin } from "./turnTrigger";
+
+export function onDashboard(item: Extract<Item, { kind: "assistant-text" }>, shown?: ReadonlyMap<string, Pick<QuestionItem, "revision" | "body">>) {
+  const card = item.dashboardQuestionId && shown?.get(item.dashboardQuestionId);
+  return !!card && (card.revision === 1 || item.text === questionList([{ title: card.body.question, options: card.body.options.map(o => o.label) }]));
+}
 
 /** `asleep`: the sleep mode older versions had allowed it. Else what the bypassAsks setting did. */
 export type AutoAnswer = "approved" | "rejected" | "asleep";
@@ -50,7 +55,7 @@ export type ToolItem = {
 /** A queue's resendsIn, as one string that changes only when they do. */
 export const queuedResends = (queue: ThreadQueue | null | undefined): string => resendsIn(queue?.items ?? []).join();
 
-/** A message a Stop discarded before the agent read it, by the uuid it was sent with, and whether it has been sent again. */
+/** A message whose turn ended before the agent read it, by the uuid it was sent with, and whether it has been sent again. */
 export type Unread = { uuid: string; resent: boolean };
 
 /**
@@ -136,6 +141,7 @@ export type Subagent = {
   lastTool: ToolItem | null;
   /** The report it handed back, once finished: its last text, or the tool call's result. */
   report: string | null;
+  reportKey?: string;
   tokens: number | null;
   startedAt: number;
   /** When it ended, or when it was last heard from. */
@@ -437,7 +443,7 @@ export function buildTimeline(events: StoredEvent[], liveTasks?: ReadonlySet<str
             agent.items.splice(agent.liveAfter + 1 + i, 0, { kind: "user", key: id, text });
           } else addAgentUserText(agent, id, text);
         });
-        for (const result of event.results) {
+        for (const [index, result] of event.results.entries()) {
           const tool = tools.get(result.toolId);
           // Claude can only be told that a question was put off by refusing the call.
           if (tool) tool.result = { text: result.text, images: toolResultImages(result, threadId), isError: result.isError && !isPutOff(result.text), ...(result.leftOut && { leftOut: { seq } }) };
@@ -450,7 +456,10 @@ export function buildTimeline(events: StoredEvent[], liveTasks?: ReadonlySet<str
           } else {
             if (result.subagent?.tokens !== undefined) started.tokens = result.subagent.tokens;
             end(started, result.isError ? "failed" : "completed", at);
-            if (tool?.result && !started.report) started.report = tool.result.text;
+            if (tool?.result && !started.report) {
+              started.report = tool.result.text;
+              started.reportKey = `${key}.report${index}`;
+            }
           }
         }
         break;
@@ -582,10 +591,10 @@ function stampTimes(items: Item[], times: ReadonlyMap<number, number>): void {
  * The rows, from `from` on, that start a local day in a chat, by key: the first shown row with a
  * time, and each after it on a later (or earlier) day than the row with a time before it.
  */
-export function dayStarts(items: Item[], from = 0): Set<string> {
+export function dayStarts(items: Item[], from = 0, to?: number): Set<string> {
   const starts = new Set<string>();
   let last: number | undefined;
-  for (const item of items.slice(from)) {
+  for (const item of items.slice(from, to)) {
     if (item.at === undefined) continue;
     if (last === undefined || !sameDay(last, item.at)) starts.add(item.key);
     last = item.at;
@@ -625,7 +634,11 @@ export function agentChain(timeline: Pick<Timeline, "agents" | "toolOwner">, too
  * while the thread is busy, even if the user has sent a follow-up since.
  */
 export function currentTurnStart(items: Item[]): number {
-  return items.findLastIndex((i) => i.kind === "result" || i.kind === "resumed" || (i.kind === "error" && !i.setup) || (i.kind === "event" && i.imported));
+  return items.findLastIndex(endsTurn);
+}
+
+export function endsTurn(i: Item) {
+  return i.kind === "result" || i.kind === "resumed" || (i.kind === "error" && !i.setup) || (i.kind === "event" && i.imported);
 }
 
 /** A token count, compactly: "850", "6.3k", "142k", "1.2M". */
@@ -654,14 +667,14 @@ function approvalChain(timeline: Timeline, request: ApprovalRequest): Subagent[]
 }
 
 /** Keep decisions reachable when their own call or enclosing agent is outside the mounted history. */
-export function unmountedApprovals(timeline: Timeline, approvals: ApprovalRequest[], from: number): AgentApproval[] {
-  if (!from || !approvals.length) return [];
+export function unmountedApprovals(timeline: Timeline, approvals: ApprovalRequest[], from: number, to = timeline.items.length): AgentApproval[] {
+  if ((!from && to === timeline.items.length) || !approvals.length) return [];
   return approvals.flatMap(request => {
     const chain = approvalChain(timeline, request);
     // Requests with no known card already appear as orphans.
     if (!chain.length && !timeline.agents.has(request.toolUseId) && timeline.toolOwner.get(request.toolUseId) !== null) return [];
     const id = chain[0]?.toolUseId ?? request.toolUseId;
-    const mounted = timeline.items.some((item, i) => i >= from && item.kind === "tools" && item.tools.some(t => t.id === id));
+    const mounted = timeline.items.some((item, i) => i >= from && i < to && item.kind === "tools" && item.tools.some(t => t.id === id));
     return mounted ? [] : [{ request, who: chain.at(-1) }];
   });
 }
@@ -684,13 +697,13 @@ function askingCalls(timeline: Timeline): Map<string, string> {
 
 /**
  * Where the cards of what was asked go in a chat: under the row with the call that asked, by that call's
- * id (the outermost sub-agent's, for one that asked). `rest` are those whose call isn't among the rows from
- * `from` on and that `atEnd` says to show anyway.
+ * id (the outermost sub-agent's, for one that asked). `rest` are those whose call is outside
+ * the mounted range and that `atEnd` says to show anyway.
  */
-export function placeAsked<T extends { id: string; toolUseId: string | null }>(timeline: Timeline, asked: readonly T[], from: number, atEnd: (one: T) => boolean): { byCall: Map<string, T[]>; rest: T[] } {
+export function placeAsked<T extends { id: string; toolUseId: string | null }>(timeline: Timeline, asked: readonly T[], from: number, atEnd: (one: T) => boolean, to?: number): { byCall: Map<string, T[]>; rest: T[] } {
   const byCall = new Map<string, T[]>();
   const rest: T[] = [];
-  const mounted = new Set(timeline.items.slice(from).flatMap((item) => (item.kind === "tools" ? item.tools.map((t) => t.id) : [])));
+  const mounted = new Set(timeline.items.slice(from, to).flatMap((item) => (item.kind === "tools" ? item.tools.map((t) => t.id) : [])));
   const calls = askingCalls(timeline);
   for (const one of asked) {
     const by = calls.get(one.id) ?? one.toolUseId;
@@ -810,22 +823,31 @@ export function noteAllowed(allowed: Map<string, number>, pending: readonly { to
 }
 
 /** Combine adjacent calls, reasoning and hidden progress messages. Keep original indices for history and live turn boundaries. */
-export function timelineRows(items: Item[], from: number, liveAfter: number | null, mode: Settings["intermediateText"], days: ReadonlySet<string>): Row[] {
+export function timelineRows(items: Item[], from: number, liveAfter: number | null, mode: Settings["intermediateText"], days: ReadonlySet<string>, to = items.length): Row[] {
   const rows: Row[] = [];
   // A completed reply can span several text blocks. A later call marks the preceding prose as progress.
   const intermediate = new Set<string>();
+  const boundary = (i: number) => {
+    const { kind } = items[i];
+    return kind === "result" || kind === "resumed" || kind === "user" || kind === "error" || i === liveAfter;
+  };
+  // A page can end before that call. Look only to the next call or turn boundary
+  // so scrolling forward doesn't suddenly fold the last visible paragraph.
   let beforeCall = false;
-  for (let i = items.length - 1; mode !== "show" && i >= from; i--) {
+  for (let i = to; mode !== "show" && i < items.length && !boundary(i); i++) {
+    if (items[i].kind === "tools") { beforeCall = true; break; }
+  }
+  for (let i = to - 1; mode !== "show" && i >= from; i--) {
     const item = items[i];
     const live = liveAfter !== null && i > liveAfter;
     if (item.kind === "tools") beforeCall = true;
-    if (item.kind === "result" || item.kind === "resumed" || item.kind === "user" || item.kind === "error" || i === liveAfter) beforeCall = false;
+    if (boundary(i)) beforeCall = false;
     if (live && mode === "after") continue;
     if (item.kind === "assistant-text" && isProgress(item, live, beforeCall)) {
       intermediate.add(item.key);
     }
   }
-  for (let i = from; i < items.length; i++) {
+  for (let i = from; i < to; i++) {
     const item = items[i];
     const live = liveAfter !== null && i > liveAfter;
     if (item.kind !== "tools" && item.kind !== "reasoning" && !(item.kind === "assistant-text" && intermediate.has(item.key))) {

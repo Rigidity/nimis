@@ -4,10 +4,11 @@ import { join } from "node:path";
 import { expect, it, onTestFinished, vi } from "vitest";
 import { makeBackend, makeProject, makeRepo, waitFor } from "../test/helpers";
 import type { LinkRecord } from "./links";
-import { DASHBOARD_LIMITS, type DashboardBody, MAX_CLOSED_SHOWN, prReady } from "@shared/dashboard";
+import { DASHBOARD_LIMITS, type DashboardBody, marksReady, MAX_CLOSED_SHOWN, prReady } from "@shared/dashboard";
 import { NO_PROJECT, type Thread } from "@shared/types";
 import { createHandlers } from "./api";
 import { MAX_SUGGESTIONS } from "./dashboardNotes";
+import { linkedReady } from "./linkedReady";
 import { type NimisToolName, nimisMcp } from "./mcp";
 
 async function setUp() {
@@ -32,7 +33,7 @@ async function setUp() {
   const lead = await start();
   return { ...t, start, link, call, items, changes, lead, worker: await start(lead) };
 }
-const note = { changed: "Receipts show the tax line.", tested: "Unit tests. Not refunds." };
+const note = { changed: "Receipts show the tax line.", tested: "Unit tests. Not refunds.", reviewedHead: "a".repeat(40) };
 
 it("keeps one note per PR, under the thread that did the work whoever writes it", async () => {
   const t = await setUp();
@@ -42,6 +43,7 @@ it("keeps one note per PR, under the thread that did the work whoever writes it"
   expect(t.items()).toMatchObject([{ id: itemId, threadId: t.worker, leadId: t.lead, pr: "Acme/App#12", revision: 1,
     body: { kind: "ready", ...note, lookClosely: "rounding on refunds", notReady: null } }]);
   expect(await t.call(t.lead, "mark_ready", { pr: "#12", notReady: "the refund case\n is still wrong" })).toMatchObject({ itemId });
+  expect(() => t.backend.dashboard.dismiss(itemId, 1)).toThrow(/changed/);
   expect(t.items()).toMatchObject([{ id: itemId, threadId: t.worker, revision: 2, body: { notReady: "the refund case is still wrong", changed: null } }]);
   expect(t.changes()).toBe(2);
   // As the next look at GitHub finds it.
@@ -77,6 +79,36 @@ it("has an agent name a stack once, for the first PR on top of another", async (
   expect(t.items().find((i) => i.pr === "acme/app#3")!.body).toEqual(given);
 });
 
+it("reports a lower PR holding up the stack until its checks pass, even outside the caller's own notes", async () => {
+  const t = await setUp();
+  const link = (thread: string, ref: string, below: number | null, checks: "pending" | "passing" = "passing") => t.link(thread, ref, {
+    pr: { head: note.reviewedHead, checks, running: checks === "pending" ? 1 : 0, failed: [], review: null, unresolved: 0, conflicts: false, below },
+  });
+  link(t.lead, "Acme/App#23", null, "pending");
+  link(t.worker, "acme/app#12", 23, "pending");
+  link(t.worker, "acme/app#13", 12);
+  const mark = (pr: string) => t.call(t.worker, "mark_ready", { ...note, pr, stackTitle: "Receipts" });
+  const listed = async () => (await t.call(t.worker, "list_dashboard", {})).items;
+  await t.call(t.lead, "mark_ready", { ...note, pr: "#23" });
+  expect((await mark("#12")).notListed).toBe("checks running");
+  link(t.worker, "acme/app#12", 23);
+  expect((await mark("#12")).notListed).toMatch(/#23.*checks running/);
+  expect((await mark("#13")).notListed).toContain("#12");
+  expect(await listed()).toMatchObject([{ notListed: expect.stringMatching(/#23.*checks running/) }, { notListed: expect.stringContaining("#12") }]);
+  link(t.lead, "Acme/App#23", null);
+  const cleared = await listed();
+  expect(cleared).toHaveLength(2);
+  for (const item of cleared) expect(item).not.toHaveProperty("notListed");
+  t.backend.snoozeThread(t.lead, 60);
+  expect(await mark("#12")).not.toHaveProperty("notListed");
+  t.backend.unsnoozeThread(t.lead);
+  link(t.lead, "Acme/App#23", 13);
+  expect((await mark("#12")).notListed).toContain("#23");
+  link(t.lead, "Acme/App#23", null);
+  await t.call(t.lead, "mark_ready", { pr: "#23", notReady: "private reason" });
+  expect((await mark("#12")).notListed).toBe("waiting for #23 below it to be ready");
+});
+
 it("looks at GitHub before marking a PR it hasn't seen, and marks it anyway if that fails", async () => {
   const t = await setUp();
   t.github.put("acme/app", { kind: "github-pr", number: 2, title: "Quotes", state: "open",
@@ -103,7 +135,7 @@ it("looks at GitHub before marking a PR it hasn't seen, and marks it anyway if t
 it("keeps a marked PR ready across a restart, before GitHub answers again and while it works out conflicts", async () => {
   const t = await setUp();
   const put = (conflicts: boolean | null) => t.github.put("acme/app", { kind: "github-pr", number: 12, title: "Tax line", state: "open",
-    status: { head: "first", checks: "passing", failed: [], running: 0, review: null, unresolved: 0, conflicts, below: null } });
+    status: { head: "a".repeat(40), checks: "passing", failed: [], running: 0, review: null, unresolved: 0, conflicts, below: null } });
   t.link(t.worker, "acme/app#12");
   put(false);
   await t.backend.refreshLinks();
@@ -137,6 +169,124 @@ it("keeps a marked PR ready across a restart, before GitHub answers again and wh
   put(true);
   expect(await look()).toEqual({ ...listed, ready: false });
   warn.mockRestore();
+});
+
+it("keeps a mark from before notes named a commit through a restart and a push", async () => {
+  const t = await setUp();
+  const put = (c: string, checks: "passing" | "failing" = "passing") => t.github.put("acme/app", { kind: "github-pr", number: 12, title: "Tax line", state: "open",
+    status: { head: c.repeat(40), checks, failed: [], running: 0, review: null, unresolved: 0, conflicts: false, below: null } });
+  t.link(t.worker, "acme/app#12");
+  put("a");
+  await t.backend.refreshLinks();
+  t.store.dashboard.add({ body: { kind: "ready", changed: "It", tested: "Tests", lookClosely: null, notReady: null }, threadId: t.worker, leadId: null,
+    threadTitle: "Worker", projectId: t.project.id, projectName: "app", pr: "acme/app#12" }, Date.now());
+  await t.backend.shutdown();
+  let now = Date.now();
+  const again = await makeBackend(t.dir, { github: t.github, backend: { now: () => now } });
+  for (const [c, checks, why] of [["a", "passing", null], ["b", "passing", null], ["b", "failing", "checks failed"]] as const) {
+    put(c, checks);
+    now += 5 * 60_000;
+    await again.backend.refreshLinks();
+    expect(again.thread(t.worker)!.links[0].pr?.head).toBe(c.repeat(40));
+    expect(again.backend.notes.whyNotListed(again.backend.dashboard.snapshot().items[0])).toBe(why);
+    expect(linkedReady(again.store, again.backend.listThreads(), "grant", true, { tracked: [], edits: {} }).items).toHaveLength(why ? 0 : 1);
+  }
+});
+
+it("records a review while CI runs, which counts only for that commit's own passing checks", async () => {
+  const t = await setUp();
+  const [first, second] = ["a", "b"].map((c) => c.repeat(40));
+  let now = Date.now();
+  const put = (head: string, checks: "pending" | "failing" | "passing" | null) => t.github.put("acme/app", { kind: "github-pr", number: 12, title: "Tax line", state: "open",
+    status: { head, checks, failed: [], running: checks === "pending" ? 1 : 0, review: null, unresolved: 0, conflicts: false, below: null } });
+  /** Whether the page has it as ready, once GitHub has been asked again. */
+  const listed = async (b = t) => {
+    now += 5 * 60_000;
+    await b.backend.refreshLinks();
+    const [item] = b.backend.dashboard.snapshot().items;
+    return item.body.kind === "ready" && marksReady(item.body, b.thread(t.worker)!.links[0]);
+  };
+  const review = (reviewedHead: string) => t.call(t.worker, "mark_ready", { ...note, pr: "#12", reviewedHead });
+  t.link(t.worker, "acme/app#12");
+  put(first, "pending");
+  // It looks at GitHub first, which hadn't said anything about the PR.
+  const recorded = await review(first.toUpperCase());
+  expect(recorded.notListed).toBe("checks running");
+  expect(t.items()).toMatchObject([{ revision: 1, body: { ...note, notReady: null, reviewedHead: first } }]);
+  expect((await t.call(t.worker, "list_dashboard", {})).items).toMatchObject([{ reviewedHead: first, notListed: recorded.notListed }]);
+  const seen: boolean[] = [];
+  for (const checks of ["pending", "failing", "pending", "passing"] as const) {
+    put(first, checks);
+    seen.push(await listed());
+  }
+  expect(seen).toEqual([false, false, false, true]);
+  // Nothing wrote the note meanwhile, and no turn was started for it.
+  expect(t.items()).toMatchObject([{ revision: 1 }]);
+  expect(t.backend.getEvents(t.worker).filter((e) => e.event.kind === "user")).toHaveLength(1);
+  // Another commit needs its own review, though its checks pass.
+  put(second, "passing");
+  expect(await listed()).toBe(false);
+  expect((await review(first)).notListed).toBe("GitHub shows commit bbbbbbbbbbbb, not the reviewed one");
+  expect(await review(second)).not.toHaveProperty("notListed");
+  expect((await t.call(t.worker, "list_dashboard", {})).items[0]).not.toHaveProperty("notListed");
+  // The page leaves out what a snoozed or settled thread worked on.
+  const why = () => t.backend.notes.whyNotListed(t.items()[0]);
+  t.backend.snoozeThread(t.worker, 60);
+  expect(why()).toBe("its thread is snoozed");
+  t.backend.unsnoozeThread(t.worker);
+  expect(why()).toBeNull();
+  // Taken back by a hold, which no check lifts.
+  await t.call(t.worker, "mark_ready", { pr: "#12", notReady: "CI is still running" });
+  expect(t.items()[0].body).not.toHaveProperty("reviewedHead");
+  expect(await listed()).toBe(false);
+  await review(second);
+  put(second, null);
+  expect(await listed()).toBe(false);
+  expect((await review(second)).notListed).toBe("no checks reported yet");
+  // Nor does saying there's no CI carry a review over to another commit, with checks or without.
+  expect(await t.call(t.worker, "mark_ready", { ...note, pr: "#12", reviewedHead: second, noCi: true })).not.toHaveProperty("notListed");
+  expect(await listed()).toBe(true);
+  for (const checks of [null, "passing"] as const) {
+    put(first, checks);
+    expect(await listed()).toBe(false);
+  }
+  // Right after a push, it looks at GitHub before it says anything about that commit.
+  put(second, "passing");
+  expect(await review(second)).not.toHaveProperty("notListed");
+  // It's kept over a restart, and still goes by what GitHub says then.
+  put(second, "pending");
+  await review(second);
+  await listed();
+  await t.backend.shutdown();
+  const again = await makeBackend(t.dir, { github: t.github, backend: { now: () => now } }) as unknown as typeof t;
+  expect(await listed(again)).toBe(false);
+  put(second, "passing");
+  expect(await listed(again)).toBe(true);
+});
+
+it("takes a review only of one full commit, and never together with a hold", async () => {
+  const t = await setUp();
+  t.link(t.worker, "acme/app#12");
+  for (const reviewedHead of ["abc1234", "main", ""]) await expect(t.call(t.worker, "mark_ready", { ...note, pr: "#12", reviewedHead })).rejects.toThrow(/full SHA/);
+  await expect(t.call(t.worker, "mark_ready", { pr: "#12", reviewedHead: "a".repeat(40) })).rejects.toThrow(/changed and tested/);
+  // GitHub hasn't shown whether there are checks, and the claim that there are none names no commit.
+  for (const noCi of [undefined, true]) await expect(t.call(t.worker, "mark_ready", { ...note, pr: "#12", reviewedHead: undefined, noCi })).rejects.toThrow(/Give reviewedHead/);
+  await expect(t.call(t.worker, "mark_ready", { pr: "#12", noCi: true, notReady: "CI runs" })).rejects.toThrow(/not both/);
+  await expect(t.call(t.worker, "mark_ready", { ...note, pr: "#12", reviewedHead: "a".repeat(40), notReady: "CI runs" })).rejects.toThrow(/not both/);
+  expect(t.items()).toEqual([]);
+});
+
+it("doesn't write over a hold or a dismissal that came while it asked GitHub", async () => {
+  const t = await setUp();
+  t.link(t.worker, "acme/app#12");
+  const { itemId } = await t.call(t.worker, "mark_ready", { ...note, pr: "#12" });
+  const during = (change: () => void) => vi.spyOn(t.backend, "refreshLinks").mockImplementationOnce(async () => change());
+  during(() => void t.store.dashboard.markReady(t.items()[0] as never, { body: { ...t.items()[0].body, notReady: "the user asked to hold it" } as never, threadId: t.worker, threadTitle: "", projectId: t.project.id, projectName: "", leadId: t.lead, pr: "acme/app#12" }, 9));
+  await expect(t.call(t.worker, "mark_ready", { ...note, pr: "#12" })).rejects.toThrow(/changed or put away meanwhile/);
+  expect(t.items()).toMatchObject([{ id: itemId, body: { notReady: "the user asked to hold it" } }]);
+  during(() => void t.backend.dashboard.dismiss(itemId));
+  await expect(t.call(t.worker, "mark_ready", { ...note, pr: "#12" })).rejects.toThrow(/changed or put away meanwhile/);
+  expect(t.items()).toEqual([]);
 });
 
 it("credits the worker though its lead writes first, and drops only the note whose PR closed", async () => {
@@ -212,7 +362,10 @@ it("puts a result on the dashboard, and replaces its own by title", async () => 
   t.backend.dashboard.dismiss(itemId);
   expect(t.items()).toMatchObject([{ threadId: t.worker, leadId: t.lead }]);
   t.store.updateThread(t.worker, { permissionMode: "plan" });
-  await expect(share(t.worker, "More")).rejects.toThrow(/plan mode/);
+  await share(t.worker, "More");
+  expect(t.items()).toHaveLength(2);
+  t.store.updateThread(t.worker, { settledAt: 1 });
+  await expect(share(t.worker, "Late")).rejects.toThrow(/unavailable/);
 });
 
 it("takes a note on a watched thread's PR from its watcher", async () => {
@@ -229,6 +382,7 @@ const idea = { title: "Speed up the first run", why: "it reads every file twice"
 it("starts a suggestion once, as an ordinary thread with the project's defaults", async () => {
   const t = await setUp();
   await t.backend.updateProject(t.project.id, { defaults: { workspace: "local", effort: "low" } });
+  t.store.updateThread(t.worker, { permissionMode: "plan" });
   const { itemId } = await t.call(t.worker, "suggest_work", { ...idea, project: t.project.name });
   expect(t.items()).toMatchObject([{ id: itemId, projectId: t.project.id, threadId: t.worker, body: { kind: "suggestion", ...idea } }]);
   const before = t.backend.listThreads().length;
@@ -236,8 +390,16 @@ it("starts a suggestion once, as an ordinary thread with the project's defaults"
   const shown: number[] = [];
   vi.spyOn(t.backend.dashboard, "changed").mockImplementation(() => void shown.push(t.items().length));
   const { startDashboardItem } = createHandlers(t.backend, {} as never);
-  const [first, second] = await Promise.all([startDashboardItem(itemId), startDashboardItem(itemId)]) as Thread[];
-  expect(turn.mock.calls[0]).toContain("The user started this work from their dashboard. Another agent wrote the text.");
+  const prompt = "Measure the first run before changing anything.";
+  await t.call(t.worker, "suggest_work", { ...idea, project: t.project.name, prompt });
+  await expect(startDashboardItem(itemId, 1)).rejects.toThrow(/suggestion changed/);
+  await expect(t.backend.dashboard.start(itemId)).rejects.toThrow(/suggestion changed/);
+  expect(turn).not.toHaveBeenCalled();
+  expect(t.backend.listThreads()).toHaveLength(before);
+  const starting = Promise.all([startDashboardItem(itemId, 2), startDashboardItem(itemId, 2)]);
+  await expect(t.call(t.worker, "suggest_work", { ...idea, project: t.project.name })).rejects.toThrow(/already starting/);
+  const [first, second] = await starting as Thread[];
+  expect(turn.mock.calls[0]).toContainEqual(expect.stringContaining("The user started this work from their dashboard. Another agent wrote the text."));
   expect(second.id).toBe(first.id);
   // The page looks again once it's gone.
   expect(shown.at(-1)).toBe(0);
@@ -245,10 +407,10 @@ it("starts a suggestion once, as an ordinary thread with the project's defaults"
   expect(first).toMatchObject({ projectId: t.project.id, title: idea.title, parentId: null, startedByAgent: false, workspace: "local", effort: "low" });
   await waitFor(() => t.statusOf(first.id) === "idle", "first turn");
   // An agent wrote it, so it's never passed on as the user's own words.
-  expect(t.backend.getEvents(first.id)[0].event).toMatchObject({ kind: "user", text: idea.prompt });
+  expect(t.backend.getEvents(first.id)[0].event).toMatchObject({ kind: "user", text: prompt });
   expect(t.backend.getEvents(first.id)[0].event).not.toHaveProperty("fromUser");
   expect(t.items()).toEqual([]);
-  await expect(t.backend.dashboard.start(itemId)).rejects.toThrow(/no longer on the dashboard/);
+  await expect(t.backend.dashboard.start(itemId, 2)).rejects.toThrow(/no longer on the dashboard/);
   await expect(t.call(t.lead, "suggest_work", { ...idea, project: t.project.id })).rejects.toThrow(/already started/);
 });
 
@@ -256,9 +418,9 @@ it("keeps a suggestion that couldn't be started", async () => {
   const t = await setUp();
   const { itemId } = await t.call(t.worker, "suggest_work", { ...idea, project: t.project.id });
   vi.spyOn(t.backend, "createThread").mockRejectedValueOnce(new Error("Usage stopped."));
-  await expect(t.backend.dashboard.start(itemId)).rejects.toThrow("Usage stopped.");
+  await expect(t.backend.dashboard.start(itemId, 1)).rejects.toThrow("Usage stopped.");
   expect(t.items()).toMatchObject([{ id: itemId, state: "open" }]);
-  await expect(t.backend.dashboard.start(itemId)).resolves.toMatchObject({ title: idea.title });
+  await expect(t.backend.dashboard.start(itemId, 1)).resolves.toMatchObject({ title: idea.title });
 });
 
 it("keeps a suggestion for a project that's gone, but can't start it", async () => {
@@ -266,7 +428,7 @@ it("keeps a suggestion for a project that's gone, but can't start it", async () 
   const { id: gone } = await t.backend.addProject(makeRepo(join(t.dir, "gone")));
   const { itemId } = await t.call(t.worker, "suggest_work", { ...idea, project: gone });
   await t.backend.removeProject(gone);
-  await expect(t.backend.dashboard.start(itemId)).rejects.toThrow("Its project was removed from Nimis.");
+  await expect(t.backend.dashboard.start(itemId, 1)).rejects.toThrow("Its project was removed from Nimis.");
   expect(t.items()).toMatchObject([{ id: itemId, projectName: "gone" }]);
 });
 
@@ -275,14 +437,14 @@ it.each(["there", "deleted"])("starts one from a hidden thread hidden, with that
   t.backend.setHideFromComputers(t.worker, true);
   const { itemId } = await t.call(t.worker, "suggest_work", { ...idea, project: t.project.id });
   if (now === "deleted") await t.backend.deleteThread(t.worker, false);
-  expect(t.store.isHiddenFromComputers((await t.backend.dashboard.start(itemId)).id)).toBe(true);
+  expect(t.store.isHiddenFromComputers((await t.backend.dashboard.start(itemId, 1)).id)).toBe(true);
 });
 
 it("starts a visible thread's suggestion hidden only while some thread is, as its title says what was suggested", async () => {
   const t = await setUp();
   const begin = async (title: string) => {
     const { itemId } = await t.call(t.worker, "suggest_work", { ...idea, title, project: t.project.id });
-    return t.store.isHiddenFromComputers((await t.backend.dashboard.start(itemId)).id);
+    return t.store.isHiddenFromComputers((await t.backend.dashboard.start(itemId, 1)).id);
   };
   expect(await begin("Before")).toBe(false);
   t.backend.setHideFromComputers(t.lead, true);
@@ -347,6 +509,40 @@ it("sends the phone a line about what waits once quiet hours end", async () => {
   t.backend["phoneDigest"].refresh();
   await waitFor(() => sent.length === 1, "the line");
   expect(sent).toEqual(["1 question waiting, 1 thread waiting for permission"]);
+});
+
+it("doesn't give a temporary watcher lasting close rights by rewording a worker's mark", async () => {
+  const t = await setUp();
+  const watcher = await t.start();
+  t.link(t.worker, "acme/app#12");
+  const { itemId } = await t.call(t.worker, "mark_ready", { ...note, pr: "#12" });
+  t.backend.watchThread(watcher, t.worker, ["finished"]);
+  await t.call(watcher, "mark_ready", { ...note, pr: "#12" });
+  t.backend.unwatchThread(watcher, t.worker);
+  expect(t.items()[0].leadId).toBe(t.lead);
+  await expect(t.call(watcher, "close_item", { itemId, as: "withdrawn", note: "done" })).rejects.toThrow(/coordinating/);
+});
+
+it("a second implementing link cannot take over an active worker’s note or gain permission to close it", async () => {
+  const t = await setUp();
+  const other = await t.start();
+  t.link(t.worker, "acme/app#12");
+  const { itemId } = await t.call(t.worker, "mark_ready", { ...note, pr: "#12" });
+  t.link(other, "acme/app#12");
+  await expect(t.call(other, "mark_ready", { ...note, pr: "#12" })).rejects.toThrow(/Another worker/);
+  await expect(t.call(other, "close_item", { itemId, as: "withdrawn", note: "done" })).rejects.toThrow(/coordinating/);
+  expect(t.items()[0].threadId).toBe(t.worker);
+});
+
+it("a worker still owns its note after watching another implementer", async () => {
+  const t = await setUp();
+  const other = await t.start();
+  t.link(t.worker, "acme/app#12");
+  const { itemId } = await t.call(t.worker, "mark_ready", { ...note, pr: "#12" });
+  t.link(other, "acme/app#12");
+  t.backend.watchThread(t.worker, other, ["finished"]);
+  await t.call(t.worker, "mark_ready", { pr: "#12", notReady: "Checking" });
+  expect(t.items()).toMatchObject([{ id: itemId, threadId: t.worker, body: { notReady: "Checking" } }]);
 });
 
 it("requires distinct visible next steps without hidden commands or messages", async () => {
@@ -542,4 +738,112 @@ it("doesn't queue duplicate paid follow-ups behind a message being edited", asyn
   const input = { target: { version: followUpVersion(thread(worker)!) }, text: "Continue" };
   for (let i = 0; i < 2; i++) expect(() => backend.dashboardReply(worker, input)).toThrow(/queue/);
   expect(backend.getQueue(worker).items.map(m => m.id)).toEqual([head.id]);
+});
+
+it("keeps a saved result open and out of immediate view through updates, rejecting stale actions on either device", async () => {
+  const t = await setUp();
+  const api = createHandlers(t.backend, {} as never);
+  expect(remoteCallAllowed("organizeOutcome")).toBe(true);
+  const share = (extra = {}) => t.call(t.lead, "share_outcome", { title: "Flight", text: "Try the controls", choices: ["Start flight"], ...extra });
+  const { itemId } = await share();
+  const original = t.items()[0];
+  const turn = vi.spyOn(t.backend as unknown as { startTurn: () => void }, "startTurn");
+  api.organizeOutcome(itemId, 1, "try");
+  api.organizeOutcome(itemId, 2, "save");
+  expect(t.items()).toMatchObject([{ state: "open", revision: 3, updatedAt: original.updatedAt, body: { saved: true, movedToTry: true } }]);
+  expect(() => api.dashboardReply(t.lead, { target: { outcome: itemId, revision: 2 }, choice: "Start flight", text: "" })).toThrow(/changed/);
+  const experience = { kind: "playtest", group: "Flight school", combined: true, seconds: 75 };
+  expect(await share({ experience })).toEqual({ itemId });
+  expect(t.items()[0].body).toMatchObject({ saved: true, experience });
+  expect(() => api.organizeOutcome(itemId, 3, "restore")).toThrow(/changed/);
+  expect(() => api.organizeOutcome(itemId, 4, "ready")).toThrow(/organize/);
+  api.organizeOutcome(itemId, 4, "restore");
+  expect(t.items()[0].body).not.toHaveProperty("saved");
+  expect(t.changes()).toBe(5);
+  expect(turn).not.toHaveBeenCalled();
+  t.backend.dashboard.dismiss(itemId);
+  expect(() => api.organizeOutcome(itemId, t.store.dashboard.get(itemId)!.revision, "save")).toThrow(/put away/);
+  const other = await t.call(t.lead, "suggest_work", { project: t.project.id, title: "Flight", prompt: "Fly", why: "Explore" });
+  expect(() => api.organizeOutcome(other.itemId, 1, "save")).toThrow(/changed/);
+});
+
+it("keeps saved and restored siblings independent of replies in flight on desktop and phone", async () => {
+  const { backend, call, lead } = await setUp();
+  const desktop = createHandlers(backend, {} as never);
+  const phone = createHandlers(backend, {} as never);
+  const share = (title: string, combined = false) => call(lead, "share_outcome", {
+    title, text: "Compare the routes", choices: ["Try " + title], experience: { kind: "demo", group: "Routes", combined },
+  });
+  const { itemId: both } = await share("Both", true);
+  const { itemId: one } = await share("One");
+  backend.sendUserMessage(lead, "slow");
+  desktop.organizeOutcome(both, 1, "save");
+  expect(phone.dashboardReply(lead, { target: { outcome: one, revision: 1 }, choice: "Try One", text: "" })).toBe("queued");
+  expect(() => desktop.organizeOutcome(one, 1, "save")).toThrow(/put away/);
+  expect(desktop.getDashboard()).toMatchObject({
+    items: [{ id: both, body: { saved: true } }], actions: [{ item: one, status: "queued" }],
+  });
+  phone.organizeOutcome(both, 2, "restore");
+  const reply = (revision: number) => desktop.dashboardReply(lead, { target: { outcome: both, revision }, text: "Compare both routes" });
+  expect(() => reply(2)).toThrow(/changed/);
+  expect(reply(3)).toBe("queued");
+  expect(() => phone.organizeOutcome(both, 3, "save")).toThrow(/put away/);
+  backend.pauseForUser(lead);
+  expect(phone.getDashboard()).toMatchObject({ items: [], actions: [{ item: one, status: "paused" }, { item: both, status: "paused" }] });
+  expect(backend.getQueue(lead).items).toHaveLength(2);
+  backend.resumeQueue(lead);
+  await waitFor(() => backend.getDashboard().actions.length === 0, "both replies to complete");
+  expect(phone.getDashboard()).toMatchObject({ items: [], actions: [] });
+});
+
+it("accepts only explicit supported experiences, no arbitrary images or agent control over saving", async () => {
+  const t = await setUp();
+  const share = (extra: object) => t.call(t.lead, "share_outcome", { title: "Music", text: "Sample", choices: ["Compare"], ...extra });
+  for (const experience of [{ kind: "run" }, { kind: "demo", combined: true }, { kind: "preview", url: "file:///tmp/x" },
+    { kind: "demo", seconds: -1 }, { kind: "listen", seconds: 2.5 }, { kind: "preview", group: " " }]) {
+    await expect(share({ experience })).rejects.toThrow();
+  }
+  for (const extra of [{ saved: true }, { movedToTry: true }, { image: { file: "x.png" } },
+    { image: { source: "attachment", number: 1, alt: "Demo" }, experience: { kind: "demo" } }]) {
+    await expect(share(extra)).rejects.toThrow();
+  }
+  expect(t.items()).toEqual([]);
+});
+
+it("keeps older saved results across a restart and past the closed item retention period", async () => {
+  const t = await setUp();
+  const body = { kind: "outcome", title: "An older result", text: "See the demo" } as const;
+  const { id } = t.store.dashboard.add({ body, threadId: t.worker, threadTitle: "Demo", projectId: t.project.id, projectName: t.project.name }, 1);
+  t.backend.dashboard.organizeOutcome(id, 1, "save");
+  await t.backend.shutdown();
+  const again = await makeBackend(t.dir);
+  expect(again.backend.dashboard.snapshot().items).toMatchObject([{ id, body: { ...body, saved: true } }]);
+  again.backend.dashboard.organizeOutcome(id, 2, "restore");
+  expect(again.store.dashboard.get(id)?.body).toEqual(body);
+});
+
+it("keeps a combined choice distinct from an individual one, sent immediately or queued", async () => {
+  const t = await setUp();
+  const share = (title: string, choice: string, combined = false) => t.call(t.lead, "share_outcome", {
+    title, text: "Compare controls", choices: [choice], experience: { kind: "playtest", group: "Flight", combined },
+  });
+  const first = await share("Lift", "Test lift");
+  await expect(share("Both", "Test  Lift", true)).rejects.toThrow(/same message/);
+  const both = await share("Both", "Test lift and steering", true);
+  const choose = (outcome: string, choice: string) => t.backend.dashboardReply(t.lead, { target: { outcome, revision: 1 }, text: "", choice });
+  expect(choose(first.itemId, "Test lift")).toBe("sent");
+  expect(choose(both.itemId, "Test lift and steering")).toBe("queued");
+  expect(t.store.listQueue(t.lead)).toMatchObject([{ origin: { fromNimis: true }, text: expect.stringContaining("Test lift and steering") }]);
+});
+
+it("keeps current questions visible when saved results fill list_dashboard", async () => {
+  const t = await setUp();
+  const about = t.backend.dashboard.about(t.thread(t.lead)!);
+  for (let i = 0; i < 40; i++) t.store.dashboard.add({ ...about, body: { kind: "outcome", saved: true, title: String(i), text: "Read later" } }, 1);
+  const { itemId } = await t.call(t.lead, "ask_user", {
+    question: "Keep both exports?", context: "Space is limited.", held: "Exports", userRequested: true,
+    options: [{ label: "Both", consequence: "More space" }, { label: "Just CSV", consequence: "Less space" }],
+    recommended: "Both", why: "Easier to compare.",
+  });
+  expect((await t.call(t.lead, "list_dashboard", {})).items[0].itemId).toBe(itemId);
 });

@@ -58,7 +58,7 @@ export function QuestionForm({ request, questions, who = "Claude", listed }: { r
     });
 
   const send = async () => {
-    if (sending || unanswered) return;
+    if (sending || unanswered || owner?.held) return;
     setSending(true);
     try {
       await api.answerQuestion(request.id, answers);
@@ -152,7 +152,7 @@ export function QuestionForm({ request, questions, who = "Claude", listed }: { r
         value={said}
         onChange={(other) => change(SAID, () => ({ picked: [], other }))}
         onSend={() => void send()}
-        ready={!unanswered}
+        ready={!unanswered && !owner?.held}
         busy={sending}
       />
       {unanswered > 0 && picked && <span className="text-xs text-muted-foreground">{unanswered} left to answer</span>}
@@ -167,14 +167,13 @@ export const unpicks = (on: boolean, clear: () => void) => ({ onClick: on ? clea
 export const replyHint = (choices: boolean, picked: boolean) => picked ? "Add a note, or just send…" : choices ? "Pick an answer, or say anything…" : "Your answer…";
 
 /** One option as a card: its control (a radio button or a checkbox), label, `badges` and description, all clickable. The label's `id` is for naming the control. */
-export function OptionCard({ option, on, id, badges, children }: { option: QuestionOption; on: boolean; id?: string; badges?: ReactNode; children: ReactNode }) {
-  return (
-    <Label
-      className={cn(
-        "flex min-w-0 cursor-pointer items-start gap-2 rounded-md border bg-background px-2.5 py-2 text-sm font-normal transition-colors hover:bg-accent/60 has-disabled:cursor-default has-disabled:opacity-60",
-        on && "border-primary ring-1 ring-primary",
-      )}
-    >
+export function OptionCard({ option, on, id, badges, preview, children }: { option: QuestionOption; on: boolean; id?: string; badges?: ReactNode; preview?: ReactNode; children: ReactNode }) {
+  const frame = cn(
+    "flex min-w-0 items-start gap-2 rounded-md border bg-background text-sm transition-colors hover:bg-accent/60 has-disabled:opacity-60",
+    on && "border-primary ring-1 ring-primary",
+  );
+  const label = (
+    <Label className={cn(preview ? "min-w-0 flex-1 items-start self-stretch" : frame, "cursor-pointer px-2.5 py-2 font-normal has-disabled:cursor-default")}>
       {children}
       <span className="flex min-w-0 flex-col gap-0.5">
         <span id={id} className="flex flex-wrap items-center gap-x-2 gap-y-1 font-medium">{option.label}{badges}</span>
@@ -182,6 +181,8 @@ export function OptionCard({ option, on, id, badges, children }: { option: Quest
       </span>
     </Label>
   );
+  // Keep the zoom button outside the label so inspecting an option never selects it.
+  return preview ? <div className={frame}>{label}{preview}</div> : label;
 }
 
 /** What a question call asked, readably, in place of its raw input. */

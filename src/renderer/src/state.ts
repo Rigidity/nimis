@@ -5,7 +5,7 @@ import type { PromptTemplate } from "@shared/templates";
 import { taskCount } from "./activity";
 import { timelineSync } from "./mergeEvents";
 import { bySidebarOrder, restoreProjectOrder } from "./reorder";
-import { eventsConnected, viaHttp } from "./httpBridge";
+import { eventsConnected } from "./httpBridge";
 import { RefreshFailure } from "./settingsDraft";
 import { errorText, showError } from "./errors";
 import { drafts } from "./drafts";
@@ -316,7 +316,7 @@ export function useBackendState() {
         case "codex-tokens-updated":
           break; // Only the history view needs request counts.
         case "usage-updated":
-          usageSync.change((u) => ({ ...u, [e.provider]: e.usage }));
+          usageSync.change((u) => ({ ...u, [e.account]: e.usage }));
           break;
         case "thread-titling":
           titlingSync.change((s) => toggled(s, e.threadId, e.titling));
@@ -439,7 +439,7 @@ export type LoadOutput = (seq: number, toolId: string) => Promise<void>;
 
 /**
  * A thread's timeline, loaded once and then appended to from live events. `missing` says why its history
- * couldn't be loaded. A phone or browser gets older tool output only through `loadOutput`, unless every
+ * couldn't be loaded. A page gets older tool output only through `loadOutput`, unless every
  * tool call shows its own.
  */
 export function useThreadEvents(threadId: string, onError: (err: unknown) => void, collapseToolCalls: Settings["collapseToolCalls"] | undefined): { events: StoredEvent[]; loaded: boolean; missing: string | null; gaps: Gaps | null; retry?: () => void; loadOutput: LoadOutput } {
@@ -464,7 +464,7 @@ export function useThreadEvents(threadId: string, onError: (err: unknown) => voi
     const sync = timelineSync(threadId, {
       getEvents: window.nimis.getEvents,
       toolOutput: window.nimis.toolOutput,
-      leaveOutOldOutput: viaHttp() && !showsOutput,
+      leaveOutOldOutput: !showsOutput,
       setEvents,
       loaded: () => setLoaded(true),
       missing: (err) => {
@@ -539,7 +539,7 @@ export function useQueueLoad(threadId: string, report = false): { queue: ThreadQ
     });
     first.load = load;
     const off = window.nimis.onEvent((e) => {
-      if (e.type === "resync") return load();
+      if (e.type === "resync" || e.type === "schedules-changed") return load();
       if (e.type === "thread-deleted" && e.threadId === threadId) sync.change(() => null);
       if (e.type === "queue-updated" && e.queue.threadId === threadId) {
         sync.change(() => e.queue);

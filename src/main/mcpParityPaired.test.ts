@@ -17,7 +17,7 @@ import { replyCursor } from "./replyPage";
 import type { Store } from "./db";
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { withhold, commit, makeClone, makeRepo, sh, waitFor, githubRemotes } from "../test/helpers";
+import { withhold, commit, makeClone, makeRepo, sh, waitFor, githubRemotes, liveHead } from "../test/helpers";
 import { approve, setup } from "../test/pairedDesktops";
 import { PAIRED_TURN_NEWS } from "@shared/desktop";
 import { DEFAULT_WORKER_MODELS, type WorkerModels } from "@shared/workerModels";
@@ -58,6 +58,29 @@ async function pairedFixture(role: "ordinary" | "assistant", path: "server" | "d
   ];
   return { hold, lead: lead.id, leadHooks: sessions.get(lead.id)!, a, b, call, sides };
 }
+
+for (const path of ["server", "direct"] as const)
+  it.each(["ordinary", "assistant"] as const)(`${path}: a %s can check a paired worker's mark without copying or changing it`, async role => {
+    const { call, b, sides } = await pairedFixture(role, path);
+    const { idle, sync } = sides[1];
+    const pr = "acme/app#12";
+    b.github.put("acme/app", { kind: "github-pr", number: 12, title: "Work", state: "open",
+      status: { head: "first", checks: "passing", failed: [], running: 0, review: null, unresolved: 0, conflicts: false, below: null } });
+    await b.backend.addLink(idle, pr, "implementing");
+    await b.backend.refreshLinks(idle);
+    const item = await b.backend.notes.markReady(idle, { pr, changed: "Work", tested: "Tests", reviewedHead: liveHead(b.backend, idle, pr) });
+    await sync();
+    const listed = async (args: object = { scope: "all" }) => JSON.parse((await call("list_dashboard", { ...args })).text);
+    expect(await listed()).toMatchObject({ items: [], linkedReady: [{ pr, threadId: idle, device: expect.any(String) }] });
+    expect(JSON.stringify(await listed())).not.toContain(item.id);
+    expect(await listed({})).not.toHaveProperty("linkedReady");
+    expect((await call("mark_ready", { pr, notReady: "Check" })).error).toBe(true);
+    expect((await call("close_item", { itemId: item.id, as: "withdrawn", note: "Check" })).error).toBe(true);
+    expect(b.store.dashboard.get(item.id)?.state).toBe("open");
+    b.backend.setHideFromComputers(idle, true);
+    await sync();
+    expect(await listed()).not.toHaveProperty("linkedReady");
+  });
 
 /** Replaces ids that differ between the two sides with stable names. */
 function normalize(value: unknown, ids: Map<string, string>) {
@@ -929,6 +952,115 @@ it("waits offline, coalesces missed runs and checks the creator again before spe
   expect(deliveries()).toBe(before + 1);
 });
 
+it.each(["ordinary", "assistant"] as const)("rechecks a paired %s creator before draining a manual follow-up", async role => {
+  const { a, b, call, sides, lead } = await pairedFixture(role, "server");
+  const assistant = await b.backend.createAssistant({ permissionMode: "auto" });
+  const threadId = sides[1].worker;
+  await sides[1].sync();
+  const device = a.backend.desktops.pairedThreads().find(t => t.thread.id === threadId)!.device;
+  const input = { projectId: b.project.id, name: "follow up", prompt: "check", threadId,
+    primaryId: assistant.id, delivery: "thread", condition: "ready", workspace: "local", when: { kind: "cron", cron: "@daily" } };
+  const response = await call("create_schedule", { device, input, requestId: "follow-up" });
+  expect(response.error, response.text).toBe(false);
+  const { id, updatedAt } = JSON.parse(response.text);
+  const run = await call("run_schedule_now", { device, id, expectedUpdatedAt: updatedAt });
+  expect(run.error, run.text).toBe(false);
+  expect(JSON.parse(run.text)).toMatchObject({ threadId });
+  expect(b.store.listQueue(threadId)).toHaveLength(1);
+  a.store.updateThread(lead, { permissionMode: "plan" });
+  feedSdk(b.backend, threadId, { type: "result", subtype: "success", is_error: false });
+  await waitFor(() => !!b.backend.getQueue(threadId).paused, "creator's reduced permissions");
+  expect(b.backend.getQueue(threadId).paused).toMatch(/permissions/);
+  expect(b.store.listQueue(threadId)).toHaveLength(1);
+  a.store.updateThread(lead, { permissionMode: "auto" });
+  const host = b.backend.scheduleTools["host"];
+  const lookup = host.scheduleCreator!;
+  vi.spyOn(host, "scheduleCreator").mockImplementationOnce(async (...args) => {
+    const status = await lookup(...args);
+    const s = b.store.getSchedule(id)!;
+    b.store.saveSchedule({ ...s, name: "Renamed", updatedAt: s.updatedAt + 1 });
+    return status;
+  });
+  b.backend.resumeQueue(threadId);
+  await waitFor(() => !b.store.listQueue(threadId).length, "rechecked queued input");
+  expect(b.backend.getEvents(threadId).filter(({ event }) => event.kind === "user" && event.scheduled?.id === id)).toHaveLength(1);
+});
+
+it("retries a queued paired one-off after a transient creator disconnect", async () => {
+  const { a, b, call, sides } = await pairedFixture("ordinary", "server");
+  const threadId = sides[1].worker;
+  const device = a.backend.desktops.pairedThreads().find(t => t.thread.id === threadId)!.device;
+  const input = { projectId: b.project.id, name: "once", prompt: "report", threadId, workspace: "local",
+    when: { kind: "once", at: Date.now() + 60000 }, permissionMode: "auto", effort: "low", model: "claude-haiku-5-5" };
+  const created = await call("create_schedule", { device, input, requestId: "once" });
+  expect(created.error, created.text).toBe(false);
+  const { id, nextRunAt } = JSON.parse(created.text);
+  vi.spyOn(b.backend, "now").mockReturnValue(nextRunAt);
+  b.store.enqueue({ id: "report", threadId, text: "From Nimis: PR acme/project#12 check details", attachments: [], createdAt: 1 });
+  await b.backend.runDueSchedules();
+  expect(b.store.listQueue(threadId)).toHaveLength(2);
+  vi.spyOn(b.backend.scheduleTools["host"], "scheduleCreator").mockResolvedValueOnce(undefined);
+  feedSdk(b.backend, threadId, { type: "result", subtype: "success", is_error: false });
+  await waitFor(() => !!b.backend.getQueue(threadId).waitingForCreator, "offline creator");
+  expect(b.backend.getQueue(threadId).paused).toBeNull();
+  await waitFor(() => b.store.listQueue(threadId).length === 1, "creator reconnected");
+  expect(b.backend.getQueue(threadId).waitingForCreator).toBeUndefined();
+  expect(b.store.listQueue(threadId)[0].id).toBe("report");
+  expect(b.backend.getEvents(threadId).filter(({ event }) => event.kind === "user" && event.scheduled?.id === id)).toHaveLength(1);
+}, 20000);
+
+it.each(["ordinary", "assistant"] as const)("rechecks visibility and paired %s authority across an interrupted turn", async role => {
+  const { a, b, call, sides, lead } = await pairedFixture(role, "server");
+  const assistant = await b.backend.createAssistant({ permissionMode: "auto" });
+  const threadId = sides[1].worker;
+  await sides[1].sync();
+  const device = a.backend.desktops.pairedThreads().find(t => t.thread.id === threadId)!.device;
+  const input = { projectId: b.project.id, name: "once", prompt: "check", threadId, primaryId: assistant.id,
+    delivery: "thread", condition: "ready", workspace: "local", when: { kind: "once", at: Date.now() + 60000 } };
+  const created = await call("create_schedule", { device, input, requestId: "once" });
+  expect(created.error, created.text).toBe(false);
+  const { id } = JSON.parse(created.text);
+  const host = b.backend.scheduleTools["host"];
+  const lookup = host.scheduleCreator!;
+  vi.spyOn(host, "scheduleCreator").mockImplementationOnce(async (...args) => {
+    const status = await lookup(...args);
+    b.backend.setHideFromComputers(threadId, true);
+    return status;
+  });
+  await expect(b.backend.runScheduleNow(id)).rejects.toThrow(/hidden/);
+  expect(b.store.listQueue(threadId)).toHaveLength(0);
+  b.backend.setHideFromComputers(threadId, false);
+  await b.backend.runScheduleNow(id);
+  const [message] = b.store.listQueue(threadId);
+  b.backend.setSchedulePaused(id, true);
+  vi.spyOn(host, "scheduleCreator").mockImplementationOnce(async (...args) => {
+    const status = await lookup(...args);
+    b.backend.pauseForUser(threadId);
+    return status;
+  });
+  await expect(b.backend.sendQueuedMessage(message.id, "now")).rejects.toThrow(/Queue or conversation changed/);
+  expect(b.store.getQueued(message.id)).toEqual(message);
+  b.backend.resumeQueue(threadId);
+  const owner = b.store.scheduleDelegation(id)!.owner;
+  expect(b.backend.scheduleTools.pairedOwners(owner.slice(0, -lead.length)).active).toContain(lead);
+  a.store.updateThread(lead, { permissionMode: "plan" });
+  await expect(b.backend.sendQueuedMessage(message.id, "now")).rejects.toThrow(/permissions/);
+  expect(b.backend.getQueue(threadId).items[0].sending).toBe(false);
+  a.store.updateThread(lead, { permissionMode: "auto" });
+  await b.backend.sendQueuedMessage(message.id, "now");
+  if (role === "assistant") a.store.updateThread(lead, { permissionMode: "plan" });
+  feedSdk(b.backend, threadId, { type: "result", subtype: "error_during_execution", is_error: true });
+  await waitFor(() => !b.backend.getQueue(threadId).items[0]?.sending, "paired dispatch");
+  if (role === "assistant") {
+    expect(b.backend.getQueue(threadId).paused).toMatch(/permissions/);
+    expect(b.store.listQueue(threadId)).toHaveLength(1);
+    return;
+  }
+  expect(b.backend.getQueue(threadId).paused).toBeFalsy();
+  expect(b.store.listQueue(threadId)).toHaveLength(0);
+  expect(b.backend.getEvents(threadId).filter(({ event }) => event.kind === "user" && event.scheduled?.id === id)).toHaveLength(1);
+});
+
 it("requires schedule support and rechecks assistant follow-ups on the destination", async () => {
   const { a, b, call, sides, lead } = await pairedFixture("assistant", "server");
   const assistant = await b.backend.createAssistant({ permissionMode: "auto" });
@@ -1188,8 +1320,9 @@ for (const path of ["server", "direct"] as const)
       const { github, dir } = [a, b][i];
       const project = await backend.addProject(makeClone(dir).clone);
       const log: unknown[] = [];
-      const start = async (workspace: string) => {
-        const started = await call("create_thread", { project: project.name, workspace, prompt: "Explain", watch: workspace === "worktree" ? ["failed"] : [], ...(name === "paired" && { device }) });
+      const start = async (workspace: string, review?: string) => {
+        const started = await call("create_thread", { project: project.name, workspace, prompt: "Explain",
+          ...(review && { links: [{ target: review, role: "reviewing" }] }), watch: workspace === "worktree" ? ["failed"] : [], ...(name === "paired" && { device }) });
         expect(started.error, started.text).toBe(false);
         const id = JSON.parse(started.text).id as string;
         await waitFor(() => backend.getThread(id)?.status === "idle", "worker done");
@@ -1237,6 +1370,21 @@ for (const path of ["server", "direct"] as const)
       await sync();
       expect(await watch(id)).toMatchObject({ error: true, text: expect.stringMatching(/Instructions changed/) });
       expect(backend.prFollowUp(id)).toBeUndefined();
+
+      const local = await start("local", ref);
+      const inspect = async () => JSON.parse((await call("get_thread", { threadId: local })).text).completionToken;
+      expect((await call("watch_thread", { threadId: local, events: ["pr-ci"], verbosePr: ref })).error).toBe(false);
+      expect(await inspect()).toBeUndefined();
+      expect((await call("watch_thread", { threadId: local, events: ["finished", "failed", "pr"] })).error).toBe(false);
+      backend.setAutoSettle(local, false);
+      expect(await inspect()).toBeUndefined();
+      backend.setAutoSettle(local, true);
+      const completionToken = await inspect();
+      expect(completionToken).toBeTruthy();
+      const completed = await call("complete_worker", { threadId: local, completionToken, fullyResolved: true });
+      expect(completed.error).toBe(false);
+      expect(backend.getThread(local)?.settledAt).toBeNull();
+      workers.push([backend, local]);
 
       const threadId = await start("worktree");
       workers.push([backend, threadId]);
@@ -1310,7 +1458,7 @@ for (const path of ["server", "direct"] as const)
     feedSdk(a.backend, lead, { uuid: "end", type: "result", subtype: "success", is_error: false, result: "Done", total_cost_usd: 0 });
     for (const [backend, id] of workers) await waitFor(() => !!backend.getThread(id)?.settledAt, "settled after report");
     for (const attempt of attempts) {
-      await waitFor(() => attempt.mock.calls.length === 3, "all settlement checks started");
+      await waitFor(() => attempt.mock.calls.length === 4, "all settlement checks started");
       await Promise.all(attempt.mock.results.map(r => r.value));
     }
     for (const [backend, id] of held) expect(backend.getThread(id)?.settledAt).toBeNull();
@@ -1398,4 +1546,20 @@ for (const path of ["server", "direct"] as const)
       expect(result.error, result.text).toBe(false);
       expect(await call(name, { ...args[name], threadId: "missing" })).toMatchObject({ error: true, text: expect.not.stringContaining(device) });
     }
+  });
+
+for (const path of ["server", "direct"] as const)
+  it.each(["ordinary", "assistant"] as const)(`${path}: a %s can save a linked thread's preference alongside privacy without bypassing chat fallback`, async role => {
+    const { a, b, call } = await pairedFixture(role, path);
+    const { id } = await a.backend.createThread({ projectId: a.project.id, prompt: "linked", workspace: "local" },
+      undefined, [], undefined, undefined, { pairedLead: "lead", pairedDevice: b.backend.desktops.state().id });
+    const change = { threadId: id, hideFromComputers: true, questions: "dashboard" };
+    expect((await call("change_settings", change)).error).toBe(true);
+    expect(a.store.isHiddenFromComputers(id)).toBe(false);
+    const result = await call("change_settings", { ...change, userRequested: true });
+    expect(result.error, result.text).toBe(false);
+    expect(JSON.parse(result.text).thread).toMatchObject({ hideFromComputers: true, questions: "ask" });
+    expect(a.thread(id)?.questionMode).toBe("dashboard");
+    a.backend.setHideFromComputers(id, false);
+    expect(a.backend.questionStep(a.thread(id)!)).toBe("dashboard");
   });

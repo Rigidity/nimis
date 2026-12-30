@@ -6,7 +6,7 @@ import { referenceText, replyBlock } from "@shared/messageRefs";
 import { WATCHER_ANSWER, withSenderNote } from "@shared/threadRefs";
 import { frameWatchNote } from "@shared/watchNote";
 import { makeProject, waitFor } from "../test/helpers";
-import { HIDDEN_NOTE, othersWorking } from "./desktopView";
+import { DesktopView, HIDDEN_NOTE, othersWorking } from "./desktopView";
 import { nimisMcp, RELAUNCH_TOOL } from "./mcp";
 import { BRIEFING_CONTEXT_START } from "./resume";
 
@@ -41,6 +41,10 @@ it("takes a hidden thread out of messages Nimis put together, and keeps the rest
   const row = (id: string, title: string) => ({ id, title, status: "finished", body: "done" });
   expect(seen({ kind: "user", text: "Updates", watchUpdates: [row(secret.id, TITLE), row(open.id, open.title)] }))
     .toMatchObject({ watchUpdates: [{ id: open.id }] });
+  // Nor what the user calls an account here.
+  const off = "Claude Code (Secret) is turned off.";
+  expect(seen({ kind: "user", text: "Updates", watchUpdates: [{ ...row(open.id, open.title), body: off, error: off }] }))
+    .toMatchObject({ watchUpdates: [{ body: "The Claude Code account this uses is turned off.", error: "The Claude Code account this uses is turned off." }] });
   expect(seen({ kind: "user", fromNimis: true, text: `From Nimis: ${secret.id.toUpperCase()} is done.` })).toMatchObject({ text: `From Nimis: ${HIDDEN_NOTE}` });
   expect(seen({ kind: "user", fromNimis: true, text: `Continue ${secret.id}.` })).toMatchObject({ text: `From Nimis: ${HIDDEN_NOTE}` });
   // News of a visible thread's call quotes no input of Nimis's own tools, which can be about a thread not hidden yet.
@@ -73,7 +77,7 @@ it("takes a hidden thread out of messages Nimis put together, and keeps the rest
   const typed: ThreadEvent = { kind: "user", fromUser: true, text: `Look at ${secret.id}` };
   expect(view.event({ threadId: open.id, seq: 1, event: typed }).event).toBe(typed);
   expect(view.queue({ paused: null, items: [{ id: "q", text: withSenderNote("queued", secret.id) }] } as never)).toMatchObject({ items: [{ text: "queued" }] });
-  expect(view.queue({ threadId: "t", paused: null, items: [], holdingForHandoff: true })).toEqual({ threadId: "t", paused: null, items: [] });
+  expect(view.queue({ threadId: "t", paused: null, items: [], holdingForHandoff: true })).toEqual({ threadId: "t", paused: null, items: [], holdingForHandoff: true });
 });
 
 it("takes messages quoted from a hidden thread out of what the user wrote, and keeps the rest", async () => {
@@ -262,6 +266,11 @@ it("keeps a hidden name out of a coordinator’s dashboard choice in the queue a
   const queue = backend.getQueue(open.id);
   expect(queue.items[0].text).toContain(TITLE);
   expect(view.queue(queue).items[0].text).not.toContain(TITLE);
+  // Names are plain text by their place, which is another once something was taken out.
+  const names = (text: string) => view.queue({ ...queue, items: [{ ...queue.items[0], text, fromUser: true, origin: { plainNames: [0] } }] }).items[0];
+  expect(names("$docs")).toMatchObject({ fromUser: true, origin: { plainNames: [0] } });
+  expect(names(queue.items[0].text)).not.toHaveProperty("origin");
+  expect(names(queue.items[0].text)).not.toHaveProperty("fromUser");
   await waitFor(() => !backend.getQueue(open.id).items.length, "dispatch");
   const message = backend.getEvents(open.id).findLast(e => e.event.kind === "user")!;
   expect(message.event).toMatchObject({ text: expect.stringContaining(TITLE) });
@@ -285,4 +294,10 @@ it("keeps what a dashboard reply quotes off linked computers while a thread is h
   expect(view.event(message).event).toMatchObject({ text: shown, fromUser: true });
   store.updateThread(secret.id, { hideFromComputers: false });
   expect(view.event(message)).toEqual(message);
+});
+
+it("names no thread as the reason a folder is taken, as it may be a hidden one", () => {
+  const view = new DesktopView({ hasHiddenThreads: () => true, isHiddenFromComputers: () => false, isPrivateHome: () => false } as never);
+  for (const [why, shown] of [["is working in this folder.", "Another thread is working in this folder."], ["has worked in this folder since then, and this would undo that too.", "Another thread has worked in this folder since then, and this would undo that too."]])
+    expect(view.problem(`The thread “Sentinel heron” ${why}`)).toBe(shown);
 });

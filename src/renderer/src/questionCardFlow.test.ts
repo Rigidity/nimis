@@ -117,6 +117,21 @@ describe("an open card", () => {
     expect(typed()).toBeUndefined();
   });
 
+  it("keeps edits made after reopening a card while its earlier reply is in flight", async () => {
+    let sent!: () => void;
+    const answer = () => new Promise<boolean>((resolve) => { sent = () => resolve(true); });
+    show().type("How long?");
+    await show(card(), { answer }).submit();
+    hooks.values.length = 0; // Collapse and reopen the row.
+    const updated = card({ revision: 2 });
+    show(updated).press("I’ve read it");
+    show(updated).type("After a week");
+    sent();
+    await later();
+    expect(typed()).toBe("After a week");
+    expect(versionsRead.get("q")).toBe(2);
+  });
+
   it("keeps what was typed when sending fails or another answer won", async () => {
     show().type("After a week");
     await show(card(), { answer: async () => { throw new Error("Couldn't reach Nimis."); } }).submit();

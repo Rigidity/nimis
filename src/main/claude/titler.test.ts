@@ -1,17 +1,21 @@
 import { describe, expect, it, vi } from "vitest";
+import { type AccountLogin, identityOf } from "../accounts";
 import type { TitleContext } from "../titler";
 
 // Pin what ClaudeTitler sends to Claude Code, with a stand-in SDK so no real model is called.
-const sdk = vi.hoisted(() => ({ prompts: [] as string[], options: [] as Record<string, unknown>[] }));
+const sdk = vi.hoisted(() => ({ prompts: [] as unknown[], who: {} as Record<string, unknown>, options: [] as Record<string, unknown>[] }));
 
 vi.mock("@anthropic-ai/claude-agent-sdk", () => ({
   query: ({ options, prompt }: { prompt: string; options: Record<string, unknown> }) => {
     sdk.options.push(options);
     sdk.prompts.push(prompt);
-    return (async function* () {
+    const answers = (async function* () {
+      // With streaming input, nothing is answered before there's a message.
+      if (typeof prompt !== "string" && (await (prompt as AsyncIterable<unknown>)[Symbol.asyncIterator]().next()).done) return;
       yield { type: "rate_limit_event", rate_limit_info: { unifiedWindows: { seven_day: { utilization: 0.6, resetsAt: 100 } } } };
       yield { type: "result", subtype: "success", is_error: false, result: "NAME: Named\nBRANCH: named", total_cost_usd: 0.001 };
     })();
+    return Object.assign(answers, { accountInfo: async () => sdk.who, close: () => {} });
   },
 }));
 
@@ -21,6 +25,17 @@ const { ClaudeTitler } = await import("./titler");
 const { TITLE_PROMPT } = await import("../titler");
 
 describe("ClaudeTitler", () => {
+  it("asks as the added account it's given, or not at all", async () => {
+    const login: AccountLogin = { key: "claude:work", provider: "claude", label: "Work", home: "/accounts/work", identity: identityOf("me@example.com", null) };
+    const complete = () => new ClaudeTitler().complete("Name it", "hello", new AbortController().signal, { model: "claude-haiku-5-5", login });
+    sdk.who = { email: "me@example.com", subscriptionType: "max", apiProvider: "firstParty" };
+    expect((await complete()).text).toContain("Named");
+    expect(sdk.options.at(-1)).toMatchObject({ env: { CLAUDE_CONFIG_DIR: "/accounts/work" }, settings: { customHeadersHelper: "", env: { ANTHROPIC_BASE_URL: "https://api.anthropic.com", ANTHROPIC_CUSTOM_HEADERS: "", CLAUDE_CONFIG_DIR: "/accounts/work", CLAUDE_SECURESTORAGE_CONFIG_DIR: "/accounts/work" } } });
+    sdk.who = { ...sdk.who, email: "you@example.com" };
+    await expect(complete()).rejects.toThrow(/Someone else/);
+    sdk.options.length = sdk.prompts.length = 0;
+  });
+
   it("asks for a title and a branch", async () => {
     const context: TitleContext = {
       project: "p",

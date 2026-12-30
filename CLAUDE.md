@@ -2,6 +2,8 @@
 
 Follow [shared project rules](AGENTS.md). See [README](README.md) for setup and features.
 
+Apply the [public documentation check](AGENTS.md#public-documentation) on every change.
+
 ## Checks
 
 Run `pnpm run typecheck`, `pnpm run build` and only the tests for what you touched, e.g. `pnpm test src/main/db.test.ts`. CI runs the full suite on Linux for every PR, and on macOS only the tests that mention the platform until the PR is merged. Run all of `pnpm test` locally only after changing shared test helpers or wide-reaching backend code, as other agents share this computer.
@@ -30,6 +32,12 @@ Restart after backend or sandbox edits. Stop only your server, close its tab and
 
 For visible changes show each safely reachable state at realistic size with captions. Pair existing UI with origin/main before shots and show both themes for style changes. Disclose nonvisual refactors and coverage gaps.
 
+Before publishing or updating PR screenshots, open the final image files and visually compare them side by side against the user's request.
+
+- Check that the images show the primary change at each applicable desktop and phone width. For a transition, show the same item before and after the action.
+- Check that each pair shows a relevant difference under comparable conditions and that each caption describes what you can see. Correct misleading captions and recapture or remove redundant or irrelevant pairs.
+- If you can't safely capture a state or transition, say in the PR and report exactly what's missing, at which widths and why.
+
 Publish safe images on the orphan branch `<branch>-screenshots`. Keep it after merge. Refresh changed shots and pin links to the image commit.
 
 ```md
@@ -43,10 +51,11 @@ New features ship for threads on this computer first. Linked-desktop support com
 - Say in the PR and the feature's docs whether it supports linked desktops.
 - One that doesn't must refuse clearly there or not be offered, never fail oddly or act on this computer instead. Give an MCP tool with a `threadId` a `thisDesktopOnly` reason in main/mcp.ts, which refuses for it. `mcpParityPaired.test.ts` fails until a new tool that names a thread or device declares this or is listed there as supported, or as exempt with a reason. It can't tell whether a listed tool has probes, so check in review.
 - One that does works the same as for local threads, with paired probes there. Name any difference in the PR.
+- Linked threads use the same thread and new-thread pages, so what you add to those shows for them too. Decide its calls in shared/pairedCalls. A call that names no thread or project is about this computer even there, so pass its value as a prop.
 - What already works on linked desktops keeps working, with its tests. Paired phones and [MCP parity](MCP-PARITY.md) between assistants and ordinary threads are separate and unchanged.
 
 ## Conventions
 
-- Add each call to NimisApi, main/api, shared/apiCalls (bindings for both preload and httpBridge) and the separate REMOTE_CALLS policy in main/remote. Keep Electron imports out of the backend. Append SQLite migrations.
+- Add each call to NimisApi, main/api, shared/apiCalls (bindings for both preload and httpBridge) and the separate REMOTE_CALLS policy in main/remote. shared/pairedCalls says whether it goes to a linked thread's computer, which checks its arguments by ARGS in main/pairedCalls. Show a control whose call doesn't go there only if `offered()`. Keep Electron imports out of the backend. Append SQLite migrations.
 - Share renderer.vite.ts across hosts. Use Tailwind, styles.css theme tokens and existing shadcn/ui and AI Elements. Move registry additions into src/renderer/src/components, preserve existing UI files and import cn from @/lib/utils.
 - Streamdown renders replies. Only completed messages persist.

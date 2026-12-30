@@ -42,3 +42,10 @@ export function githubLink(repo: string, kind: "github-issue" | "github-pr", n: 
 export const CHECKS_LABEL: Record<ChecksState, string> = { passing: "Checks passed", failing: "Checks failed", pending: "Checks running" };
 
 export const REVIEW_LABEL: Record<ReviewState, string> = { approved: "Approved", "changes-requested": "Changes requested", "review-required": "Review required" };
+
+export const CONFLICTS_LABEL = "Conflicts with the base branch";
+
+/** "2 unresolved comments", or null for none. */
+export function unresolvedLabel(n: number): string | null {
+  return n ? `${n} unresolved ${n === 1 ? "comment" : "comments"}` : null;
+}

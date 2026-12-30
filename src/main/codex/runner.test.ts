@@ -10,7 +10,8 @@ import type { Thread } from "@shared/types";
 import { buildItems, toolCallState } from "../../renderer/src/timelineItems";
 import { FakeRunner } from "../../sandbox/fakeRunner";
 import { nimisMcp, type NimisMcp } from "../mcp";
-import { type AgentEvent, type AgentTool, type ApprovalDecision, ASSISTANT_DASHBOARD, DASHBOARD_NOTES, INTERFACE_NOTES, REPORT_NOTES, type RunnerHooks, type SessionThread } from "../runner";
+import { type AgentEvent, type AgentTool, type ApprovalDecision, ASSISTANT_DASHBOARD, ASSISTANT_ROUTING, DASHBOARD_NOTES, DESKTOP_GUIDANCE, INTERFACE_NOTES, REPORT_NOTES, type RunnerHooks, type SessionThread } from "../runner";
+import { type AccountLogin, identityOf } from "../accounts";
 import { FakeCodexServer } from "./fakeServer";
 import { codexInput } from "./events";
 import { CodexRunner, forkCodexSession, NAMESPACE_DESCRIPTION_LIMIT, codexPolicy, dynamicTools, gitDirs, readCodexTranscript } from "./runner";
@@ -55,14 +56,14 @@ const thread: Thread = {
 };
 
 /** Every supported session has exactly one Plan profile available for later turns. */
-function checkConfig(params: Record<string, unknown>) {
+function checkConfig(params: Record<string, unknown>, hidden: Record<string, string> = {}) {
   const config = params.config as Record<string, unknown>;
   const name = Object.keys(config).find(k => k.startsWith("permissions."))!;
   expect(name).toMatch(/^permissions\.nimis_plan_[a-f0-9]+$/);
   const auth = join(process.env.CODEX_HOME || join(homedir(), ".codex"), "auth.json");
   expect(config).toEqual({
     "features.default_mode_request_user_input": true,
-    [name]: { filesystem: { ":root": "read", [auth]: "deny" }, network: { enabled: true } },
+    [name]: { filesystem: { ":root": "read", [auth]: "deny", ...hidden }, network: { enabled: true } },
     sandbox_mode: "read-only",
   });
   return name.slice("permissions.".length);
@@ -87,6 +88,7 @@ function setup(
     freshSession?: boolean;
     note?: RunnerHooks["note"];
     env?: RunnerHooks["env"];
+    account?: RunnerHooks["account"];
   } = {},
 ) {
   const server = new FakeCodexServer(options.initialize ? { initialize: options.initialize } : {});
@@ -109,6 +111,8 @@ function setup(
     sessionInstructions: options.instructions,
     sessionTools: options.sessionTools,
     env: options.env,
+    account: options.account,
+    accountsRoot: options.account && "/accounts",
   };
   const launches: Parameters<TransportFactory>[] = [];
   // No git to ask by default, so a test's ticks don't race a git process.
@@ -120,6 +124,60 @@ function setup(
 it("starts the app server with what the session's environment should add", () => {
   const env = { CARGO_BUILD_JOBS: "3" };
   expect(setup({ env }).launches).toEqual([[thread.cwd, undefined, undefined, env]]);
+});
+
+describe("on an added account", () => {
+  const home = "/accounts/codex-work";
+  const account: AccountLogin = { key: "codex:work", provider: "codex", label: "Work", home, identity: identityOf("user-1", "space-1") };
+  const start = (userId: string, over: Partial<SessionThread> = {}) => {
+    const t = setup({ account, env: { CODEX_HOME: "/elsewhere", CARGO_BUILD_JOBS: "3" }, thread: over, initialize: () => ({ userAgent: "nimis/0.180.0 (fake)", codexHome: home }) });
+    t.server.handle("config/read", () => ({ config: { cli_auth_credentials_store: "file" } }));
+    t.server.handle("account/read", () => ({ account: { type: "chatgpt", email: "me@example.com" }, requiresOpenaiAuth: true, userId, workspaceRouting: { chatgptAccountId: "space-1" } }));
+    t.runner.send({ text: "go", images: [] }, "m");
+    return t;
+  };
+
+  it("runs in its folder once it's signed in as that account, with every sign-in hidden in Plan mode", async () => {
+    const { server, launches, exits } = start("user-1", { permissionMode: "plan" });
+    await vi.waitFor(() => expect(server.count("turn/start")).toBe(1));
+    expect(launches[0][3]).toMatchObject({ CODEX_HOME: home, CARGO_BUILD_JOBS: "3", OPENAI_BASE_URL: undefined });
+    const methods = server.requests.map((r) => r.method);
+    expect(methods.indexOf("account/read")).toBeLessThan(methods.indexOf("thread/start"));
+    // With what the project's own settings change.
+    expect(server.last("config/read")).toMatchObject({ cwd: thread.cwd });
+    checkConfig(server.last("thread/start")!, { "/accounts": "deny", [home]: "read", [`${home}/auth.json`]: "deny" });
+    expect(exits).toEqual([]);
+  });
+
+  it.each([null, "earlier"])("starts nothing as someone else (session %s)", async (sessionId) => {
+    const { server, exits } = start("user-2", { sessionId });
+    await vi.waitFor(() => expect(exits).toEqual([expect.objectContaining({ message: expect.stringMatching(/\(Work\): Someone else is signed in now/) })]));
+    for (const method of ["thread/start", "thread/resume", "turn/start"]) expect(server.count(method)).toBe(0);
+  });
+
+  it("copies and reads its sessions in its folder, copying only as that account", async () => {
+    const at = { sessionId: "parent", codexTurnId: "selected" };
+    const run = async (userId: string) => {
+      const server = new FakeCodexServer({
+        initialize: () => ({ userAgent: "nimis/0.180.0 (fake)", codexHome: home }),
+        "config/read": () => ({ config: { cli_auth_credentials_store: "file" } }),
+        "account/read": () => ({ account: { type: "chatgpt", email: "me@example.com" }, requiresOpenaiAuth: true, userId, workspaceRouting: { chatgptAccountId: "space-1" } }),
+        "thread/fork": (p) => ({ thread: { id: "child", forkedFromId: "parent", turns: [{ id: "selected", status: "completed" }] }, cwd: p.cwd }),
+        "thread/turns/list": () => ({ data: [] }),
+      });
+      const transport = vi.fn<TransportFactory>(() => server);
+      return { server, transport, copy: await forkCodexSession("/work/tree", at, transport, undefined, account).catch((err: Error) => err.message) };
+    };
+    const mine = await run("user-1");
+    expect(mine.copy).toBe("child");
+    expect(mine.transport.mock.calls[0][3]).toMatchObject({ CODEX_HOME: home });
+    const other = await run("user-2");
+    expect(other.copy).toMatch(/Someone else/);
+    expect(other.server.count("thread/fork")).toBe(0);
+    mine.transport.mockClear();
+    await readCodexTranscript("s", "/work/tree", mine.transport, undefined, home);
+    expect(mine.transport.mock.calls[0][3]).toMatchObject({ CODEX_HOME: home });
+  });
 });
 
 describe("provider MCP elicitation", () => {
@@ -804,7 +862,7 @@ describe("CodexRunner", () => {
     await t.backend.updateSettings({ providers: ["claude", "codex"] });
     await t.backend.createThread({ projectId: t.project.id, prompt: "hi", workspace: "local", provider: "codex" });
     await waitFor(() => !!t.backend.getUsage().codex, "initial reading");
-    const expected = { source: "report", at: expect.any(Number), windowId: "seven_day", utilization: 0.4, resetsAt: null };
+    const expected = { account: "codex", source: "report", at: expect.any(Number), windowId: "seven_day", utilization: 0.4, resetsAt: null };
     expect(t.backend.getCodexHistory(0).snapshots).toEqual(limitId === "codex" ? [expected] : []);
     t.backend.shutdown();
   });
@@ -841,7 +899,7 @@ describe("CodexRunner", () => {
     expect(model).toMatch(/^gpt/);
     expect(t.store["db"].prepare("SELECT DISTINCT model FROM codex_requests").all()).toEqual([{ model }]);
     expect(tokens.reduce((sum, r) => sum + r.input + r.output, 0)).toBe(240);
-    expect(snapshots).toEqual([{ source: "report", at: expect.any(Number), windowId: "five_hour", utilization: 0.3, resetsAt: null }]);
+    expect(snapshots).toEqual([{ account: "codex", source: "report", at: expect.any(Number), windowId: "five_hour", utilization: 0.3, resetsAt: null }]);
     expect(t.backend.getUsageHistory(0)).toEqual([]);
     t.backend.shutdown();
   });
@@ -866,7 +924,7 @@ describe("CodexRunner", () => {
     const { server } = setup({ thread: { assistant: true } });
     await tick();
     const instructions = server.last("thread/start")!.developerInstructions;
-    expect(instructions).toBe(`Use nimis's tools.\n\n${questionGuidance("ask", true)}\n\n${INTERFACE_NOTES}\n\n${DASHBOARD_NOTES}\n\n${ASSISTANT_INSTRUCTIONS}\n\n${ASSISTANT_DASHBOARD}\n\n${inputInstructions()}`);
+    expect(instructions).toBe(`Use nimis's tools.\n\n${questionGuidance("ask", true)}\n\n${INTERFACE_NOTES}\n\n${DASHBOARD_NOTES}\n\n${DESKTOP_GUIDANCE}\n\n${ASSISTANT_INSTRUCTIONS}\n\n${ASSISTANT_ROUTING}\n\n${ASSISTANT_DASHBOARD}\n\n${inputInstructions()}`);
     expect(instructions).not.toContain("**Your choice:**");
   });
 
@@ -906,7 +964,7 @@ describe("CodexRunner", () => {
     expect(server.notifications).toEqual(["initialized"]);
     const start = server.last("thread/start")!;
     expect(start).toMatchObject({ cwd: "/work/tree", model: "gpt-6.3-astra", approvalPolicy: "on-request", sandbox: "workspace-write" });
-    expect(start.developerInstructions).toBe(`Use nimis's tools.\n\n${questionGuidance("ask", false)}\n\n${INTERFACE_NOTES}\n\n${DASHBOARD_NOTES}\n\n${REPORT_NOTES}\n\n${inputInstructions()}`);
+    expect(start.developerInstructions).toBe(`Use nimis's tools.\n\n${questionGuidance("ask", false)}\n\n${INTERFACE_NOTES}\n\n${DASHBOARD_NOTES}\n\n${DESKTOP_GUIDANCE}\n\n${REPORT_NOTES}\n\n${inputInstructions()}`);
     expect(start.developerInstructions).not.toContain(ASSISTANT_INSTRUCTIONS);
     expect(start.developerInstructions).not.toContain("**Your choice:**");
     checkConfig(start);
@@ -1067,6 +1125,42 @@ describe("CodexRunner", () => {
     server.notify("turn/completed", { threadId: "codex-thread", turn: { id: "turn-a", status: "completed" } });
     await tick();
     expect(server.last("turn/start")).toMatchObject({ clientUserMessageId: "m3" });
+    await runner.stop();
+  });
+
+  it("leaves refused readiness notices for a fresh eligibility check without starting another turn", async () => {
+    const { server, runner } = setup();
+    runner.send({ text: "go", images: [] }, "m1");
+    await tick();
+    server.notify("turn/started", { threadId: "codex-thread", turn: { id: "turn-a" } });
+    server.handle("turn/steer", () => { throw new Error("No active turn."); });
+    const onSteerRefused = vi.fn();
+    runner.send({ text: "Reminder", images: [], onSteerRefused }, "m2", "next");
+    await tick();
+    server.notify("turn/completed", { threadId: "codex-thread", turn: { id: "turn-a", status: "completed" } });
+    await tick();
+    expect(onSteerRefused).toHaveBeenCalledTimes(1);
+    expect(server.count("turn/start")).toBe(1);
+    await runner.stop();
+  });
+
+  it.each([true, false])("keeps a stopped reminder and user steer unread without retrying either (accepted %s)", async accepted => {
+    const { server, runner, records } = setup();
+    runner.send({ text: "go", images: [] }, "m1");
+    await tick();
+    server.notify("turn/started", { threadId: "codex-thread", turn: { id: "turn-a" } });
+    server.notify("item/started", { threadId: "codex-thread", item: { type: "userMessage", id: "u1", clientId: "m1", content: [] } });
+    server.handle("turn/steer", () => accepted ? { turnId: "turn-a" } : Promise.reject(new Error("No active turn.")));
+    const onSteerRefused = vi.fn();
+    runner.send({ text: "Reminder", images: [], onSteerRefused }, "m2", "next");
+    runner.send({ text: "One more thing", images: [] }, "m3", "next");
+    await tick();
+    await runner.interrupt();
+    server.notify("turn/completed", { threadId: "codex-thread", turn: { id: "turn-a", status: "interrupted" } });
+    await tick();
+    expect(records().find(r => r.kind === "turn-end")).toMatchObject({ unread: ["m2", "m3"] });
+    expect(onSteerRefused).not.toHaveBeenCalled();
+    expect(server.count("turn/start")).toBe(1);
     await runner.stop();
   });
 
@@ -1259,6 +1353,8 @@ describe("CodexRunner", () => {
     const call = { threadId: "codex-thread", namespace: "nimis", tool: settings.name };
     expect(await server.request("item/tool/call", { ...call, callId: "stop", arguments: { usageStopPercent: 50, userRequested: true } }).answer)
       .toMatchObject({ result: { success: false } });
+    expect(await server.request("item/tool/call", { ...call, callId: "suggest", arguments: { suggestReplies: "all", userRequested: true } }).answer)
+      .toMatchObject({ result: { success: false } });
     expect(settings.run).not.toHaveBeenCalled();
     expect(await server.request("item/tool/call", { ...call, callId: "ok", arguments: { wakeAlarms: true, userRequested: true } }).answer)
       .toMatchObject({ result: { success: true } });
@@ -1285,6 +1381,33 @@ describe("CodexRunner", () => {
     server.notify("turn/started", { threadId: "codex-thread", turn: { id: "next" } });
     expect(signal?.aborted).toBe(true);
     expect(await pending.answer).toMatchObject({ result: { success: false } });
+    await runner.stop();
+  });
+
+  it.each(["auto", "bypassPermissions"] as const)("keeps question images in the main turn in %s", async permissionMode => {
+    const { server, runner, tools } = setup({ thread: { permissionMode } });
+    const action = tool("ask_user", { shape: { image: z.unknown().optional(), options: z.array(z.unknown()).optional() } });
+    const share = tool("share_outcome", { shape: { image: z.unknown().optional(), experience: z.unknown() } });
+    tools.push(action, share);
+    server.handle("turn/start", () => ({ turn: { id: "current" } }));
+    runner.send({ text: "work", images: [] }, "msg");
+    await tick();
+    const call = (args: object, patch = {}) => server.request("item/tool/call", {
+      threadId: "codex-thread", turnId: "current", callId: "ask", namespace: "nimis", tool: "ask_user", arguments: args, ...patch,
+    }).answer;
+    const image = { source: "tool", number: 1, alt: "Ship" };
+    for (const illustrated of [{ image }, { options: [{}, { image }] }]) {
+      for (const patch of [{ threadId: "child" }, { turnId: "old" }])
+        expect(await call(illustrated, patch)).toMatchObject({ result: { success: false } });
+      expect(await call(illustrated)).toMatchObject({ result: { success: true } });
+    }
+    expect(await call({ options: [{}] }, { threadId: "child" })).toMatchObject({ result: { success: true } });
+    expect(action.run).toHaveBeenCalledTimes(3);
+    const demo = { image, experience: { kind: "demo" } };
+    for (const patch of [{ threadId: "child" }, { turnId: "old" }])
+      expect(await call(demo, { tool: "share_outcome", ...patch })).toMatchObject({ result: { success: false } });
+    expect(await call(demo, { tool: "share_outcome" })).toMatchObject({ result: { success: true } });
+    expect(share.run).toHaveBeenCalledOnce();
     await runner.stop();
   });
 
@@ -1322,6 +1445,42 @@ describe("CodexRunner", () => {
     expect(await server.request("item/tool/call", { ...call, callId: "late" }).answer).toMatchObject({ result: { success: false } });
     expect(tools[1].run).toHaveBeenCalledTimes(1);
     await runner.stop();
+  });
+
+  it("shares Plan results only for the live main agent and asks on other targets and paid watches", async () => {
+    const t = await makeProject();
+    const { id } = await t.backend.createThread({ projectId: t.project.id, prompt: "review", workspace: "local", permissionMode: "plan" });
+    await waitFor(() => t.statusOf(id) === "idle", "review ready");
+    const { server, runner, approvals } = setup({ thread: { id, permissionMode: "plan" }, nimis: nimisMcp(t.backend, id),
+      approve: async () => ({ allow: false, message: "Denied" }) });
+    server.handle("turn/start", () => ({ turn: { id: "current" } }));
+    runner.send({ text: "review", images: [] }, "msg");
+    await tick();
+    let seq = 0;
+    const call = async (tool: string, args: object, patch = {}) => (await server.request("item/tool/call", {
+      threadId: "codex-thread", turnId: "current", namespace: "nimis", tool, arguments: args, callId: String(++seq), ...patch,
+    }).answer).result;
+    const outcome = { title: "Export", text: "CSV.", choices: ["Add CSV"] };
+    for (const title of ["Export", "Import"]) expect(await call("share_outcome", { ...outcome, title })).toMatchObject({ success: true });
+    expect(await call("edit_checklist", { add: ["Investigate"] })).toMatchObject({ success: true });
+    expect(await call("rename_thread", { threadId: id, title: "Review" })).toMatchObject({ success: true });
+    expect(await call("share_outcome", { ...outcome, threadId: "other" })).toMatchObject({ success: false });
+    expect(await call("edit_checklist", { add: ["Mixed"], threadId: "other" })).toMatchObject({ success: false });
+    expect(await call("unwatch_thread", { checks: "main", followPr: "acme/app#7" })).toMatchObject({ success: false });
+    expect(approvals).toEqual([]);
+    for (const patch of [{ threadId: "child" }, { turnId: "stale" }])
+      expect(await call("share_outcome", { ...outcome, title: "Late" }, patch)).toMatchObject({ success: false });
+    expect(await call("rename_thread", { threadId: "other", title: "Other" })).toMatchObject({ success: false });
+    const watch = { threadId: "other", events: ["finished"], followPr: "acme/app#7", userRequested: true };
+    expect(await call("watch_thread", watch)).toMatchObject({ success: false });
+    expect(await call("watch_thread", { ...watch, checks: "main" })).toMatchObject({ success: false });
+    expect(approvals.map(a => a.name)).toEqual(["share_outcome", "share_outcome", "rename_thread", "watch_thread", "watch_thread"].map(n => "mcp__nimis__" + n));
+    expect(approvals.every(a => a.userOnly)).toBe(true);
+    expect(t.store.dashboard.open({ threadId: id })).toHaveLength(2);
+    expect(t.backend.listChecklist(id)).toMatchObject([{ text: "Investigate" }]);
+    expect(t.thread(id)?.title).toBe("Review");
+    await runner.stop();
+    await t.backend.shutdown();
   });
 
   it("runs nimis's tools, asking first for one that changes things", async () => {
@@ -2238,6 +2397,40 @@ describe("a Codex thread in the backend", () => {
     await runner.stop();
   });
 
+  it("adds a note while a command runs, but not outside a turn", async () => {
+    const note = vi.fn((): string | undefined => "A message waits.");
+    const { server, runner } = setup({ note });
+    server.handle("turn/start", () => ({ turn: { id: "turn-a" } }));
+    server.handle("thread/inject_items", () => ({}));
+    runner.checkNotes();
+    runner.send({ text: "hi", images: [] }, "m1");
+    runner.checkNotes();
+    await waitFor(() => server.count("turn/start") === 1, "the turn");
+    expect(note).not.toHaveBeenCalled();
+    const threadId = "codex-thread";
+    server.notify("turn/started", { threadId, turn: { id: "turn-a" } });
+    server.notify("item/started", { threadId, turnId: "turn-a", item: { type: "commandExecution", id: "c1", command: "gh pr checks 1 --watch", status: "inProgress" } });
+    await tick();
+    expect(server.count("thread/inject_items")).toBe(0);
+    runner.checkNotes();
+    expect(server.last("thread/inject_items")).toEqual({ threadId, items: [{ type: "message", role: "user", content: [{ type: "input_text", text: "A message waits." }] }] });
+    // Neither a new turn nor an end to the command.
+    expect(["turn/steer", "turn/interrupt", "thread/backgroundTerminals/terminate"].map((method) => server.count(method))).toEqual([0, 0, 0]);
+    server.notify("turn/completed", { threadId, turn: { id: "turn-a", status: "completed" } });
+    await tick();
+    const before = note.mock.calls.length;
+    runner.checkNotes();
+    expect(note).toHaveBeenCalledTimes(before);
+    // Nor while it compacts, which would lose it.
+    runner.send({ text: "/compact", images: [], compact: true }, "c1");
+    await waitFor(() => server.count("thread/compact/start") === 1, "the compaction");
+    server.notify("turn/started", { threadId, turn: { id: "turn-b" } });
+    await tick();
+    runner.checkNotes();
+    expect(note).toHaveBeenCalledTimes(before);
+    await runner.stop();
+  });
+
   it("steers only explicit user denial reasons into the requesting turn without holding up declines", async () => {
     const server = new FakeCodexServer();
     server.handle("turn/start", () => ({ turn: { id: "turn-a" } }));
@@ -2285,6 +2478,50 @@ describe("a Codex thread in the backend", () => {
     const steer = () => nimisMcp(t.backend, caller.id).call("send_message", { threadId: id, text: "correction", delivery: "steer" });
     return { ...t, id, steer, caller };
   }
+
+  it("keeps a retried steer’s previews out of an intervening provider turn and excludes late results", async () => {
+    const server = new FakeCodexServer();
+    const threadId = "codex-thread";
+    server.handle("turn/start", () => ({ turn: { id: "first" } }));
+    server.handle("turn/steer", () => { throw new Error("No active turn."); });
+    const { backend, id } = await steeringPeers(server);
+    const data = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGO4c+cOAAWAAr+nwcFpAAAAAElFTkSuQmCC";
+    const screenshot = (turnId: string) => server.notify("item/completed", { threadId, turnId, item: {
+      type: "mcpToolCall", id: "shot-" + turnId, result: { content: [{ type: "image", mimeType: "image/png", data }] },
+    } });
+    server.notify("turn/started", { threadId, turn: { id: "first" } });
+    server.notify("item/started", { threadId, item: { type: "userMessage", id: "u", clientId: server.last("turn/start")!.clientUserMessageId } });
+    backend.sendUserMessage(id, "Compare", [{ kind: "upload", name: "original.png", mediaType: "image/png", data }]);
+    await backend.sendQueuedMessage(backend.getQueue(id).items[0].id, "steer");
+    await waitFor(() => server.count("turn/steer") === 1, "steer");
+    let release!: () => void;
+    server.handle("thread/backgroundTerminals/list", () => new Promise(resolve => {
+      release = () => resolve({ data: [], nextCursor: null });
+    }));
+    server.notify("turn/completed", { threadId, turn: { id: "first", status: "completed" } });
+    await tick();
+    server.notify("turn/started", { threadId, turn: { id: "own" } });
+    screenshot("own");
+    server.handle("thread/backgroundTerminals/list", () => ({ data: [], nextCursor: null }));
+    release();
+    await tick();
+    expect(() => backend.questionImage(id, "attachment", 1)).toThrow(/active turn/);
+    server.handle("turn/start", () => ({ turn: { id: "retry" } }));
+    server.notify("turn/completed", { threadId, turn: { id: "own", status: "completed" } });
+    await waitFor(() => server.count("turn/start") === 2, "retried steer");
+    // Requests are counted synchronously. Previews wait for the matching server response.
+    await tick();
+    server.notify("turn/started", { threadId, turn: { id: "retry" } });
+    expect(backend.toolImage(id, backend.questionImage(id, "attachment", 1))).toBe("data:image/png;base64," + data);
+    screenshot("first");
+    expect(() => backend.questionImage(id, "tool", 1)).toThrow(/No saved image/);
+    screenshot("retry");
+    expect(backend.questionImage(id, "tool", 1)).toBe(backend.questionImage(id, "attachment", 1));
+    server.notify("turn/started", { threadId, turn: { id: "replacement" } });
+    for (const source of ["attachment", "tool"] as const)
+      expect(() => backend.questionImage(id, source, 1)).toThrow(/active turn/);
+    backend.shutdown();
+  });
 
   it("doesn't pass on a watching thread's denial reason as the user's message", async () => {
     const server = new FakeCodexServer();
@@ -2600,7 +2837,7 @@ describe("a Codex thread in the backend", () => {
     expect(await details("current_thread")).not.toHaveProperty("activeSettings");
     backend.sendMessage(id, "again");
     await waitFor(() => server.count("turn/start") === 2, "next turn");
-    expect(server.last("turn/start")).toMatchObject({ model: "gpt-6-sol", effort: "high", permissions: checkConfig(server.last("thread/start")!) });
+    expect(server.last("turn/start")).toMatchObject({ model: "gpt-6-sol", effort: "high", permissions: checkConfig(server.last("thread/start")!, { [backend["accounts"].guarded()]: "deny" }) });
     server.notify("turn/started", { threadId: "codex-thread", turn: { id: "second" } });
     expect(published()).toEqual(current());
     answer();

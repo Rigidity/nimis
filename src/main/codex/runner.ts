@@ -1,4 +1,4 @@
-import { RELAUNCH_TOOL, strictAction } from "../mcp";
+import { planWithoutApproval, RELAUNCH_TOOL, strictAction } from "../mcp";
 import { scheduleRequestSchema } from "../scheduleTools";
 // Runs a thread's Codex session through Codex's app server (`codex app-server`), one server process
 // per thread, signed in the way the user's Codex CLI is.
@@ -6,6 +6,7 @@ import { scheduleRequestSchema } from "../scheduleTools";
 import { answers, parseForm } from "@shared/elicitation";
 import { plainNames } from "@shared/plainNames";
 import { isOrdinary } from "@shared/privacy";
+import { DashboardImages } from "./dashboardImages";
 import { BackgroundTerminals } from "./terminals";
 import { homedir } from "node:os";
 import { createHash, randomBytes } from "node:crypto";
@@ -19,6 +20,8 @@ import { git } from "../git";
 import { NIMIS_NOTE } from "../prActivity";
 import type { Transcript } from "../resume";
 import { type AgentEvent, type AgentInput, type AgentRunner, type AgentToolResult, type ApprovalDecision, type InterruptOptions, type RunnerHooks, type SessionThread, sessionServers, type ToolServer, sessionPrompt, needsCurrentTurn } from "../runner";
+import { type AccountLogin, accountEnv } from "../accounts";
+import { confirmCodexAccount } from "./account";
 import { CodexEvents, codexItemKey, codexInput, codexText, isObj, type Json, mcpName, initialLimitReport, shellCommand, toolBlock } from "./events";
 import { CodexConnection, CodexRpcError, processTransport, supportsProfile, type TransportFactory } from "./rpc";
 
@@ -30,11 +33,22 @@ const PLAN_UNAVAILABLE = "Codex couldn't confirm read-only Plan mode. Update Cod
 // Codex rejects profiles without a default sandbox when it reloads a session's config, which fails
 // every turn once config.toml changes. The sandbox each session and turn asks for wins over this one.
 // A default_permissions here would drop the user's own sandbox_workspace_write folders from Auto.
-function planConfig(name: string) {
-  const auth = join(process.env.CODEX_HOME || join(homedir(), ".codex"), "auth.json");
+function planConfig(name: string, hooks: Pick<RunnerHooks, "account" | "accountsRoot">) {
   return {
-    [`permissions.${name}`]: { filesystem: { ":root": "read", [auth]: "deny" }, network: { enabled: true } },
+    [`permissions.${name}`]: { filesystem: { ":root": "read", ...hiddenSignIns(hooks.accountsRoot, hooks.account) }, network: { enabled: true } },
     sandbox_mode: "read-only",
+  };
+}
+
+/**
+ * What a sandbox that hides sign-ins is told: the existing sign-in's file, and every added account's
+ * folder. A thread in Plan mode still reads its own account's, `own`, which has its skills. The most specific path wins.
+ */
+export function hiddenSignIns(accountsRoot: string | undefined, own?: AccountLogin): Record<string, "read" | "deny"> {
+  return {
+    [join(process.env.CODEX_HOME || join(homedir(), ".codex"), "auth.json")]: "deny",
+    ...(accountsRoot && { [accountsRoot]: "deny" }),
+    ...(own && { [own.home]: "read", [join(own.home, "auth.json")]: "deny" }),
   };
 }
 
@@ -142,6 +156,9 @@ export class CodexRunner implements AgentRunner {
   /** The running turn's id, or "" between asking for a turn and Codex saying it started. */
   private turnId: string | null = null;
   private startingInput?: string;
+  private previewTurn?: string;
+  private dashboardImages = new DashboardImages();
+  private pathOnlyViews = false;
   private queue: Queued[] = [];
   private stopped = false;
   private exited = false;
@@ -206,7 +223,7 @@ export class CodexRunner implements AgentRunner {
     this.exitedPromise = new Promise((resolve) => (this.resolveExited = resolve));
     let conn: CodexConnection;
     try {
-      conn = new CodexConnection(transport(thread.cwd, hooks.track, undefined, hooks.env));
+      conn = new CodexConnection(transport(thread.cwd, hooks.track, undefined, { ...hooks.env, ...accountEnv(hooks.account) }));
     } catch (err) {
       // No Codex to run: the session ends at once, saying why.
       this.ready = Promise.resolve(null);
@@ -226,6 +243,7 @@ export class CodexRunner implements AgentRunner {
 
   private async start(conn: CodexConnection): Promise<string> {
     const server = await conn.initialize();
+    await confirmCodexAccount(conn, server, this.hooks.account, this.thread.cwd);
     // Older servers can silently ignore turn/start's permissions field and keep the previous
     // turn's sandbox. Only offer Plan on versions supporting the tested profile behavior.
     this.planProfile = supportsProfile(server, "plan") ? `nimis_plan_${randomBytes(16).toString("hex")}` : null;
@@ -240,7 +258,7 @@ export class CodexRunner implements AgentRunner {
       approvalPolicy: policy.approvalPolicy,
       ...(policy.permissions ? { permissions: policy.permissions } : { sandbox: policy.sandbox }),
       // A later turn can switch to Plan without restarting the server.
-      config: { "features.default_mode_request_user_input": true, ...(this.planProfile && planConfig(this.planProfile)) },
+      config: { "features.default_mode_request_user_input": true, ...(this.planProfile && planConfig(this.planProfile, this.hooks)) },
       developerInstructions: instructions,
     };
     // A resumed or forked Codex session keeps its original tools and ignores any others it's given.
@@ -253,6 +271,7 @@ export class CodexRunner implements AgentRunner {
     const resume = this.thread.sessionId && !refresh;
     const fork = this.thread.sessionId || refresh ? null : forkedFrom;
     let result: Json;
+    this.pathOnlyViews = !!(resume || fork); // Only thread/start accepts experimentalRawEvents.
     if (resume) {
       result = await conn.request<Json>("thread/resume", { threadId: this.thread.sessionId, ...common });
     } else if (fork) {
@@ -263,7 +282,7 @@ export class CodexRunner implements AgentRunner {
         throw new Error(`Could not fork this turn. Check that Codex is up to date and still has the original session. ${error instanceof Error ? error.message : error}`);
       }
     } else {
-      result = await conn.request<Json>("thread/start", { ...common, dynamicTools: tools });
+      result = await conn.request<Json>("thread/start", { ...common, dynamicTools: tools, experimentalRawEvents: true });
     }
     const thread = isObj(result) && isObj(result.thread) ? result.thread : {};
     if (fork) checkFork(result, fork, common.cwd);
@@ -300,6 +319,10 @@ export class CodexRunner implements AgentRunner {
 
   private get liveTurn(): boolean {
     return !!this.turnId && !!this.threadId && !!this.conn && !this.stopped && !this.held && !this.interruptPending.length;
+  }
+
+  get previewInput(): string | null {
+    return this.liveTurn && this.turnId === this.previewTurn ? this.startingInput ?? null : null;
   }
 
   get canSteer(): boolean {
@@ -363,6 +386,7 @@ export class CodexRunner implements AgentRunner {
     if (!item) return;
     this.turnId = "";
     this.startingInput = item.uuid;
+    this.previewTurn = undefined;
     this.turnMode = this.mode;
     const threadId = this.threadId;
     const policy = codexPolicy(this.mode, this.writableRoots, this.planProfile ?? null);
@@ -381,6 +405,11 @@ export class CodexRunner implements AgentRunner {
       approvalPolicy: policy.approvalPolicy,
       ...(policy.permissions ? { permissions: policy.permissions } : { sandboxPolicy: policy.sandboxPolicy }),
       cwd: this.thread.cwd,
+    }, result => {
+      // Bind in wire order. The first tool can arrive in the same chunk,
+      // before the promise continuation runs. A replacement turn has no claim.
+      if (this.startingInput === item.uuid && isObj(result) && isObj(result.turn) && typeof result.turn.id === "string")
+        this.previewTurn = result.turn.id;
     });
     const request = compact ? conn.request("thread/compact/start", { threadId }) : start();
     request.then(
@@ -418,7 +447,10 @@ export class CodexRunner implements AgentRunner {
   private turnStarted(turnId: string): void {
     // A backend confirmation can outlive provider approval. Invalidate it
     // even if the next turn starts before completion of the previous one.
-    if (this.turnId !== turnId) for (const call of this.turnBoundCalls) call.abort();
+    if (this.turnId !== turnId) {
+      this.dashboardImages = new DashboardImages();
+      for (const call of this.turnBoundCalls) call.abort();
+    }
     this.turnId = turnId;
     if (!this.interruptPending.length || !this.threadId || !this.conn) return;
     this.interruptedFormTurn = turnId;
@@ -534,6 +566,7 @@ export class CodexRunner implements AgentRunner {
 
   private exit(error: Error | null): void {
     if (this.exited) return;
+    this.flushImageRecords();
     this.exited = true;
     this.finishInterrupt();
     this.terminals?.close();
@@ -568,12 +601,64 @@ export class CodexRunner implements AgentRunner {
     void this.conn?.request("thread/inject_items", { threadId: this.threadId, items }).catch(() => {});
   }
 
-  private emitAll(events: AgentEvent[]): void {
-    for (const event of events) this.emit(event);
+  checkNotes(): void {
+    if (this.liveTurn && this.events.compactRequested === null) this.addNote();
   }
 
-  private onNotification(method: string, params: unknown): void {
+  private imageReads = new Set<Promise<void>>();
+  private imageRecords: Extract<AgentEvent, { type: "record" }>[] = [];
+
+  /** Never let an image result overtake the final reply. A forced end keeps the
+   * original path-only records, even if a volume hasn't answered. */
+  private flushImageRecords() {
+    this.imageReads.clear();
+    for (const event of this.imageRecords.splice(0)) this.emit(event);
+  }
+
+  private emitAll(events: AgentEvent[]): void {
+    for (const event of events) {
+      // A queued reply would clear the next partial. Numbered screenshots and
+      // requests must see the preceding history immediately, even on slow disks.
+      if (this.imageReads.size && (event.type === "turn-start" ||
+          (event.type === "stream-start" && event.text && this.imageRecords.some(e => e.event.kind === "reply")) ||
+          (event.type === "record" && (event.event.kind === "turn-end" ||
+            (event.event.kind === "tool-results" && event.event.results.some(r => r.images?.length)) || this.imageRecords.length >= 64)))) this.flushImageRecords();
+      if (event.type === "record") {
+        // Bound completed copies too, while waiting for a slower read.
+        if (event.viewedImage && event.event.kind === "tool-results" &&
+            this.imageRecords.filter(e => e.viewedImage).length < 4) {
+          const read = this.hooks.readViewedImage?.(event.viewedImage);
+          if (read) {
+            const result = event.event.results[0];
+            let timeout: NodeJS.Timeout;
+            const limit = new Promise<null>(resolve => { timeout = setTimeout(() => resolve(null), 2000); });
+            const done = Promise.race([read, limit]).catch(() => null).then(image => {
+              clearTimeout(timeout);
+              if (!this.imageReads.delete(done)) return;
+              if (image) result.images = [image];
+              if (!this.imageReads.size) this.flushImageRecords();
+            });
+            this.imageReads.add(done);
+            // A user's local copy mustn't become an agent's numbered question preview.
+            event.lateImages = true;
+          }
+        }
+        if (this.imageReads.size) {
+          this.imageRecords.push(event);
+          continue;
+        }
+      }
+      this.emit(event);
+    }
+  }
+
+  private onNotification(method: string, params: unknown, replay = false): void {
     if (this.stopped || this.exited) return;
+    if (method === "rawResponseItem/completed") {
+      if (this.hooks.previewToolImage && this.previewInput && isObj(params) && params.threadId === this.threadId && params.turnId === this.turnId)
+        this.dashboardImages.accept(params.item, this.hooks.previewToolImage);
+      return;
+    }
     if (this.threadId && isObj(params) && typeof params.threadId === "string" && params.threadId !== this.threadId) this.hadSubagents = true;
     // A provider-initiated turn can start during the final read. Keep its
     // messages together so it cannot reset the previous turn's answers.
@@ -586,7 +671,7 @@ export class CodexRunner implements AgentRunner {
           if (params.turn.id === this.deferredTurnId) this.deferredTurnId = null;
         }
       }
-      this.deferredTraffic.push(() => this.onNotification(method, params));
+      this.deferredTraffic.push(() => this.onNotification(method, params, true));
       return;
     }
     if (method === "turn/started" && isObj(params) && isObj(params.turn) && typeof params.turn.id === "string" && params.threadId === this.threadId) {
@@ -619,7 +704,7 @@ export class CodexRunner implements AgentRunner {
         this.emit({ type: "turn-settings" });
       }
       this.finalRead = this.terminals?.refresh(true);
-      void Promise.all([this.steered(), this.finalRead]).then(() => {
+      void Promise.all([this.steered(), this.finalRead, ...this.imageReads]).then(() => {
         if (this.held === params) this.endHeld();
       });
       return;
@@ -627,7 +712,24 @@ export class CodexRunner implements AgentRunner {
     if (method === "item/started" && isObj(params) && params.threadId === this.threadId &&
         isObj(params.item) && params.item.type === "commandExecution") this.terminals?.commandStarted();
     if (isObj(params) && (method === "item/started" || method === "item/completed" || method === "turn/started" || method === "turn/completed")) {
-      this.emitInOrder(params.threadId, () => this.events.notification(method, params));
+      // A replay may predate opt-in. Keep its ordinary Read reference only.
+      const capture = !replay && !this.held && params.threadId === this.threadId && params.turnId === this.turnId;
+      this.emitInOrder(params.threadId, () => {
+        const events = this.events.notification(method, params, capture);
+        // Never substitute a later screenshot for a missing direct view or
+        // count nested screenshots that the wrapper may not have forwarded.
+        const nested = isObj(params.item) && typeof params.item.id === "string" && params.item.id.startsWith("exec-");
+        if (capture && (nested || this.pathOnlyViews)) {
+          for (const event of events) {
+            if (event.type !== "record" || event.event.kind !== "tool-results") continue;
+            if (nested) event.lateImages = true;
+            const missing = nested ? !this.dashboardImages.hasWrapper : this.pathOnlyViews;
+            if (missing && (event.viewedImage || (nested && event.event.results.some(r => r.images?.length))))
+              this.hooks.previewToolImage?.(null);
+          }
+        }
+        return events;
+      });
     } else this.emitAll(this.events.notification(method, params));
   }
 
@@ -663,17 +765,25 @@ export class CodexRunner implements AgentRunner {
       && (params.turn.status !== "completed" || params.turn.id === this.interruptedFormTurn) ? this.startingInput : undefined;
     if (unreadInput) this.events.closeWithTurn(unreadInput);
     this.startingInput = undefined;
-    const refused = this.refused.splice(0);
+    const refused = this.refused.splice(0).filter(r => {
+      // Stop discards even an automated notice. Keep its receipt so it stays stopped.
+      if (r.interrupts !== this.interrupts || !r.input.onSteerRefused) return true;
+      this.events.closeWithTurn(r.uuid);
+      r.input.onSteerRefused();
+      return false;
+    });
     const unread: Queued[] = [];
     // Codex reports a message as it adds it to the conversation, so one an interrupted turn didn't report was dropped.
     // Without an interrupt there's no telling.
     const interrupted = isObj(params.turn) && params.turn.status === "interrupted";
     const discarded: string[] = [];
     for (const a of this.accepted.splice(0)) {
-      if (this.keepUnread && a.interrupts === this.interrupts && !this.events.hasRead(a.uuid)) unread.push({ input: a.input, uuid: a.uuid });
+      const retry = this.keepUnread && a.interrupts === this.interrupts && !this.events.hasRead(a.uuid);
+      if (retry && !a.input.onSteerRefused) unread.push({ input: a.input, uuid: a.uuid });
       else {
         if (interrupted && !this.events.hasRead(a.uuid)) discarded.push(a.uuid);
         this.events.closeWithTurn(a.uuid);
+        if (retry) a.input.onSteerRefused?.();
       }
     }
     this.keepUnread = false;
@@ -732,6 +842,8 @@ export class CodexRunner implements AgentRunner {
         });
       });
     }
+    // Registration of a child's tool call (e.g. request_slot) precedes its dispatch.
+    if (this.imageReads.size) this.flushImageRecords();
     switch (method) {
       case "item/commandExecution/requestApproval":
         return this.approve(requestId, p, "Bash", { command: shellCommand(String(p.command ?? "")) }).then((d) => ({ decision: d.allow ? "accept" : "decline" }));
@@ -890,7 +1002,9 @@ export class CodexRunner implements AgentRunner {
     const fullName = mcpName(server.name, tool.name);
     // Plan asks before mutating tools. Auto and Bypass skip routine prompts.
     // Relaunch has its own policy after preparation, including in Plan.
-    if (fullName !== RELAUNCH_TOOL && !tool.readOnly && this.mode === "plan") {
+    const personal = this.liveTurn && p.threadId === this.threadId && p.turnId === this.turnId
+      && planWithoutApproval(this.thread.id, fullName, args);
+    if (fullName !== RELAUNCH_TOOL && !tool.readOnly && this.mode === "plan" && !personal) {
       const decision = await this.approve(requestId, { itemId: p.callId, threadId: p.threadId }, fullName, args);
       if (!decision.allow) return failed(decision.message);
       if (stale(args) || stale(decision.input)) return failed("The turn changed during approval.");
@@ -991,12 +1105,12 @@ export function checkFork(result: Json, fork: { sessionId: string; codexTurnId?:
 }
 
 /** Asks a short-lived app server, bounding all of it, initialization included. */
-async function briefly<T>(cwd: string, transport: TransportFactory, timeoutMs: number, use: (conn: CodexConnection) => Promise<T>): Promise<T> {
-  const conn = new CodexConnection(transport(cwd));
+async function briefly<T>(cwd: string, transport: TransportFactory, timeoutMs: number, use: (conn: CodexConnection, server: Json) => Promise<T>, home?: string): Promise<T> {
+  const conn = new CodexConnection(home ? transport(cwd, undefined, undefined, accountEnv({ provider: "codex", home })) : transport(cwd));
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {
     const timedOut = new Promise<never>((_, reject) => (timer = setTimeout(() => reject(new Error("Codex took too long.")), timeoutMs)));
-    return await Promise.race([conn.initialize().then(() => use(conn)), timedOut]);
+    return await Promise.race([conn.initialize().then((server) => use(conn, server)), timedOut]);
   } finally {
     clearTimeout(timer);
     await conn.close().catch(() => {});
@@ -1004,9 +1118,12 @@ async function briefly<T>(cwd: string, transport: TransportFactory, timeoutMs: n
 }
 
 /** Copies a session, up to the end of one of its turns, into a new one to resume later. Returns its id. */
-export async function forkCodexSession(cwd: string, fork: { sessionId: string; codexTurnId?: string }, transport: TransportFactory = processTransport, timeoutMs = 60_000): Promise<string> {
+export async function forkCodexSession(cwd: string, fork: { sessionId: string; codexTurnId?: string }, transport: TransportFactory = processTransport, timeoutMs = 60_000, login?: AccountLogin): Promise<string> {
   if (!fork.codexTurnId) throw new Error("This reply has no recorded Codex turn.");
-  const result = await briefly(cwd, transport, timeoutMs, (conn) => conn.request<Json>("thread/fork", { threadId: fork.sessionId, lastTurnId: fork.codexTurnId, cwd }));
+  const result = await briefly(cwd, transport, timeoutMs, async (conn, server) => {
+    await confirmCodexAccount(conn, server, login, cwd);
+    return conn.request<Json>("thread/fork", { threadId: fork.sessionId, lastTurnId: fork.codexTurnId, cwd });
+  }, login?.home);
   checkFork(result, fork, cwd);
   const { id } = result.thread as Json;
   if (typeof id !== "string") throw new Error("Codex started a session without an id.");
@@ -1014,9 +1131,9 @@ export async function forkCodexSession(cwd: string, fork: { sessionId: string; c
 }
 
 /** What the session received, or nothing if it can't be read. */
-export async function readCodexTranscript(threadId: string, cwd: string, transport: TransportFactory = processTransport, timeoutMs = 15_000): Promise<Transcript> {
+export async function readCodexTranscript(threadId: string, cwd: string, transport: TransportFactory = processTransport, timeoutMs = 15_000, home?: string): Promise<Transcript> {
   try {
-    return await briefly(cwd, transport, timeoutMs, (conn) => codexHistory(conn, threadId));
+    return await briefly(cwd, transport, timeoutMs, (conn) => codexHistory(conn, threadId), home);
   } catch {
     return { received: new Set(), compactedAt: null };
   }

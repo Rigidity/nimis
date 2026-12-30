@@ -19,12 +19,14 @@ import { MessageResponse } from "@/components/ai-elements/message";
 import { Callout } from "./Callout";
 import { cn } from "@/lib/utils";
 import { count } from "./activity";
-import { type LocalImage as LoadedImage, watchLocalImage } from "./localImages";
+import { type LocalImage as LoadedImage, useImageRetry, watchLocalImage } from "./localImages";
 import { ReplyQuote, TextWithRefs } from "./MessageRefs";
 import { useNearby } from "./useNearby";
 import { ImageLightbox, sizeChatImage } from "./ToolImages";
 import { base64Blob } from "./attachmentFiles";
 import { type FilePreview, FilePreviewDialog } from "./FilePreview";
+import { machineOf } from "./pairedApi";
+import { isPaired } from "./pairedId";
 import { showError } from "./errors";
 import {
   CHECKS_LABEL,
@@ -40,7 +42,7 @@ import {
   linkGroups,
   MAX_ROW_PILLS,
   linkTooltip,
-  NO_JIRA_SITE,
+  noJiraSite,
   prStatus,
   REVIEW_LABEL,
   rowLinks,
@@ -57,7 +59,7 @@ import {
  * What links in a thread's view are shown relative to: its project's GitHub repository, the thread's
  * links, and the Jira sites whose ticket URLs show as chips (see jiraSites).
  */
-export const LinksContext = createContext<{ repo: string | null; links: ThreadLink[]; jiraSites: string[]; threadId?: string; loadRemoteImages?: boolean; paired?: boolean }>({ repo: null, links: [], jiraSites: [] });
+export const LinksContext = createContext<{ repo: string | null; links: ThreadLink[]; jiraSites: string[]; threadId?: string; loadRemoteImages?: boolean; /** Only on the simpler page for an older linked computer. Elsewhere, `machineOf` tells. */ paired?: boolean }>({ repo: null, links: [], jiraSites: [] });
 
 /** The icon and colour for each GitHub state GitHub shows its own way; Jira states and the rest use the kind's icon. */
 const STATE_ICON: Partial<Record<`${Exclude<LinkKind, "jira">}:${GitHubState}`, { icon: LucideIcon; className: string }>> = {
@@ -117,7 +119,7 @@ const copyLink = (url: string) =>
   );
 
 /** A link in the thread header: opens in the browser on click, with a menu for the rest. */
-function LinkChip({ link, repo }: { link: ThreadLink; repo: string | null }) {
+function LinkChip({ link, repo, locked }: { link: ThreadLink; repo: string | null; locked: boolean }) {
   const ref = shortRef(link.ref, repo);
   const pr = prStatus(link);
   const body = (
@@ -151,7 +153,7 @@ function LinkChip({ link, repo }: { link: ThreadLink; repo: string | null }) {
             </span>
           )}
         </TooltipTrigger>
-        <TooltipContent className="max-w-80 whitespace-pre-line">{linkTooltip(link).join("\n")}</TooltipContent>
+        <TooltipContent className="max-w-80 whitespace-pre-line">{linkTooltip(link, machineOf(link.threadId)).join("\n")}</TooltipContent>
       </Tooltip>
       <DropdownMenu>
         <DropdownMenuTrigger asChild>
@@ -179,29 +181,30 @@ function LinkChip({ link, repo }: { link: ThreadLink; repo: string | null }) {
           </DropdownMenuItem>
           <DropdownMenuSeparator />
           {link.role === "reviewing" ? (
-            <DropdownMenuItem onSelect={() => void setRole("implementing")}>
+            <DropdownMenuItem disabled={locked} onSelect={() => void setRole("implementing")}>
               <Hammer /> Mark as implementing
             </DropdownMenuItem>
           ) : (
-            <DropdownMenuItem onSelect={() => void setRole("reviewing")}>
+            <DropdownMenuItem disabled={locked} onSelect={() => void setRole("reviewing")}>
               <Eye /> Mark as reviewing
             </DropdownMenuItem>
           )}
           {link.kind === "github-pr" && link.role === "implementing" && (
             <>
               <DropdownMenuCheckboxItem
+                disabled={locked}
                 checked={!link.conflictResolution?.paused}
                 onCheckedChange={(on) => window.nimis.setConflictResolution(link.threadId, link.id, on).catch(showError)}
               >
                 <span>
                   Resolve base conflicts
                   <span className="block text-xs text-muted-foreground">
-                    {conflictNote(link.conflictResolution)}
+                    {conflictNote(link.conflictResolution, machineOf(link.threadId))}
                   </span>
                 </span>
               </DropdownMenuCheckboxItem>
               {link.conflictResolution?.blocked && !link.conflictResolution.paused && link.conflictResolution.attempts < 3 && (
-                <DropdownMenuItem onSelect={() => void window.nimis.setConflictResolution(link.threadId, link.id, true).catch(showError)}>
+                <DropdownMenuItem disabled={locked} onSelect={() => void window.nimis.setConflictResolution(link.threadId, link.id, true).catch(showError)}>
                   Allow a paid retry when eligible
                 </DropdownMenuItem>
               )}
@@ -209,6 +212,7 @@ function LinkChip({ link, repo }: { link: ThreadLink; repo: string | null }) {
           )}
           {link.kind === "github-pr" && link.role === "reviewing" && link.state !== "merged" && (
             <DropdownMenuCheckboxItem
+              disabled={locked}
               checked={link.reviewHead !== undefined}
               onCheckedChange={(on) => window.nimis.setAutoReview(link.threadId, link.id, on).catch(showError)}
             >
@@ -218,7 +222,7 @@ function LinkChip({ link, repo }: { link: ThreadLink; repo: string | null }) {
               </span>
             </DropdownMenuCheckboxItem>
           )}
-          <DropdownMenuItem variant="destructive" onSelect={() => window.nimis.removeLink(link.threadId, link.id).catch(showError)}>
+          <DropdownMenuItem variant="destructive" disabled={locked} onSelect={() => window.nimis.removeLink(link.threadId, link.id).catch(showError)}>
             <X /> Remove link
           </DropdownMenuItem>
         </DropdownMenuContent>
@@ -228,7 +232,7 @@ function LinkChip({ link, repo }: { link: ThreadLink; repo: string | null }) {
 }
 
 /** Links an issue, PR or ticket to the thread by URL or ref, from a field the "+" opens. */
-function AddLink({ threadId }: { threadId: string }) {
+function AddLink({ threadId, locked }: { threadId: string; locked: boolean }) {
   const [open, setOpen] = useState(false);
   const [value, setValue] = useState("");
   const [adding, setAdding] = useState(false);
@@ -239,7 +243,7 @@ function AddLink({ threadId }: { threadId: string }) {
   };
   const add = async () => {
     const target = value.trim();
-    if (!target || adding) return;
+    if (!target || adding || locked) return;
     setAdding(true);
     try {
       await window.nimis.addLink(threadId, target);
@@ -275,7 +279,7 @@ function AddLink({ threadId }: { threadId: string }) {
   return (
     <Tooltip>
       <TooltipTrigger asChild>
-        <Button variant="ghost" size="icon-sm" className="no-drag touch-target relative size-5.5 text-muted-foreground" aria-label="Link an issue, PR or ticket" onClick={() => setOpen(true)}>
+        <Button variant="ghost" size="icon-sm" className="no-drag touch-target relative size-5.5 text-muted-foreground" aria-label="Link an issue, PR or ticket" disabled={locked} onClick={() => setOpen(true)}>
           <Plus />
         </Button>
       </TooltipTrigger>
@@ -284,14 +288,14 @@ function AddLink({ threadId }: { threadId: string }) {
   );
 }
 
-/** The thread header's links, and the "+" to add one. */
-export function LinkChips({ threadId, links, repo }: { threadId: string; links: ThreadLink[]; repo: string | null }) {
+/** The thread header's links, and the "+" to add one. `locked` while nothing can be done to the thread. */
+export function LinkChips({ threadId, links, repo, locked = false }: { threadId: string; links: ThreadLink[]; repo: string | null; locked?: boolean }) {
   return (
     <span className="flex flex-wrap items-center gap-1 pointer-coarse:gap-1.5">
       {links.map((link) => (
-        <LinkChip key={link.id} link={link} repo={repo} />
+        <LinkChip key={link.id} link={link} repo={repo} locked={locked} />
       ))}
-      <AddLink threadId={threadId} />
+      <AddLink threadId={threadId} locked={locked} />
     </span>
   );
 }
@@ -306,17 +310,17 @@ function RowPrStatus({ link }: { link: ThreadLink }) {
  * A sidebar row's links (not the ones it only reviews; see rowLinks): a pill for each (icon, short
  * ref, and an open PR's checks and review) when there are few and they fit, else a count of each
  * kind, so issues and tickets aren't counted as PRs, with the checks and review of a kind's only PR.
- * Takes the row's spare width.
+ * Takes the row's spare width. `machine` is the linked computer the thread is on, which its links don't say in a row.
  */
-export function RowLinks({ links: all, repo }: { links: ThreadLink[]; repo: string | null }) {
+export function RowLinks({ links: all, repo, machine }: { links: ThreadLink[]; repo: string | null; machine: string | null }) {
   const links = rowLinks(all);
   if (!links.length) return null;
   // A new set of links starts afresh, so its pills are measured once they're on screen.
-  return <FittedLinks key={links.map((l) => `${l.id}:${l.ref}`).join() + repo} links={links} repo={repo} />;
+  return <FittedLinks key={links.map((l) => `${l.id}:${l.ref}`).join() + repo} links={links} repo={repo} machine={machine} />;
 }
 
 /** RowLinks once it has links: tries the pills, and keeps their width to know when they fit again. */
-function FittedLinks({ links, repo }: { links: ThreadLink[]; repo: string | null }) {
+function FittedLinks({ links, repo, machine }: { links: ThreadLink[]; repo: string | null; machine: string | null }) {
   const box = useRef<HTMLSpanElement>(null);
   /** How wide the pills are, measured when they first overflow; null until then. */
   const [pillsWidth, setPillsWidth] = useState<number | null>(null);
@@ -341,8 +345,8 @@ function FittedLinks({ links, repo }: { links: ThreadLink[]; repo: string | null
   return (
     <span ref={box} data-slot="row-links" className="flex min-w-0 flex-1 items-center gap-1 overflow-hidden">
       {pills
-        ? links.map((link) => <RowPill key={link.id} link={link} repo={repo} />)
-        : linkGroups(links).map((group) => <RowGroup key={group.kind} group={group} repo={repo} />)}
+        ? links.map((link) => <RowPill key={link.id} link={link} repo={repo} machine={machine} />)
+        : linkGroups(links).map((group) => <RowGroup key={group.kind} group={group} repo={repo} machine={machine} />)}
     </span>
   );
 }
@@ -357,7 +361,7 @@ const stop = (e: { stopPropagation: () => void }) => e.stopPropagation();
  * A sidebar row's count of one kind of link: "1/2" when only some are done. A lone link opens on
  * click; several list their links on hover (or click, for touch), each opening in the browser.
  */
-function RowGroup({ group, repo }: { group: LinkGroup; repo: string | null }) {
+function RowGroup({ group, repo, machine }: { group: LinkGroup; repo: string | null; machine: string | null }) {
   const [open, setOpen] = useState(false);
   const label = groupLabel(group);
   const body = (
@@ -376,7 +380,7 @@ function RowGroup({ group, repo }: { group: LinkGroup; repo: string | null }) {
         className={cn(className, url && clickable)}
         role={url ? "link" : undefined}
         aria-label={`${label}: ${shortRef(group.lead.ref, repo)}`}
-        title={linkTooltip(group.lead).join("\n")}
+        title={linkTooltip(group.lead, machine).join("\n")}
         onClick={
           url
             ? (e) => {
@@ -429,11 +433,11 @@ function RowGroup({ group, repo }: { group: LinkGroup; repo: string | null }) {
           );
           const row = "flex min-w-0 items-center gap-1.5 rounded-sm px-2 py-1 text-xs";
           return link.url ? (
-            <a key={link.id} href={link.url} target="_blank" rel="noreferrer" title={linkTooltip(link).join("\n")} className={cn(row, "hover:bg-accent hover:text-accent-foreground")} onClick={() => setOpen(false)}>
+            <a key={link.id} href={link.url} target="_blank" rel="noreferrer" title={linkTooltip(link, machine).join("\n")} className={cn(row, "hover:bg-accent hover:text-accent-foreground")} onClick={() => setOpen(false)}>
               {content}
             </a>
           ) : (
-            <span key={link.id} className={row} title={NO_JIRA_SITE}>
+            <span key={link.id} className={row} title={noJiraSite(machine)}>
               {content}
             </span>
           );
@@ -448,7 +452,7 @@ function RowGroup({ group, repo }: { group: LinkGroup; repo: string | null }) {
  * The row is a button, which can't hold an anchor, so the pill opens it with window.open (which the
  * main process hands to the system browser). A link with no URL is a plain pill.
  */
-function RowPill({ link, repo }: { link: ThreadLink; repo: string | null }) {
+function RowPill({ link, repo, machine }: { link: ThreadLink; repo: string | null; machine: string | null }) {
   const url = link.url;
   return (
     <span
@@ -457,7 +461,7 @@ function RowPill({ link, repo }: { link: ThreadLink; repo: string | null }) {
         url && "cursor-pointer hover:border-foreground/25 hover:bg-background hover:text-sidebar-foreground",
       )}
       role={url ? "link" : undefined}
-      title={linkTooltip(link).join("\n")}
+      title={linkTooltip(link, machine).join("\n")}
       onClick={
         url
           ? (e) => {
@@ -476,13 +480,14 @@ function RowPill({ link, repo }: { link: ThreadLink; repo: string | null }) {
 
 /** An item's ref in a timeline row, opening it in the browser; plain while it has no URL (a Jira ticket with no known site). */
 function RefLink({ url, text, title }: { url: string | null; text: string; title?: string }) {
+  const { threadId } = useContext(LinksContext);
   return url ? (
     <a href={url} target="_blank" rel="noreferrer" title={title} className="flex shrink-0 items-center gap-0.5 font-medium text-foreground/85 hover:underline">
       {text}
       <ExternalLink className="size-3" />
     </a>
   ) : (
-    <span className="shrink-0 font-medium text-foreground/85" title={NO_JIRA_SITE}>
+    <span className="shrink-0 font-medium text-foreground/85" title={noJiraSite(machineOf(threadId))}>
       {text}
     </span>
   );
@@ -548,12 +553,21 @@ function UrlChip({ item, text }: { item: UrlItem; text?: ReactNode }) {
 const DefaultLink = defaultComponents.a;
 const InsideLink = createContext(false);
 
+/** Whether the address is on the computer that opens it, as browsers write such addresses. */
+const isLoopback = (href: string) => URL.canParse(href) && /^((.+\.)?localhost\.?|127\.[\d.]+|0\.0\.0\.0|\[::1?\]|\[::ffff:(7f[\da-f]{2}:[\da-f]+|0:0)\])$/.test(new URL(href).hostname);
+
 /** Streamdown's link: GitHub issue/PR and Jira ticket URLs as chips, anything else as usual. */
 function ResponseLink(props: ComponentProps<"a"> & ExtraProps) {
-  const { jiraSites, paired } = useContext(LinksContext);
+  const { jiraSites, paired, threadId } = useContext(LinksContext);
+  const machine = machineOf(threadId);
   const local = localLinkTarget(props.href);
   if (local) {
     if (paired) return <span title={local.path}>{props.children} (on the paired computer)</span>;
+    // The file is over there, so nothing here can show or open the path. Its computer can still send its contents.
+    if (machine) {
+      if (canPreviewLocalText(local.path) || canPreviewLocalImage(local.path)) return <LocalFileLink url={local.url} path={local.path}>{props.children}</LocalFileLink>;
+      return <span title={local.path}>{props.children} <span className="text-muted-foreground">(on {machine})</span></span>;
+    }
     const reveal = revealer(local.url);
     if (canPreviewLocalText(local.path) || (reveal && canPreviewLocalImage(local.path))) return <LocalFileLink url={local.url} path={local.path}>{props.children}</LocalFileLink>;
     if (reveal) {
@@ -579,6 +593,8 @@ function ResponseLink(props: ComponentProps<"a"> & ExtraProps) {
       </button>
     );
   }
+  // Here, it would open whatever this computer has at that port.
+  if (machine && props.href && isLoopback(props.href)) return <span title={props.href}>{props.children} <span className="text-muted-foreground">(on {machine})</span></span>;
   const item = urlItem(props.href, jiraSites);
   if (!item) return <DefaultLink {...props} />;
   const plain = plainText(props.children);
@@ -592,12 +608,15 @@ function ResponseLink(props: ComponentProps<"a"> & ExtraProps) {
  */
 function LocalFileLink({ url, path, children }: { url: string; path: string; children: ReactNode }) {
   const { threadId = "" } = useContext(LinksContext);
-  const reveal = revealer(url);
+  const reveal = isPaired(threadId) ? undefined : revealer(url);
   const image = canPreviewLocalImage(path);
   const Icon = image ? ImageIcon : FileText;
   const preview: FilePreview = image
     ? { kind: "image", read: () => readLocalImage(url, threadId), reveal }
-    : { kind: previewKind(path) ?? "text", read: () => window.nimis.previewLocalFile(url), renderMarkdown: renderPreviewMarkdown, reveal };
+    : {
+        kind: previewKind(path) ?? "text", read: () => window.nimis.previewLocalFile(url, threadId), reveal,
+        renderMarkdown: renderPreviewMarkdown, html: /\.html?$/i.test(path) ? { url, threadId } : undefined,
+      };
   return (
     <FilePreviewDialog title={path.slice(path.lastIndexOf("/") + 1)} detail={path} preview={preview}>
       <button type="button" className="cursor-pointer text-left" title={path}>
@@ -664,7 +683,8 @@ function NearbyImage(props: LocalImageProps) {
 
 function LocalPreview({ path, threadId, alt }: LocalImageProps) {
   const [image, setImage] = useState<LoadedImage>();
-  useEffect(() => watchLocalImage(threadId, path, setImage), [path, threadId]);
+  const retry = useImageRetry(image?.url);
+  useEffect(() => watchLocalImage(threadId, path, setImage), [path, threadId, retry]);
   if (!image) return <span className="block h-16 w-24 max-w-full animate-pulse rounded-md bg-muted" aria-label="Loading image" />;
   return <SettledImage image={image} alt={alt} />;
 }
@@ -738,12 +758,12 @@ export function TextWithLinks({ text }: { text: string }) {
   );
 }
 
-/** What the PR menu says about resolving the PR's conflicts. */
-export function conflictNote(state: ThreadLink["conflictResolution"]): string {
+/** What the PR menu says about resolving the PR's conflicts, on the linked computer `machine` if it's for a thread there. */
+export function conflictNote(state: ThreadLink["conflictResolution"], machine: string | null): string {
   const { attempts = 0, blocked, paused, stopped } = state ?? {};
   if (attempts === 3) return "Limit reached. Resolve manually.";
   const why = !paused ? "" : !stopped ? "Paused until you turn it on here. "
     : blocked ? "Paused by a stop here or in a related thread. Check the last attempt, then turn it on here to allow a retry. "
       : "Paused by a stop here or in a related thread. Turn it on here, or send this thread any message that isn't a stop. ";
-  return `${why}Uses paid turns when PR problems, in Settings → Pull requests, is set to fix them. ${3 - attempts} attempts left.`;
+  return `${why}Uses paid turns when PR problems, in Settings → Pull requests${machine ? ` on ${machine}` : ""}, is set to fix them. ${3 - attempts} attempts left.`;
 }

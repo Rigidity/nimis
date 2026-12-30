@@ -1,6 +1,8 @@
 import type { NimisApi } from "./types";
 
 type Calls = Omit<NimisApi, "onEvent">;
+/** What answers the calls, wherever they come from (see createHandlers in main/api.ts). */
+export type Handlers = { [K in keyof Calls]: (...args: Parameters<NimisApi[K]>) => unknown };
 
 // Every NimisApi member except onEvent is a backend call, bound here for both the desktop preload
 // and the HTTP bridge. Missing or extra keys are type errors, so neither host can fall behind. This
@@ -33,6 +35,7 @@ const methods = {
   answerDashboardItem: true,
   resendDashboardAnswer: true,
   dismissDashboardItem: true,
+  organizeOutcome: true,
   reopenDashboardItem: true,
   startDashboardItem: true,
   dashboardReply: true,
@@ -146,6 +149,11 @@ const methods = {
   getSettings: true,
   providerStatus: true,
   updateSettings: true,
+  addAccount: true,
+  updateAccount: true,
+  removeAccount: true,
+  accountSignIn: true,
+  checkAccount: true,
   themeState: true,
   chooseTheme: true,
   deleteTheme: true,
@@ -188,6 +196,8 @@ const methods = {
   revokeVoiceToken: true,
   createGlassesToken: true,
   revokeGlassesToken: true,
+  createHubToken: true,
+  revokeHubToken: true,
 } satisfies Record<keyof Calls, true>;
 
 /** Binds each call to `call` by its own name. NimisApi types each answer; the backend's handlers give it. */

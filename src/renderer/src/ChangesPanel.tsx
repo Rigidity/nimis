@@ -10,7 +10,7 @@ import { changeScope, fileVersion, watchChanges } from "./changeRefresh";
 import { reviewAnchor } from "./reviewScroll";
 import { ChangeCounts } from "./ChangeCounts";
 import { LAST_TURN, pickedTurn, TurnOptions, turnScope, turnTime } from "./turnChanges";
-import { errorText, showError } from "./errors";
+import { AlreadyShown, errorText, showError } from "./errors";
 import { timeOnDay } from "./time";
 import { PanelButton, PanelNotice, PlacementButtons, SidePanel } from "./SidePanel";
 
@@ -21,6 +21,7 @@ import { useNearby } from "./useNearby";
 import { scrollToStart } from "./scrollToStart";
 import { useAppearance } from "./appearance";
 import { codeColors } from "./codeColors";
+import { ReviewImages } from "./ReviewImages";
 import { ReviewDiff, type Display } from "./ReviewDiff";
 import { generated } from "./reviewModel";
 import { useMemo, useSyncExternalStore } from "react";
@@ -53,7 +54,7 @@ function subscribe(listener: () => void) {
     listeners.delete(listener);
   };
 }
-function updateBatch(id: string, pending: Pending[], busy = false, error = "") {
+export function updateBatch(id: string, pending: Pending[], busy = false, error = "") {
   if (pending.length) drafts.set(id, { pending, busy, error });
   else drafts.delete(id);
   for (const listener of listeners) listener();
@@ -62,6 +63,9 @@ type Snapshot = ReviewFile & { viewed: string | null; viewedMode?: string };
 
 export function ChangesPanel({
   thread,
+  locked,
+  offline,
+  unsure,
   turns,
   picked,
   onPick: choose,
@@ -71,6 +75,12 @@ export function ChangesPanel({
   onQuote,
 }: {
   thread: Thread;
+  /** Nothing can be done to the thread now, so what's viewed can't be marked, nor comments sent. */
+  locked: boolean;
+  /** The thread's computer can't be reached now. */
+  offline: boolean;
+  /** The last message may not have arrived, so no other is sent until the user has checked. */
+  unsure: boolean;
   /** The thread's recorded turns, newest first; undefined until loaded. */
   turns: TurnChanges[] | undefined;
   /** What the panel shows: "" for all changes, LAST_TURN, or a review source. */
@@ -79,7 +89,8 @@ export function ChangesPanel({
   tab: boolean;
   onPlacement?: (tab: boolean) => void;
   onHide: () => void;
-  onQuote: (quotes: DiffQuote[]) => void;
+  /** Undefined where nothing can be written to the thread, so its lines can't be picked either. */
+  onQuote: ((quotes: DiffQuote[]) => void) | undefined;
 }) {
   const [changes, setChanges] = useState<ThreadChanges | null>(null);
   const [error, setError] = useState("");
@@ -175,6 +186,12 @@ export function ChangesPanel({
   useEffect(() => {
     watcher.current?.syncLocal(pr);
   }, [id, pr, thread.status, thread.worktreePath]);
+  // Only this computer's own connection says when it's back, so what couldn't be read is read again here.
+  const wasOffline = useRef(offline);
+  useEffect(() => {
+    if (wasOffline.current && !offline) watcher.current?.refresh();
+    wasOffline.current = offline;
+  }, [offline]);
   useEffect(() => {
     setRemote(undefined);
     select([]);
@@ -254,6 +271,7 @@ export function ChangesPanel({
         tabIndex={0}
         onKeyDown={(e) => {
           if (
+            !e.currentTarget.contains(e.target as Node) ||
             e.target instanceof HTMLInputElement ||
             e.target instanceof HTMLTextAreaElement ||
             e.target instanceof HTMLSelectElement ||
@@ -341,7 +359,7 @@ export function ChangesPanel({
             </button>
           )}
         </div>
-        <ReviewComments {...{ id, selection, select, edit, editor, onQuote }} source={turn ? `Changes in the turn that ended ${timeOnDay(turn.at)}` : source} />
+        {onQuote && <ReviewComments {...{ id, locked: locked || unsure, selection, select, edit, editor, onQuote }} source={turn ? `Changes in the turn that ended ${timeOnDay(turn.at)}` : source} />}
         <div
           ref={list}
           className="min-h-0 flex-1 overflow-y-auto pointer-coarse:overscroll-none"
@@ -383,7 +401,8 @@ export function ChangesPanel({
                       return (
                         <FileRow
                           key={JSON.stringify([key, request.revision, !!file.untracked, file.status, file.oldPath])}
-                          {...{ file, request, id, ignore, since, only, display, select }}
+                          {...{ file, request, id, locked, ignore, since, only, display }}
+                          select={onQuote && select}
                           comparison={comparison}
                           marked={viewed.has(key)}
                           version={fileVersion(section.source, changes, listing, remote?.retry ?? retry, baselines.get(key))}
@@ -414,6 +433,7 @@ function FileRow({
   file,
   request,
   id,
+  locked,
   version,
   open,
   toggle,
@@ -428,6 +448,7 @@ function FileRow({
   comparison: (key: string, same: boolean) => void;
   request: ReviewRequest;
   id: string;
+  locked: boolean;
   version: string;
   open: boolean;
   toggle: (v: boolean, article: HTMLElement) => () => void;
@@ -436,7 +457,7 @@ function FileRow({
   since: boolean;
   only: boolean;
   display: Display;
-  select: (q: DiffQuote[]) => void;
+  select: ((q: DiffQuote[]) => void) | undefined;
 }) {
   const { ref, near } = useNearby();
   const [data, set] = useState<Snapshot>();
@@ -452,9 +473,17 @@ function FileRow({
   const effectiveSince = since && data?.viewed != null;
   const input = useMemo(() => data && { ...data, ignore, since: effectiveSince }, [data, ignore, effectiveSince]);
   const [lastVisible, remember] = useState(input);
-  useEffect(() => {
-    if (near) remember(input);
-  }, [near, input]);
+  const imageArea = useRef<HTMLDivElement>(null);
+  const imageHeight = useRef(0);
+  useLayoutEffect(() => {
+    // Drop both copies of a binary payload offscreen. Keep its measured
+    // space while the row is away and until the next read completes.
+    if (data?.binary && (data.before || data.after) && (!near || !open) && !marked) {
+      if (imageArea.current) imageHeight.current = imageArea.current.offsetHeight;
+      remember(undefined);
+      set({ ...data, before: "", after: "" });
+    } else if (near) remember(input);
+  }, [near, open, marked, input, data]);
   const visible = near ? input : lastVisible;
   // A poll never invalidates an outstanding read. Only leaving the row or
   // writing a new baseline does. A slow device gets one trailing refresh.
@@ -465,6 +494,7 @@ function FileRow({
     let live = true,
       active = false,
       again = false;
+    let previous: Snapshot | undefined;
     async function load() {
       if (active) {
         again = true;
@@ -472,9 +502,13 @@ function FileRow({
       }
       active = true;
       try {
-        const r = await window.nimis.reviewFile(id, request);
+        const result = await window.nimis.reviewFile(id, { ...request, knownBinary: previous?.binaryVersion });
         if (live) {
           fail("");
+          const r = previous?.binaryVersion && previous.binaryVersion === result.binaryVersion
+            ? { ...result, before: previous.before, after: previous.after }
+            : result;
+          previous = r.binaryVersion ? r : undefined;
           set((d) =>
             d &&
             d.before === r.before &&
@@ -501,6 +535,7 @@ function FileRow({
     refresh.current = load;
     return () => {
       live = false;
+      previous = undefined;
       refresh.current = null;
     };
   }, [enabled, id, key]);
@@ -508,7 +543,7 @@ function FileRow({
     refresh.current?.();
   }, [version, enabled, key, marked]);
   const changed = data && data.viewed !== null && (data.binary || data.after !== data.viewed || data.mode !== data.viewedMode);
-  const oldMode = since && data?.viewedMode ? data.viewedMode : data?.oldMode;
+  const oldMode = since && !data?.binary && data?.viewedMode ? data.viewedMode : data?.oldMode;
   const same = !!data && data.viewed !== null && !error && !changed;
   useEffect(() => comparison(key, same), [key, same, comparison]);
   const status = STATUS[file.status];
@@ -538,23 +573,23 @@ function FileRow({
           </span>
           {file.added !== null && <ChangeCounts totals={{ added: file.added, removed: file.removed ?? 0 }} />}
         </button>
-        {data?.binary && <span>Binary</span>}
+        {data?.binary && !open && <span>Binary</span>}
         {changed && !data.binary && (
-          <button disabled={saving || !!error} className="text-info" onClick={() => void update(true)}>
+          <button disabled={locked || saving || !!error} className="text-info" onClick={() => void update(true)}>
             Mark new viewed
           </button>
         )}
         <label>
           <input
             type="checkbox"
-            disabled={saving || (!marked && (!data || data.binary || !!error))}
+            disabled={locked || saving || (!marked && (!data || data.binary || !!error))}
             checked={checked}
             onChange={() => void update(!marked)}
           />{" "}
           Viewed
         </label>
       </div>
-      {open && oldMode && data?.mode && oldMode !== data.mode && (
+      {open && oldMode && data?.mode && oldMode !== data.mode && (!data.binary || (oldMode !== "000000" && data.mode !== "000000")) && (
         <p className="px-3 pt-2 font-mono">
           Mode {oldMode} → {data.mode}
         </p>
@@ -565,9 +600,13 @@ function FileRow({
         open &&
         (near || visited) &&
         !(only && same) &&
-        (!visible ? (
-          <p className="p-2">Loading…</p>
-        ) : visible.binary ? null : (
+        (!visible || (visible.binary && !visible.before && !visible.after) ? (
+          <p data-hunk={data?.binary || undefined} className="scroll-mt-10 p-2" style={{ height: data?.binary ? imageHeight.current || undefined : undefined }}>Loading…</p>
+        ) : visible.binary ? (
+          <div ref={imageArea}>
+            <ReviewImages before={visible.before} after={visible.after} path={file.path} oldPath={file.oldPath} />
+          </div>
+        ) : (
           <ReviewDiff input={visible} path={file.path} previousPath={file.oldPath} display={display} select={select} />
         ))
       )}
@@ -593,8 +632,9 @@ function FileRow({
   }
 }
 
-function ReviewComments({
+export function ReviewComments({
   id,
+  locked,
   selection,
   select,
   source,
@@ -603,6 +643,8 @@ function ReviewComments({
   onQuote,
 }: {
   id: string;
+  /** They can be written now, but not sent. */
+  locked: boolean;
   selection: DiffQuote[];
   select: (q: DiffQuote[]) => void;
   source: string;
@@ -668,7 +710,7 @@ function ReviewComments({
           ))}
           <Button
             size="sm"
-            disabled={busy || pending.some((p) => !p.body.trim())}
+            disabled={locked || busy || pending.some((p) => !p.body.trim())}
             onClick={async () => {
               if (drafts.get(id)?.busy) return;
               updateBatch(id, pending, true);
@@ -678,7 +720,7 @@ function ReviewComments({
                 save([]);
                 editor(false);
               } catch (e) {
-                updateBatch(id, pending, false, errorText(e));
+                updateBatch(id, pending, false, e instanceof AlreadyShown ? "" : errorText(e));
               }
             }}
           >

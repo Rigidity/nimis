@@ -217,6 +217,12 @@ importers:
       react-dom:
         specifier: 19.3.1
         version: 19.3.1(react@19.3.1)
+      remark-parse:
+        specifier: 11.0.0
+        version: 11.0.0
+      remark-rehype:
+        specifier: 11.1.2
+        version: 11.1.2
       selfsigned:
         specifier: 5.5.0
         version: 5.5.0
@@ -235,10 +241,19 @@ importers:
       tailwind-merge:
         specifier: 3.7.3
         version: 3.7.3
+      unified:
+        specifier: 11.0.5
+        version: 11.0.5
       zod:
         specifier: 4.6.7
         version: 4.6.7
     devDependencies:
+      '@evenrealities/even_hub_sdk':
+        specifier: 0.0.16
+        version: 0.0.16
+      '@evenrealities/evenhub-cli':
+        specifier: 0.3.2
+        version: 0.3.2
       '@tailwindcss/vite':
         specifier: 4.3.5
         version: 4.3.5(vite@8.4.2(@types/node@24.19.4)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.23.15))
@@ -269,6 +284,9 @@ importers:
       mermaid:
         specifier: 13.0.0
         version: 13.0.0
+      micromark:
+        specifier: 4.0.3
+        version: 4.0.3
       tailwindcss:
         specifier: 4.3.5
         version: 4.3.5
@@ -648,6 +666,15 @@ packages:
     engines: {node: '>=18'}
     cpu: [x64]
     os: [win32]
+
+  '@evenrealities/even_hub_sdk@0.0.16':
+    resolution: {integrity: sha512-8/qMR4W3vna6xAM5/dFDmKoTR98D7Vo3TDBrtS0JgdUSvBVyAnUXuhODI3H587fI2TfLbp4T+FNT3EdkB3+Big==}
+    engines: {node: ^20.0.0 || >=22.0.0}
+
+  '@evenrealities/evenhub-cli@0.3.2':
+    resolution: {integrity: sha512-ZAIQtcNG+CkUX1qhzx3wkkGhWezyUPYI6mx87Gbii5pSM3se1w8o8IS4PrEXLBbVq4LsoKFQ8AVJYld+1TtMnA==}
+    engines: {node: ^20.17.0 || ^22.13.0 || >=23.5.0}
+    hasBin: true
 
   '@floating-ui/core@1.8.0':
     resolution: {integrity: sha512-0CIZ5itps/8x7BG8dEIhs53BvCUH2PCoogtakwRTut+Arm58sJooJ0AuZhLw2HJYIR5cMLNPBSS728sPho2khQ==}
@@ -4034,6 +4061,10 @@ snapshots:
 
   '@esbuild/win32-x64@0.28.2':
     optional: true
+
+  '@evenrealities/even_hub_sdk@0.0.16': {}
+
+  '@evenrealities/evenhub-cli@0.3.2': {}
 
   '@floating-ui/core@1.8.0':
     dependencies:

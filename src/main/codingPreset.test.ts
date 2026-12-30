@@ -41,6 +41,13 @@ it("lists every preset, ending with the current one", () => {
     { length: 5763, sha256: "b8401379c1e6ddf5266dc0b3c9d84223037874b68af468fd2b03f6d52f324615" },
     { length: 6758, sha256: "7e8934784dcb787dd1b8ceb677ecdc1714930af24246718134c5f7245b7eaced" },
     { length: 6868, sha256: "a8f6b0747fbddfc2d3f18697686d0fc59f7053d06d6cddb3bea148a3aa5a9a70" },
+    { length: 7001, sha256: "f5bb9972c2e65b3b64fbf7737148243f796999c9e0c10fd6a332e21fa74c5da8" },
+    { length: 7075, sha256: "a470ea59276b6d205235eb751a9eb36db3e7040975d8a1574a4fbdabf4d582a4" },
+    { length: 7333, sha256: "eb358485a375a06c43b31c68cb6571c2ff3e832c640bb7d678d62dc5fc0c0e40" },
+    { length: 7397, sha256: "6eace1a612132b814ad539e7a56760697e51a1198430e8f7fb920c8926faac71" },
+    { length: 7418, sha256: "f349f9e234501a135541b8616665c9301132b4fe7d989f97138cb1aed1105922" },
+    { length: 7426, sha256: "b7780cb0462ad6293f29d85cd3f4e48cdfe480d0b09d5ca4caf37e0442d4b13f" },
+    { length: 7481, sha256: "cc3a7c5e7234e039bf1f88a56a6238c44b54f0f70fb5169a4786b3cedd00d769" },
   ]);
   expect(CODING_PRESETS[0]).toEqual({ length: FIRST.length, sha256: hash(FIRST) });
 });

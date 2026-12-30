@@ -3,6 +3,7 @@
 // first when it starts and again when it completes; nimis stores a tool call when it starts, so an
 // approval can show it, and its result when it completes.
 
+import { VIEWED_IMAGE } from "@shared/localLink";
 import { plainNames } from "@shared/plainNames";
 import { QUESTION_TOOL } from "@shared/questions";
 import { blockingQuestions, inputTool, optionalQuestions } from "./questions";
@@ -172,7 +173,9 @@ export function toolResult(item: Json): ToolResult | null {
     case "webSearch":
       return { toolId, text: "Searched the web.", isError: false };
     case "imageView":
-      return { toolId, text: "Viewed the image.", isError: false };
+      if (item.error || item.success === false || (item.status != null && item.status !== "completed"))
+        return { toolId, text: "Could not view the image.", isError: true };
+      return { toolId, text: VIEWED_IMAGE, isError: false };
     default:
       return null;
   }
@@ -275,6 +278,7 @@ export class CodexEvents {
 
   private streaming: string | null = null;
   private stored = new Set<string>();
+  private viewed = new Set<string>();
   private answers: string[] = [];
   private requests = 0;
   private failure: string | undefined;
@@ -351,7 +355,7 @@ export class CodexEvents {
     ];
   }
 
-  notification(method: string, params: unknown): AgentEvent[] {
+  notification(method: string, params: unknown, capture = false): AgentEvent[] {
     if (!isObj(params)) return [];
     if (this.threadId && typeof params.threadId === "string" && (params.threadId !== this.threadId ||
         (isObj(params.item) && (params.item.type === "collabAgentToolCall" || params.item.type === "subAgentActivity")))) {
@@ -378,7 +382,7 @@ export class CodexEvents {
           ? [{ type: "stream-text", text: params.delta }]
           : [];
       case "item/completed":
-        return this.itemCompleted(params.item, params.threadId === this.threadId && params.turnId === this.turnId ? this.turnId : undefined);
+        return this.itemCompleted(params.item, params.threadId === this.threadId && params.turnId === this.turnId ? this.turnId : undefined, capture);
       case "thread/tokenUsage/updated": {
         this.requests++;
         const report = isObj(params.tokenUsage) ? params.tokenUsage : null;
@@ -438,7 +442,7 @@ export class CodexEvents {
     }
   }
 
-  private itemCompleted(item: unknown, turnId?: string): AgentEvent[] {
+  private itemCompleted(item: unknown, turnId?: string, capture = false): AgentEvent[] {
     if (!isObj(item)) return [];
     switch (item.type) {
       case "userMessage":
@@ -482,7 +486,13 @@ export class CodexEvents {
       default: {
         const events = this.storeTool(item);
         const result = toolResult(item);
-        if (result) events.push(this.record({ kind: "tool-results", results: [result] }));
+        const view = item.type === "imageView" && result && !result.isError && result.toolId;
+        if (view && this.viewed.has(view)) return events;
+        if (view) this.viewed.add(view);
+        // Late screenshots still belong on the timeline, never among the next turn's previews.
+        if (result) events.push({ type: "record", event: { kind: "tool-results", results: [result] },
+          ...(capture && turnId && view && str(item.path) && { viewedImage: item.path as string }),
+          ...(!turnId && result.images?.length && { lateImages: true as const }) });
         return events;
       }
     }

@@ -24,7 +24,7 @@ vi.mock("@/components/ui/dropdown-menu", async (importOriginal) => ({
 it.each([true, false])("keeps every More actions section populated (assistant=%s)", (assistant) => {
   const html = renderToStaticMarkup(createElement(TooltipProvider, null, createElement(ThreadMenu, {
     thread: { assistant, settledAt: null, snoozedUntil: 1 } as Thread,
-    settings: null, titling: false, removing: false, fork: undefined, triggerRef: { current: null },
+    settings: null, titling: false, locked: false, fork: undefined, triggerRef: { current: null },
     onRename: vi.fn(), onSwitch: vi.fn(), onStorage: vi.fn(), onDelete: vi.fn(),
   })));
   const groups = html.split("<menu>")[1].split("</menu>")[0].split("<hr/>");
@@ -44,7 +44,7 @@ it.each([
 ] as const)("offers the other provider with %j on for %j: %s", (providers, over, label) => {
   const html = renderToStaticMarkup(createElement(TooltipProvider, null, createElement(ThreadMenu, {
     thread: { provider: "claude", assistant: false, settledAt: null, snoozedUntil: 1, ...over } as Thread,
-    settings: { providers } as unknown as Settings, titling: false, removing: false, fork: undefined, triggerRef: { current: null },
+    settings: { providers } as unknown as Settings, titling: false, locked: false, fork: undefined, triggerRef: { current: null },
     onRename: vi.fn(), onSwitch: vi.fn(), onStorage: vi.fn(), onDelete: vi.fn(),
   })));
   if (label) expect(html).toContain(label);
@@ -53,7 +53,7 @@ it.each([
 
 const menu = (over: Partial<Thread>) => renderToStaticMarkup(createElement(QuestionDefaults.Provider, { value: { agents: "dashboard", own: "ask" } }, createElement(TooltipProvider, null, createElement(ThreadMenu, {
   thread: { id: "t", provider: "claude", assistant: false, settledAt: null, snoozedUntil: 1, permissionMode: "auto", ...over } as Thread,
-  settings: null, titling: false, removing: false, fork: undefined, triggerRef: { current: null },
+  settings: null, titling: false, locked: false, fork: undefined, triggerRef: { current: null },
   onRename: vi.fn(), onSwitch: vi.fn(), onStorage: vi.fn(), onDelete: vi.fn(),
 }))));
 

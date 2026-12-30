@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import type { BackendEvent, NimisApi } from "@shared/types";
 import { bindApiCalls } from "@shared/apiCalls";
 import { UNREACHABLE } from "./errors";
-import { connectEvents, installHttpBridge, type EventStream, type EventsHost, RECONNECT_MS } from "./httpBridge";
+import { connectEvents, httpBridge, type EventStream, type EventsHost, RECONNECT_MS } from "./httpBridge";
 
 class FakeStream implements EventStream {
   onmessage: EventStream["onmessage"] = null;
@@ -244,7 +244,7 @@ it("closes the stream when the page is left, not when it's hidden, and reconnect
   vi.stubGlobal("fetch", async () => Response.json({}));
   const shown = (persisted: boolean) => page.dispatchEvent(Object.assign(new Event("pageshow"), { persisted }));
   try {
-    installHttpBridge();
+    window.nimis = httpBridge();
     shown(false); // the first load
     for (const type of ["visibilitychange", "blur", "freeze"]) page.dispatchEvent(new Event(type));
     await new Promise((r) => setTimeout(r, 0));
@@ -265,7 +265,7 @@ it("prompts for browser projects, forwards every other call by its own name and 
   vi.stubGlobal("fetch", post);
   vi.stubGlobal("EventSource", FakeStream);
   try {
-    installHttpBridge();
+    window.nimis = httpBridge();
     post.mockClear();
     const api = window.nimis;
     // The preload test checks these same shared bindings against the backend's handlers.
@@ -312,7 +312,7 @@ it("drops its background image and pairs again when nimis says it's unpaired", a
   });
   vi.stubGlobal("fetch", async () => Response.json({ error: "Pair this device.", unpaired: true }, { status: 401 }));
   try {
-    installHttpBridge();
+    window.nimis = httpBridge();
     await expect(window.nimis.getSettings()).rejects.toThrow("Pair this device.");
     expect(deleteDatabase).toHaveBeenCalledWith("nimis-theme-images");
     expect(replace).toHaveBeenCalledWith("/pair");
@@ -334,7 +334,7 @@ it("says a send may have gone through when its answer is lost, but not when it's
   vi.stubGlobal("fetch", post);
   vi.stubGlobal("EventSource", FakeStream);
   try {
-    installHttpBridge();
+    window.nimis = httpBridge();
     const api = window.nimis;
     await expect(api.sendMessage("t", "hello")).rejects.toThrow("Delivery unconfirmed. Check the thread before sending again.");
     await expect(api.resendMessage("t", "u")).rejects.toThrow("Delivery unconfirmed. Check the thread before sending again.");
@@ -346,6 +346,9 @@ it("says a send may have gone through when its answer is lost, but not when it's
     await expect(api.createAssistant({} as never)).rejects.toThrow("Couldn't confirm the assistant was created.");
     await expect(api.startNewSession("a")).rejects.toThrow("Couldn't confirm the new session started.");
     await expect(api.listProjects()).rejects.toThrow(UNREACHABLE);
+    await expect(api.desktop({ op: "state" })).rejects.toThrow(UNREACHABLE);
+    await expect(api.desktop({ op: "answerLinked", device: "owner", trustId: "link",
+      answer: { receipt: "r", response: { choice: null, note: "Yes" } } })).rejects.toThrow("Check the owning computer before sending again.");
     // Cut off partway through the answer.
     post.mockResolvedValueOnce(new Response("{", { status: 200 }));
     await expect(api.sendMessage("t", "hello")).rejects.toThrow("Delivery unconfirmed.");

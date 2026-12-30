@@ -1,6 +1,8 @@
 // Threads whose session is gone: deleted by Claude Code, or ended while Nimis couldn't save that it had.
 
-import { rmSync } from "node:fs";
+import { randomUUID } from "node:crypto";
+import { mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { Thread } from "@shared/types";
 import { buildItems } from "../renderer/src/timelineItems";
@@ -54,6 +56,30 @@ describe("a thread whose Claude session was deleted", () => {
     await waitFor(() => t.results(id).length === 3, "the next turn");
     expect(sent[2].text).toBe("thanks");
     expect(started).toHaveLength(2);
+    await t.backend.shutdown();
+  });
+
+  it("looks for an added account's session in that account's folder", async () => {
+    const sessions: (string | null)[] = [];
+    claudeHome();
+    const t = await makeProject({ runner: (thread: Thread, hooks: RunnerHooks) => {
+      sessions.push(thread.sessionId);
+      return new FakeRunner(thread, hooks, { timeScale: 0.02 });
+    }, backend: { sessionGone: undefined } });
+    const work = t.backend.addAccount("claude", "Work");
+    await t.backend.checkAccount(work);
+    const { id } = await t.backend.createThread({ projectId: t.project.id, prompt: "hello", workspace: "local", account: work });
+    await waitFor(() => t.statusOf(id) === "idle", "the first turn");
+    const session = randomUUID();
+    const folder = join(t.backend["accounts"].readable(work)!, "projects", "any");
+    mkdirSync(folder, { recursive: true });
+    writeFileSync(join(folder, `${session}.jsonl`), "{}\n");
+    t.store.updateThread(id, { sessionId: session });
+    await t.backend.settleThread(id);
+    t.backend.sendMessage(id, "again");
+    await waitFor(() => t.results(id).length === 2, "the next turn");
+    expect(sessions).toEqual([null, session]);
+    expect(t.eventKinds(id)).not.toContain("handoff");
     await t.backend.shutdown();
   });
 

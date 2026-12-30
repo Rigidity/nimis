@@ -2,7 +2,8 @@
 // answers. Nimis derives the rest of the page (stopped threads, progress, merges) from live state. An item
 // is never permission for anything, and one without an answer never counts as a yes.
 
-import type { Settings, Thread, ThreadLink } from "./types";
+import { CHECKS_LABEL, CONFLICTS_LABEL, REVIEW_LABEL, unresolvedLabel } from "./links";
+import type { PrStatus, Settings, Thread, ThreadLink } from "./types";
 import { prIdentity } from "./workDecision";
 
 /** What an agent does with a question: stop until it's answered, put it on the dashboard and carry on, or also make cheap choices itself for now. */
@@ -84,13 +85,32 @@ export interface ReadyBody {
   tested: string | null;
   lookClosely: string | null;
   notReady: string | null;
+  /**
+   * The commit a clean independent review covers and that was tested, given on its own because CI may still run. The note
+   * counts only while GitHub has the PR at it, with checks unless there's no CI (see reviewGap). Missing in older notes.
+   */
+  reviewedHead?: string;
+  /** The agent checked that the repository has no CI, so having no checks isn't waiting for them. */
+  noCi?: true;
   /** What the whole stack it's in does, as given at `at`. The last one given for any of a stack's PRs is the stack's title on the page. */
   stack?: { title: string; at: number };
 }
 
+export type OutcomeAction = "save" | "restore" | "try" | "ready";
+
 /** Something an agent finished or found out, in Markdown, to be read here instead of in its thread. */
 export interface OutcomeBody {
   kind: "outcome";
+  /** What can be tried. The group is local to the project. */
+  experience?: {
+    kind: "playtest" | "demo" | "listen" | "preview";
+    seconds?: number;
+    group?: string;
+    combined?: boolean;
+  };
+  /** Only the user sets these. Saving keeps the result open indefinitely. */
+  saved?: true;
+  movedToTry?: true;
   /** The complete messages offered to the user. Absent on older results. */
   choices?: string[];
   title: string;
@@ -159,6 +179,8 @@ export interface DashboardAnswer {
   replaces: string | null;
   at: number;
   delivery: AnswerDelivery;
+  /** A coordinating thread holding the answer for its original worker. Display only. */
+  queuedOn?: string;
   /** Why it isn't sent, for the user. */
   problem: string | null;
   /** The message that carried it. Several answers can share one. */
@@ -177,9 +199,20 @@ export interface DashboardReply {
 /** How hard a choice made for now is to change: still cheap, about to get harder (GitHub shows its PR can merge), or harder already. */
 export type ChoiceStage = "cheap" | "soon" | "hard";
 
+/** A saved image in the originating thread. A null option illustrates the question or result. */
+export interface QuestionImage {
+  file: string;
+  alt: string;
+  option: string | null;
+}
+
 export interface DashboardItem<B extends DashboardBody = DashboardBody> {
+  /** On the owner's dashboard, for work started from a linked computer. */
+  linkedOrigin?: true;
   id: string;
   body: B;
+  /** Local to the owning dashboard and its paired phones. Keep out of the shareable question text. */
+  images?: QuestionImage[];
   state: DashboardState;
   /** Goes up each time the agent rewords it. An answer names the one it was written for. */
   revision: number;
@@ -224,6 +257,13 @@ export type QuestionItem = DashboardItem<QuestionBody>;
 export const isQuestion = (item: DashboardItem): item is QuestionItem => item.body.kind === "question";
 
 export interface DashboardSnapshot {
+  /** PRs the user took off this list. A new mark brings one back. */
+  dismissed?: string[];
+  /** Open copies of PRs already seen merged, shared with the sidebar count. */
+  stale?: string[];
+  actions?: import("./dashboardReview").DashboardAction[];
+  /** Last delivered Ship correction by PR, to invalidate older previews. */
+  edits?: Record<string, string>;
   /** Everything not closed, oldest first. */
   items: DashboardItem[];
   /** Closed ones, newest first, up to MAX_CLOSED_SHOWN and any older ones whose answer their thread hasn't got. */
@@ -263,6 +303,40 @@ export function prReady(link: Pick<ThreadLink, "kind" | "state" | "pr">): boolea
   return link.kind === "github-pr" && link.state === "open" && !!pr && !pr.running
     && (pr.checks === null || pr.checks === "passing") && pr.conflicts === false && pr.review !== "changes-requested" && pr.unresolved === 0;
 }
+
+/**
+ * What GitHub shows is left to do on an open PR, in a few words; null when nothing is. Anything it has never said
+ * counts against it. While it works out conflicts again, as after each merge, its last answer stands.
+ */
+export function prBlocker(link: Pick<ThreadLink, "kind" | "state" | "pr">): string | null {
+  if (prReady(link)) return null;
+  const { pr } = link;
+  if (link.state === "draft") return "draft";
+  if (!pr) return "checking GitHub";
+  if (pr.conflicts) return CONFLICTS_LABEL.toLowerCase();
+  if (pr.checks === "failing") return CHECKS_LABEL.failing.toLowerCase();
+  if (pr.review === "changes-requested") return REVIEW_LABEL["changes-requested"].toLowerCase();
+  if (pr.unresolved) return unresolvedLabel(pr.unresolved);
+  if (pr.checks === "pending" || pr.running) return CHECKS_LABEL.pending.toLowerCase();
+  return "checking for conflicts";
+}
+
+/** Why the review a note records doesn't make the PR ready as GitHub has it now, in a few words. Null when it does, or when the note is from before notes named a commit. */
+export function reviewGap({ reviewedHead, noCi }: Pick<ReadyBody, "reviewedHead" | "noCi">, pr: Pick<PrStatus, "head" | "checks"> | null): string | null {
+  if (!reviewedHead) return null;
+  if (!pr?.head) return "checking GitHub";
+  if (pr.head !== reviewedHead) return "changed since its review";
+  // None yet is no pass, unless the agent checked that the repository has no CI.
+  return pr.checks || noCi ? null : "no checks reported yet";
+}
+
+/** What a recorded review still waits for, in a few words. Null when nothing. Leaves out what the PR may be stacked on. */
+export const readyGap = (note: ReadyBody, link: Pick<ThreadLink, "kind" | "state" | "pr">): string | null =>
+  reviewGap(note, link.pr) ?? prBlocker(link);
+
+/** Whether a note lists its PR as ready, given what GitHub shows. Leaves out what it may be stacked on. */
+export const marksReady = (note: ReadyBody, link: Pick<ThreadLink, "kind" | "state" | "pr">): boolean =>
+  !note.notReady && !readyGap(note, link);
 
 /** Where a choice made for now stands, given its PR as last seen. Only a merge is Nimis's to tell. */
 export function choiceStage({ until, reached }: Pick<DecidedForNow, "until" | "reached">, pr: Pick<ThreadLink, "kind" | "state" | "pr"> | null): ChoiceStage {

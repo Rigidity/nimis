@@ -226,7 +226,7 @@ export class FakeGitHub implements GitHub {
   openPr(head: string, title: string, body?: string): FakeItem {
     const items = this.repos.get(this.repo.toLowerCase());
     const number = Math.max(0, ...(items ? items.keys() : [])) + 1;
-    const status: PrStatus = { head: "c1", checks: "pending", failed: [], running: 2, review: "review-required", unresolved: 0, conflicts: false, below: null };
+    const status: PrStatus = { head: "c" + "1".padStart(39, "0"), checks: "pending", failed: [], running: 2, review: "review-required", unresolved: 0, conflicts: false, below: null };
     return this.put(this.repo, { kind: "github-pr", number, title, state: "open", head, status, ...(body && { body }) });
   }
 

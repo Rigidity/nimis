@@ -10,6 +10,9 @@ import { DashboardPage, holdingFirst, liveKey, summary } from "./DashboardPage";
 import { Items, JustOpened } from "./parts";
 import { SavedQuestion } from "./Questions";
 import { Report } from "./Report";
+import { DraftStore } from "../drafts";
+import { linkedQuestions } from "./LinkedQuestions";
+import type { DesktopState } from "@shared/desktop";
 import { DashboardButton } from "./DashboardButton";
 import { dashboard, needsYou, type ReadyItem, type ReviewPr, type WaitingItem } from "./model";
 import type { Outcome } from "./notes";
@@ -17,6 +20,7 @@ import { notesByPr, type ReadyNote } from "@shared/dashboard";
 import { reviewTarget } from "@shared/dashboardReview";
 import { pairRevision } from "@shared/readyMerges";
 import { NoteLines } from "./ReadyNote";
+import { linkedPrs } from "./LinkedPrs";
 import { prDetail, Ready, stackDetail } from "./Ready";
 import { StoppedRow, Waiting } from "./Waiting";
 
@@ -50,7 +54,7 @@ const store = (items: DashboardItem[] = [], closed: QuestionItem[] = [], failed:
   return { snapshot, failed, retry() {}, cards: snapshot && dashboardCards(snapshot, { client: "me", paired: false }, () => false) };
 };
 /** An agent's note that marks a PR ready. */
-const marked = (pr: string): DashboardItem => ({ ...saved("n"), pr, body: { kind: "ready", changed: "It.", tested: "All.", lookClosely: null, notReady: null } });
+const marked = (pr: string, threadId = "pr"): DashboardItem => ({ ...saved("n"), threadId, pr, body: { kind: "ready", changed: "It.", tested: "All.", lookClosely: null, notReady: null } });
 const waiting = (items: WaitingItem[], asked: QuestionItem[] = []) => html(createElement(Waiting, { items, tasks: {}, asked: asked.map((q) => toCard(q, { client: "me", paired: false })), actions, nameOf: () => "web", onOpen: vi.fn() }));
 
 it("shows what a permission is for, without allowing it before review", () => {
@@ -142,6 +146,7 @@ it("shows nothing for an empty part", () => {
 it("sums up the page, naming linked computers only when something waits there", () => {
   const nothing = { waiting: 0, decided: 0, ready: 0, stuck: 0 };
   expect(summary({ waiting: 2, decided: 3, ready: 1, stuck: 4 }, null)).toBe("2 waiting for you · 3 decided for now · 1 ready to look at · 4 stuck");
+  expect(summary({ ...nothing, held: 2 }, null)).toBe("2 not ready yet");
   expect(summary(nothing, 3)).toBe("3 on linked computers, in the sidebar");
   expect(summary(nothing, 0)).toBe("All caught up on this computer.");
   expect(summary(nothing, null)).toBe("All caught up.");
@@ -159,9 +164,21 @@ const link = (n: number, checks: string, extra: object = {}) => ({ kind: "github
   pr: { checks, review: null, unresolved: 0, conflicts: false, below: null }, ...extra }) as unknown as Thread["links"][number];
 const live = (threads: Thread[] = [], stopped: string[] = []): DashboardLive =>
   ({ since: 1, merged: {}, open: Object.fromEntries(threads.map((t) => [t.id, { stopped: t.status === "idle" ? stopped.includes(t.id) : null, coordinators: [], heardBy: [] }])) });
-const page = (threads: Thread[], loaded = true, from = store(), failure?: string, linked: number | null = null) => html(createElement(DashboardPage, {
-  projects: [{ id: "web", name: "web", githubRepo: "acme/web" } as never], threads, waiting: needsYou({ threads, approvals: [] }), saved: from, tasks: {}, settings: null, loadRemoteImages: false, loaded, failure, linked, onOpen: vi.fn(),
+const page = (threads: Thread[], loaded = true, from = store(), failure?: string, linked: number | null = null, questions?: ReturnType<typeof linkedQuestions>) => html(createElement(DashboardPage, {
+  projects: [{ id: "web", name: "web", githubRepo: "acme/web" } as never], threads, waiting: needsYou({ threads, approvals: [] }), saved: from, tasks: {}, settings: null, loadRemoteImages: false, loaded, failure, linked, questions, onOpen: vi.fn(),
 }));
+
+it("doesn’t announce an all-clear while the first linked question check is pending or failed", () => {
+  Object.assign(state, { live: live(), failed: null });
+  const checking = linkedQuestions(undefined, false, vi.fn(), () => new DraftStore(() => undefined));
+  const pending = page([], true, store(), undefined, null, checking);
+  expect(pending).toContain("Loading…");
+  expect(pending).not.toMatch(/caught up|Nothing needs you/);
+  const questions = linkedQuestions(undefined, true, vi.fn(), () => new DraftStore(() => undefined));
+  const failed = page([], true, store(), undefined, null, questions);
+  expect(failed).toContain("Can’t check questions on linked computers");
+  expect(failed).not.toMatch(/caught up|Nothing needs you/);
+});
 
 it("claims nothing before it knows, and records no look until then", () => {
   Object.assign(state, { live: live(), failed: null });
@@ -247,11 +264,11 @@ const readyPr = (n: number, below: number | null, projectId = "web") => {
 };
 const readyPage = (threads: Thread[]) => {
   Object.assign(state, { live: live(threads), failed: null });
-  return page(threads, true, store(threads.map((t) => marked(t.links[0].ref))));
+  return page(threads, true, store(threads.map((t) => marked(t.links[0].ref, t.id))));
 };
 
 /** The page's reviews with `reading` open, and what each click opens instead. */
-const reviewsOpen = (threads: Thread[], reading: string | null, items = threads.map((t) => marked(t.links[0].ref)), extra: object = {}) => {
+const reviewsOpen = (threads: Thread[], reading: string | null, items = threads.map((t) => marked(t.links[0].ref, t.id)), extra: object = {}) => {
   const { ready, reviews, stuck } = dashboard({ projects: [{ id: "web", name: "web" } as never], threads, waiting: [], tasks: {}, live: live(threads), notes: notesByPr(items), reading });
   return html(createElement(Ready, { reviews, items: ready, stuck, outcomes: [], threads, nameOf: () => "web", reading, setReading: vi.fn(),
     context: { jiraSite: "", loadRemoteImages: false, repoOf: () => "acme/web", onOpen: vi.fn() }, ...extra }));
@@ -276,9 +293,18 @@ it("opens a stack or one other item, never both", () => {
   state.report = {};
 });
 
+it("names the right thread inside expanded reviews on narrow screens", () => {
+  const threads = [readyPr(1, null), readyPr(2, 1), readyPr(5, null)];
+  const names = (reading: string | null) => [...reviewsOpen(threads, reading).matchAll(/>Open thread<\/span><span[^>]*>([^<]+)</g)].map(([, title]) => title);
+  expect(names(null)).toEqual([]);
+  expect(names(STACK)).toEqual(["Title 1"]);
+  expect(names("pr:acme/web#2")).toEqual(["Title 1", "Title 2"]);
+  expect(names("pr:acme/web#5")).toEqual(["Title 5"]);
+});
+
 it("names a stacked PR's base only when it isn't the row above", () => {
   const drawn = reviewsOpen([readyPr(3, 2), readyPr(4, 1), readyPr(1, null), readyPr(2, 1), readyPr(5, null)], STACK);
-  const rows = [...drawn.matchAll(/<button[^>]*aria-expanded[^>]*>(.*?)<\/button>/gs)].map(([, row]) => row.replace(/<[^>]*>/g, " ").replace(/\s+/g, " ").replace(/ · ready on \S+ \S+/, "").trim());
+  const rows = [...drawn.matchAll(/<button[^>]*aria-expanded[^>]*>(.*?)<\/button>/gs)].map(([, row]) => row.replace(/<[^>]*>/g, " ").replace(/\s+/g, " ").replace(/ · marked ready on \S+ \S+/, "").trim());
   expect(rows).toEqual([
     "Stack of 4 web #1, #2, #3, #4",
     "Change 1 web #1",
@@ -295,11 +321,11 @@ it("titles a stack with what agents last called it", () => {
   const threads = [readyPr(1, null), readyPr(2, 1), readyPr(3, 2)];
   Object.assign(state, { live: live(threads), failed: null });
   const items = threads.map((t, i) => {
-    const item = marked(t.links[0].ref);
+    const item = marked(t.links[0].ref, t.id);
     // The first note was written last, but still has the older title.
     return { ...item, updatedAt: 9 - i, body: { ...item.body, ...(i < 2 && { stack: { title: ["Imports", "CSV import"][i], at: i + 1 } }) } } as DashboardItem;
   });
-  expect(reviewsOpen(threads, STACK, items).replace(/<[^>]*>/g, " ").replace(/\s+/g, " ")).toMatch(/CSV import stack of 3 web #1, #2, #3 · ready on \S+ \S+ Open Change 1/);
+  expect(reviewsOpen(threads, STACK, items).replace(/<[^>]*>/g, " ").replace(/\s+/g, " ")).toMatch(/CSV import stack of 3 web #1, #2, #3 · marked ready on \S+ \S+ Open .*Change 1/);
 });
 
 it("shortens a long summary", () => {
@@ -329,8 +355,8 @@ it("names PR work even after the thread is renamed, including the Open button", 
 
 it("only opens the stuck report in its own review and keeps other PR notes", () => {
   const threads = [idle("a", { attentionAt: 1, links: [link(1, "passing"), link(2, "failing"), link(3, "failing"), link(4, "failing")] })];
-  const held = { ...marked("acme/web#4"), body: { kind: "ready", notReady: "Needs a fixture" } } as DashboardItem;
-  const draw = (n: number) => reviewsOpen(threads, `pr:acme/web#${n}`, [marked("acme/web#1"), marked("acme/web#2"), held]);
+  const held = { ...marked("acme/web#4", threads[0].id), body: { kind: "ready", notReady: "Needs a fixture" } } as DashboardItem;
+  const draw = (n: number) => reviewsOpen(threads, `pr:acme/web#${n}`, [marked("acme/web#1", threads[0].id), marked("acme/web#2", threads[0].id), held]);
   state.report = { reply: { at: 1, text: "Work stopped here.", about: "acme/web#1 review" } };
   expect(draw(1)).not.toContain("Work stopped here.");
   expect(draw(2)).toMatch(/Needs a fixture.*Work stopped here\./s);
@@ -341,7 +367,7 @@ it("protects a stuck reply even when both PRs have notes", () => {
   const threads = [idle("a", { attentionAt: 1, links: [link(1, "passing"), link(2, "failing")] })];
   state.report = { reply: { at: 1, text: "The tests failed.", about: "acme/web#1 review" } };
   for (const notReady of [null, "Check the fixture"]) {
-    const notes = [marked("acme/web#1"), { ...marked("acme/web#2"), body: { kind: "ready", notReady } } as DashboardItem];
+    const notes = [marked("acme/web#1", threads[0].id), { ...marked("acme/web#2", threads[0].id), body: { kind: "ready", notReady } } as DashboardItem];
     expect(reviewsOpen(threads, "pr:acme/web#1", notes)).not.toContain("The tests failed.");
     expect(reviewsOpen(threads, notReady ? "stuck:a:1" : "pr:acme/web#2", notes)).toMatch(/Stuck .*not read yet.*The tests failed\./s);
   }
@@ -350,7 +376,7 @@ it("protects a stuck reply even when both PRs have notes", () => {
 
 it("opens an unread reply in its existing stuck stack and keeps it there once seen", () => {
   const base = idle("a", { attentionAt: 1, links: [link(1, "failing")] });
-  const draw = (reading: string | null) => reviewsOpen([base, readyPr(2, 1)], reading, [marked("acme/web#2")]);
+  const draw = (reading: string | null) => reviewsOpen([base, readyPr(2, 1)], reading, [marked("acme/web#2", "2")]);
   expect(draw(null)).not.toContain("Ready to look at");
   expect(draw(null)).toMatch(/Stuck .*Stack .*not read yet/s);
   state.report = { reply: { at: 1, text: "Work stopped here." } };
@@ -488,9 +514,12 @@ it("shows only a failure or an answer about it beside a PR's description", () =>
   state.report = {};
 });
 
-it("reads again when a thread stops or a PR merges, not on other activity", () => {
+it("reads again for consecutive turns, task changes, stops and merges", () => {
   const key = liveKey([idle("a", { links: [link(1, "pending")] }), idle("b", { status: "running" })]);
   expect(liveKey([idle("a", { activityAt: 9, links: [link(1, "passing")] }), idle("b", { status: "running" })])).toBe(key);
+  const busy = [idle("b", { status: "running" })];
+  expect(liveKey(busy)).not.toBe(liveKey([{ ...busy[0], activityAt: 9 }]));
+  expect(liveKey(busy)).not.toBe(liveKey(busy, { b: { subagents: 1, otherTasks: 0 } }));
   expect(liveKey([idle("a", { links: [link(1, "passing")] }), idle("b")])).not.toBe(key);
   expect(liveKey([idle("a", { links: [link(1, "passing", { state: "merged" })] }), idle("b", { status: "running" })])).not.toBe(key);
 });
@@ -520,29 +549,25 @@ it("says what's unusual about a closed stack's checks and reviews", () => {
   expect(detail(pr(1, { checks: null }), pr(2, { review: "review-required" }))).toBe("1 of 2 without checks · 1 of 2 need a review");
   expect(detail(pr(1, { checks: null, review: "review-required" }))).toBe("no checks · review required");
   const drawn = reviewsOpen([readyPr(1, null), readyPr(2, 1)], null).replace(/<[^>]*>/g, " ").replace(/\s+/g, " ");
-  expect(drawn).toContain("Stack of 2 web #1, #2 · ready ");
+  expect(drawn).toContain("Stack of 2 web #1, #2 · marked ready ");
 });
 
-it("names the ready PRs one conflicts with, also on a closed stack", () => {
-  const threads = [readyPr(1, null), readyPr(2, 1), readyPr(3, null)];
-  const [a, , c] = threads.map(t => t.links[0]);
-  state.conflicts = [pairRevision(a, c)];
-  expect(reviewsOpen(threads, null)).toMatch(/>Stack .*text-warning">Git conflict<\/span> · web #1, #2.*Git conflict with #1</s);
-  expect(reviewsOpen(threads, STACK)).toMatch(/Git conflict with #3<.*Git conflict with #1</s);
-  // The stack says so, and which PR in it does.
-  expect(reviewsOpen(threads, STACK).match(/Git conflict/g)).toHaveLength(3);
+it("keeps conflicts between ready PRs off rows, stacks and Show more, but flags base conflicts", () => {
+  const threads = [readyPr(1, null), readyPr(2, 1), ...Array.from({ length: 12 }, (_, i) => readyPr(i + 3, null))];
+  for (const t of threads) t.links[0].pr!.head = "a".repeat(40);
+  const links = threads.map(t => t.links[0]);
+  state.conflicts = [pairRevision(links[0], links[2]), pairRevision(links[12], links[13])];
+  for (const reading of [null, STACK]) {
+    const drawn = reviewsOpen(threads, reading);
+    expect(drawn).toContain("Ship, stack of 2 PRs");
+    expect(drawn).toContain(">Show 3 more<");
+    expect(drawn).not.toMatch(/conflict/i);
+  }
   state.conflicts = [];
-  expect(reviewsOpen(threads, STACK)).not.toContain("Git conflict");
-});
-
-it("says when a pull request that isn't shown yet has a Git conflict", () => {
-  const threads = Array.from({ length: 13 }, (_, i) => readyPr(i + 1, null));
-  expect(reviewsOpen(threads, null)).toMatch(/>Show 3 more</);
-  state.conflicts = [pairRevision(threads[11].links[0], threads[12].links[0])];
-  const drawn = reviewsOpen(threads, null);
-  state.conflicts = [];
-  expect(drawn).toMatch(/>Show 3 more · <span class="text-warning">Git conflict<\/span></);
-  expect(drawn.match(/Git conflict/g)).toHaveLength(1);
+  links[2].pr!.conflicts = true;
+  const blocked = reviewsOpen(threads, null);
+  expect(blocked).toContain("Conflicts with the base branch");
+  expect(blocked).not.toContain("Ship · acme/web#3");
 });
 
 it("shows stuck reviews once per stack with missing predecessors and keeps unrelated PRs separate", () => {
@@ -552,7 +577,7 @@ it("shows stuck reviews once per stack with missing predecessors and keeps unrel
   const threads = [readyPr(2, 1), base, readyPr(4, 3), readyPr(5, null)];
   const page = readyPage(threads);
   expect(page).toContain("1 ready to look at");
-  expect(page).toMatch(/>1 ready to look at · 2 stuck<.*Stuck <span[^>]*>2<.*>Stack .*2 blocked.*Change 4/s);
+  expect(page).toMatch(/>1 ready to look at · 2 stuck<.*Stuck <span[^>]*>2<.*>Stack .*#1 checks failed.*Change 4/s);
   expect(reviewsOpen(threads, STACK)).toMatch(/Stuck.*>Stack .*Checks failed.*Change 2.*Waiting for #1 below it.*Say “fix it”/s);
   const other = reviewsOpen(threads, "pr:acme/web#4");
   expect(other).toContain("Goes on top of #3, which no open thread here works on");
@@ -567,12 +592,12 @@ it("shows stuck reviews once per stack with missing predecessors and keeps unrel
 it("puts the description, a reply field and the rest of its actions in the opened row", () => {
   const threads = [readyPr(1, null), readyPr(2, null)];
   const a = threads[0].links[0];
-  const { ready, reviews } = dashboard({ projects: [{ id: "web", name: "web" } as never], threads, waiting: [], tasks: {}, live: live(threads), notes: notesByPr(threads.map(t => marked(t.links[0].ref))), reading: null });
+  const { ready, reviews } = dashboard({ projects: [{ id: "web", name: "web" } as never], threads, waiting: [], tasks: {}, live: live(threads), notes: notesByPr(threads.map(t => marked(t.links[0].ref, t.id))), reading: null });
   for (const loadRemoteImages of [false, true]) {
     described.mockClear();
     const drawn = html(createElement(Ready, { reviews, items: ready, stuck: [], outcomes: [], threads, nameOf: () => "web", reading: `pr:${a.ref}`, setReading: vi.fn(),
       context: { jiraSite: "", loadRemoteImages, repoOf: () => "acme/web", onOpen: vi.fn() } }));
-    expect(described.mock.calls.map(([props]) => props)).toEqual([{ target: reviewTarget("1", a), auto: loadRemoteImages, empty: expect.objectContaining({ type: NoteLines, props: { note: reviews[0].prs[0].note } }) }]);
+    expect(described.mock.calls.map(([props]) => props)).toEqual([{ target: reviewTarget("1", a), auto: loadRemoteImages, empty: expect.objectContaining({ type: NoteLines, props: { note: (reviews[0].prs[0] as ReviewPr).note } }) }]);
     for (const part of ["Ship it, or ask anything", "Open thread"]) expect(drawn, part).toContain(part);
   }
 });
@@ -585,7 +610,7 @@ it("offers a reply to reports and results", () => {
     return t;
   };
   const threads = [pinned(1, null), pinned(2, 1), pinned(3, null), pinned(4, null)];
-  const from = store(threads.map(t => marked(t.links[0].ref)));
+  const from = store(threads.map(t => marked(t.links[0].ref, t.id)));
   Object.assign(state, { live: live(threads), failed: null });
   expect(page(threads, true, from)).toMatch(/>Stack .*Change 4/s);
   expect(reviewsOpen(threads, STACK)).toContain("Ship the stack, or");
@@ -601,7 +626,160 @@ it("offers a reply to reports and results", () => {
 it("counts stuck work beside what linked computers wait for", () => {
   const threads = [readyPr(2, 1)];
   Object.assign(state, { live: live(threads), failed: null });
-  const html = page(threads, true, store([marked("acme/web#2")]), undefined, 3);
+  const html = page(threads, true, store([marked("acme/web#2", "2")]), undefined, 3);
   expect(html).toContain(">1 stuck · 3 on linked computers, in the sidebar<");
-  expect(page(threads, true, store([marked("acme/web#2")]))).toContain(">1 stuck<");
+  expect(page(threads, true, store([marked("acme/web#2", "2")]))).toContain(">1 stuck<");
+});
+
+it("counts a stack across computers once and addresses replies only to its selected member", () => {
+  const threads = [readyPr(1, null), readyPr(3, 2)];
+  for (const t of threads) t.links[0].pr!.head = t.id.repeat(40);
+  const items = threads.map(t => marked(t.links[0].ref, t.id));
+  const peer = { trustId: "trust", device: "12345678", name: "Studio", online: true,
+    directory: { control: true, threads: [idle("linked")] },
+    readyPrs: [{ ref: "acme/web#2", title: "Middle", threadId: "linked", below: 1, dismiss: "token" }] } as unknown as import("@shared/desktop").DesktopState;
+  const { reviews: groups, stuck } = dashboard({ linked: linkedPrs([peer], false).rows, projects: [], threads, waiting: [], tasks: {}, live: live(threads),
+    notes: notesByPr(items), elsewhere: new Map([["acme/web#2", true]]) });
+  expect(stuck).toEqual([]);
+  expect(groups.map(g => g.prs.map(p => p.id))).toEqual([["pr:acme/web#1", "pr:acme/web#2", "pr:acme/web#3"]]);
+  for (const [ref, worker] of [["1", "1"], ["2", "linked"], ["3", "3"]]) {
+    const drawn = reviewsOpen(threads, "pr:acme/web#" + ref, items, { reviews: groups, stuck, paired: true, onPeer: vi.fn() });
+    expect(drawn).toMatch(/Ready to look at <span[^>]*>1<.*Stack.*This computer.*Studio/s);
+    expect(drawn.match(/<textarea/g)).toHaveLength(1);
+    expect(drawn).toContain(`Reply to Title ${worker}`);
+    expect(drawn).not.toContain("Ship the stack");
+    expect(drawn).not.toContain('aria-label="Ship');
+    expect([...drawn.matchAll(/>Open thread<\/span><span[^>]*>([^<]+)</g)].map(([, title]) => title)).toEqual([`Title ${worker}`]);
+  }
+});
+
+it("keeps a blocked reply in Stuck when the same worker has a ready PR in a linked stack", () => {
+  const top = readyPr(2, 1);
+  top.attentionAt = 1;
+  top.links.push(link(3, "failing"));
+  const peer = { online: true, readyPrs: [{ ref: "acme/web#1", title: "Base", threadId: "linked", below: null }] } as unknown as import("@shared/desktop").DesktopState;
+  const items = [marked("acme/web#2", top.id), marked("acme/web#3", top.id)];
+  const { reviews, stuck } = dashboard({ projects: [], threads: [top], waiting: [], tasks: {}, live: live([top]),
+    notes: notesByPr(items), linked: linkedPrs([peer], false).rows, elsewhere: new Map([["acme/web#1", true]]) });
+  const draw = (n: number) => reviewsOpen([top], "pr:acme/web#" + n, items, { reviews, stuck, paired: true });
+  state.report = { reply: { at: 1, text: "The tests failed.", about: "acme/web#2 review" } };
+  expect(draw(2)).toContain("Reply to Title 2");
+  expect(draw(2)).not.toContain("The tests failed.");
+  expect(draw(3)).toMatch(/Stuck .*Change 3.*This computer.*not read yet.*The tests failed\./s);
+  state.report = {};
+});
+
+it.each(["failing", "pending"] as const)("keeps a %s local child with its ready linked base", checks => {
+  const top = readyPr(2, 1);
+  top.links[0].pr!.checks = checks;
+  const peer = { online: true, readyPrs: [{ ref: "acme/web#1", title: "Base", threadId: "linked", below: null }] } as unknown as import("@shared/desktop").DesktopState;
+  const result = dashboard({ projects: [], threads: [top], waiting: [], tasks: {}, live: live([top]),
+    notes: notesByPr([marked("acme/web#2", top.id)]), linked: linkedPrs([peer], false).rows, elsewhere: new Map([["acme/web#1", true]]) });
+  expect(result.reviews).toMatchObject([{ prs: [{ id: "pr:acme/web#1" }, { id: "pr:acme/web#2", blocker: expect.stringContaining("checks") }] }]);
+  expect([result.stuck, result.progress]).toEqual([[], []]);
+  const drawn = reviewsOpen([top], STACK, undefined, { reviews: result.reviews, stuck: result.stuck, paired: true });
+  expect(drawn).not.toContain("stopped");
+  expect(drawn).toContain(checks === "pending" ? "Checks running" : "Checks failed");
+});
+
+it("doesn't turn a dismissed PR into forgotten work and shows it again after a new mark", () => {
+  const threads = [idle("pr", { attentionAt: 1, links: [link(1, "passing")] })];
+  Object.assign(state, { live: live(threads), failed: null });
+  const saved = store();
+  saved.snapshot!.dismissed = ["acme/web#1"];
+  expect(page(threads, true, saved)).not.toMatch(/Stuck|not marked ready|Title pr|Change 1/);
+  saved.snapshot!.items.push(marked("acme/web#1"));
+  expect(page(threads, true, saved)).toContain("Change 1");
+});
+
+it("labels linked questions, counts them once and hides stale actions while disconnected", () => {
+  const peer: DesktopState = {
+    id: "this", name: "Studio", device: "abcdef123", trustId: "trust", online: true,
+    features: [], jobs: [], projects: [], lan: { enabled: true, discovery: false, addresses: [], discovered: [] },
+    questions: [saved("booking"), choice("email", "soon")].map(item => ({ ...item, receipt: "r" })),
+  };
+  const render = (online: boolean, failed = false) => {
+    const questions = linkedQuestions([{ ...peer, online }], failed, vi.fn(), () => new DraftStore(() => undefined));
+    return { ...questions, text: html(createElement("main", null, questions.cards)) };
+  };
+  const linked = render(true);
+  expect(linked).toMatchObject({ waiting: 1, decided: 1, needs: 2 });
+  expect(linked.text).toContain("Questions from Studio");
+  expect(linked.text.match(/>Keep booking\?<\/span>/g)).toHaveLength(1);
+  expect(linked.text.match(/<textarea/g)).toHaveLength(1);
+  expect(linked.text).toContain('aria-label="Reply to: Keep booking?"');
+  expect(linked.text).not.toContain("Ask back");
+  peer.questions![0].unanswered = true;
+  expect(render(true).text).toContain("stopped without answering");
+  expect(linked.text).not.toContain("More for this question");
+  expect(render(false)).toMatchObject({ needs: 0, unavailable: expect.stringContaining("offline") });
+  expect(render(true, true).text).not.toContain("Keep booking");
+  expect(toCard(saved("booking", { linkedOrigin: true }), { paired: false, client: "me" }).projectName).toContain("This computer");
+
+  // Linked cards and the local Ship checks share the page.
+  const threads = [readyPr(1, null), readyPr(2, null)];
+  for (const t of threads) t.links[0].pr!.head = t.id.repeat(40);
+  Object.assign(state, { live: live(threads), failed: null });
+  const notes = threads.map(t => marked(t.links[0].ref, t.id));
+  const items = store([...notes, saved("local", { pr: "acme/web#1" })],
+    [notSent("delivery", { threadId: threads[0].id })]);
+  const together = page(threads, true, items, undefined, 0, linked);
+  expect(together).toContain("2 waiting for you · 1 decided for now");
+  expect(together).toMatch(/Stuck.*Keep delivery.*Not sent/s);
+  expect(together).toContain("Questions from Studio");
+  expect(together).toContain("Question open");
+  expect(together).not.toContain('aria-label="Ship · acme/web#1"');
+  expect(together).toContain('aria-label="Ship · acme/web#2"');
+});
+
+it("offers one shortcut per complete review, including collapsed stacks, and holds it for open questions", () => {
+  const threads = [readyPr(1, null), readyPr(2, 1), readyPr(3, null)];
+  const notes = threads.map(t => marked(t.links[0].ref, t.id));
+  expect(readyPage(threads)).not.toContain('aria-label="Ship'); // unknown commits
+  for (const t of threads) t.links[0].pr!.head = t.id.repeat(40);
+  for (const reading of [null, STACK, "pr:acme/web#2"]) {
+    const drawn = reviewsOpen(threads, reading);
+    expect(drawn.match(/>Ship<\/button>/g)).toHaveLength(2);
+    expect(drawn.match(/aria-label="Ship[^"]+"/g)).toEqual(['aria-label="Ship, stack of 2 PRs · acme/web#1"', 'aria-label="Ship · acme/web#3"']);
+    expect(drawn).toMatch(/aria-label="View #3 on GitHub".*aria-label="Ship · acme\/web#3".*aria-label="Open thread: Change 3"/s);
+  }
+  const snoozed = { ...threads[0], snoozedUntil: 9e15 };
+  for (const rest of [[threads[1]], [threads[1], readyPr(4, 2)]]) {
+    rest.at(-1)!.links[0].pr!.head = "a".repeat(40);
+    const missing = readyPage([snoozed, ...rest]);
+    expect(missing).toContain("Lower PR missing");
+    expect(missing).not.toContain('aria-label="Ship');
+  }
+  // Closed, it says why too.
+  expect(reviewsOpen(threads, null, [notes[0], notes[2]])).toMatch(/1 blocked · Ship waits for all PRs.*#2 not marked ready/s);
+  const partial = reviewsOpen(threads, STACK, [notes[0], notes[2]]);
+  expect(partial).toContain("1 blocked · Ship waits for all PRs");
+  expect(partial).not.toMatch(/Ship, stack|Ship the stack/);
+  expect(partial).toContain("<textarea");
+  const asked = page(threads, true, store([...notes, saved("q", { pr: "Acme/Web#2" }), saved("r", { threadId: "3" })]));
+  expect(asked.match(/Question open/g)).toHaveLength(2);
+  expect(asked).not.toContain('aria-label="Ship');
+});
+
+it("keeps the linked base available when a reply about its local child moves to In progress", () => {
+  const top = readyPr(2, 1);
+  const peer = { online: true, readyPrs: [{ ref: "acme/web#1", title: "Base", threadId: "linked", below: null }] } as unknown as import("@shared/desktop").DesktopState;
+  const result = dashboard({ projects: [], threads: [top], waiting: [], tasks: {}, live: live([top]),
+    notes: notesByPr([marked("acme/web#2", top.id)]), linked: linkedPrs([peer], false).rows, elsewhere: new Map([["acme/web#1", true]]),
+    actions: [{ threadId: top.id, reviews: [{ ref: "acme/web#2", revision: "v" }], ship: false, status: "sent" }] });
+  expect(result.reviews).toMatchObject([{ kind: "linked", prs: [{ id: "pr:acme/web#1" }] }]);
+  expect(result.progress).toMatchObject([{ action: true, thread: top, prTitle: "Change 2" }]);
+});
+
+it("keeps a paused Ship with its sender when a linked mark wins or is dismissed", () => {
+  const sender = readyPr(1, null);
+  const ref = sender.links[0].ref;
+  const peer = { online: true, readyPrs: [{ ref, title: "Replacement", threadId: "linked", below: null }] } as unknown as import("@shared/desktop").DesktopState;
+  for (const ready of [true, false]) {
+    const result = dashboard({ projects: [], threads: [sender], waiting: [], tasks: {}, live: live([sender]),
+      notes: notesByPr([marked(ref, sender.id)]), linked: ready ? linkedPrs([peer], false).rows : [], elsewhere: new Map([[ref, ready]]),
+      actions: [{ threadId: sender.id, reviews: [{ ref, revision: "v" }], ship: true, status: "paused" }] });
+    expect(result.stuck).toMatchObject([{ thread: sender, actionProblem: expect.stringContaining("Queue paused") }]);
+    expect(result.reviews).toEqual([]);
+  }
 });

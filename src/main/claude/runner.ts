@@ -24,9 +24,12 @@ import { outputRead } from "../processOutput";
 import type { Transcript } from "../resume";
 import { type AgentInput, type AgentRunner, type AgentToolCall, type ApprovalDecision, type InterruptOptions, type RunnerHooks, type SessionThread, sessionServers, sessionPrompt, TURN_BOUND_TOOLS, needsCurrentTurn, type SafetyCheck, type ToolServer, type UserOnly } from "../runner";
 import { settingsProposal } from "../assistantPreferences";
-import { unsupportedActionField } from "../mcp";
+import { NIMIS_SERVER, strictActions, unsupportedActionField } from "../mcp";
 import { settingsChangeRequest } from "../settingsTool";
+import { accountEnv } from "../accounts";
+import { accountSettings, confirmClaudeAccount } from "./account";
 import { liveClaudeEvents } from "./events";
+import { homeSessions } from "./homeSessions";
 import { LOOKUP_AGENT, lookupAgent } from "../assistant";
 
 /** A push-based async iterable used as the streaming prompt for a Claude Code session. */
@@ -69,10 +72,10 @@ class MessageQueue implements AsyncIterable<SDKUserMessage> {
  * latest message back, which stops at a compaction: the summary that starts the chain stands in for
  * everything before it.
  */
-export async function readClaudeTranscript(sessionId: string, cwd: string): Promise<Transcript> {
+export async function readClaudeTranscript(sessionId: string, cwd: string, home?: string): Promise<Transcript> {
   const received = new Set<string>();
   let compactedAt: number | null = null;
-  for (const m of await getSessionMessages(sessionId, { dir: cwd })) {
+  for (const m of await getSessionMessages(sessionId, { dir: cwd, ...(home && { sessionStore: homeSessions(home) }) })) {
     if (m.type !== "user") continue;
     const row = m as { isCompactSummary?: boolean; timestamp?: string };
     // The chain starts at the latest compaction's summary. Without a time, count it as recent.
@@ -94,6 +97,9 @@ interface AskDetails {
   requiresUserInteraction?: boolean;
   matchedAskRule?: unknown;
   askRuleSource?: string;
+  autoModeUnchecked?: boolean;
+  toolWarning?: string;
+  mcpServer?: { name: string; source: string };
 }
 
 function sandboxAsk(options: AskDetails) {
@@ -121,6 +127,10 @@ export function forUserOnly(toolName: string, options: AskDetails, input: Record
   const rule = options.matchedAskRule !== undefined || options.askRuleSource !== undefined;
   const check = options.decisionReasonType === "safetyCheck" || options.decisionReasonCode === "wide_removal" ||
     (options.decisionReasonType === "subcommandResults" && !!options.decisionReason?.trim());
+  // Only the SDK server we registered can claim a Nimis exemption. Older CLIs without
+  // provenance, provider warnings and unfamiliar safety codes must still prompt.
+  if (toolName.startsWith(`mcp__${NIMIS_SERVER}__`) && (options.mcpServer?.source !== "sdk" ||
+    options.mcpServer.name !== NIMIS_SERVER || options.autoModeUnchecked || options.toolWarning || (check && !safety))) return true;
   if (rule && check) return true;
   if (options.decisionReasonCode === "org_ask_ceiling") return true;
   if (options.askRuleSource === "policySettings" || ruleSource(options.matchedAskRule) === "policySettings") return true;
@@ -251,6 +261,7 @@ export function safetyCheckOf(options: AskDetails): SafetyCheck | null {
  * from its stored session id.
  */
 export class ClaudeRunner implements AgentRunner {
+  previewInput: string | null = null;
   private queue = new MessageQueue();
   private q: Query;
   private stopped = false;
@@ -276,8 +287,17 @@ export class ClaudeRunner implements AgentRunner {
         return additionalContext ? { hookSpecificOutput: { hookEventName: input.hook_event_name, additionalContext } } : {};
       }],
     };
+    const { account } = hooks;
+    // On an added account nothing is sent until the session says it's signed in as that account.
+    let confirmed!: () => void;
+    const ready = new Promise<void>((resolve) => (confirmed = resolve));
+    const { queue } = this;
+    async function* confirmedOnly() {
+      await ready;
+      yield* queue;
+    }
     const q = query({
-      prompt: this.queue,
+      prompt: account ? confirmedOnly() : this.queue,
       options: {
         cwd: thread.cwd,
         resume: thread.sessionId ?? fork?.sessionId ?? undefined,
@@ -285,6 +305,7 @@ export class ClaudeRunner implements AgentRunner {
         model: thread.model ?? undefined,
         permissionMode: thread.permissionMode,
         effort: thread.effort,
+        ...(account && { settings: accountSettings(account) }),
         // Lets the user switch a live session into bypass mode later; it does not enable it.
         allowDangerouslySkipPermissions: true,
         // The assistant is told how it works, and a fork, whose conversation is full of its parent's paths, where it works now.
@@ -292,6 +313,7 @@ export class ClaudeRunner implements AgentRunner {
         tools: { type: "preset", preset: "claude_code" },
         // Stream text as it is written; the backend relays it without storing it.
         includePartialMessages: true,
+        promptSuggestions: !!hooks.suggestReplies,
         // nimis's tools, and the browser's when the host has one; calls to them go through canUseTool like any other tool's.
         mcpServers: Object.fromEntries(sessionServers(hooks).map((server) => [server.name, mcpServer(server)])),
         // The assistant's helper for quick read-only lookups, on the utility model.
@@ -311,7 +333,7 @@ export class ClaudeRunner implements AgentRunner {
           PostToolUse: [addNote],
           PostToolUseFailure: [addNote],
           PreToolUse: [{
-            matcher: `^mcp__nimis__(${TURN_BOUND_TOOLS.join("|")}|interrupt_thread|create_schedule|update_schedule|change_settings|change_theme|mark_ready|share_outcome|suggest_work)$`,
+            matcher: `^mcp__nimis__(${TURN_BOUND_TOOLS.join("|")}|${strictActions.join("|")}|create_schedule|update_schedule|change_settings)$`,
             hooks: [async input => {
               if (input.hook_event_name !== "PreToolUse") return {};
               const name = input.tool_name.replace(/^mcp__nimis__/, "");
@@ -339,7 +361,7 @@ export class ClaudeRunner implements AgentRunner {
         },
         // Started by nimis rather than the SDK, in a process group of its own and recorded, so it and
         // what it runs are stopped with nimis (see sessionProcesses.ts).
-        spawnClaudeCodeProcess: (options) => spawnClaudeCode({ ...options, env: { ...options.env, ...hooks.env } }, this.stderr, hooks.track),
+        spawnClaudeCodeProcess: (options) => spawnClaudeCode({ ...options, env: { ...options.env, ...hooks.env, ...accountEnv(account) } }, this.stderr, hooks.track),
         canUseTool: (toolName, input, options) => {
           const { signal, decisionReason, toolUseID, agentID } = options;
           const safety = safetyCheckOf(options);
@@ -349,17 +371,27 @@ export class ClaudeRunner implements AgentRunner {
       },
     });
     this.q = q;
+    let refused: Error | null = null;
+    if (account) {
+      confirmClaudeAccount(q, account, true).then(confirmed, (err: unknown) => {
+        if (this.stopped) return;
+        refused = err instanceof Error ? err : new Error(String(err));
+        this.queue.close();
+        q.close();
+      });
+    }
 
     this.exited = (async () => {
       try {
-        const claudeEvents = liveClaudeEvents((uuid) => this.sent.has(uuid));
+        const claudeEvents = liveClaudeEvents(uuid => this.sent.has(uuid), uuid => { this.previewInput = uuid; });
         for await (const message of q) {
           for (const event of claudeEvents(message)) hooks.onEvent(event);
           this.noteTaken(message);
         }
-        hooks.onExit(null);
+        const error = refused && (await withStderr(refused, this.stderr));
+        hooks.onExit(this.stopped ? null : error);
       } catch (err) {
-        const error = this.stopped ? null : await withStderr(err instanceof Error ? err : new Error(String(err)), this.stderr);
+        const error = this.stopped ? null : await withStderr(refused ?? (err instanceof Error ? err : new Error(String(err))), this.stderr);
         // It can also be stopped during that wait.
         hooks.onExit(this.stopped ? null : error);
       }

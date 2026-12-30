@@ -988,8 +988,59 @@ describe("Store", () => {
       store.appendEvent("a", report(190000));
       store.appendEvent("c", { kind: "turn-end", ok: true, context: { tokens: 420, capacity: 4000 }, sessionCostUsd: null, durationMs: 1, turns: 1 });
       expect(new Store(file).getCodexHistory(0)).toEqual({
-        tokens: [], snapshots: [{ source: "summary", at: 125000, windowId: "seven_day", utilization: 0.45, resetsAt: null }],
+        tokens: [], snapshots: [{ account: "codex", source: "summary", at: 125000, windowId: "seven_day", utilization: 0.45, resetsAt: null }],
       });
+    });
+
+    it("puts everything from before accounts on the provider's existing sign-in", () => {
+      const { file, store } = makeStore(MIGRATIONS.slice(0, MIGRATIONS.findIndex((m) => m.includes("ADD COLUMN account_pinned"))));
+      addThread(store, "a", "Claude");
+      addThread(store, "c", "Codex", "codex");
+      const db = store["db"];
+      // A Claude lead's Codex worker, which has a Claude fork, and threads deleted since whose suggestions are still open.
+      addThread(store, "worker", "Worker", "codex");
+      addThread(store, "fork", "Fork");
+      db.exec(`INSERT INTO thread_leads VALUES ('worker', 'a'); UPDATE threads SET forked_from = '{"threadId":"worker"}' WHERE id = 'fork'`);
+      // Codex turns are only in codex_requests. One of those left behind by a lead that has moved to Claude since, with a worker.
+      addThread(store, "moved", "Moved");
+      addThread(store, "helper", "Helper");
+      db.exec("INSERT INTO thread_leads VALUES ('helper', 'moved')");
+      for (const id of ["gone", "moved"]) db.exec(`INSERT INTO codex_requests (thread_id, turn_id, cumulative, at, input, output) VALUES ('${id}', 't', 30, 5, 27, 3)`);
+      for (const id of ["gone", "deleted"]) db.exec(`INSERT INTO dashboard_items (id, state, thread_id, thread_title, project_name, body, created_at, updated_at) VALUES ('${id}', 'open', '${id}', 'Gone', 'P', '{}', 1, 1)`);
+      store.insertProject({ id: "repo", name: "Repo", path: "/repo", setupScript: "", createdAt: 0 });
+      insertLegacySchedule(store, "timed");
+      db.exec("INSERT INTO codex_snapshots (minute, window_id, at, utilization, resets_at, source) VALUES (2, 'seven_day', 125000, 0.45, NULL, 'report')");
+      db.exec("INSERT INTO turn_usage (thread_id, project_id, thread_title, provider, at, cost_usd, shares, started_at) VALUES ('deleted', 'p1', 'Gone', 'claude', 5, 0.1, NULL, 5)");
+      db.close();
+      const upgraded = new Store(file);
+      for (const id of ["a", "c"]) {
+        expect(upgraded.getThread(id)).not.toHaveProperty("account");
+        expect(upgraded.getThread(id)).not.toHaveProperty("accountPinned");
+      }
+      // So was the work of whatever they come from. On a provider none of those used, nothing is settled.
+      const on = (id: string) => (["claude", "codex"] as const).filter((provider) => {
+        const account = upgraded.workAccount(id, provider);
+        if (account) expect(account).toEqual({ key: provider, pinned: false });
+        return account;
+      });
+      expect(Object.fromEntries(["a", "c", "worker", "fork", "gone", "deleted", "moved", "helper"].map((id) => [id, on(id)]))).toEqual({ a: ["claude"], c: ["codex"], worker: ["claude", "codex"], fork: ["claude", "codex"], gone: ["codex"], deleted: ["claude"], moved: ["claude", "codex"], helper: ["claude", "codex"] });
+      addThread(upgraded, "new", "New");
+      expect(upgraded.workAccount("new", "codex")).toBeUndefined();
+      expect(upgraded.listSchedules()).toMatchObject([{ id: "timed" }]);
+      expect(upgraded.listSchedules()[0].account).toBeUndefined();
+      expect(upgraded.listTurnUsage(0)).toMatchObject([{ provider: "claude", account: "claude" }]);
+      // Each account has a reading of its own from then on, in the same minute too.
+      upgraded.insertCodexSnapshot({ account: "codex:work", at: 125000, windowId: "seven_day", utilization: 0.1, resetsAt: null });
+      upgraded.insertCodexSnapshot({ account: "codex", at: 126000, windowId: "seven_day", utilization: 0.46, resetsAt: null });
+      expect(upgraded.getCodexHistory(0).snapshots.map((s) => [s.account, s.utilization]).sort()).toEqual([["codex", 0.46], ["codex:work", 0.1]]);
+      // An older build that moves a thread to the other provider leaves its account behind.
+      upgraded["db"].exec("UPDATE threads SET account = 'claude:work', account_pinned = 1 WHERE id = 'c'");
+      expect(upgraded.getThread("c")).toMatchObject({ provider: "codex" });
+      expect(upgraded.getThread("c")).not.toHaveProperty("account");
+      expect(upgraded.getThread("c")).not.toHaveProperty("accountPinned");
+      // And saves its readings like this.
+      upgraded["db"].exec("INSERT OR REPLACE INTO codex_snapshots VALUES (3, 'seven_day', 185000, 0.47, NULL, 'report')");
+      expect(upgraded.getCodexHistory(180000).snapshots).toEqual([{ account: "codex", source: "report", at: 185000, windowId: "seven_day", utilization: 0.47, resetsAt: null }]);
     });
 
     it("keeps old Codex totals without guessing missing breakdowns", () => {
@@ -1022,7 +1073,7 @@ describe("Store", () => {
       const request = { turnId: "turn", cumulative: 3000, input: 25, output: 5, cached: 20, reasoning: 2 };
       store.insertCodexRequest("t", request, 120001);
       store.insertCodexRequest("t", { ...request, cumulative: 3030 }, 120002);
-      const snapshot = { source: "report", at: 120010, windowId: "five_hour", utilization: 0.82, resetsAt: 180000 };
+      const snapshot = { account: "codex" as const, source: "report", at: 120010, windowId: "five_hour", utilization: 0.82, resetsAt: 180000 };
       store.insertCodexSnapshot({ ...snapshot, at: 120000, utilization: 0.7 });
       store.insertCodexSnapshot(snapshot);
       const weekly = { ...snapshot, at: 120012, windowId: "seven_day", resetsAt: null };
@@ -1083,8 +1134,8 @@ describe("Store", () => {
       const { store } = makeStore();
       addThread(store, "t1", "Old title");
       addThread(store, "t2", "Other");
-      store.insertTurnUsage({ threadId: "t1", projectId: "p1", threadTitle: "Old title", at: 5, costUsd: 0.1, shares: { seven_day: 0.01 }, provider: "claude" });
-      store.insertTurnUsage({ threadId: "t2", projectId: "p1", threadTitle: "Other", at: 6, costUsd: 0.2, shares: null, provider: "claude" });
+      store.insertTurnUsage({ threadId: "t1", projectId: "p1", threadTitle: "Old title", at: 5, costUsd: 0.1, shares: { seven_day: 0.01 }, provider: "claude", account: "claude" });
+      store.insertTurnUsage({ threadId: "t2", projectId: "p1", threadTitle: "Other", at: 6, costUsd: 0.2, shares: null, provider: "claude", account: "claude" });
       // Renamed after its last turn, as naming does once a turn ends.
       store.updateThread("t1", { title: "New title" });
       store.updateThread("t2", { title: "Other, renamed" });
@@ -1094,8 +1145,8 @@ describe("Store", () => {
       // Its project's removal deletes t2 along with it.
       store.deleteProject("p1");
       expect(store.listTurnUsage(0)).toEqual([
-        { threadId: "t1", projectId: "p1", threadTitle: "New title", threadExists: false, projectName: null, at: 5, costUsd: 0.1, shares: { seven_day: 0.01 }, provider: "claude" },
-        { threadId: "t2", projectId: "p1", threadTitle: "Other, renamed", threadExists: false, projectName: null, at: 6, costUsd: 0.2, shares: null, provider: "claude" },
+        { threadId: "t1", projectId: "p1", threadTitle: "New title", threadExists: false, projectName: null, at: 5, costUsd: 0.1, shares: { seven_day: 0.01 }, provider: "claude", account: "claude" },
+        { threadId: "t2", projectId: "p1", threadTitle: "Other, renamed", threadExists: false, projectName: null, at: 6, costUsd: 0.2, shares: null, provider: "claude", account: "claude" },
       ]);
     });
   });
@@ -1181,6 +1232,8 @@ it("adds an imported thread with all its history, or nothing", () => {
   store.importThread(thread("a"), "original", history);
   // SQLite can't read a row nested this deeply.
   expect(store.countUserMessages("a")).toBe(0);
+  // Nor does it have to, to know which accounts the thread was on.
+  expect(store.lastAccountOn("a", "codex")).toBeNull();
   expect(() => store.importThread(thread("b"), "original", history)).toThrow();
   expect(store.listThreads().map((t) => t.id)).toEqual(["a"]);
   expect([store.listEvents("a").length, store.listEvents("b").length, store.search("fern").length]).toEqual([2, 0, 1]);

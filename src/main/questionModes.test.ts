@@ -137,7 +137,8 @@ it("never points agents at a tool they don't have", async () => {
     // Codex's native questions aren't among these tools.
     texts.push(questionGuidance(step, false), questionGuidance(step, true), inputInstructions(step).replace(/nimis_input|request_user_input/g, ""));
   }
-  const named = texts.flatMap((text) => text.match(/\b(?:[a-z]+_)+[a-z]+\b/g) ?? []);
+  // Nor are the GitHub API fields passed to gh api.
+  const named = texts.flatMap((text) => text.replace(/-f merge_\w+(=\w+)?/g, "").match(/\b(?:[a-z]+_)+[a-z]+\b/g) ?? []);
   expect(named).toEqual(expect.arrayContaining(["ask_user", "mark_ready"]));
   expect(tools).toEqual(expect.arrayContaining(named));
 });
@@ -343,7 +344,7 @@ it("keeps optional Codex questions in chat for Ask and Plan even after the setti
   expect(t.backend.dashboard.snapshot().items).toHaveLength(2);
 });
 
-it("has threads led from a linked computer stop and ask, the only way their questions get there", async () => {
+it("uses the agent default for linked assignments, and keeps Ask for leads without dashboard sharing", async () => {
   const { a, b, x, y } = await pairedDesktops();
   await b.backend.updateSettings({ questionModes: { agents: "decide", own: "decide" } });
   const owner = await a.backend.createThread({ projectId: a.project.id, workspace: "local", prompt: "lead" });
@@ -353,8 +354,15 @@ it("has threads led from a linked computer stop and ask, the only way their ques
   const assigned = b.backend.listThreads()[0].id;
   const { id } = await b.backend.createThread({ projectId: b.project.id, prompt: "work", workspace: "local" }, undefined, [], undefined, undefined, { pairedLead: "lead", pairedDevice: "other" });
   await waitFor(() => b.backend.listThreads().every((t) => t.status === "idle"), "idle");
-  for (const thread of b.backend.listThreads()) {
-    expect(thread).toMatchObject({ startedByAgent: false, questionMode: "ask" });
+  expect(b.thread(assigned)).toMatchObject({ startedByAgent: true, questionMode: null });
+  expect(sessionPrompt(b.runnerThreads.findLast(r => r.id === assigned)!)).toContain(questionGuidance("decide", false));
+  b.backend.dashboard.setMode(assigned, "dashboard");
+  expect(b.backend.questionStep(b.thread(assigned)!)).toBe("dashboard");
+  b.backend.dashboard.setMode(assigned, "ask");
+  expect(b.backend.questionStep(b.thread(assigned)!)).toBe("ask");
+  {
+    const thread = b.thread(id)!;
+    expect(thread).toMatchObject({ startedByAgent: true, questionMode: "ask" });
     expect(sessionPrompt(b.runnerThreads.findLast((r) => r.id === thread.id)!)).toContain(questionGuidance("ask", false));
     // Nor can that be changed here, by the user or an agent.
     b.backend.dashboard.setMode(thread.id, "ask");

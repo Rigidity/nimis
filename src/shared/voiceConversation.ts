@@ -99,7 +99,7 @@ const NOTHING_SAID = /^\s*(?:[[(][^\])]*[\])]\s*)*$/;
 const FILLER = new Set(["you", "thank you", "thanks", "thank you very much", "thank you so much", "thanks for watching", "thank you for watching", "bye", "bye bye", "uh", "um", "hmm", "mm", "oh", "so"]);
 
 /** `text` as Whisper gave it, or "" when it's nothing anyone said. */
-function heardText(text: string): string {
+export function heardText(text: string): string {
   const trimmed = text.trim();
   if (NOTHING_SAID.test(trimmed)) return "";
   const words = trimmed.toLowerCase().replace(/[^\p{L}\p{N}\s']/gu, " ").replace(/\s+/g, " ").trim();
@@ -165,8 +165,8 @@ export class VoiceConversation {
    * wording partway through, a PR's title coming in, say).
    */
   private message: { done: string; block: string; queued: string[]; cut: number; context?: SpeechContext } = { done: "", block: "", queued: [], cut: 0 };
-  /** Talked over: the rest of that turn's replies aren't said. */
-  private muted = false;
+  /** Talked over: the rest of that turn's replies aren't said, or only of the "reply" being written if what the user said joined the turn. */
+  private muted: boolean | "reply" = false;
   private speaks: boolean;
   private rest = "";
   private pendingBrief?: (answer: string | null, discard?: boolean) => void;
@@ -310,7 +310,7 @@ export class VoiceConversation {
    * A message's text blocks stream one after another, each from the start.
    */
   onPartial(text: string | null): void {
-    // Followed while muted too, so a steered-in message unmutes it where the reply is, not where it was talked over.
+    // Followed while muted too, to know which reply was talked over.
     if (this.options.briefFirst || this.current === "off" || !this.speaks || text === null) return;
     const m = this.message;
     if (m.block && !text.startsWith(m.block)) m.done += m.block + BLOCK_JOIN;
@@ -332,8 +332,9 @@ export class VoiceConversation {
       case "user":
         this.remember("");
         // The user's next message: what follows answers it. It can arrive mid-reply (steered in), so
-        // what's being written carries on from where it was, rather than being said again.
-        this.muted = false;
+        // what's being written carries on from where it was, rather than being said again. One talked over stays quiet.
+        // News and other threads' messages leave it as it is.
+        if (event.fromUser) this.muted = this.muted && !!(this.message.done || this.message.block) && "reply";
         this.update();
         return;
       case "reply":
@@ -348,6 +349,7 @@ export class VoiceConversation {
             this.speakReply(text, seq);
           } else this.sayFrom(this.messageSpeech(text));
         }
+        if (this.muted === "reply") this.muted = false;
         break;
       case "turn-end":
         if (event.agent) return;

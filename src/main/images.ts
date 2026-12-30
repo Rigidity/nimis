@@ -44,6 +44,12 @@ function writeWhole(dir: string, name: string, data: Buffer): string {
   return file;
 }
 
+/** Derive the same reference for a pending dashboard preview without writing it yet. */
+export function imageName(mediaType: string, base64: string): string | null {
+  const ext = isShownImageType(mediaType) ? IMAGE_EXTENSIONS[mediaType] : undefined;
+  return ext && base64 ? `${createHash("sha256").update(base64).digest("hex")}.${ext}` : null;
+}
+
 export class ImageFiles {
   /** Uploads under way or waiting to be attached, by id. Only these can be attached. */
   private uploads = new Map<string, Upload>();
@@ -58,9 +64,8 @@ export class ImageFiles {
    * timeline shows or can't be written. The same image is saved once per thread.
    */
   save(threadId: string, mediaType: string, base64: string): string | null {
-    const ext = isShownImageType(mediaType) ? IMAGE_EXTENSIONS[mediaType] : undefined;
-    if (!ext || !base64 || !THREAD_ID.test(threadId)) return null;
-    const name = `${createHash("sha256").update(base64).digest("hex")}.${ext}`;
+    const name = imageName(mediaType, base64);
+    if (!name || !THREAD_ID.test(threadId)) return null;
     const dir = join(this.dir, threadId);
     try {
       writeWhole(dir, name, Buffer.from(base64, "base64"));
@@ -191,6 +196,11 @@ export class ImageFiles {
   uploadReady(id: unknown): boolean {
     const upload = typeof id === "string" ? this.uploads.get(id) : undefined;
     return !!upload && upload.written === upload.size;
+  }
+
+  /** A finished upload's bytes, or null, also when it's over `max` bytes. It can still be attached. */
+  readUpload(id: string, max = Infinity): Buffer | null {
+    return this.uploadReady(id) && this.uploads.get(id)!.size <= max ? readFileSync(this.uploadPath(id)) : null;
   }
 
   /**
