@@ -31,6 +31,38 @@ async function busy(provider: "claude" | "codex" = "claude") {
 }
 
 describe("messages the user writes while a turn runs", () => {
+  it("stores the two composer defaults independently and leaves other sends alone", async () => {
+    const t = await busy();
+    const { backend, store } = t;
+    expect(backend.getSettings()).toMatchObject({ assistantAction: "steer", workerAction: "steer" });
+    await backend.updateSettings({ workerAction: "queue" });
+    expect(backend.getSettings()).toMatchObject({ assistantAction: "steer", workerAction: "queue" });
+    await backend.updateSettings({ assistantAction: "queue" });
+    for (const key of ["assistantAction", "workerAction"] as const) {
+      await expect(backend.updateSettings({ [key]: "invalid" })).rejects.toThrow("Choose Steer or Queue");
+      expect(backend.getSettings()[key]).toBe("queue");
+      store.setSetting(key, "invalid");
+      expect(backend.getSettings()[key]).toBe("steer");
+      await backend.updateSettings({ [key]: "queue" });
+    }
+    t.say("comment on a change");
+    expect(t.sent()).toEqual([["comment on a change", true]]);
+    t.release();
+  });
+
+  it("keeps Queue behind a pause even when the turn ends before files finish copying", async () => {
+    const t = await busy();
+    t.backend.pauseForUser(t.id);
+    t.release();
+    await t.idle();
+    t.say("later", true);
+    expect(t.queued()).toEqual(["later"]);
+    expect(t.sent()).toEqual([]);
+    t.say("idle Send");
+    expect(t.sent()).toEqual([["idle Send", false]]);
+    expect(t.queued()).toEqual(["later"]);
+  });
+
   it.each(["claude", "codex"] as const)("go into the turn once each, in order (%s)", async (provider) => {
     const t = await busy(provider);
     t.say("use tabs");

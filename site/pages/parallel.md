@@ -11,7 +11,9 @@ Select **+** beside the same project twice, choosing **Worktree** each time. Nim
 
 You can also run both with one provider. Give each development server a different port. Worktrees still share resources such as databases and credentials.
 
-What you send while an agent works joins its current turn, so use it for corrections. For separate work, choose **Queue for after this turn**, the list icon near **Send**.
+While a thread runs, **Steer** adds a correction to its current turn. **Queue** saves separate work for later. If the turn can’t take input, only **Queue** is available.
+
+In **Settings → General → Message box**, choose the default for running assistants and running workers separately. Both start on **Steer**. Enter uses the highlighted action and Option-Return or Alt+Enter uses the other one. On a phone, tap either button. Linked threads use the defaults of the computer you’re viewing them from. Idle threads still show **Send**.
 
 ## Pick the permission mode
 

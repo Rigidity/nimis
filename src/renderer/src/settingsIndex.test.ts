@@ -31,6 +31,8 @@ describe("findSettings", () => {
     ["default model", "Model for new threads"],
     ["thinking", "Reasoning effort for new threads"],
     ["vscode", "Editor"],
+    ["steer assistant", "Messages to running assistants"],
+    ["queue worker", "Messages to running workers"],
     ["suggestions", "Suggest replies"],
     ["restart", "Resume interrupted threads"],
     ["upgrade", "Run from a branch"],

@@ -150,11 +150,15 @@ A message is only labeled when Nimis knows it wasn't read:
 
 ## Writing while an agent works
 
-What you send to a working thread joins the current turn by default. The agent reads it after its current step and carries on, so corrections and follow-ups don't wait for the turn to end. Dictated messages, hands-free conversations and comments on changes work the same way. Messages from the [voice shortcut](voice.md) or glasses wait for a turn of their own. If Claude is only watching CI, with `gh pr checks --watch` say, that moves to the background so it can read your message, unless it's [resolving a conflict](github.md#automatic-base-conflict-resolution) by itself. Once sent, a message can't be edited or withdrawn. If you stop the turn before the agent reads it, it's marked [Not read](#messages-a-stop-left-unread) and you can send it again.
+Choose **Settings → General → Message box** to set the default for running assistants and running workers separately. Workers include ordinary threads you start yourself. Both defaults start on **Steer**. These settings apply only to your message box, including dictated drafts.
 
-**To start something separate**, choose **Queue for after this turn**, the list icon near **Send** (**Queue** on a phone), or press Option-Return (Alt+Enter on Windows and Linux). It waits in the queue for a turn of its own. Later corrections still go to the current turn ahead of it, so if you change your mind, edit or remove it in the queue. To add it to the current turn after all, choose **Send** on it, then **Steer**.
+**Enter** uses the highlighted action. **Option-Return** on Mac or **Alt+Enter** on Windows and Linux uses the other action when available. On touch screens, tap either button or use Command/Ctrl+Enter for the default. Return alone adds a line. When the thread is idle, the button goes back to **Send**.
 
-A message waits in the queue anyway when:
+**Steer** adds your message to the current turn when possible. The agent reads it after its current step and carries on, so corrections and follow-ups don't wait for the turn to end. Hands-free conversations and comments on changes still try to join the turn regardless of your setting. Messages from the [voice shortcut](voice.md) or glasses wait for a turn of their own. If Claude is only watching CI, with `gh pr checks --watch` say, that moves to the background so it can read your message, unless it's [resolving a conflict](github.md#automatic-base-conflict-resolution) by itself. Once sent, a message can't be edited or withdrawn. If you stop the turn before the agent reads it, it's marked [Not read](#messages-a-stop-left-unread) and you can send it again.
+
+**Queue** saves your message for a turn of its own. Later messages you steer can still go to the current turn ahead of it, so if you change your mind, edit or remove it in the queue. To add it to the current turn after all, choose **Send** on it, then **Steer**.
+
+If steering is unavailable, the message box shows only **Queue**. Even a message sent with **Steer** can end up in the queue when:
 
 - the queue is paused, or an approval or question in the chat waits for you
 - the turn is stopping, or its permissions are changing
@@ -169,7 +173,7 @@ A message waits in the queue anyway when:
 
 If you write into a turn an assistant started, the assistant hears that it finished, failed or was stopped, but not what was said. If work it left running goes on in the background, the assistant hears once that's over, or after five minutes if only a command still runs, unless you write again before then.
 
-For a [linked computer's thread](linked-devices.md#using-threads-on-another-computer), the message box has separate **Steer** and **Queue** buttons instead. Comments on changes and hands-free conversations there follow the rules above.
+On a [linked computer's thread](linked-devices.md#using-threads-on-another-computer), **Steer** can go ahead of a paused queue. Comments on changes and hands-free conversations there follow the rules above.
 
 ## Pausing a queue yourself
 

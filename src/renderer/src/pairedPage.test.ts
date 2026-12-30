@@ -180,6 +180,22 @@ it("offers to steer a linked computer's turn when that computer says it can, wha
   expect(asks()).toBe("Add to what Claude is doing…");
 });
 
+it("uses the viewing computer's setting for each running role, here and on linked computers", () => {
+  for (const host of [undefined, { ...studio, canSteer: true }]) {
+    for (const assistant of [false, true]) {
+      for (const worker of ["steer", "queue"] as const) {
+        const here: Settings = { ...settings, workerAction: worker, assistantAction: worker === "steer" ? "queue" : "steer" };
+        const options = { settings: host ? withOwnerSettings(here, {}) : here };
+        const { html } = page(host, { assistant, status: "running" }, options);
+        const steer = assistant ? worker === "queue" : worker === "steer";
+        expect(html).toContain(steer ? "Add to what Claude is doing" : "Queue a follow-up");
+        expect(html.match(/<button[^>]*aria-keyshortcuts="Enter"[^>]*>/)?.[0]).toContain(steer ? "Steer the current turn" : "Queue for after this turn");
+        expect(page(host, { assistant }, options).buttons).toHaveProperty("Send");
+      }
+    }
+  }
+});
+
 it("holds written review comments while they can't be sent", async () => {
   const { ReviewComments, updateBatch } = await import("./ChangesPanel");
   updateBatch("t1", [{ quotes: [], body: "Rename this", source: "Changes" }]);
