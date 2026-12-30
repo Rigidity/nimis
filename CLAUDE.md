@@ -4,6 +4,10 @@ Follow [shared project rules](AGENTS.md). See [README](README.md) for setup and 
 
 Apply the [public documentation check](AGENTS.md#public-documentation) on every change.
 
+## Permission changes require Rigidity’s sign-off
+
+Before adding or tightening any Nimis permission or access restriction, explain who would lose which ability and why. Wait for Rigidity’s explicit sign-off on that specific restriction. This applies across all features, clients, roles and devices. A general feature request, a reviewer’s suggestion or silence does not count as sign-off.
+
 ## Checks
 
 Run `pnpm run typecheck`, `pnpm run build` and only the tests for what you touched, e.g. `pnpm test src/main/db.test.ts`. CI runs the full suite on Linux for every PR, and on macOS only the tests that mention the platform until the PR is merged. Run all of `pnpm test` locally only after changing shared test helpers or wide-reaching backend code, as other agents share this computer.
@@ -49,8 +53,8 @@ Publish safe images on the orphan branch `<branch>-screenshots`. Keep it after m
 Follow [device parity](AGENTS.md#device-parity) for every feature. Check the destination directly, from a linked computer and through Remote access on a paired phone or browser.
 
 - Say in the PR and the feature's docs whether it supports linked desktops.
-- If an older version or an explicit sharing choice prevents an action, explain why or omit it. Never act on this computer instead. Give an MCP tool with a `threadId` a `thisDesktopOnly` reason in main/mcp.ts, which refuses for it. `mcpParityPaired.test.ts` fails until a new tool that names a thread or device declares this or is listed there as supported, or as exempt with a reason. It can't tell whether a listed tool has probes, so check in review.
-- One that does works the same as for local threads, with paired probes there. Name any difference in the PR.
+- If an older version or an explicit sharing choice prevents an action, explain why or omit it. Never act on this computer instead.
+- Implement new thread and device MCP tools on linked computers and include paired probes in `mcpParityPaired.test.ts`. Check the probes in review. Keep existing `thisDesktopOnly` reasons in main/mcp.ts and test exemptions documented until support lands. Any new restriction needs the sign-off above. Name any difference in the PR.
 - Linked threads use the same thread and new-thread pages, so what you add to those shows for them too. Decide its calls in shared/pairedCalls. A call that names no thread or project is about this computer even there, so pass its value as a prop.
 - What already works on linked desktops keeps working, with its tests. Keep [MCP parity](MCP-PARITY.md) between assistants and ordinary threads.
 

@@ -811,11 +811,13 @@ export class RemoteAccess {
       if (!sameOrigin(req) || !req.headers["content-type"]?.startsWith("application/json")) return sendJson(res, 403, { error: "Refused." });
       const handler = this.calls[call[1]];
       if (!handler || !remoteCallAllowed(call[1])) return sendJson(res, 403, { error: "That can only be done on the computer running Nimis." });
-      // serveCall awaits the body. A device signed out during that wait
-      // must not be able to issue a fresh credential or revoke its replacement.
+      // serveCall awaits the body. Recheck pairing before changing credentials or forwarding linked work.
+      const checkPairing = () => {
+        if (!this.config().enabled || this.authenticate(req)?.id !== device.id) throw new Error("This device isn't paired with Nimis.");
+      };
       const fn = call[1] === "createHubToken" || call[1] === "revokeHubToken"
         ? () => {
-            if (!this.config().enabled || this.authenticate(req)?.id !== device.id) throw new Error("This device isn't paired with Nimis.");
+            checkPairing();
             return handler();
           }
         : handler;
@@ -843,6 +845,7 @@ export class RemoteAccess {
       // Forward thread requests through the same trust, grant and owner checks as the desktop.
       // Pairing settings and cached titles of offline computers stay on the host.
       if (call[1] === "desktop") return serveCall(req, res, async (action) => {
+        checkPairing();
         const { op } = action as { op: string };
         if (!["state", "thread", "human", "view", "cancel", "answerLinked", "dismissReady"].includes(op)) throw new Error("Use the desktop app for linked computer settings.");
         const result = await fn(action) as import("@shared/desktop").DesktopResponse;

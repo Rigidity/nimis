@@ -50,7 +50,7 @@ describe("ThreadChip", () => {
   });
 });
 
-it("takes a linked Mac's threads from its full list, a phone's basic one while current, or the titles it last listed", () => {
+it("takes a linked Mac's threads from its full list, a basic one while current, or the titles it last listed", () => {
   const open = vi.fn();
   const peer = (extra: object) => ({ device: "d", trustId: "t", name: "Studio", online: true, ...extra }) as unknown as DesktopState;
   const at = (id: string, extra: Partial<Thread> = {}) => ({ ...thread(id, "Work"), settledAt: null, snoozedUntil: null, ...extra }) as Thread;
@@ -58,10 +58,10 @@ it("takes a linked Mac's threads from its full list, a phone's basic one while c
   const full = (threads: Thread[], tasks = {}) => peer({ directory: { threads, tasks }, known: [{ id: "a", title: "Old" }] });
   const [there] = linkedThreads([full([at("a")], { a: { subagents: 1, otherTasks: 0 } })], {}, open).elsewhere;
   expect(there).toMatchObject({ threads: [{ id: "a" }], tasks: { a: { subagents: 1 } } });
-  // A phone is sent neither the directory nor old titles (see remote.ts).
-  const [phone] = linkedThreads([peer({})], basic([at("a")]), open).elsewhere;
-  if (!("open" in phone)) throw new Error("not openable");
-  phone.open("a");
+  // Basic sharing still lets you open a listed thread.
+  const [limited] = linkedThreads([peer({})], basic([at("a")]), open).elsewhere;
+  if (!("open" in limited)) throw new Error("not openable");
+  limited.open("a");
   expect(open).toHaveBeenCalledWith("a", "t", undefined);
   // One that couldn't be refreshed keeps its titles, until the Mac goes offline.
   expect(linkedThreads([peer({})], basic([at("a")], true), open).elsewhere).toEqual([{ where: "Studio", trustId: "t", known: [{ id: "a", title: "Work" }] }]);
