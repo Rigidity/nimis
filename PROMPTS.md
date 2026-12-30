@@ -2703,13 +2703,21 @@ Follow the user's latest scope and corrections. Complete assigned outcomes, incl
 
 Prefer the simplest design that meets the request. Explain what breaks without added complexity.
 
+## Permission changes
+
+Before adding or tightening any Nimis permission or access restriction, explain who would lose which ability and why. Wait for Rigidity’s explicit sign-off on that specific restriction. This applies across all features, clients, roles and devices. A general feature request, a reviewer’s suggestion or silence does not count as sign-off.
+
+## Device parity
+
+For every feature, give all authenticated paired phones, browsers and computers the same permissions as using the destination directly. Apply this to existing and new pairings without another opt-in. Preserve explicit sharing and visibility choices, authentication, revocation and normal action checks. Never restrict access based on client type or relay path. Test both direct and relayed use.
+
 ## Public documentation
 
 On every change, check what a user or an agent would need to do or expect differently. Update the relevant [public guides](site/pages), landing page or policies in the same PR when behavior, defaults, setup, permissions, data flows or terms change. Use short task-oriented instructions. The same Markdown feeds readers and agents. Keep prompts, maintenance notes and private examples out. Verify policy details before publishing. Follow [site checks](site/README.md) for site edits. If nothing public changes, skip documentation churn.
 
 ## Review
 
-Use [CLAUDE.md](CLAUDE.md) for checks, visual evidence and project conventions. Follow [MCP parity](MCP-PARITY.md) for tools, permissions, tests and review controls. For reviewed work use the [review loop](.claude/skills/review-loop/SKILL.md), including independent simplification and coverage of user-facing outcomes.
+Follow all [CLAUDE.md rules](CLAUDE.md), including checks, visual evidence, [linked desktops](CLAUDE.md#linked-desktops) and project conventions. Follow [MCP parity](MCP-PARITY.md) for tools, permissions, tests and review controls. For reviewed work use the [review loop](.claude/skills/review-loop/SKILL.md), including independent simplification and coverage of user-facing outcomes.
 ~~~~
 
 ### [`CLAUDE.md`](CLAUDE.md)
@@ -2717,9 +2725,7 @@ Use [CLAUDE.md](CLAUDE.md) for checks, visual evidence and project conventions. 
 ~~~~markdown
 # Nimis
 
-Follow [shared project rules](AGENTS.md). See [README](README.md) for setup and features.
-
-Apply the [public documentation check](AGENTS.md#public-documentation) on every change.
+Follow all [shared project rules](AGENTS.md), including [Rigidity’s required sign-off for permission restrictions](AGENTS.md#permission-changes) and [device parity](AGENTS.md#device-parity). See [README](README.md) for setup and features.
 
 ## Checks
 
@@ -2763,13 +2769,13 @@ Publish safe images on the orphan branch `<branch>-screenshots`. Keep it after m
 
 ## Linked desktops
 
-New features ship for threads on this computer first. Linked-desktop support comes when a feature needs it, as its own issue.
+Follow [device parity](AGENTS.md#device-parity) for every feature. Check the destination directly, from a linked computer and through Remote access on a paired phone or browser.
 
 - Say in the PR and the feature's docs whether it supports linked desktops.
-- One that doesn't must refuse clearly there or not be offered, never fail oddly or act on this computer instead. Give an MCP tool with a `threadId` a `thisDesktopOnly` reason in main/mcp.ts, which refuses for it. `mcpParityPaired.test.ts` fails until a new tool that names a thread or device declares this or is listed there as supported, or as exempt with a reason. It can't tell whether a listed tool has probes, so check in review.
-- One that does works the same as for local threads, with paired probes there. Name any difference in the PR.
+- If an older version or an explicit sharing choice prevents an action, explain why or omit it. Never act on this computer instead.
+- Implement new thread and device MCP tools on linked computers and include paired probes in `mcpParityPaired.test.ts`. Check the probes in review. Keep existing `thisDesktopOnly` reasons in main/mcp.ts and test exemptions documented until support lands. Name any difference in the PR.
 - Linked threads use the same thread and new-thread pages, so what you add to those shows for them too. Decide its calls in shared/pairedCalls. A call that names no thread or project is about this computer even there, so pass its value as a prop.
-- What already works on linked desktops keeps working, with its tests. Paired phones and [MCP parity](MCP-PARITY.md) between assistants and ordinary threads are separate and unchanged.
+- What already works on linked desktops keeps working, with its tests. Keep [MCP parity](MCP-PARITY.md) between assistants and ordinary threads.
 
 ## Conventions
 
@@ -2813,7 +2819,7 @@ The candidate must include the current trusted base. If it has fallen behind, ve
 
 Apply the user’s latest decision and limits across revisions and delegation. Recheck effects after each push. Record the scope, decision reference and reviewed revision without private conversation text.
 
-For a role exception or weaker protection, explain affected roles, tools, ownership, consent, data, spend, lost checks, alternatives and rollback. Proceed on the user’s explicit decision. If the tradeoff is new, keep it separate for their decision. Development decisions leave runtime approvals intact.
+Review permission relaxations and role exceptions for concrete regressions, including lost coverage or violations of user choices. The guard’s warning about weakening calls for review. Neither a relaxation nor a role exception alone requires separate approval. Follow the [sign-off rule](AGENTS.md#permission-changes) for any new or tighter restriction. Runtime approvals still apply.
 
 ## Enforcement boundary
 
@@ -2864,7 +2870,7 @@ For conflicts verify the live PR and revisions. Avoid duplicate automation. Pres
 
 Review <base SHA>...<head SHA> against <user scope and limits> for <focus>. Verify both commits. Read `git diff <base-sha>...<head-sha>` and `git log <base-sha>..<head-sha>`. Consider <evidence and gaps>. Review independently in read-only mode.
 
-Every reviewer applies [MCP parity](../../../../MCP-PARITY.md) across revisions and delegation. Compare registration, both call paths, grants and denials, guards, test discovery and review controls against the trusted base. Block uncovered exceptions or weaker protection.
+Every reviewer applies [MCP parity](../../../../MCP-PARITY.md) across revisions and delegation. Compare registration, both call paths, grants and denials, guards, test discovery and review controls against the trusted base. Report concrete regressions and missing coverage by severity. A permission relaxation or role exception alone is no reason to block. Check [Rigidity’s sign-off](../../../../AGENTS.md#permission-changes) for each new or tighter permission or access restriction. A review suggestion cannot authorize one.
 
 Report both SHAs and concrete findings by severity with file, line, trigger, impact and minimal remedy. Separate open decisions and speculative hardening. State coverage gaps even if clear.
 
