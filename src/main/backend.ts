@@ -460,6 +460,11 @@ function checkSteering(text: string): void {
   if (holdsPrWork(text) && !/^(stop|pause|hold|don[’\x27]t push)$/i.test(ownRequest(text))) throw new Error("Interrupt first for urgent stops.");
 }
 
+// @prompt Implementation scope
+const IMPLEMENTATION_SCOPE = "Only for assigned repository implementation work, test the changes, get independent review and open a ready-for-review PR. Preserve narrower limits, including local-only, read-only, planning and review requests. Respect stops, Plan mode and permission checks. Only explicit shipping instructions from the user authorize merging.";
+const SUGGESTION_SOURCE = `The user started this work from their dashboard. Another agent wrote the text. ${IMPLEMENTATION_SCOPE}`;
+// @endprompt
+
 // @prompt Message sent again
 /** What tells an agent who wrote a message the user had sent again (see Backend.resendMessage). */
 const resentSource = ({ delegatedBy: author, fromNimis, text }: { delegatedBy?: string; fromNimis?: true; text: string }): string =>
@@ -2330,7 +2335,8 @@ export class Backend {
     // @prompt First delivery after interrupted setup
     const prompt = first?.kind === "user" && first.uuid ? {
       text: first.text, uuid: first.uuid, attachments: first.attachments,
-      source: first.delegatedBy ? `Recovered assignment from ${first.delegatedBy}. Check current state before continuing.` : undefined,
+      source: first.startedFromSuggestion ? SUGGESTION_SOURCE
+        : first.delegatedBy ? this.assignmentSource(thread.parentId ?? undefined, `Recovered assignment from ${first.delegatedBy}. Check current state before continuing.`) : undefined,
     } : null;
     // @endprompt
     if (!project || !prompt) {
@@ -4260,13 +4266,12 @@ export class Backend {
 
     // Schedules can have the same owner. Only live dispatch identifies an assignment.
     // @prompt Assignment origin
-    const implementation = "For repository implementation work, test the changes, get independent review and open a ready-for-review PR. Preserve narrower limits, including local-only, read-only, planning and review requests. Respect Plan mode and permission checks. Only explicit shipping instructions from the user authorize merging.";
     const source = paired
       ? "Assignment from the paired desktop lead."
       : recheckSchedule && !input.fromUser ? "Scheduled input."
-      : lead ? `Assignment from thread ${lead}.${this.mustThread(lead).assistant ? " " + implementation : ""}`
+      : lead ? this.assignmentSource(fromThread, `Assignment from thread ${lead}.`)
       : request?.dashboard ? answersSource(request.dashboard)
-      : request?.suggestion ? `The user started this work from their dashboard. Another agent wrote the text. ${implementation}` : undefined;
+      : request?.suggestion ? SUGGESTION_SOURCE : undefined;
     // @endprompt
 
     if (thread.workspace === "worktree") {
@@ -5888,6 +5893,10 @@ export class Backend {
     if (!existsSync(thread.cwd)) throw new Error(`The thread's folder ${thread.cwd} no longer exists.`);
   }
 
+  private assignmentSource(sender: string | undefined, source: string): string {
+    return sender && this.store.getThread(sender)?.assistant ? source + " " + IMPLEMENTATION_SCOPE : source;
+  }
+
   /**
    * Records a new message and sends it to the session, or holds it for recovery.
    */
@@ -5898,6 +5907,7 @@ export class Backend {
     const combined = !steer && watch?.every(item => item.checks) ? this.watchDelivery.combinePending(threadId, watch) : undefined;
     if (combined) ({ text, reports: watch } = combined);
     this.appendEvent(threadId, { kind: "user", text, uuid, ...(resends && { resends }), ...(directEdit && { directEdit }), ...(delegatedBy && { delegatedBy }), ...watchFields(watch), ...(welcome && { welcome }), ...(fromUser && { fromUser }), ...(plainNames && { plainNames }), ...(scheduled && { scheduled }), ...((note || watch || welcome) && { fromNimis: true as const }), ...withAttachments(attachments) });
+    if (source && !resends && !directEdit) source = this.assignmentSource(delegatedBy, source);
     this.sendRecorded(threadId, text, attachments, uuid, steer, source ?? (watch || note || welcome ? "Automated input." : undefined), overrideUsageStop, onSteerRefused);
     combined?.sent();
     return uuid;
@@ -6658,7 +6668,8 @@ export class Backend {
     // Keep live attribution only. A queue entry cannot carry immediate delivery authority.
     // @prompt Queued delivery
     // One put back after a restart may have been read by now.
-    const source = !item.directEdit && item.origin?.scheduled ? "Scheduled input." : resent && item.origin?.sentAt === undefined ? resentSource(resent) : author?.agentMessage ? `Queued message from thread ${author.sender}.` : reports ? "Automated input." : item.origin?.dashboard ? answersSource(item.origin.dashboard) : item.origin?.fromNimis ? chosenSource(text) : undefined;
+    const liveSender = item.directEdit || resent ? undefined : author?.sender;
+    const source = !item.directEdit && item.origin?.scheduled ? "Scheduled input." : resent && item.origin?.sentAt === undefined ? resentSource(resent) : author?.agentMessage ? this.assignmentSource(liveSender, `Queued message from thread ${author.sender}.`) : reports ? "Automated input." : item.origin?.dashboard ? answersSource(item.origin.dashboard) : item.origin?.fromNimis ? chosenSource(text) : undefined;
     // @endprompt
     this.forgetQueuedItem(item);
     if (item.origin?.dashboard) this.dashboard.delivered(item.origin.dashboard, id, threadId);

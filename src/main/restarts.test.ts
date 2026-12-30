@@ -1252,23 +1252,24 @@ describe("setting up again after a restart", () => {
   const ID = "c0ffee00-0000-4000-8000-000000000001";
 
   /** A project whose thread ID was cut off while its worktree was being fetched or created. Returns the folder its worktrees go in. */
-  async function cutOffCreating(uuid: string | null = "u-1", delegatedBy?: string) {
+  async function cutOffCreating(uuid: string | null = "u-1", delegatedBy?: string, startedFromSuggestion?: true) {
     const first = await makeProject();
     first.backend.shutdown();
     first.store.insertThread({ ...threadBase(first.dir), id: ID, projectId: first.project.id, workspace: "worktree", status: "creating", cwd: first.repo, sessionId: null, title: "hello" });
-    first.store.appendEvent(ID, { kind: "user", text: "hello", delegatedBy, ...(uuid ? { uuid } : {}) });
+    first.store.appendEvent(ID, { kind: "user", text: "hello", delegatedBy, startedFromSuggestion, ...(uuid ? { uuid } : {}) });
     return { ...first, worktrees: join(first.dir, "worktrees", "repo") };
   }
 
-  it.each(["sender", undefined])("uses stored origin after a worktree setup restart (%s)", async sender => {
-    const first = await cutOffCreating("u-1", sender);
+  it.each(["sender", "suggestion", undefined])("uses stored origin after a worktree setup restart (%s)", async sender => {
+    const first = sender === "suggestion" ? await cutOffCreating("u-1", undefined, true) : await cutOffCreating("u-1", sender);
     const calls = vi.spyOn(FakeRunner.prototype, "send");
     try {
       const second = await makeBackend(first.dir);
       await second.backend.resumeInterrupted();
       await waitFor(() => second.statusOf(ID) === "idle", "first delivery");
       const input = calls.mock.calls.find(([, uuid]) => uuid === "u-1")?.[0];
-      expect(input?.origin).toContain(sender ? "Recovered assignment from sender" : "Non-user input");
+      if (sender === "suggestion") expect(input?.origin).toMatch(/Another agent wrote the text.*ready-for-review PR/);
+      else expect(input?.origin).toContain(sender ? "Recovered assignment from sender" : "Non-user input");
       second.backend.shutdown();
     } finally {
       calls.mockRestore();

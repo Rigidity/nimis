@@ -1056,6 +1056,15 @@ message: message || "The user denied this tool call.",
 const GOAL_WORKER_NOTE = `${NIMIS_NOTE} Assistant goals were removed. The old goal’s authority ended. Complete current direct and delegated requests.`;
 ~~~~
 
+### Implementation scope
+
+[`src/main/backend.ts`](src/main/backend.ts)
+
+~~~~ts
+const IMPLEMENTATION_SCOPE = "Only for assigned repository implementation work, test the changes, get independent review and open a ready-for-review PR. Preserve narrower limits, including local-only, read-only, planning and review requests. Respect stops, Plan mode and permission checks. Only explicit shipping instructions from the user authorize merging.";
+const SUGGESTION_SOURCE = `The user started this work from their dashboard. Another agent wrote the text. ${IMPLEMENTATION_SCOPE}`;
+~~~~
+
 ### Message sent again
 
 [`src/main/backend.ts`](src/main/backend.ts)
@@ -1094,7 +1103,8 @@ return this.deliverMessage(id, "From the lead on the paired desktop (agent input
 ~~~~ts
 const prompt = first?.kind === "user" && first.uuid ? {
   text: first.text, uuid: first.uuid, attachments: first.attachments,
-  source: first.delegatedBy ? `Recovered assignment from ${first.delegatedBy}. Check current state before continuing.` : undefined,
+  source: first.startedFromSuggestion ? SUGGESTION_SOURCE
+    : first.delegatedBy ? this.assignmentSource(thread.parentId ?? undefined, `Recovered assignment from ${first.delegatedBy}. Check current state before continuing.`) : undefined,
 } : null;
 ~~~~
 
@@ -1120,13 +1130,12 @@ if (!bypass && this.approvals.hasAssistantProposal()) throw new Error("Another a
 [`src/main/backend.ts`](src/main/backend.ts)
 
 ~~~~ts
-const implementation = "For repository implementation work, test the changes, get independent review and open a ready-for-review PR. Preserve narrower limits, including local-only, read-only, planning and review requests. Respect Plan mode and permission checks. Only explicit shipping instructions from the user authorize merging.";
 const source = paired
   ? "Assignment from the paired desktop lead."
   : recheckSchedule && !input.fromUser ? "Scheduled input."
-  : lead ? `Assignment from thread ${lead}.${this.mustThread(lead).assistant ? " " + implementation : ""}`
+  : lead ? this.assignmentSource(fromThread, `Assignment from thread ${lead}.`)
   : request?.dashboard ? answersSource(request.dashboard)
-  : request?.suggestion ? `The user started this work from their dashboard. Another agent wrote the text. ${implementation}` : undefined;
+  : request?.suggestion ? SUGGESTION_SOURCE : undefined;
 ~~~~
 
 ### Missing, suppressed or deferred phone delivery
@@ -1241,7 +1250,8 @@ return { status: "Steering requested",
 
 ~~~~ts
 // One put back after a restart may have been read by now.
-const source = !item.directEdit && item.origin?.scheduled ? "Scheduled input." : resent && item.origin?.sentAt === undefined ? resentSource(resent) : author?.agentMessage ? `Queued message from thread ${author.sender}.` : reports ? "Automated input." : item.origin?.dashboard ? answersSource(item.origin.dashboard) : item.origin?.fromNimis ? chosenSource(text) : undefined;
+const liveSender = item.directEdit || resent ? undefined : author?.sender;
+const source = !item.directEdit && item.origin?.scheduled ? "Scheduled input." : resent && item.origin?.sentAt === undefined ? resentSource(resent) : author?.agentMessage ? this.assignmentSource(liveSender, `Queued message from thread ${author.sender}.`) : reports ? "Automated input." : item.origin?.dashboard ? answersSource(item.origin.dashboard) : item.origin?.fromNimis ? chosenSource(text) : undefined;
 ~~~~
 
 ### Unavailable assistant identity

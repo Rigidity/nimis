@@ -106,7 +106,7 @@ it.each(["local", "worktree"] as const)("delivers implementation scope when star
   await waitFor(() => t.first.has(id), "suggestion");
   const input = t.first.get(id)!;
   for (const content of [claudeContent(input), codexInput(input)]) {
-    expect(content[0]).toMatchObject({ text: expect.stringContaining("Another agent wrote the text. For repository implementation work") });
+    expect(content[0]).toMatchObject({ text: expect.stringContaining("Another agent wrote the text. Only for assigned repository implementation work") });
     expect(content[0]).toMatchObject({ text: expect.stringContaining("test the changes, get independent review and open a ready-for-review PR") });
     expect(content[0]).toMatchObject({ text: expect.stringContaining("Preserve narrower limits, including local-only, read-only, planning and review requests") });
     expect(content[0]).toMatchObject({ text: expect.stringContaining("Only explicit shipping instructions from the user authorize merging") });
@@ -124,7 +124,7 @@ it.each(["local", "worktree"] as const)("delivers a PR assignment separately fro
   await waitFor(() => t.first.has(id), "assignment");
   const input = t.first.get(id)!;
   const { origin, text } = input;
-  expect(origin).toContain(`From Nimis: Assignment from thread ${t.senderId}. For repository implementation work`);
+  expect(origin).toContain(`From Nimis: Assignment from thread ${t.senderId}. Only for assigned repository implementation work`);
   expect(origin).toContain("test the changes, get independent review and open a ready-for-review PR");
   expect(origin).toContain("Preserve narrower limits, including local-only, read-only, planning and review requests");
   expect(origin).toContain("Only explicit shipping instructions from the user authorize merging");
@@ -181,7 +181,8 @@ it.each(["assistant", "worker"] as const)("steers once ahead of its own follow-u
   expect(t.dispatch).toHaveBeenCalledTimes(1);
   const [[input, uuid, priority]] = t.dispatch.mock.calls;
   expect(priority).toBe("next");
-  expect(input.origin).toBe(`From Nimis: Steering from thread ${t.senderId}.`);
+  expect(input.origin).toContain(`From Nimis: Steering from thread ${t.senderId}.`);
+  expect(input.origin?.includes("ready-for-review PR")).toBe(sender === "assistant");
   expect(input.text).toContain(withSenderNote("Use a stable merge sort", t.senderId));
   const messages = t.backend.getEvents(t.threadId).filter(({ event }) => event.kind === "user" && event.uuid === uuid);
   expect(messages).toHaveLength(1);
@@ -486,7 +487,8 @@ it.each(["pause conflict resolution", "do not push"])("never steers or overtakes
     await waitFor(() => t.dispatch.mock.calls.length > index, "queued dispatch");
     const [input, id] = t.dispatch.mock.calls[index];
     expect(id).toBe(message.messageId);
-    expect(input.origin).toBe(`From Nimis: Queued message from thread ${t.senderId}.`);
+    expect(input.origin).toContain(`From Nimis: Queued message from thread ${t.senderId}.`);
+    expect(input.origin).toContain("Respect stops, Plan mode and permission checks");
     expect(t.backend.getEvents(t.threadId).find(({ event }) => event.kind === "user" && event.uuid === id)?.event).not.toHaveProperty("fromUser");
   }
 });
@@ -761,6 +763,11 @@ for (const sender of ["assistant", "worker"] as const) {
     expect(t.dispatch).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
       origin: expect.stringContaining(delivery === "idleOnly" ? "Immediate idleOnly delivery from " + t.senderId : "Message from thread " + t.senderId),
     }), expect.any(String), undefined);
+    const input = t.dispatch.mock.calls[0][0];
+    for (const content of [claudeContent(input), codexInput(input)]) {
+      expect(content[0]).toMatchObject({ text: input.origin });
+      expect(input.origin?.includes("ready-for-review PR")).toBe(sender === "assistant");
+    }
     expect(t.queue().items).toHaveLength(0);
   });
 }
