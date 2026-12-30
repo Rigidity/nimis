@@ -505,6 +505,24 @@ describe("who hears of the checks", () => {
     expect(s.watching()).toBeUndefined();
   });
 
+  it("leaves a direct status request in charge when checks join the assistant's turn", async () => {
+    const s = await setUp();
+    const { id } = await s.t.backend.createAssistant({ permissionMode: "auto" });
+    expect((await s.call("watch_thread", { checks: "acme/app@main" }, id)).error).toBe(false);
+    s.t.backend.sendUserMessage(id, "hello");
+    await waitFor(() => s.t.statusOf(id) === "idle", "assistant ready");
+    const runner = s.t.runners.at(-1)!;
+    const release = holdNextTurn(runner);
+    s.t.backend.sendUserMessage(id, "What's the status?");
+    s.checks(MAIN, PASSED);
+    await s.looks(2);
+    await s.reported(/Checks passed/, id);
+    const [input, , priority] = vi.mocked(runner.send).mock.calls[1];
+    expect(priority).toBe("next");
+    expect(input.origin).toBe("From Nimis: Automated input.");
+    release();
+  });
+
   it("reaches the assistant's fresh session, which hears of the watch, and needs a repository there", async () => {
     const s = await setUp();
     const { id } = await s.t.backend.createAssistant({ permissionMode: "auto" });

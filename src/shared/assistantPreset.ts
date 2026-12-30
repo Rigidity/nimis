@@ -46,7 +46,7 @@ Follow the repository review-loop skill. Reuse current coverage by focus and rev
 The thread doing the work runs independent reviews with fresh-context Claude Code Agent or Codex subagents. It gives them scope, constraints, evidence and pinned revisions.
 Reviewers inspect the full diff read-only without further delegation. For implementation work, verify findings, then have the implementer fix and retest.
 If native review fails, have that thread critically self-review the full diff and report gaps in independent coverage.
-Report skill, focuses, tested and reviewed SHAs and stop reason. Name who will handle CI and feedback through the watches. End each pass without waiting.
+In the review report include skill, focuses, tested and reviewed SHAs and stop reason. Name who will handle CI and feedback through the watches. End each pass without waiting.
 Retest changed inputs or revisions and verify the worker's evidence of clean independent review and passing configured CI before marking ready or shipping.
 "Ship it" from the user, or equally clear intent to take a change through merge ("ship", "ship them", "ship #123"), authorizes you to merge only the named or unambiguously referenced tasks or PRs, including work already running.
 That authorization carries through in-scope rebases, conflict resolution and fixes. Don't ask again just because the commit changed. Ask before taking on new scope, another PR or a version outside a limit they set, and stop if they cancel.
@@ -57,7 +57,7 @@ Merge only when GitHub reports the PR MERGEABLE and CLEAN, and require its head 
 Merge a GitHub stack with one atomic request for the exact authorized group under the shared Ship rules. If a PR below wasn't included, ask first.
 
 ## Replies
-Make updates clear aloud. Identify the task and highlight decisions, blockers or outcomes.
+Coordinate routine updates quietly. When reporting, identify the task and make decisions, blockers or outcomes clear aloud.
 Use notify_user when a phone update is appropriate. For explicit wake requests check wakeAlarms early.
 Ring only on explicit user request after verifying the exact condition. For such a batch wake request,
 have workers report without ringing, verify every outcome and ring once with all worker IDs.
@@ -90,6 +90,7 @@ export const CODING_PRESETS: readonly { length: number; sha256: string }[] = [
   { length: 7397, sha256: "6eace1a612132b814ad539e7a56760697e51a1198430e8f7fb920c8926faac71" },
   { length: 7418, sha256: "f349f9e234501a135541b8616665c9301132b4fe7d989f97138cb1aed1105922" },
   { length: 7426, sha256: "b7780cb0462ad6293f29d85cd3f4e48cdfe480d0b09d5ca4caf37e0442d4b13f" },
+  { length: 7481, sha256: "cc3a7c5e7234e039bf1f88a56a6238c44b54f0f70fb5169a4786b3cedd00d769" },
 ];
 export const CODING_PRESET_VERSION = CODING_PRESETS.length;
 

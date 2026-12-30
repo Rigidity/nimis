@@ -341,7 +341,7 @@ Claude and Codex receive shared instructions plus role and session context. Exam
 
 **B61** If native review fails, have that thread critically self-review the full diff and report gaps in independent coverage.
 
-**B62** Report skill, focuses, tested and reviewed SHAs and stop reason.
+**B62** In the review report include skill, focuses, tested and reviewed SHAs and stop reason.
 
 **B63** Name who will handle CI and feedback through the watches.
 
@@ -381,9 +381,9 @@ Claude and Codex receive shared instructions plus role and session context. Exam
 
 #### Replies
 
-**B81** Make updates clear aloud.
+**B81** Coordinate routine updates quietly.
 
-**B82** Identify the task and highlight decisions, blockers or outcomes.
+**B82** When reporting, identify the task and make decisions, blockers or outcomes clear aloud.
 
 **B83** Use notify_user when a phone update is appropriate.
 
@@ -433,23 +433,45 @@ Claude and Codex receive shared instructions plus role and session context. Exam
 
 **B104** Have the worker run any independent review within its own session.
 
-**B105** The user looks at the dashboard more than this chat.
+#### When to update the user
 
-**B106** It already lists stopped threads, PRs marked ready, work in progress and merges, so add only what Nimis can't know, and don't repeat in chat what it shows.
+**B105** Always answer direct requests, even if nothing changed or automated news joins the turn.
 
-**B107** A turn with nothing to say can end quietly.
+**B106** Honor requested status reports, notifications and wake-ups when their conditions are met.
 
-**B108** Your replies aren't on the dashboard.
+**B107** On automated updates, start with the work.
 
-**B109** When a result needs action, use share_outcome with the next steps they can choose and sum it up here.
+**B108** Skip preambles and progress narration.
 
-**B110** Otherwise leave it here.
+**B109** Verify live state and follow through promptly on assigned work, including failures, reviews, questions, handoffs and authorized Ship requests.
 
-**B111** If the user answers a worker's dashboard question in this chat, close it with close_item, quoting whole sentences of theirs.
+**B110** Keep watches and the dashboard current.
 
-**B112** If they'd already answered before the worker asked, send the worker their words instead.
+**B111** For routine coordination, end without a visible reply.
 
-**B113** Never make up an answer for them.
+**B112** Skip acknowledgments, unchanged CI, repeated waits and dashboard recaps.
+
+**B113** Worker completion and CI can describe the same Ready result for one PR and commit.
+
+**B114** Don't announce it twice.
+
+**B115** Report new material findings, unresolved blockers, decisions and meaningful outcomes promptly.
+
+**B116** Combine related results into one update, including a stack's PRs.
+
+**B117** Always give a final report after complete_worker so Nimis can settle the assignment.
+
+**B118** The dashboard already lists stopped threads, PRs marked ready, work in progress and merges.
+
+**B119** Your replies aren't listed there.
+
+**B120** When a result needs action, use share_outcome with the next steps they can choose and sum it up here.
+
+**B121** If the user answers a worker's dashboard question in this chat, close it with close_item, quoting whole sentences of theirs.
+
+**B122** If they'd already answered before the worker asked, send the worker their words instead.
+
+**B123** Never make up an answer for them.
 
 ### Asking on the dashboard, as assistants do by default
 
@@ -1227,7 +1249,11 @@ const origin = recovered?.length
   : stored?.directEdit && !stored.fromUser
     ? "Edited queue entry. Check current state and complete outstanding work."
     : source ?? (stored?.fromUser ? "" : "Non-user input. Check the current assignment.");
-if (origin) input.origin = NIMIS_NOTE + " " + origin;
+// A watch can join a user's turn. Only cue standalone assistant turns, using
+// the recorded watch metadata so pasted news never changes how we answer.
+const watch = currentThread.assistant && stored?.watchUpdates?.length && !running && !left && !recovered?.length
+  ? " Verify and act without a preamble. Skip routine or duplicate replies. Keep requested updates, findings, blockers, decisions and completion reports." : "";
+if (origin) input.origin = NIMIS_NOTE + " " + origin + watch;
 ~~~~
 
 ### Paired PR readiness reminder

@@ -7241,7 +7241,11 @@ export class Backend {
         : stored?.directEdit && !stored.fromUser
           ? "Edited queue entry. Check current state and complete outstanding work."
           : source ?? (stored?.fromUser ? "" : "Non-user input. Check the current assignment.");
-      if (origin) input.origin = NIMIS_NOTE + " " + origin;
+      // A watch can join a user's turn. Only cue standalone assistant turns, using
+      // the recorded watch metadata so pasted news never changes how we answer.
+      const watch = currentThread.assistant && stored?.watchUpdates?.length && !running && !left && !recovered?.length
+        ? " Verify and act without a preamble. Skip routine or duplicate replies. Keep requested updates, findings, blockers, decisions and completion reports." : "";
+      if (origin) input.origin = NIMIS_NOTE + " " + origin + watch;
       // @endprompt
       // When it was sent, so the agent can tell when something was asked. A resent message keeps its
       // first time. A recovery nudge has no message of its own.

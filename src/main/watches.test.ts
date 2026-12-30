@@ -14,6 +14,44 @@ import { isBusy, type Thread, type ThreadEvent } from "@shared/types";
 import { addToWatchNote, type WatchNews, watchLine, watchReport, watchNote } from "./watches";
 import { ALL, setUp, sleep } from "../test/watching";
 
+it("keeps completion and subsequent CI available for quiet coordination and still delivers actionable news", async () => {
+  const t = await setUp();
+  const { id } = await t.backend.createAssistant({});
+  t.backend.sendUserMessage(id, "Follow the change");
+  await waitFor(() => t.idle(id), "assistant ready");
+  const runner = t.runners.at(-1)!;
+  const send = runner.send.bind(runner);
+  const dispatch = vi.spyOn(runner, "send");
+  const worker = 'Thread "Search" (worker)';
+  const ready = worker + ' finished: "acme/app#1 Ready at abc"';
+  const ci = worker + ": its PR acme/app#1 at abc — CI rollup passing.";
+  expect(t.backend.pairedWatchNote(id, ready)).toBe(true);
+  await waitFor(() => t.idle(id), "first report");
+  // Model a provider ending the repeat turn without prose.
+  dispatch.mockImplementationOnce((input, uuid) => send({ ...input, text: "silent" }, uuid));
+  expect(t.backend.pairedWatchNote(id, ci)).toBe(true);
+  await waitFor(() => t.idle(id), "quiet turn");
+  expect(t.store.finalReply(id, t.store.lastSuccessfulEnd(id))).toBeFalsy();
+  expect(t.notes(id)).toEqual([watchNote([ready]), watchNote([ci])]);
+  for (const [input] of dispatch.mock.calls) {
+    expect(input.origin).toContain("Verify and act without a preamble. Skip routine or duplicate replies");
+  }
+
+  const failure = worker + ' failed: "Build blocked"';
+  expect(t.backend.pairedWatchNote(id, failure)).toBe(true);
+  await waitFor(() => t.idle(id), "failure delivered");
+  expect(dispatch.mock.calls[2][0].origin).toContain("Keep requested updates, findings, blockers, decisions and completion reports");
+  expect(dispatch.mock.calls[2][0].text).toContain(failure);
+  expect(t.store.finalReply(id, t.store.lastSuccessfulEnd(id))).toBeTruthy();
+
+  // Even a verbatim copy of the update is a direct message when the user sends it.
+  t.backend.sendUserMessage(id, watchNote([ci]));
+  await waitFor(() => t.idle(id), "direct reply");
+  expect(dispatch.mock.calls[3][0].fromUser).toBe(true);
+  expect(dispatch.mock.calls[3][0].origin).toBeUndefined();
+  expect(t.store.finalReply(id, t.store.lastSuccessfulEnd(id))).toBeTruthy();
+});
+
 describe("direct turns on watched threads", () => {
   async function watchedWorker(backgroundRuns?: () => Promise<void>, mode?: Thread["permissionMode"], reportsBackground?: () => boolean) {
     const t = await setUp(5, undefined, backgroundRuns, reportsBackground);
