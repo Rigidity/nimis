@@ -4260,12 +4260,13 @@ export class Backend {
 
     // Schedules can have the same owner. Only live dispatch identifies an assignment.
     // @prompt Assignment origin
+    const implementation = "For repository implementation work, test the changes, get independent review and open a ready-for-review PR. Preserve narrower limits, including local-only, read-only, planning and review requests. Respect Plan mode and permission checks. Only explicit shipping instructions from the user authorize merging.";
     const source = paired
       ? "Assignment from the paired desktop lead."
       : recheckSchedule && !input.fromUser ? "Scheduled input."
-      : lead ? `Assignment from thread ${lead}.`
+      : lead ? `Assignment from thread ${lead}.${this.mustThread(lead).assistant ? " " + implementation : ""}`
       : request?.dashboard ? answersSource(request.dashboard)
-      : request?.suggestion ? "The user started this work from their dashboard. Another agent wrote the text." : undefined;
+      : request?.suggestion ? `The user started this work from their dashboard. Another agent wrote the text. ${implementation}` : undefined;
     // @endprompt
 
     if (thread.workspace === "worktree") {

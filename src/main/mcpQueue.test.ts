@@ -96,6 +96,25 @@ async function steeringFixture(sender: "assistant" | "worker" = "assistant", pro
   return { backend, threadId, statusOf, dir, queue, github: t.github, project: t.project, targetSession: t.sessions.get(threadId)!, session: t.sessions.get(senderId)!, senderId, tools, send, dispatch: vi.spyOn(t.runners.get(t.threadId)!, "send") };
 }
 
+it.each(["local", "worktree"] as const)("delivers implementation scope when starting a dashboard suggestion (%s)", async workspace => {
+  const t = await fixture("slow", "assistant");
+  await t.backend.updateProject(t.project.id, { defaults: { workspace } });
+  const prompt = "Fix the export bug.";
+  const result = await nimisMcp(t.backend, t.senderId).call("suggest_work", { project: t.project.id, title: "Fix export", why: "Empty files", prompt });
+  expect(result.isError, result.content[0].text).toBeFalsy();
+  const { id } = await t.backend.dashboard.start(JSON.parse(result.content[0].text).itemId, 1);
+  await waitFor(() => t.first.has(id), "suggestion");
+  const input = t.first.get(id)!;
+  for (const content of [claudeContent(input), codexInput(input)]) {
+    expect(content[0]).toMatchObject({ text: expect.stringContaining("Another agent wrote the text. For repository implementation work") });
+    expect(content[0]).toMatchObject({ text: expect.stringContaining("test the changes, get independent review and open a ready-for-review PR") });
+    expect(content[0]).toMatchObject({ text: expect.stringContaining("Preserve narrower limits, including local-only, read-only, planning and review requests") });
+    expect(content[0]).toMatchObject({ text: expect.stringContaining("Only explicit shipping instructions from the user authorize merging") });
+  }
+  expect(input.text).toBe(prompt);
+  t.backend.shutdown();
+});
+
 it.each(["local", "worktree"] as const)("delivers a PR assignment separately from message text (%s)", async workspace => {
   const t = await fixture("slow", "assistant");
   const prompt = "Open a PR. Do not merge.";
@@ -105,7 +124,10 @@ it.each(["local", "worktree"] as const)("delivers a PR assignment separately fro
   await waitFor(() => t.first.has(id), "assignment");
   const input = t.first.get(id)!;
   const { origin, text } = input;
-  expect(origin).toBe(`From Nimis: Assignment from thread ${t.senderId}.`);
+  expect(origin).toContain(`From Nimis: Assignment from thread ${t.senderId}. For repository implementation work`);
+  expect(origin).toContain("test the changes, get independent review and open a ready-for-review PR");
+  expect(origin).toContain("Preserve narrower limits, including local-only, read-only, planning and review requests");
+  expect(origin).toContain("Only explicit shipping instructions from the user authorize merging");
   expect(text).toBe(withSenderNote(prompt, t.senderId));
   for (const content of [claudeContent(input), codexInput(input)]) {
     expect(content).toMatchObject([{ type: "text", text: origin }, { type: "text", text: input.sent }, { type: "text", text }]);

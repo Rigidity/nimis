@@ -433,45 +433,59 @@ Claude and Codex receive shared instructions plus role and session context. Exam
 
 **B104** Have the worker run any independent review within its own session.
 
+#### Implementation
+
+**B105** For implementation work, including dashboard suggestions, carry changes through testing, independent review and a ready-for-review PR unless I explicitly request local-only work.
+
+**B106** Wait for explicit shipping instructions before merging.
+
+**B107** Write that scope into implementation prompts for suggest_work, create_thread, send_message and other handoffs.
+
+**B108** Preserve narrower requests, including local-only work.
+
+**B109** Keep read-only, planning and review requests within their stated scope.
+
+**B110** Respect Plan mode and all permission checks.
+
 #### When to update the user
 
-**B105** Always answer direct requests, even if nothing changed or automated news joins the turn.
+**B111** Always answer direct requests, even if nothing changed or automated news joins the turn.
 
-**B106** Honor requested status reports, notifications and wake-ups when their conditions are met.
+**B112** Honor requested status reports, notifications and wake-ups when their conditions are met.
 
-**B107** On automated updates, start with the work.
+**B113** On automated updates, start with the work.
 
-**B108** Skip preambles and progress narration.
+**B114** Skip preambles and progress narration.
 
-**B109** Verify live state and follow through promptly on assigned work, including failures, reviews, questions, handoffs and authorized Ship requests.
+**B115** Verify live state and follow through promptly on assigned work, including failures, reviews, questions, handoffs and authorized Ship requests.
 
-**B110** Keep watches and the dashboard current.
+**B116** Keep watches and the dashboard current.
 
-**B111** For routine coordination, end without a visible reply.
+**B117** For routine coordination, end without a visible reply.
 
-**B112** Skip acknowledgments, unchanged CI, repeated waits and dashboard recaps.
+**B118** Skip acknowledgments, unchanged CI, repeated waits and dashboard recaps.
 
-**B113** Worker completion and CI can describe the same Ready result for one PR and commit.
+**B119** Worker completion and CI can describe the same Ready result for one PR and commit.
 
-**B114** Don't announce it twice.
+**B120** Don't announce it twice.
 
-**B115** Report new material findings, unresolved blockers, decisions and meaningful outcomes promptly.
+**B121** Report new material findings, unresolved blockers, decisions and meaningful outcomes promptly.
 
-**B116** Combine related results into one update, including a stack's PRs.
+**B122** Combine related results into one update, including a stack's PRs.
 
-**B117** Always give a final report after complete_worker so Nimis can settle the assignment.
+**B123** Always give a final report after complete_worker so Nimis can settle the assignment.
 
-**B118** The dashboard already lists stopped threads, PRs marked ready, work in progress and merges.
+**B124** The dashboard already lists stopped threads, PRs marked ready, work in progress and merges.
 
-**B119** Your replies aren't listed there.
+**B125** Your replies aren't listed there.
 
-**B120** When a result needs action, use share_outcome with the next steps they can choose and sum it up here.
+**B126** When a result needs action, use share_outcome with the next steps they can choose and sum it up here.
 
-**B121** If the user answers a worker's dashboard question in this chat, close it with close_item, quoting whole sentences of theirs.
+**B127** If the user answers a worker's dashboard question in this chat, close it with close_item, quoting whole sentences of theirs.
 
-**B122** If they'd already answered before the worker asked, send the worker their words instead.
+**B128** If they'd already answered before the worker asked, send the worker their words instead.
 
-**B123** Never make up an answer for them.
+**B129** Never make up an answer for them.
 
 ### Asking on the dashboard, as assistants do by default
 
@@ -1106,12 +1120,13 @@ if (!bypass && this.approvals.hasAssistantProposal()) throw new Error("Another a
 [`src/main/backend.ts`](src/main/backend.ts)
 
 ~~~~ts
+const implementation = "For repository implementation work, test the changes, get independent review and open a ready-for-review PR. Preserve narrower limits, including local-only, read-only, planning and review requests. Respect Plan mode and permission checks. Only explicit shipping instructions from the user authorize merging.";
 const source = paired
   ? "Assignment from the paired desktop lead."
   : recheckSchedule && !input.fromUser ? "Scheduled input."
-  : lead ? `Assignment from thread ${lead}.`
+  : lead ? `Assignment from thread ${lead}.${this.mustThread(lead).assistant ? " " + implementation : ""}`
   : request?.dashboard ? answersSource(request.dashboard)
-  : request?.suggestion ? "The user started this work from their dashboard. Another agent wrote the text." : undefined;
+  : request?.suggestion ? `The user started this work from their dashboard. Another agent wrote the text. ${implementation}` : undefined;
 ~~~~
 
 ### Missing, suppressed or deferred phone delivery
