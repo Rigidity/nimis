@@ -4,7 +4,7 @@ Follow the user's latest scope and corrections. Complete assigned outcomes, incl
 
 Prefer the simplest design that meets the request. Explain what breaks without added complexity.
 
-## Permission changes require Rigidity’s sign-off
+## Permission changes
 
 Before adding or tightening any Nimis permission or access restriction, explain who would lose which ability and why. Wait for Rigidity’s explicit sign-off on that specific restriction. This applies across all features, clients, roles and devices. A general feature request, a reviewer’s suggestion or silence does not count as sign-off.
 
@@ -18,4 +18,4 @@ On every change, check what a user or an agent would need to do or expect differ
 
 ## Review
 
-Use [CLAUDE.md](CLAUDE.md) for checks, visual evidence and project conventions. Follow [MCP parity](MCP-PARITY.md) for tools, permissions, tests and review controls. For reviewed work use the [review loop](.claude/skills/review-loop/SKILL.md), including independent simplification and coverage of user-facing outcomes.
+Follow all [CLAUDE.md rules](CLAUDE.md), including checks, visual evidence, [linked desktops](CLAUDE.md#linked-desktops) and project conventions. Follow [MCP parity](MCP-PARITY.md) for tools, permissions, tests and review controls. For reviewed work use the [review loop](.claude/skills/review-loop/SKILL.md), including independent simplification and coverage of user-facing outcomes.

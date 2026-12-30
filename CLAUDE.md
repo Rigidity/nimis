@@ -1,12 +1,6 @@
 # Nimis
 
-Follow [shared project rules](AGENTS.md). See [README](README.md) for setup and features.
-
-Apply the [public documentation check](AGENTS.md#public-documentation) on every change.
-
-## Permission changes require Rigidity’s sign-off
-
-Before adding or tightening any Nimis permission or access restriction, explain who would lose which ability and why. Wait for Rigidity’s explicit sign-off on that specific restriction. This applies across all features, clients, roles and devices. A general feature request, a reviewer’s suggestion or silence does not count as sign-off.
+Follow all [shared project rules](AGENTS.md), including [Rigidity’s required sign-off for permission restrictions](AGENTS.md#permission-changes) and [device parity](AGENTS.md#device-parity). See [README](README.md) for setup and features.
 
 ## Checks
 
@@ -54,7 +48,7 @@ Follow [device parity](AGENTS.md#device-parity) for every feature. Check the des
 
 - Say in the PR and the feature's docs whether it supports linked desktops.
 - If an older version or an explicit sharing choice prevents an action, explain why or omit it. Never act on this computer instead.
-- Implement new thread and device MCP tools on linked computers and include paired probes in `mcpParityPaired.test.ts`. Check the probes in review. Keep existing `thisDesktopOnly` reasons in main/mcp.ts and test exemptions documented until support lands. Any new restriction needs the sign-off above. Name any difference in the PR.
+- Implement new thread and device MCP tools on linked computers and include paired probes in `mcpParityPaired.test.ts`. Check the probes in review. Keep existing `thisDesktopOnly` reasons in main/mcp.ts and test exemptions documented until support lands. Name any difference in the PR.
 - Linked threads use the same thread and new-thread pages, so what you add to those shows for them too. Decide its calls in shared/pairedCalls. A call that names no thread or project is about this computer even there, so pass its value as a prop.
 - What already works on linked desktops keeps working, with its tests. Keep [MCP parity](MCP-PARITY.md) between assistants and ordinary threads.
 
