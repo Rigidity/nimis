@@ -89,12 +89,12 @@ it("leaves a draft that reached the textarea before the click alone", async () =
   expect(setValue).not.toHaveBeenCalled();
 });
 
-it.each([true, false])("uses the alternative button only with Alt+Enter (touch=%s)", async (touch) => {
+it.each([true, false])("clicks the button advertising Alt+Enter only for that shortcut (touch=%s)", async (touch) => {
   window.matchMedia = () => ({ matches: touch }) as MediaQueryList;
   await box({ value: "Mine" });
   const button = { click: vi.fn() };
   const press = (alter: object, found: object | null = button) => {
-    const e = { key: "Enter", nativeEvent: {}, preventDefault: vi.fn(), stopPropagation: vi.fn(), currentTarget: { form: { querySelector: (selector: string) => selector === 'button[name="alternate-action"]' ? found : null }, selectionStart: 0, selectionEnd: 0 }, ...alter };
+    const e = { key: "Enter", nativeEvent: {}, preventDefault: vi.fn(), stopPropagation: vi.fn(), currentTarget: { form: { querySelector: (selector: string) => selector === 'button[aria-keyshortcuts~="Alt+Enter"]' ? found : null }, selectionStart: 0, selectionEnd: 0 }, ...alter };
     keyDown(e);
     return e.preventDefault.mock.calls.length;
   };

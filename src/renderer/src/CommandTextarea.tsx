@@ -8,7 +8,6 @@ import { capabilities, modelOptions, providerLabel, providerOfModel, type Provid
 import type { ProviderCommand } from "@shared/types";
 import { useHasAttachments } from "./ComposerAttachments";
 import { boxEntered } from "./insertion";
-import { ALTERNATIVE } from "./composerActions";
 import { modelPickerOpen, useCodexModels } from "./codexModels";
 import { startNewSession } from "./threadActions";
 import { choiceIndex, commandChoices, commandToken, type Choice } from "./slashCommands";
@@ -169,9 +168,9 @@ export function CommandTextarea({ textareaRef, value, setValue, model, providers
             e.stopPropagation();
             return;
           }
-          const alternative = e.altKey && !e.metaKey && !e.ctrlKey && e.currentTarget.form?.querySelector<HTMLButtonElement>(`button[name="${ALTERNATIVE}"]`);
-          if (alternative) {
-            alternative.click();
+          const altEnter = e.altKey && !e.metaKey && !e.ctrlKey && e.currentTarget.form?.querySelector<HTMLButtonElement>('button[aria-keyshortcuts~="Alt+Enter"]');
+          if (altEnter) {
+            altEnter.click();
             e.preventDefault();
             e.stopPropagation();
             return;

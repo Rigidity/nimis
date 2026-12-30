@@ -6,7 +6,7 @@ import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSepara
 import { useHasAttachments } from "./ComposerAttachments";
 import { queueHeld, type ComposerAction, type ThreadQueue } from "@shared/types";
 import { interruptThread, toggleQueue } from "./threadActions";
-import { ALTERNATIVE, ALTERNATIVE_KEYS, primaryShortcut, type runningActions } from "./composerActions";
+import { ALTERNATIVE_KEYS, primaryShortcuts, type runningActions } from "./composerActions";
 
 /** Stop drops what the agent hasn’t read, unlike what waits in the queue. */
 const UNREAD = "Unread messages in this turn need Send again.";
@@ -42,18 +42,18 @@ export function ComposerSend({ turnBoundary, queue, keepStop, threadId, actions,
   const disabled = !canSend || !hasDraft;
   const button = (action: ComposerAction, alternative = false) => {
     const steer = action === "steer";
-    const keys = alternative ? "Alt+Enter" : primaryShortcut();
+    const keys = alternative ? "Alt+Enter" : primaryShortcuts(actions?.alternative);
     const label = steer ? "Steer the current turn" : held ? "Queue until you resume" : "Queue for after this turn";
     return (
       <PromptInputSubmit
-        name={alternative ? ALTERNATIVE : undefined}
+        name={action}
         variant={alternative ? "ghost" : "default"}
         size="sm"
         className="rounded-full"
         disabled={disabled}
         aria-label={label}
         aria-keyshortcuts={keys}
-        title={`${label} (${alternative ? ALTERNATIVE_KEYS : keys})`}
+        title={`${label} (${keys.replace("Alt+Enter", ALTERNATIVE_KEYS).replaceAll(" ", ", ")})`}
       >
         {steer ? <ArrowUp /> : <ListPlus />}
         {steer ? "Steer" : "Queue"}

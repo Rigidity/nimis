@@ -40,7 +40,7 @@ import { pairedId } from "./pairedId";
 import { type DraftStore, newThreadDraftKey, threadDraftKey, useDraft } from "./drafts";
 import { PairedSettings } from "./PendingSettings";
 import { Timeline } from "./Timeline";
-import { ALTERNATIVE_KEYS, preferredAction, primaryShortcut, runningActions } from "./composerActions";
+import { ALTERNATIVE_KEYS, preferredAction, primaryShortcuts, runningActions } from "./composerActions";
 import { touchScreen } from "./narrow";
 import { shouldSubmitOnEnter } from "./promptEnter";
 import { queueHint } from "./queueView";
@@ -688,7 +688,7 @@ export function PairedConversation({
                     {alternative === "steer" ? "Steer" : "Queue"}
                   </Button>
                 )}
-                <Button size="sm" disabled={!ready} onClick={() => void act(primary)} aria-keyshortcuts={actions ? primaryShortcut() : undefined}>
+                <Button size="sm" disabled={!ready} onClick={() => void act(primary)} aria-keyshortcuts={actions ? primaryShortcuts(alternative) : undefined}>
                   {primary === "create" ? "Start" : primary === "queue" ? "Queue" : primary === "steer" ? "Steer" : "Send"} on {machine}
                 </Button>
               </div>

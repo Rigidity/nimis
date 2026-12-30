@@ -20,7 +20,9 @@ it.each(["steer", "queue"] as const)("labels both actions and shortcuts with %s 
   expect(render(true, false, null, preferred).match(/<button[^>]*type="submit"[^>]* disabled=""/g)).toHaveLength(2);
   const paused = render(false, true, { threadId: "t", items: [], paused: "You paused the queue." }, preferred);
   expect(paused).toContain('aria-label="Queue until you resume"');
-  expect(paused).not.toMatch(/Steer|Alt\+Enter|Queue for after/);
+  expect(paused).toContain('aria-keyshortcuts="Enter Alt+Enter"');
+  expect(paused).toContain('name="queue"');
+  expect(paused).not.toMatch(/Steer|Queue for after/);
 });
 
 it("keeps both buttons together and clear of Stop across a double-click", () => {

@@ -1,5 +1,5 @@
 import { ComposerSend } from "./ComposerSend";
-import { ALTERNATIVE, runningActions } from "./composerActions";
+import { runningActions } from "./composerActions";
 import { ComposerOptions, type ComposerSettings } from "./PendingSettings";
 import { checkCommand } from "./slashCommands";
 import { CommandTextarea } from "./CommandTextarea";
@@ -129,8 +129,7 @@ export const Composer = memo(function Composer({
         onSubmitCapture={guard.onSubmitCapture}
         onSubmit={(message, event) => {
           // Capture the displayed action before checking quotes or copying files. Idle Send leaves delivery up to the host.
-          const alternate = (event.nativeEvent as SubmitEvent).submitter?.getAttribute("name") === ALTERNATIVE;
-          const action = alternate ? actions?.alternative : actions?.primary;
+          const action = (event.nativeEvent as SubmitEvent).submitter?.getAttribute("name") || actions?.primary;
           return send(message.files, action === undefined ? undefined : action === "queue");
         }}
         {...COMPOSER_ATTACHMENT_PROPS}

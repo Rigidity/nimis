@@ -2,11 +2,12 @@ import type { ComposerAction, Settings, Thread, ThreadQueue } from "@shared/type
 import { touchScreen } from "./narrow";
 import { isMac } from "./shortcuts";
 
-export const ALTERNATIVE = "alternate-action";
 export const ALTERNATIVE_KEYS = isMac ? "⌥Return" : "Alt+Enter";
 
-export function primaryShortcut() {
-  return typeof window !== "undefined" && touchScreen() ? "Control+Enter Meta+Enter" : "Enter";
+/** When only Queue is available, both shortcuts use it. Plain Return on touch still adds a line. */
+export function primaryShortcuts(alternative?: ComposerAction) {
+  const keys = typeof window !== "undefined" && touchScreen() ? "Control+Enter Meta+Enter" : "Enter";
+  return alternative ? keys : keys + " Alt+Enter";
 }
 
 export function preferredAction(settings: Settings | null, assistant: boolean): ComposerAction {

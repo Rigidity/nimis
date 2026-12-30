@@ -158,7 +158,7 @@ Choose **Settings → General → Message box** to set the default for running a
 
 **Queue** saves your message for a turn of its own. Later messages you steer can still go to the current turn ahead of it, so if you change your mind, edit or remove it in the queue. To add it to the current turn after all, choose **Send** on it, then **Steer**.
 
-If steering is unavailable, the message box shows only **Queue**. Even a message sent with **Steer** can end up in the queue when:
+If steering is unavailable, the message box shows only **Queue** and both shortcuts queue your message. Even a message sent with **Steer** can end up in the queue when:
 
 - the queue is paused, or an approval or question in the chat waits for you
 - the turn is stopping, or its permissions are changing
