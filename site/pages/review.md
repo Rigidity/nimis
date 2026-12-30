@@ -17,7 +17,7 @@ Automatic conflict fixes are on by default and can use your plan or incur charge
 
 If checks pass before anyone records a decision, Nimis can prompt the agent once per commit. This can start a paid turn on an idle thread.
 
-Update both [linked computers](devices.md) to see ready PRs from either one on your dashboard and paired phone. The heading names any computer whose list is unavailable. With control, you can reply from a desktop to the worker for the selected PR. For a stack spanning computers, reply to each worker separately. The **Ship** shortcut is available only for local reviews.
+Update both [linked computers](devices.md) to see ready PRs from either one on your dashboard and paired phone. The heading names any computer whose list is unavailable. With control, you can reply from a computer or paired phone to the worker for the selected PR. For a stack spanning computers, reply to each worker separately. The **Ship** shortcut is available only for local reviews.
 
 Open the PR row and check the diff, review feedback and checks on GitHub. To request a change, reply on the dashboard. For example, “Cover a failed payment followed by a retry.” Review the new commit before merging.
 

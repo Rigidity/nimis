@@ -593,7 +593,7 @@ export function App() {
                 {folded && !!unread && <span className="ml-auto text-xs text-info">{unread} unread</span>}
                 {folded && !!decisions && <span className={cn("text-xs text-warning", !unread && "ml-auto")}>{decisions} pending</span>}
               </button>
-              {remote && <MacStatus layout={layout} state={remote} limited={basic} remote={remoteApp} folded={!!folded}
+              {remote && <MacStatus layout={layout} state={remote} limited={basic} folded={!!folded}
                 selected={selected} open={tid => showPeer(tid, false, id)} />}
               {!folded && source && <MacRows key={host?.directory?.grant} mac={id} host={host} layout={layout} recentFirst={recentFirst}
                 source={source} rows={rows} tasks={host ? host.directory?.tasks ?? {} : tasks}
@@ -694,7 +694,7 @@ export function App() {
         </> : route?.kind === "limited" ? (
           <QuestionDrafts.Provider value={pairedQuestions}>
             <LimitedThread key={[route.peer.trustId, route.thread.id].join("/")} state={route.peer} view={route.view} stale={route.stale}
-              remote={remoteApp} thread={route.thread} />
+              thread={route.thread} />
           </QuestionDrafts.Provider>
         ) : route?.kind === "loading"
           ? <p role="status" className="m-auto p-5 text-sm text-muted-foreground">Loading thread…</p>

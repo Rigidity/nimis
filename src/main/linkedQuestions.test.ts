@@ -165,7 +165,7 @@ it("hides offline rows, restores them on reconnect, and falls back for older cal
   expect(answers()).toEqual([]);
 });
 
-it("lets an authenticated phone answer through the initiating computer without sharing the directory", async () => {
+it("lets an authenticated phone answer through the initiating computer with only visible threads", async () => {
   const { a: { backend, store }, b, x, answer, answers, delivered } = await work();
   const other = await b.backend.createThread({ projectId: b.project.id, workspace: "local", prompt: "Private", hideFromComputers: true });
   await x.poll();
@@ -184,7 +184,12 @@ it("lets an authenticated phone answer through the initiating computer without s
   const phone = { base: `http://127.0.0.1:${port}` };
   const cookie = (await pair(phone, remote.startPairing().pairing!.code)).headers.get("set-cookie")!.split(";")[0];
   const response = await (await call(phone, "desktop", [{ op: "state" }], cookie)).json() as DesktopResponse;
-  expect(response.state!.peers![0].directory).toBeUndefined();
+  const peer = response.state!.peers![0];
+  expect(peer.directory).toEqual(JSON.parse(JSON.stringify(x.state().directory)));
+  expect(JSON.stringify(response)).not.toContain(other.id);
+  const read = { op: "thread", device: peer.device, trustId: peer.trustId, grant: peer.directory!.grant,
+    request: { kind: "read", id: other.id, after: 0 } };
+  expect(await (await call(phone, "desktop", [read], cookie)).json()).toEqual({ missingThread: true });
   expect(response.state!.peers![0].questions).toEqual(x.state().questions);
   expect((await call(phone, "desktop", [answer])).ok).toBe(false);
   expect((await call(phone, "desktop", [answer], cookie)).ok).toBe(true);

@@ -840,21 +840,22 @@ export class RemoteAccess {
       // Which device answered is saved with the answer.
       if (call[1] === "answerDashboardItem") return serveCall(req, res, async (input) => fn(input, device.name), MAX_CALL_BODY);
       if (call[1] === "setThemeImage") return serveCall(req, res, async (choice, data) => fn(choice, data, device.id), MAX_CALL_BODY);
-      // A paired phone keeps the original decision flow. Only the desktop
-      // window can grant or use full thread sharing with another Mac, or
-      // see the thread titles an offline one last shared (`known`).
+      // Forward thread requests through the same trust, grant and owner checks as the desktop.
+      // Pairing settings and cached titles of offline computers stay on the host.
       if (call[1] === "desktop") return serveCall(req, res, async (action) => {
         const { op } = action as { op: string };
-        if (!["state", "human", "view", "cancel", "answerLinked", "dismissReady"].includes(op)) throw new Error("Use the desktop app for linked computer settings.");
+        if (!["state", "thread", "human", "view", "cancel", "answerLinked", "dismissReady"].includes(op)) throw new Error("Use the desktop app for linked computer settings.");
         const result = await fn(action) as import("@shared/desktop").DesktopResponse;
         if (result.state) {
           const clean = (s: import("@shared/desktop").DesktopState) => {
-            const { localName, lastUsed, checkRemovals, sharing, directory, directoryKey, known, peers, pending, joining, inviteId, inviteExpires, ...safe } = s;
+            const { localName, lastUsed, checkRemovals, sharing, known, peers, pending, joining, inviteId, inviteExpires, ...safe } = s;
             // The project routing catalog includes worker titles and PRs even
             // for snoozed work. A phone only needs the project identities.
             return { ...safe, projects: safe.projects?.map(p => ({ ...p, work: [] })) };
           };
-          return { state: { ...clean(result.state), peers: result.state.peers?.map(clean) } };
+          // The top level repeats the first peer. Send its directory only once.
+          const { directory, directoryKey, ...state } = clean(result.state);
+          return { state: { ...state, peers: result.state.peers?.map(clean) } };
         }
         return result;
       }, MAX_CALL_BODY);

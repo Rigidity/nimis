@@ -175,7 +175,7 @@ it("allows only a fresh control grant to dismiss, and tolerates a directory with
   expect(x.state().readyPrs).toHaveLength(1);
 });
 
-it("shows a paired phone the same list and can dismiss there without giving it the desktop directory", async () => {
+it("shares the same ready list and thread directory with a phone while keeping routing work private", async () => {
   const { a, b, x } = await setup();
   const { backend, store } = a;
   const { item } = await worker(b);
@@ -192,12 +192,13 @@ it("shows a paired phone the same list and can dismiss there without giving it t
   await remote.update({ enabled: true, port });
   const phone = { base: `http://127.0.0.1:${port}` };
   const cookie = (await pair(phone, remote.startPairing().pairing!.code)).headers.get("set-cookie")!.split(";")[0];
-  const state = JSON.stringify(await (await call(phone, "desktop", [{ op: "state" }], cookie)).json());
+  const state = (await (await call(phone, "desktop", [{ op: "state" }], cookie)).json() as import("@shared/desktop").DesktopResponse).state!;
   const { readyPrs, device, trustId } = x.state();
-  expect(state).toContain(JSON.stringify(readyPrs));
+  expect(state.readyPrs).toEqual(readyPrs);
   expect(x.state().projects.flatMap(p => p.work).some(w => w.refs.includes("acme/app#16"))).toBe(true);
-  expect(state).not.toContain("acme/app#16");
-  expect(state).not.toContain(x.state().directory!.grant);
+  expect(JSON.stringify(state.peers![0].projects)).not.toContain("acme/app#16");
+  expect(state.peers![0].directory!.grant).toBe(x.state().directory!.grant);
+  expect(state.peers![0].directory!.threads).toContainEqual(expect.objectContaining({ id: quiet.id }));
   const response = await call(phone, "desktop", [{ op: "dismissReady", device, trustId, dismiss: readyPrs![0].dismiss }], cookie);
   expect(response.status).toBe(200);
   expect(b.store.dashboard.get(item.id)?.closed?.reason).toBe("dismissed");

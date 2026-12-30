@@ -2,6 +2,7 @@
 // ones get this computer's own thread page (see PairedThread.tsx), so changes to that don't need repeating here.
 // RunOn, sharedProject and PeerView are for both.
 
+import { operationId } from "@/operationId";
 import { useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
 import { Monitor } from "lucide-react";
 import { toast } from "sonner";
@@ -458,7 +459,7 @@ export function PairedConversation({
     }
   }, [machine, wait, warn]);
   const resend = useCallback((uuid: string) => submit(async () => {
-    await call({ kind: "resend", id, uuid, operation: crypto.randomUUID(), revision: revision! });
+    await call({ kind: "resend", id, uuid, operation: operationId(), revision: revision! });
   }), [submit, call, id, revision]);
   async function act(kind: "steer" | "stopTurn" | "interrupt" | "send" | "queue" | "create") {
     const stopping = kind === "stopTurn" || kind === "interrupt";
@@ -479,7 +480,7 @@ export function PairedConversation({
       return;
     }
     await submit(async () => {
-      const op = { id, operation: crypto.randomUUID(), revision: create ? defaults.revision : current!.revision };
+      const op = { id, operation: operationId(), revision: create ? defaults.revision : current!.revision };
       const result = await call(
         kind === "create"
           ? { ...op, kind, workspace, text: draft }
@@ -499,7 +500,7 @@ export function PairedConversation({
   async function switchQueue(kind: "pause" | "resume") {
     wait("yes");
     try {
-      const { queue: after } = await call({ kind, id, operation: crypto.randomUUID(), revision: current!.revision });
+      const { queue: after } = await call({ kind, id, operation: operationId(), revision: current!.revision });
       if (kind === "pause" && after) tellIfGone(queue, after);
     } catch (e) {
       showError(e);

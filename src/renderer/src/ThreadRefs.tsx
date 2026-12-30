@@ -46,7 +46,7 @@ export const ThreadNavContext = createContext<{
 }>({ threads: [], tasks: {}, projects: [], open: () => {} });
 
 /**
- * The linked Macs' threads: those a Mac online now lists, in full or as the basic list a phone gets (no
+ * The linked Macs' threads: those a Mac online now lists, in full or as a basic list (no
  * task counts), else the titles it last listed. `key` changes when anything shown does.
  */
 export function linkedThreads(peers: readonly DesktopState[], limited: Readonly<Record<string, LimitedView>>, open: (threadId: string, trustId: string, seq?: number) => void) {

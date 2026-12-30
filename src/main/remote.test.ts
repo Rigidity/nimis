@@ -240,13 +240,13 @@ describe("RemoteAccess", () => {
     expect(() => env.remote.startPairing()).toThrow(/Turn on remote access first/);
   });
 
-  it("keeps desktop thread access and grants out of the paired phone API", async () => {
+  it("shares live peer directories with paired clients but withholds pairing settings and offline titles", async () => {
     const env = await setup();
     await env.enable();
     const cookie = await paired(env);
     const run = (op: string) => call(env, "desktop", [{ op }], cookie);
-    expect(await (await run("state")).json()).toEqual({ state: { online: true, peers: [{ device: "demo" }] } });
-    for (const op of ["sharing", "thread", "invite", "approve", "pair", "revoke", "reconnect", "update"]) expect((await run(op)).status).toBe(500);
+    expect(await (await run("state")).json()).toEqual({ state: { online: true, peers: [{ device: "demo", directory: { grant: "private" }, directoryKey: "private" }] } });
+    for (const op of ["sharing", "lan", "invite", "approve", "pair", "revoke", "reconnect", "update"]) expect((await run(op)).status).toBe(500);
     expect(env.calls.desktop).toHaveBeenCalledTimes(1);
   });
 
