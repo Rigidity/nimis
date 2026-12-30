@@ -318,15 +318,14 @@ it("offers recovery on disconnect and avoids a dead tap prompt after closing", a
   expect(g.screen()).toBe("Off  /  Check phone");
 });
 
-it("detects steady background noise below the speech threshold", async () => {
+it("keeps teaching available on a steady baseline below the speech threshold", async () => {
   const g = await setup();
   await g.tap();
-  // Above the continuous-noise gate, below the initial speech threshold of 0.0175.
+  // Above the old continuous-noise gate, below the initial speech threshold of 0.0175.
   const audioPcm = pcm16(new Float32Array(320).fill(0.016));
   for (let i = 0; i < 160; i++) g.event({ audioEvent: { source: "glasses", audioPcm } });
   await g.settle();
-  expect(g.screen()).toContain("Pause music");
-  expect(g.screen()).not.toContain("Teach");
+  expect(g.screen()).toContain("Teach 1/2");
   expect(g.ask).not.toHaveBeenCalled();
 });
 
@@ -336,8 +335,10 @@ it("refuses noisy teaching and waits for the second instruction to reach the gla
   const feed = (bytes: Uint8Array) => g.event({ audioEvent: { source: "glasses", audioPcm: bytes } });
   feed(pcm16(new Float32Array(51_200).fill(0.1)));
   await g.settle();
-  expect(g.screen()).toContain("Pause music");
+  expect(g.screen()).toContain("No clear pause");
   for (let i = 0; i < 40; i++) feed(pcm16(new Float32Array(320).fill(0.1)));
+  await g.settle();
+  expect(g.screen()).toContain("Wait for Ready");
   for (let i = 0; i < 30; i++) feed(new Uint8Array(640));
   await g.settle();
   expect(g.screen()).toContain("Teach 1/2");
@@ -463,7 +464,7 @@ it.each(["update", "rebuild", "failure"])("recovers a retained page with one sta
   expect(bridge.rebuildPageContainer).toHaveBeenCalledTimes(mode === "update" ? 0 : 1);
 });
 
-it.each([[0.021, 0.001], [0.14, 0.011]])("learns with low gain or steady noise (%f, %f) without uploading", async (gain, noise) => {
+it.each([[0.021, 0.001], [0.14, 0.011], [0.22, 0.028]])("learns with low gain or steady noise (%f, %f) without uploading", async (gain, noise) => {
   const g = await setup();
   await g.tap();
   async function say(hz: number) {
@@ -473,6 +474,17 @@ it.each([[0.021, 0.001], [0.14, 0.011]])("learns with low gain or steady noise (
     const bytes = pcm16(pcm);
     for (let i = 0; i < bytes.length; i += 1024) g.event({ audioEvent: { source: "glasses", audioPcm: bytes.subarray(i, i + 1024) } });
     await g.settle();
+  }
+  if (noise === 0.028) {
+    // This starts above the initial speech threshold. Keep the same fan
+    // running through recovery, both lessons, wake and stop.
+    const audioPcm = pcm16(Float32Array.from({ length: 1600 }, (_, i) => noise * Math.sin(2 * Math.PI * 180 * i / 16000)));
+    for (let i = 0; i < 80; i++) {
+      g.event({ audioEvent: { source: "glasses", audioPcm } });
+      await g.settle();
+      if (i === 30) expect(g.screen()).toContain("No clear pause");
+    }
+    expect(g.screen()).toContain("Ready.");
   }
   await say(500);
   expect(g.screen()).toContain("Teach 2/2");

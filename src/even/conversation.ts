@@ -1,6 +1,6 @@
 import type { Templates } from "./storage";
 import { rms, VoiceActivity } from "../shared/voiceActivity";
-import { distance, phrase, type Phrase } from "./phrase";
+import { distance, MAX_TEACHING_FLOOR, phrase, type Phrase } from "./phrase";
 
 // Separate thresholds: a false wake exposes nearby speech. A false stop
 // only asks the wearer to wake the plugin again.
@@ -20,6 +20,7 @@ export class Conversation {
   private stopping = false;
   private duringAnswer = false;
   private protection: "local" | "stop" | null = null;
+  private pauseLevel = 0;
   private quietNeeded = 0;
   private teachingSamples = 0;
   listening = false;
@@ -35,7 +36,7 @@ export class Conversation {
     this.session = new AbortController();
     this.activity.reset();
     this.protection = null;
-    this.quietNeeded = this.teachingSamples = 0;
+    this.pauseLevel = this.quietNeeded = this.teachingSamples = 0;
     this.busy = this.stopping = this.duringAnswer = this.listening = false;
   }
 
@@ -47,8 +48,19 @@ export class Conversation {
 
   feed(pcm: Float32Array, display: "local" | "pending" | "ready") {
     if (this.quietNeeded > 0) {
-      this.quietNeeded = rms(pcm) < 0.015 ? this.quietNeeded - pcm.length : 8000;
-      if (this.quietNeeded <= 0) this.wait("Ready. Say the phrase now.");
+      const level = rms(pcm);
+      if (level > MAX_TEACHING_FLOOR) {
+        this.pauseLevel = 0;
+        this.quietNeeded = 8000;
+        return;
+      }
+      this.pauseLevel = Math.max(this.pauseLevel, level);
+      this.quietNeeded -= pcm.length;
+      if (this.quietNeeded <= 0) {
+        // Otherwise the same steady level can immediately start another utterance.
+        this.activity.reset(this.pauseLevel);
+        this.wait("Ready. Say the phrase now.");
+      }
       return;
     }
     // Keep an entire utterance under its original restriction. Only quiet
@@ -95,11 +107,11 @@ export class Conversation {
     // The adaptive speech threshold can rise above the wearer's voice
     // in sustained background noise, without ever detecting speech.
     if (this.stop) return;
-    this.teachingSamples = this.activity.speaking || rms(pcm) >= 0.015 ? this.teachingSamples + pcm.length : 0;
+    this.teachingSamples = this.activity.speaking || rms(pcm) > MAX_TEACHING_FLOOR ? this.teachingSamples + pcm.length : 0;
     if (this.teachingSamples > 48_000) {
       this.reset();
       this.quietNeeded = 8000;
-      this.draw("Waiting  /  Tap for Off\nToo noisy. Pause music. Wait for Ready.");
+      this.draw("Waiting  /  Tap for Off\nNo clear pause. Stop speaking or move somewhere quieter. Wait for Ready.");
     }
   }
 
