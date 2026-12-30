@@ -399,7 +399,7 @@ it("starts a suggestion once, as an ordinary thread with the project's defaults"
   const starting = Promise.all([startDashboardItem(itemId, 2), startDashboardItem(itemId, 2)]);
   await expect(t.call(t.worker, "suggest_work", { ...idea, project: t.project.name })).rejects.toThrow(/already starting/);
   const [first, second] = await starting as Thread[];
-  expect(turn.mock.calls[0]).toContain("The user started this work from their dashboard. Another agent wrote the text.");
+  expect(turn.mock.calls[0]).toContainEqual(expect.stringContaining("The user started this work from their dashboard. Another agent wrote the text."));
   expect(second.id).toBe(first.id);
   // The page looks again once it's gone.
   expect(shown.at(-1)).toBe(0);

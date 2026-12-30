@@ -12,6 +12,8 @@ When checks pass or a queued watch update is about to start an assistant turn, N
 
 By default, assistants are asked to handle routine updates quietly and group related results. They still receive progress reports and should flag blockers, decisions and meaningful outcomes. For more detail, ask for a status update or say “Tell me when each pull request passes its checks.”
 
+When you ask an assistant to implement a change or start an implementation suggestion from **Dashboard**, expect tests, independent review and a pull request open for review. Say “local only” to keep changes on your computer. Requests for a plan or review stay within that scope. Merging requires a separate, explicit instruction to ship.
+
 ## Keep a preference
 
 Open **Memory → Preferences** and add a short instruction, such as “When reporting a fix, include how to reproduce it.” Future assistant turns receive your preferences. Keep passwords and tokens out. Removing a preference won’t erase it from past conversations.

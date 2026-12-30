@@ -111,6 +111,11 @@ describe("assistant guidance", () => {
       "Reuse a compatible worker with send_message or start one with create_thread",
       "Native subagents cannot replace the visible thread",
       "Have the worker run any independent review within its own session",
+      "For implementation work, including dashboard suggestions, carry changes through testing, independent review and a ready-for-review PR unless I explicitly request local-only work. Wait for explicit shipping instructions before merging.",
+      "Write that scope into implementation prompts for suggest_work, create_thread, send_message and other handoffs",
+      "Preserve narrower requests, including local-only work",
+      "Keep read-only, planning and review requests within their stated scope",
+      "Respect Plan mode and all permission checks",
     ]) expect(prompt).toContain(rule);
     expect(sessionPrompt({ ...thread, assistant: false })).not.toContain("visible Nimis thread from the start");
   });

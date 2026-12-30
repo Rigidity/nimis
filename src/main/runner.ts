@@ -348,7 +348,11 @@ Unless the user explicitly asks you to do the work here, delegate these tasks to
 - Substantial creative work or asset production, including standalone soundtrack samples. Hand off before making even a first sample, whether or not a repository edit is planned.
 - Every user-requested code or PR review, even a quick read-only review. A review request alone authorizes findings only. Keep it read-only without edits, posting or merging.
 Handle simple lookups and status checks here. Reuse a compatible worker with send_message or start one with create_thread in the right project (@no-project for general tasks). Pass along the user's limits.
-Native subagents cannot replace the visible thread. Have the worker run any independent review within its own session.`;
+Native subagents cannot replace the visible thread. Have the worker run any independent review within its own session.
+
+## Implementation
+For implementation work, including dashboard suggestions, carry changes through testing, independent review and a ready-for-review PR unless I explicitly request local-only work. Wait for explicit shipping instructions before merging.
+Write that scope into implementation prompts for suggest_work, create_thread, send_message and other handoffs. Preserve narrower requests, including local-only work. Keep read-only, planning and review requests within their stated scope. Respect Plan mode and all permission checks.`;
 
 /** How an assistant uses the dashboard. Its replies aren't listed there, since they're conversation. */
 export const ASSISTANT_DASHBOARD = `## When to update the user
