@@ -115,8 +115,9 @@ export class VoiceActivity {
     this.loud = [];
   }
 
-  /** Forgets any utterance going on, keeping the noise floor it has learnt. */
-  reset(): void {
+  /** Forget the utterance, retaining the learnt floor unless a pause was measured separately. */
+  reset(floor = this.floor): void {
+    this.floor = Math.min(0.05, Math.max(0.001, floor));
     this.utterance = null;
     this.recent = [];
     this.loud = [];

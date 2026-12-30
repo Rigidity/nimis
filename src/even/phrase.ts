@@ -29,6 +29,10 @@ function spectrum(frame: Float32Array): Float32Array {
   return bands.map(x => x / norm);
 }
 
+// Above the usual quiet-room level, require sustained contrast as well
+// as a clear peak. Keep a ceiling even for loud voices.
+export const MAX_TEACHING_FLOOR = 0.03;
+
 export function phrase(pcm: Float32Array, teaching = false): Phrase | string {
   const levels = Array.from({ length: Math.floor(pcm.length / 320) }, (_, i) => rms(pcm.subarray(i * 320, i * 320 + 320)));
   const peak = Math.max(0, ...levels);
@@ -38,7 +42,10 @@ export function phrase(pcm: Float32Array, teaching = false): Phrase | string {
   if (teaching) {
     if (peak < 0.008) return "Too quiet. Speak a little louder.";
     if (peak > 0.95) return "Too loud. Speak more softly.";
-    if (floor > 0.015 || peak < floor * 6) return "Background too loud. Pause music and retry.";
+    if (floor > MAX_TEACHING_FLOOR) return "Mic level high during pause. Try a quieter spot.";
+    if (peak < floor * 6 || (floor > 0.015 && levels.filter(v => v >= floor * 6).length < 10)) {
+      return "Voice unclear. Speak up, then pause.";
+    }
   }
   const threshold = Math.max(0.0025, peak * 0.04, floor * 2.5);
   const first = levels.findIndex(v => v >= threshold);
