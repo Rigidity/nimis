@@ -348,6 +348,7 @@ describe("watching a commit's checks", () => {
     s.checks(A, { pull: number });
     expect((await s.call("watch_thread", { checks: A, userRequested: scenario === "exact" })).error).toBe(false);
     await s.restart();
+    if (scenario === "exact") await s.call("watch_thread", { checks: A });
     s.github.setStatus("acme/app", number, { head: scenario === "unknown" ? null : B });
     s.checks(A, { ...FAILED, cancelled: ["test"], ...(scenario === "failure" && { failed: ["lint"] }), ...(scenario === "partial" && { more: true }) });
     await s.looks(2);
@@ -359,6 +360,27 @@ describe("watching a commit's checks", () => {
     s.checks(B, { oid: B, ...PASSED });
     await s.looks(2);
     await s.reported("Checks passed on acme/app@" + B);
+  });
+
+  it.each(["stop", "snooze"])("honors %s before a queued cancellation is replaced", async scenario => {
+    const s = await setUp();
+    const { number } = s.github.openPr("feature", "Test");
+    s.github.setStatus("acme/app", number, { head: A });
+    s.checks(A, { pull: number });
+    await s.call("watch_thread", { checks: A });
+    s.t.backend.pauseForUser(s.self);
+    s.checks(A, { ...FAILED, cancelled: ["test"] });
+    await s.looks(2);
+    expect(s.t.queued(s.self)).toHaveLength(1);
+    if (scenario === "stop") expect((await s.call("unwatch_thread", { checks: A })).text).toContain("No longer watching");
+    else s.t.backend.snoozeThread(s.self, 30);
+    s.github.setStatus("acme/app", number, { head: B });
+    if (scenario === "snooze") s.t.backend.unsnoozeThread(s.self);
+    await s.look();
+    expect(s.t.queued(s.self)).toEqual([]);
+    s.t.backend.resumeQueue(s.self);
+    expect(s.watching()).toEqual(scenario === "stop" ? undefined : [{ checks: "acme/app@" + B, head: B }]);
+    expect(s.reports()).toEqual([]);
   });
 
   it("withdraws a branch cancellation before the new head has checks", async () => {

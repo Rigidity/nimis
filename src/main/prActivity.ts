@@ -27,7 +27,7 @@ const checkKey = (c: PrStatus["failed"][number]) => JSON.stringify([c.name, !!c.
  */
 export function prActivity(before: PrStatus | null, after: PrStatus | null): PrActivity | null {
   if (!before || !after) return null;
-  const told = settledFailures(before) && after.head === before.head ? new Set(reportableFailures(before).map(checkKey)) : new Set<string>();
+  const told = settledFailures(before) && after.head === before.head ? new Set(before.failed.map(checkKey)) : new Set<string>();
   const failed = settledFailures(after) ? reportableFailures(after).filter((c) => !told.has(checkKey(c))) : [];
   const newThreads = Math.max(0, after.unresolved - before.unresolved);
   const changesRequested = after.review === "changes-requested" && before.review !== "changes-requested";

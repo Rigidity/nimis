@@ -13,6 +13,7 @@ describe("CI watches", () => {
     expect(ciChanged(before, after)).toBe(true);
     expect(prActivity(before, after)?.failed).toEqual([check("test")]);
     expect(ciChanged(after, { ...after, failed: [check("test")] })).toBe(false);
+    expect(prActivity(after, { ...after, failed: [after.failed[1]] })).toBeNull();
   });
 
   it("tracks outcomes through pending polls, ignoring check order and log churn", () => {

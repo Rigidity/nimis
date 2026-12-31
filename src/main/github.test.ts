@@ -91,6 +91,18 @@ describe("a commit's checks", () => {
     expect(readSuites("COMPLETED", false, true)).toBe("passing");
   });
 
+  it("keeps cancellations uncertain with unseen suites and waits for a visible rerun", () => {
+    const read = (status: string, hasNextPage: boolean, extra: object[] = []) => {
+      const checkSuites = { pageInfo: { hasNextPage }, nodes: [{ status, workflowRun: { __typename: "WorkflowRun" } }] };
+      const nodes = [run("test", 1, { conclusion: "CANCELLED" }), ...extra];
+      const c0 = { oid: "abcdef", checkSuites, statusCheckRollup: { state: "FAILURE", contexts: { nodes } } };
+      return parseAnswer(q, JSON.stringify({ data: { repository: { c0 } } })).commits!["refs/heads/main"];
+    };
+    expect(read("COMPLETED", true)).toMatchObject({ checks: "failing", uncertain: true });
+    expect(read("QUEUED", false)).toMatchObject({ checks: "pending" });
+    expect(read("QUEUED", true, [run("lint", 2, { conclusion: "FAILURE" })])).toMatchObject({ checks: "failing", failed: ["lint"] });
+  });
+
   it("tells a missing commit from one GitHub failed to read", () => {
     const answer = parseAnswer(q, JSON.stringify({ data: { repository: { c0: { oid: "abcdef", statusCheckRollup: null }, c1: null, c2: null } },
       errors: [{ message: "timeout", path: ["repository", "c2", "statusCheckRollup"] }] }));

@@ -162,9 +162,12 @@ export class CheckWatches {
   /** Stops the thread watching `target`'s checks; whether it was. */
   async unwatch(owner: string, target: string): Promise<boolean> {
     const { repo, ref } = parseTarget(target, await this.host.defaultRepo(owner));
-    const kept = this.watches.filter((w) => w.owner !== owner || w.repo.toLowerCase() !== repo.toLowerCase()
-      || !(isCommit(w) ? ref.length >= 7 && w.head.startsWith(ref.toLowerCase()) : w.expression === BRANCH + ref));
-    if (kept.length === this.watches.length) return false;
+    const matches = (w: CheckWatch) => w.owner === owner && w.repo.toLowerCase() === repo.toLowerCase()
+      && (isCommit(w) ? ref.length >= 7 && w.head.startsWith(ref.toLowerCase()) : w.expression === BRANCH + ref);
+    const kept = this.watches.filter(w => !matches(w));
+    let withdrawn = false;
+    for (const watch of this.host.queued()) if (matches(watch) && this.host.withdraw(watch)) withdrawn = true;
+    if (!withdrawn && kept.length === this.watches.length) return false;
     this.host.abandon(owner);
     this.save(kept);
     return true;

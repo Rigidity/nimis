@@ -1016,7 +1016,7 @@ export class Backend {
 
   deferPairedCancellation(id: string): boolean {
     const thread = this.eligibleWatcher(id);
-    return !!thread && (!this.canTakeNote(thread) || isBusy(thread.status) || this.inTurn(id) ||
+    return !!thread && (!this.canTakeNote(thread) || this.rollbacks.stuck(id) || isBusy(thread.status) || this.inTurn(id) ||
       this.resumes.has(id) || this.startupQueues.has(id) || this.handoffs.has(id) ||
       this.awaitingPrReport(id) || this.holdingForHandoff(id) || this.store.listQueue(id).length > 0);
   }

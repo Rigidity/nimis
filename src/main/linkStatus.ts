@@ -377,7 +377,7 @@ export class LinkStatus {
       if (latest?.worktreePath !== thread.worktreePath || this.host.deleting(thread.id)) continue;
       this.host.setBranch(thread.id, branch, latest.updatedAt);
     }
-    // Only with a look at everything, so they add no requests between those.
+    // Active watches run on full polls. Revalidate queued cancellations on wake too.
     const checkWatches = linkedOnly ? [] : this.checkWatches.due(only);
     if (this.github.unavailable) {
       this.followUps.pauseAll(only);

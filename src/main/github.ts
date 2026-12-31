@@ -377,7 +377,7 @@ function checksFrom(commit: Node | null): Pick<PrStatus, "checks" | "failed" | "
   // but don't hide known failures behind an approval wait (see isRunning).
   const suites = nodesOf(commit?.checkSuites);
   const waiting = hasMore(commit?.checkSuites) || suites.some(s => s.workflowRun && s.status !== "COMPLETED");
-  const incomplete = hasMore(rollup?.contexts) || current.some(c => !isPassed(c) && !failedCheck(c) && !isRunning(c));
+  const incomplete = hasMore(commit?.checkSuites) || hasMore(rollup?.contexts) || current.some(c => !isPassed(c) && !failedCheck(c) && !isRunning(c));
   const rerunning = failed.length && failed.every(c => c.cancelled) && suites.some(s => s.workflowRun && s.status !== "WAITING" && s.status !== "COMPLETED");
   return { checks: (waiting && checks !== "failing") || rerunning ? "pending" : checks, failed, running,
     ...(incomplete && { incompleteChecks: true }) };
