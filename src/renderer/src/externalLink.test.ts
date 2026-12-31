@@ -6,6 +6,7 @@ import { RESPONSE_COMPONENTS, TextWithLinks } from "./Links";
 import { sendsInFlight } from "./attachmentFiles";
 import { reconciled, submissions, submit } from "./dashboard/submissions";
 import { claimDictation, releaseDictation, pendingTranscripts } from "./voice";
+import { drafts } from "./drafts";
 import { deliveries } from "./dashboard/keep";
 import { externalLinkProps, externalTarget, openExternalLink } from "./externalLink";
 
@@ -122,4 +123,35 @@ it("keeps spoken drafts in the tab until transcription finishes", () => {
   }
   onClickCapture!({ currentTarget });
   expect(currentTarget.target).toBe("_self");
+});
+
+it("keeps a draft after a failed write until saved, cleared or discarded", () => {
+  vi.stubGlobal("navigator", { userAgent: "iPhone" });
+  vi.stubGlobal("document", { querySelector: () => null });
+  let saved = "";
+  const storage = { getItem: () => saved, setItem: vi.fn((_key: string, _value: string): void => { throw Error("full"); }) };
+  vi.stubGlobal("localStorage", storage);
+  const { onClickCapture } = externalLinkProps(pr);
+  const currentTarget = { target: "" } as HTMLAnchorElement;
+  const target = () => {
+    onClickCapture!({ currentTarget });
+    return currentTarget.target;
+  };
+  const key = "thread:mobile";
+  try {
+    drafts.set(key, "Edit");
+    expect(target()).toBe("_blank");
+    storage.setItem.mockImplementationOnce((_key, value) => { saved = value; });
+    drafts.set(key, "Updated");
+    expect(target()).toBe("_self");
+    saved = "Other tab";
+    expect(target()).toBe("_blank");
+    drafts.set(key, "");
+    expect(target()).toBe("_self");
+    drafts.set(key, "Edit again");
+    expect(target()).toBe("_blank");
+  } finally {
+    drafts.discardThread("mobile");
+  }
+  expect(target()).toBe("_self");
 });
