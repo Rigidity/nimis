@@ -84,7 +84,9 @@ Alerts from linked computers use this computer's sound and notification settings
 
 ### On a phone
 
-A phone paired with one computer also lists the others' open threads. It shows only their latest messages and requests, which you can answer. Linking computers and full conversations need the desktop app.
+Open **Threads** and choose a thread or assistant under the computer running it. Scroll back through the conversation, follow new replies and open changes. With control you can also send messages, manage the queue and start work. View-only links stay read-only. Threads hidden from the computer you connected to stay hidden.
+
+This applies to every phone and browser already paired with that computer, and to new pairings. Review **Settings → Devices** and revoke devices you no longer trust. To get the full view, update the computer serving Remote access and reload the page. If a linked computer only supports recent messages and approvals, update it too. Manage computer links in the desktop app.
 
 ## The sidebar
 
@@ -153,7 +155,7 @@ Before each run of a schedule that an agent on another computer made, Nimis chec
 
 ## Ready PRs
 
-With both computers updated, the [dashboard](dashboard.md#linked-computers) shows ready PRs alongside local ones. It reads them from their own computer over the existing thread connection. View access lets you read them. Control also lets you reply to that PR’s worker from a computer and dismiss the current note there, including from your paired phone. A phone gets the shared PRs and questions without access to the full thread list. A missing list is labeled until the connection can refresh it.
+With both computers updated, the [dashboard](dashboard.md#linked-computers) shows ready PRs alongside local ones. It reads them from their own computer over the existing thread connection. View access lets you read them. With control you can reply to the worker and dismiss the note from either computer or a paired phone. A missing list is labeled until the connection can refresh it.
 
 Hidden threads contribute no rows or counts. While any threads are hidden, including deleted hidden threads, free text in PR notes stays on that computer because a coordinator can have written about other work. Results and suggestions stay there too. Questions and choices from visible threads stay shared with the computer that started them, even if the text mentions private work.
 

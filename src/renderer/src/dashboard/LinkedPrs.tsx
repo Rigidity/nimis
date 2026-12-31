@@ -1,3 +1,4 @@
+import { operationId } from "@/operationId";
 import { GitPullRequest } from "lucide-react";
 import { useRef, useState } from "react";
 import { toast } from "sonner";
@@ -52,7 +53,7 @@ export function LinkedRow({ item: { peer, row }, open, onToggle, onThread }: {
     const { conversation } = await window.nimis.desktop({ ...base, request: { kind: "read", id, after: 0 } });
     if (!conversation?.delivery) throw Error("Open the worker to check whether it can take a reply.");
     const { sent } = await window.nimis.desktop({ ...base, request: { kind: "replyReady", id, mark: dismiss!,
-      revision: conversation.revision, operation: crypto.randomUUID(), text } });
+      revision: conversation.revision, operation: operationId(), text } });
     if (!sent) throw Error("Check the worker before trying again.");
     return sent;
   };

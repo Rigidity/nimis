@@ -30,7 +30,7 @@ The candidate must include the current trusted base. If it has fallen behind, ve
 
 Apply the user’s latest decision and limits across revisions and delegation. Recheck effects after each push. Record the scope, decision reference and reviewed revision without private conversation text.
 
-For a role exception or weaker protection, explain affected roles, tools, ownership, consent, data, spend, lost checks, alternatives and rollback. Proceed on the user’s explicit decision. If the tradeoff is new, keep it separate for their decision. Development decisions leave runtime approvals intact.
+Review permission relaxations and role exceptions for concrete regressions, including lost coverage or violations of user choices. The guard’s warning about weakening calls for review. Neither a relaxation nor a role exception alone requires separate approval. Follow the [sign-off rule](AGENTS.md#permission-changes) for any new or tighter restriction. Runtime approvals still apply.
 
 ## Enforcement boundary
 

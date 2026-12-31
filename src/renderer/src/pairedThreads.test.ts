@@ -20,20 +20,19 @@ const layout = { flags: { "peer/thread-pin/i": true, "peer/thread-pin/old": true
 const request = { threadId: thread.id, id: "a", toolUseId: "tool", toolName: "Bash", input: { command: "echo hello" } } as ApprovalRequest;
 const view = { threads: [thread], approvals: [request], projects: [{ id: "p", name: "app" } as Project] };
 
-it("fetches basic thread lists only for Macs without full sharing, or for every Mac on a Remote access client", () => {
+it("fetches basic thread lists only for Macs without full sharing on every client", () => {
   const directory = { projects: [], threads: [], approvals: [] } as never;
-  expect(needsLimitedView(base, false)).toBe(true);
-  expect(needsLimitedView({ ...base, peerSharing: "off" }, false)).toBe(false);
-  expect(needsLimitedView({ ...base, online: false }, false)).toBe(false);
-  expect(needsLimitedView({ ...base, features: [] }, false)).toBe(false);
-  expect(needsLimitedView({ ...base, directory }, false)).toBe(false);
+  expect(needsLimitedView(base)).toBe(true);
+  expect(needsLimitedView({ ...base, peerSharing: "off" })).toBe(false);
+  expect(needsLimitedView({ ...base, online: false })).toBe(false);
+  expect(needsLimitedView({ ...base, features: [] })).toBe(false);
+  expect(needsLimitedView({ ...base, directory })).toBe(false);
   // Full sharing that's still connecting waits for its directory instead of flashing a basic list.
   const full = { ...base, peerSharing: "control" as const, features: ["decisions/1", "threads/1"] };
-  expect(needsLimitedView(full, false)).toBe(false);
-  expect(needsLimitedView({ ...full, peerSharing: "view" }, false)).toBe(false);
-  expect(needsLimitedView({ ...full, features: ["decisions/1"] }, false)).toBe(true);
-  // A phone never receives directories, so it lists every reachable Mac's basic threads.
-  expect(needsLimitedView(full, true)).toBe(true);
+  expect(needsLimitedView(full)).toBe(false);
+  expect(needsLimitedView({ ...full, peerSharing: "view" })).toBe(false);
+  expect(needsLimitedView({ ...full, features: ["decisions/1"] })).toBe(true);
+  expect(needsLimitedView({ ...full, directory })).toBe(false);
   expect(remoteClient({ ...base, localName: "Desk" })).toBe(false);
   expect(remoteClient(base)).toBe(true);
 });
@@ -83,13 +82,12 @@ it("lists a basic-sharing Mac's open threads and those awaiting an answer, and a
   expect(running).toMatch(/Quiet.*Unpin thread.*Investigate sync.*Pin thread/);
   expect(running).not.toContain(">idle<");
 
-  const page = (stale: boolean, state = base, remote = false) =>
-    renderToStaticMarkup(createElement(LimitedThread, { state, view, stale, remote, thread }));
+  const page = (stale: boolean, state = base) =>
+    renderToStaticMarkup(createElement(LimitedThread, { state, view, stale, thread }));
   expect(page(false)).toContain("Investigate sync");
   expect(page(false)).toContain("Studio · b · app · awaiting-approval");
   expect(page(false)).toContain("Latest 20 messages");
   expect(page(false)).toContain("Update both computers for full history.");
-  expect(page(false, base, true)).toContain("Open the desktop app for full history.");
   expect(page(false)).toContain("echo hello");
   expect(page(false)).not.toMatch(/<fieldset disabled/);
   expect(page(true)).toMatch(/<fieldset disabled/);
@@ -99,7 +97,7 @@ it("lists a basic-sharing Mac's open threads and those awaiting an answer, and a
   expect(page(false)).not.toContain("View only.");
   // An assistant home's name never labels the page.
   const home = renderToStaticMarkup(createElement(LimitedThread, {
-    state: base, view: { ...view, projects: [{ id: "p", name: "Private home", assistant: true } as Project] }, stale: false, remote: false, thread,
+    state: base, view: { ...view, projects: [{ id: "p", name: "Private home", assistant: true } as Project] }, stale: false, thread,
   }));
   expect(home).not.toContain("Private home");
 });
@@ -143,12 +141,12 @@ it("keeps desktop work assignments, their lead, worker and cancel controls", () 
   // Only where the worker's thread can be opened: not offline, not sharing, or too old to list threads.
   for (const peer of [{ ...base, online: false }, { ...base, peerSharing: "off" as const }, { ...base, features: [] }])
     expect(cards(render(peer))["Fix tests"]).not.toContain("View worker");
-  // A Mac sharing full history opens the worker's full conversation, and a phone its basic page.
+  // A Mac sharing full history opens the worker's full conversation on a phone too.
   const fullPeer = { ...base, peerSharing: "control" as const, features: ["decisions/1", "threads/1"],
     directory: { projects: [], threads: [], approvals: [] } as never };
   expect(cards(render(fullPeer))["Fix tests"]).toContain("View worker");
   const phone = renderToStaticMarkup(createElement(DesktopWork, {
-    state: { ...base, peers: [{ ...fullPeer, directory: undefined }], jobs: [job] }, threads: [], refresh() {}, openThread() {}, openPeer() {},
+    state: { ...base, peers: [fullPeer], jobs: [job] }, threads: [], refresh() {}, openThread() {}, openPeer() {},
   }));
   expect(phone).toContain("View worker");
   expect(renderToStaticMarkup(createElement(DesktopWork, { state: { ...base, jobs: [] }, threads: [], refresh() {}, openThread() {}, openPeer() {} }))).toBe("");
@@ -413,7 +411,7 @@ it("says which messages a stop left unread, and offers to send again the ones it
   expect(shown([{ ...answer, directEdit: true }, end])).toContain("for this answer, without your edit<");
   const saved = [{ answerId: "a", itemId: "i", kind: "answer" as const, question: "Which?", answer: "Dev" }];
   expect(shown([{ ...steer, dashboardAnswers: saved }, end, { ...steer, uuid: "later", dashboardAnswers: saved }])).toContain("Not read</span> · Answered again");
-  // A phone's view of a computer linked to the one it's paired with has only lines of text.
+  // Basic sharing has only lines of text.
   expect(limitedRows([steer, end].map((event, i) => ({ threadId: "t", seq: i + 1, at: 1, event })))).toEqual(["You · Not read · Use the dev build"]);
   expect(limitedRows([steer, end, { ...steer, uuid: "again", resends: "s" }].map((event, i) => ({ threadId: "t", seq: i + 1, at: 1, event })))).toEqual(["You · Not read, sent again · Use the dev build", "You · Use the dev build"]);
   // On its own computer it knows which, so it can tell once all of them wait in the queue.
@@ -713,7 +711,7 @@ it("renders the shared sidebar rows with the owning Mac's status and access", as
 
 it("shows a linked Mac's status, basic rows or loading in its sidebar section, and routes its threads", () => {
   const section = (props: Partial<Parameters<typeof MacStatus>[0]>) => renderToStaticMarkup(createElement(MacStatus, {
-    layout, state: base, remote: false, folded: false, selected: null, open() {}, ...props,
+    layout, state: base, folded: false, selected: null, open() {}, ...props,
   }));
   expect(section({})).toContain("Loading threads…");
   expect(section({ folded: true })).not.toContain("Loading threads…");
@@ -765,16 +763,19 @@ it("shows a linked Mac's status, basic rows or loading in its sidebar section, a
   expect(kept({ ...full, online: false }, { ...last, trustId: "other" }).kind).toBe("unavailable");
   const failing = { ...full, error: "Incompatible work protocol" };
   // Then it falls back to the basic list.
-  expect(needsLimitedView(failing, false)).toBe(true);
+  expect(needsLimitedView(failing)).toBe(true);
   expect(kind(failing, undefined, "remote", false, false, opened)).toBe("loading");
   expect(kind(failing, { view, stale: false, at: 20 }, "remote", false, false, opened)).toBe("limited");
   expect(kind(failing, undefined, "project", true, false, opened)).toBe("unavailable");
   // Before the first state poll it waits, unless that poll failed.
   expect(peerRoute({ error: "", limited: {} }, { trustId: "t", id: "remote" }, opened).kind).toBe("loading");
   expect(peerRoute({ error: "Disconnected", limited: {} }, { trustId: "t", id: "remote" }, opened).kind).toBe("unavailable");
-  // A phone loads every Mac's basic list.
+  // A phone waits for full sharing too, even if a previous basic list remains.
   expect(kind(full, undefined, "remote", false, true, opened)).toBe("loading");
-  expect(kind(full, { view, stale: false, at: 20 }, "remote", false, true, opened)).toBe("limited");
+  expect(kind(full, { view, stale: false, at: 20 }, "remote", false, true, opened)).toBe("loading");
+  expect(route({ ...full, directory }, undefined, "remote", false, true, opened)).toMatchObject({ kind: "full", directory });
+  expect(kind(base, { view, stale: false, at: 20 }, "remote", false, true, opened)).toBe("limited");
+  expect(kind({ ...full, online: false }, undefined, "remote", false, true, opened)).toBe("unavailable");
 });
 
 it("fetches unfolded and open Macs, refreshes folded ones slowly, and never fetches one twice at once", () => {
@@ -791,9 +792,9 @@ it("fetches unfolded and open Macs, refreshes folded ones slowly, and never fetc
   expect(ids([], undefined, ["u"])).toEqual(["t"]);
   // A fetch that never answers is given up on, so the Mac's list can't freeze.
   expect(limitedTargets(state, [], undefined, new Map([["u", 100_000 - FETCH_GIVE_UP_MS]]), new Map(), 100_000).map(p => p.trustId)).toEqual(["t", "u"]);
-  // A phone fetches the basic list of a Mac that shares full history too.
-  expect(limitedTargets({ ...state, localName: undefined, peers: [{ ...fullMac, directory: undefined }] }, [], undefined, new Map(), new Map(), 0)
-    .map(p => p.trustId)).toEqual(["f"]);
+  // A phone polls only basic peers, even while the full directory is connecting.
+  expect(limitedTargets({ ...state, localName: undefined, peers: [base, { ...fullMac, directory: undefined }] }, [], undefined, new Map(), new Map(), 0)
+    .map(p => p.trustId)).toEqual(["t"]);
 });
 
 it("shows desktop work in Settings on a Remote access client too", () => {

@@ -3,7 +3,11 @@ import { execFileSync } from "node:child_process";
 import { realpathSync, writeFileSync } from "node:fs";
 import { basename, join } from "node:path";
 import { randomUUID } from "node:crypto";
-import { expect, it, vi } from "vitest";
+import { call, freePort, pair } from "../test/pairedClient";
+import { RemoteAccess, type CallTable } from "./remote";
+import { heldDirectories, withDirectories, type DesktopResponse } from "@shared/desktop";
+import { operationId } from "../renderer/src/operationId";
+import { expect, it, onTestFinished, vi } from "vitest";
 import { PAIRED_CALLS, PAIRED_CALLS_FEATURE, pairedRule, PAIRED_ARGUMENTS_BYTES, PAIRED_CHUNK_BYTES, PAIRED_DOWNLOAD_BYTES, type PairedCall, type PairedFetch } from "@shared/pairedCalls";
 import type { SideExchange } from "@shared/sideChat";
 import { replyBlock } from "@shared/messageRefs";
@@ -56,6 +60,53 @@ async function linked(old = false, lan = false) {
   };
   return { ...t, target, fetch, send, act, start, share, upload };
 }
+
+it("uses the current linked grant through Remote access, including for an already paired phone", async () => {
+  const { a, b, start, share } = await linked(true);
+  const handlers = createHandlers(a.backend, { openPath: async () => {}, launch: async () => {} } as never);
+  const remote = new RemoteAccess({
+    store: a.store, serveApp: (_req, res) => res.end(), onChange: () => {},
+    proposal: id => a.backend.remoteProposal(id), approvalThread: id => a.backend.approvalThread(id),
+  });
+  onTestFinished(() => remote.stop());
+  await remote.start(handlers as unknown as CallTable);
+  const port = await freePort();
+  await remote.update({ enabled: true, port });
+  const phone = { base: `http://127.0.0.1:${port}` };
+  const cookie = (await pair(phone, remote.startPairing().pairing!.code)).headers.get("set-cookie")!.split(";")[0];
+  const ask = (action: unknown) => call(phone, "desktop", [action], cookie);
+  const result = async (action: unknown) => await (await ask(action)).json() as DesktopResponse;
+  const state = async (have?: string[]) => (await result({ op: "state", have })).state!;
+  const id = await start();
+  const assistant = await b.backend.createAssistant({ permissionMode: "auto" });
+  await share("control");
+  const first = await state();
+  const peer = first.peers![0];
+  const target = { op: "thread", device: peer.device, trustId: peer.trustId, grant: peer.directory!.grant };
+  const read = { ...target, request: { kind: "read", id, after: 0 } };
+  expect((await call(phone, "desktop", [read])).ok).toBe(false);
+  const next = await state(heldDirectories(first));
+  expect(next.peers![0].directory).toBeUndefined();
+  expect(withDirectories(first, next)?.peers![0].directory).toEqual(peer.directory);
+  expect((await result(read)).conversation?.page).toBeDefined();
+  expect((await result({ ...target, request: { ...read.request, id: assistant.id } })).conversation?.thread.assistant).toBe(true);
+  const send = { ...target, request: { kind: "call", id, operation: operationId(), call: "sendMessage", args: ["Continue"] } };
+  expect((await result(send)).outcome?.state).toBe("done");
+  await waitFor(() => b.statusOf(id) === "idle", "phone reply");
+  expect(JSON.stringify((await result(read)).events)).toContain("Continue");
+  expect(a.backend.getThread(id)).toBeFalsy();
+  await share("view");
+  expect((await ask(read)).ok).toBe(false);
+  const view = (await state()).peers![0].directory!;
+  expect(view.control).toBe(false);
+  expect((await ask({ ...read, grant: view.grant })).ok).toBe(true);
+  expect((await ask({ ...send, grant: view.grant, request: { ...send.request, operation: operationId() } })).ok).toBe(false);
+  await share("off");
+  expect((await state()).peers![0].directory).toBeUndefined();
+  expect((await ask({ ...read, grant: view.grant })).ok).toBe(false);
+  remote.revoke(null);
+  expect((await ask({ op: "state" })).status).toBe(401);
+});
 
 it("carries out the thread page's calls on the thread's own computer", async () => {
   const { a, b, fetch, act, start } = await linked();

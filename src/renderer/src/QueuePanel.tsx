@@ -1,3 +1,4 @@
+import { operationId } from "@/operationId";
 import { ChevronDown, ChevronUp, CornerDownRight, GripVertical, ListOrdered, Paperclip, Pause, Pencil, Play, SendHorizontal, TriangleAlert, X, Zap } from "lucide-react";
 import { type ClipboardEvent, type DragEvent, type KeyboardEvent, type ReactNode, useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
@@ -34,7 +35,7 @@ import { answersNotice } from "./turnTrigger";
  */
 export function QueuePanel({ threadId, load: { queue, missing }, codex, busy, waiting, canSend, locked = false, onError }: { threadId: string; load: ReturnType<typeof useQueueLoad>; codex: boolean; busy: boolean; waiting?: string; canSend: boolean; /** Nothing can be done to the queue now, but an edit can still be written. */ locked?: boolean; onError: (err: unknown) => void }) {
   /** Names this panel's editor to the backend, so only it can let go of a message it holds. */
-  const [editor] = useState(() => crypto.randomUUID());
+  const [editor] = useState(() => operationId());
   /** The message open in this panel's editor, with its draft and the message as it was when the editor opened (`item`). `opening` tells apart two edits of one message. The message it replies to (`quote`) is kept apart from its text. */
   const [editing, setEditing] = useState<(OpenEdit & QueueEdit & { opening: string; item: QueuedMessage; attachments: AttachmentInput[]; /** Saved, and not answered yet. */ saving?: boolean }) | null>(null);
   /** The last edit begun, unless it was cancelled. A late error about another is no news, and mustn't close this one. */
@@ -128,7 +129,7 @@ export function QueuePanel({ threadId, load: { queue, missing }, codex, busy, wa
     openEditor(m, { ...(queueEdits.find(m) ?? queueDraft(m)), attachments: m.attachments });
   };
   const openEditor = (m: QueuedMessage, draft: QueueEdit & { attachments: AttachmentInput[] }) => {
-    const opening = (begun.current = crypto.randomUUID());
+    const opening = (begun.current = operationId());
     setEditing({ id: m.id, opening, item: m, ...draft, answered: false, claimed: false, openedWith: queueRef.current });
     queueEdits.answered(m, window.nimis.updateQueuedMessage(m.id, { editor, editing: true })).then(
       () => setEditing((e) => (e?.opening === opening ? { ...e, answered: true } : e)),

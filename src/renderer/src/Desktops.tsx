@@ -46,10 +46,9 @@ export function mergeLimited(old: Record<string, LimitedEntry>, p: DesktopState,
  */
 export function limitedTargets(state: DesktopState, folded: string[], open: string | undefined, busy: Map<string, number>,
   fetchedAt: Map<string, number>, now: number) {
-  const remote = remoteClient(state);
   return (state.peers ?? []).filter((p) => {
     const id = p.trustId!;
-    if (!needsLimitedView(p, remote) || now - (busy.get(id) ?? -Infinity) < FETCH_GIVE_UP_MS) return false;
+    if (!needsLimitedView(p) || now - (busy.get(id) ?? -Infinity) < FETCH_GIVE_UP_MS) return false;
     return id === open || !folded.includes(id) || now - (fetchedAt.get(id) ?? 0) >= FOLDED_REFRESH_MS;
   });
 }
@@ -59,8 +58,7 @@ export function limitedTargets(state: DesktopState, folded: string[], open: stri
  * directory) as stale, so it can't look current again until refetched.
  */
 export function pruneLimited(old: Record<string, LimitedEntry>, state: DesktopState | undefined) {
-  const remote = remoteClient(state);
-  const live = new Set((state?.peers ?? []).filter((p) => needsLimitedView(p, remote)).map((p) => p.trustId!));
+  const live = new Set((state?.peers ?? []).filter(needsLimitedView).map((p) => p.trustId!));
   let next = old;
   for (const [id, entry] of Object.entries(old))
     if (!live.has(id) && !entry.stale) next = { ...next, [id]: { ...entry, stale: true } };
@@ -70,9 +68,8 @@ export function pruneLimited(old: Record<string, LimitedEntry>, state: DesktopSt
 /** The lists that still match the latest state. A failing state poll marks them all stale. */
 export function currentLimited(state: DesktopState | undefined, saved: Record<string, LimitedEntry>, failing: boolean) {
   const result: Record<string, LimitedView> = {};
-  const remote = remoteClient(state);
   for (const p of state?.peers ?? []) {
-    const entry = needsLimitedView(p, remote) ? saved[p.trustId!] : undefined;
+    const entry = needsLimitedView(p) ? saved[p.trustId!] : undefined;
     if (entry?.key === limitedKey(p)) result[p.trustId!] = { view: entry.view, stale: entry.stale || failing, at: entry.at };
   }
   return result;
@@ -243,17 +240,16 @@ const projectName = (view: Pick<DesktopView, "projects">, thread: Thread) =>
   view.projects.find((p) => p.id === thread.projectId && !p.assistant)?.name;
 
 /** A thread on a Mac that shares only the basic level: its latest messages and pending approvals. */
-export function LimitedThread({ state, view, stale, remote, thread }: {
+export function LimitedThread({ state, view, stale, thread }: {
   state: DesktopState;
   view: NonNullable<LimitedView["view"]>;
   stale: boolean;
-  remote: boolean;
   thread: Thread;
 }) {
   const project = projectName(view, thread);
   return (
     <FormPage title={thread.title} subtitle={[desktopName(state), project, thread.status].filter(Boolean).join(" · ")}>
-      <p className="text-sm text-muted-foreground">{peerStatus(state, remote, { view, stale })}</p>
+      <p className="text-sm text-muted-foreground">{peerStatus(state, { view, stale })}</p>
       <Owner.Provider value={{ device: state.device!, trustId: state.trustId! }}>
         <OtherThread thread={thread} />
         {state.peerSharing === "view" && <p className="text-sm text-muted-foreground">View only. Answer requests on the owning computer.</p>}
@@ -301,7 +297,7 @@ export function DesktopWork({ state, threads, refresh, openThread, openPeer }: {
                 >
                   Lead · {lead?.title ?? job.owner}
                 </Button>
-                {job.thread && peer && (peer.directory || needsLimitedView(peer, remoteClient(state))) && (
+                {job.thread && peer && (peer.directory || needsLimitedView(peer)) && (
                   <Button variant="outline" onClick={() => openPeer(job.thread!, peer.trustId!)}>
                     View worker
                   </Button>
@@ -719,21 +715,20 @@ export function LimitedRows({ view, selected, open, layout, mac }: {
 }
 
 /** What a linked Mac's sidebar section shows besides a full directory: its status, basic rows, or that they're loading. */
-export function MacStatus({ state, limited, remote, folded, selected, open, layout }: {
+export function MacStatus({ state, limited, folded, selected, open, layout }: {
   layout: ReturnType<typeof useLayout>;
   state: DesktopState;
   limited?: LimitedView;
-  remote: boolean;
   folded: boolean;
   selected: string | null;
   open: (id: string) => void;
 }) {
-  const status = peerStatus(state, remote, limited);
+  const status = peerStatus(state, limited);
   return (
     <>
       {status && <p className="px-2 pb-1 text-xs text-muted-foreground wrap-anywhere">{status}</p>}
       {!folded && (limited?.view ? <LimitedRows layout={layout} mac={state.trustId!} view={limited.view} selected={selected} open={open} />
-        : !limited && needsLimitedView(state, remote) && <p className="px-2 py-1 text-xs text-muted-foreground">Loading threads…</p>)}
+        : !limited && needsLimitedView(state) && <p className="px-2 py-1 text-xs text-muted-foreground">Loading threads…</p>)}
     </>
   );
 }
@@ -753,17 +748,16 @@ export type PeerRoute =
 export function peerRoute(poll: { state?: DesktopState; error: string; limited: Record<string, LimitedView> },
   open: { trustId: string; id: string; create?: boolean }, openedAt: number, last?: { trustId: string; directory: DesktopDirectory }): PeerRoute {
   if (!poll.state) return { kind: poll.error ? "unavailable" : "loading" };
-  const remote = remoteClient(poll.state);
   const peer = poll.state.peers?.find((p) => p.trustId === open.trustId);
   if (!peer) return { kind: "unavailable" };
   if (peer.directory) return { kind: "full", peer, directory: peer.directory };
-  const waits = awaitingDirectory(peer, remote);
+  const waits = awaitingDirectory(peer);
   if (last?.trustId === open.trustId && (waits || !peer.online) && peer.peerSharing !== "off") return { kind: "full", peer, directory: last.directory };
   if (waits) return { kind: "loading" };
   if (open.create) return { kind: "unavailable" };
   const limited = poll.limited[open.trustId];
   const thread = limited?.view?.threads.find((t) => t.id === open.id);
   if (thread) return { kind: "limited", peer, view: limited!.view!, stale: limited!.stale, thread };
-  const waiting = limited ? limited.at < openedAt : needsLimitedView(peer, remote);
+  const waiting = limited ? limited.at < openedAt : needsLimitedView(peer);
   return waiting ? { kind: "loading" } : { kind: "unavailable" };
 }

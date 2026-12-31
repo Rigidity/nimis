@@ -100,25 +100,25 @@ export function linkedNeeds(macs: ReturnType<typeof machines>, limited: Record<s
   }, 0);
 }
 
-/** A phone or browser using Remote access never receives directories, only the basic thread lists. */
+/** Remote access omits the host name and desktop settings. */
 export const remoteClient = (state?: DesktopState) => !!state && !state.localName;
 
 /**
  * Whether a linked Mac's threads come from the basic `view` list: it shares only the basic level or runs an
- * older version, or this is a Remote access client. A Mac sharing full history that's still connecting
+ * older version. A Mac sharing full history that's still connecting
  * gets its directory shortly, so it doesn't flash a basic list first.
  */
-export function needsLimitedView(p: DesktopState, remote: boolean) {
+export function needsLimitedView(p: DesktopState) {
   if (!p.trustId || !p.device || !p.online || p.peerSharing === "off" || !p.features.includes("decisions/1")) return false;
-  return remote || (!p.directory && !awaitingDirectory(p, remote));
+  return !p.directory && !awaitingDirectory(p);
 }
 
 /**
  * A Mac sharing full history with this one that's still connecting: its directory arrives shortly. One that
- * reports a problem may never send it, so it keeps the basic list. Remote access clients never get one.
+ * reports a problem may never send it, so it keeps the basic list.
  */
-export const awaitingDirectory = (p: DesktopState, remote: boolean) =>
-  !remote && p.online && !p.directory && !p.error && fullExpected(p);
+export const awaitingDirectory = (p: DesktopState) =>
+  p.online && !p.directory && !p.error && fullExpected(p);
 
 /**
  * Which buffer holds what's typed for a linked Mac's threads. That Mac restarting or being offline keeps
@@ -133,11 +133,9 @@ const fullExpected = (p: DesktopState) =>
   (p.peerSharing === "view" || p.peerSharing === "control") && p.features.includes("threads/1");
 
 /**
- * Why a linked Mac's threads are limited or missing, or nothing when its full history is listed. `remote`
- * is a Remote access client, which only ever gets the basic lists; `limited` is that Mac's basic list, if
- * fetched yet.
+ * Why a linked Mac's threads are limited or missing, or nothing when its full history is listed.
  */
-export function peerStatus(state: DesktopState, remote: boolean, limited?: { view?: unknown; stale: boolean }) {
+export function peerStatus(state: DesktopState, limited?: { view?: unknown; stale: boolean }) {
   const off = state.peerSharing === "off";
   if (!state.online) {
     if (off) return "Offline · Thread access unavailable. Check trust on both computers.";
@@ -147,10 +145,9 @@ export function peerStatus(state: DesktopState, remote: boolean, limited?: { vie
   if (off) return "Not sharing threads with this computer.";
   if (state.directory) return;
   if (!state.features.includes("decisions/1")) return "Threads unavailable. Update both computers.";
-  if (awaitingDirectory(state, remote)) return "Connecting…";
+  if (awaitingDirectory(state)) return "Connecting…";
   if (limited && !limited.view) return "Threads unavailable. Check the connection and compatible versions.";
-  const fuller = remote ? "Open the desktop app for full history."
-    : state.features.includes("threads/1") && !fullExpected(state) ? "Enable thread sharing there for full history."
+  const fuller = state.features.includes("threads/1") && !fullExpected(state) ? "Enable thread sharing there for full history."
     : "Update both computers for full history.";
   return (limited?.stale ? "Reconnecting… " : "") + (state.error ? state.error + " · " : "") + "Latest messages and approvals only. " + fuller;
 }

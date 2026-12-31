@@ -44,7 +44,7 @@ it("lists watched threads here and on linked Macs by state", () => {
   ]);
   expect(away).toEqual([{ id: "l1", title: "Offline work", device: "Laptop" }, { id: "gone", title: undefined, device: "Mini" }]);
   expect(count).toBe(8);
-  // A phone isn't told what a linked Mac's idle thread still runs, so it doesn't call it finished.
+  // A basic list omits background tasks, so an idle thread may still be working.
   const [{ tasks: _tasks, ...basic }] = nav.elsewhere;
   expect(watchedRows([], paired.slice(0, 2), { ...nav, elsewhere: [basic as typeof nav.elsewhere[0]] }).groups.map(([label, rows]) => [label, rows.map((r) => r.thread.id)]))
     .toEqual([["Waiting for input", ["s2"]], ["Idle", ["s1"]]]);

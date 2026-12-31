@@ -1,3 +1,4 @@
+import { operationId } from "@/operationId";
 import { ThreadPin } from "./ThreadPin";
 import { ASSISTANT_ORDER, organize, threadPinKey, useLayout } from "./sidebarLayout";
 import { type DesktopState, type SidebarAction } from "@shared/desktop";
@@ -753,7 +754,7 @@ function remoteMutation(host: DesktopState, id: string, command: SidebarAction) 
   if (!directory?.control || !revision || !host.device || !host.trustId) return;
   void window.nimis.desktop({
     op: "thread", device: host.device, trustId: host.trustId, grant: directory.grant,
-    request: { kind: "sidebar", command, id, revision, operation: crypto.randomUUID() },
+    request: { kind: "sidebar", command, id, revision, operation: operationId() },
   }).catch(showError);
 }
 

@@ -3,6 +3,7 @@
 // can't go there fails: it's never carried out on this computer instead. One that names no thread or project,
 // like getSettings, is about this computer, so shared pages take its value as a prop or use `fetchThere`.
 
+import { operationId } from "@/operationId";
 import type { DesktopRequest, DesktopResponse, DesktopState } from "@shared/desktop";
 import { type PAIRED_CALLS, PAIRED_CALLS_FEATURE, PAIRED_CHUNK_BYTES, pairedRule, type PairedCall, type PairedFetch } from "@shared/pairedCalls";
 import type { AttachmentInput, BackendEvent, NimisApi, QueuedMessagePatch, Thread } from "@shared/types";
@@ -296,7 +297,7 @@ async function act(ref: PairedRef, call: PairedCall, args: unknown[], { once, lo
   if (once && unsure.get(once.key)) throw new Error(once.first);
   const session = sessions.get(ref.thread);
   try {
-    const answer = await ask(ref, { kind: "call", id: ref.id, operation: crypto.randomUUID(), call, ...(await carried(ref, call, args)) });
+    const answer = await ask(ref, { kind: "call", id: ref.id, operation: operationId(), call, ...(await carried(ref, call, args)) });
     if (answer.unconfirmed && once) {
       unsure.set(once.key, once.unsure);
       throw new AlreadyShown(once.unsure);

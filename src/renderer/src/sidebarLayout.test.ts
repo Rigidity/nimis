@@ -105,26 +105,23 @@ it("gives every linked Mac a section, and limited ones never borrow this Mac's r
 
 it("explains why a linked Mac's threads are limited or missing", () => {
   const threadsOn = ["decisions/1", "threads/1"];
-  expect(peerStatus(linked, false)).toBe("Latest messages and approvals only. Update both computers for full history.");
-  expect(peerStatus({ ...linked, features: threadsOn }, false)).toContain("Enable thread sharing there");
-  expect(peerStatus(linked, true)).toBe("Latest messages and approvals only. Open the desktop app for full history.");
-  // A phone never gets a directory, so a Mac sharing full history isn't left "Connecting…".
-  expect(peerStatus({ ...linked, peerSharing: "control", features: threadsOn }, true)).toBe("Latest messages and approvals only. Open the desktop app for full history.");
-  expect(peerStatus(linked, false, { view: {}, stale: true })).toMatch(/^Reconnecting… Latest messages/);
-  expect(peerStatus(linked, false, { stale: true })).toMatch(/^Threads unavailable. Check the connection/);
-  expect(peerStatus({ ...linked, features: [] }, false)).toBe("Threads unavailable. Update both computers.");
-  expect(peerStatus({ ...linked, peerSharing: "control", features: threadsOn }, false)).toBe("Connecting…");
-  expect(peerStatus({ ...linked, peerSharing: "view", features: threadsOn }, false)).toBe("Connecting…");
+  expect(peerStatus(linked)).toBe("Latest messages and approvals only. Update both computers for full history.");
+  expect(peerStatus({ ...linked, features: threadsOn })).toContain("Enable thread sharing there");
+  expect(peerStatus(linked, { view: {}, stale: true })).toMatch(/^Reconnecting… Latest messages/);
+  expect(peerStatus(linked, { stale: true })).toMatch(/^Threads unavailable. Check the connection/);
+  expect(peerStatus({ ...linked, features: [] })).toBe("Threads unavailable. Update both computers.");
+  expect(peerStatus({ ...linked, peerSharing: "control", features: threadsOn })).toBe("Connecting…");
+  expect(peerStatus({ ...linked, peerSharing: "view", features: threadsOn })).toBe("Connecting…");
   // A problem means its directory may never come: say so, with the basic list it falls back to.
-  expect(peerStatus({ ...linked, peerSharing: "control", features: threadsOn, error: "Incompatible work protocol" }, false))
+  expect(peerStatus({ ...linked, peerSharing: "control", features: threadsOn, error: "Incompatible work protocol" }))
     .toBe("Incompatible work protocol · Latest messages and approvals only. Update both computers for full history.");
-  expect(peerStatus({ ...linked, online: false, error: "Connection refused." }, false)).toBe("Offline · Connection refused.");
-  expect(peerStatus({ ...linked, online: false, error: "Offline. Check LAN addresses." }, false)).toBe("Offline. Check LAN addresses.");
-  expect(peerStatus({ ...linked, online: false }, false)).toBe("Offline · Threads return once both computers can connect over LAN or Remote access.");
-  expect(peerStatus({ ...linked, online: false, peerSharing: "off" }, false)).toContain("Check trust on both computers");
-  expect(peerStatus({ ...linked, peerSharing: "off" }, false)).toBe("Not sharing threads with this computer.");
+  expect(peerStatus({ ...linked, online: false, error: "Connection refused." })).toBe("Offline · Connection refused.");
+  expect(peerStatus({ ...linked, online: false, error: "Offline. Check LAN addresses." })).toBe("Offline. Check LAN addresses.");
+  expect(peerStatus({ ...linked, online: false })).toBe("Offline · Threads return once both computers can connect over LAN or Remote access.");
+  expect(peerStatus({ ...linked, online: false, peerSharing: "off" })).toContain("Check trust on both computers");
+  expect(peerStatus({ ...linked, peerSharing: "off" })).toBe("Not sharing threads with this computer.");
   const directory = { projects: [], threads: [], approvals: [] } as never;
-  expect(peerStatus({ ...linked, directory }, false)).toBeUndefined();
+  expect(peerStatus({ ...linked, directory })).toBeUndefined();
 });
 
 it("lists only a linked Mac's own projects, rows and decisions in its section", () => {
