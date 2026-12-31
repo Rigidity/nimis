@@ -112,7 +112,7 @@ export class SlotRuns {
       // Codex still lists one there when its result says it ended. Claude Code's hook does (see returned).
       for (const { toolId, text } of record.results) {
         const command = holder.running.get(toolId);
-        if (command && text) command.output = text.slice(-2000);
+        if (command && text) command.output = text; // Redact complete quotes before clipping the dashboard excerpt.
         if (!command || (command.shell ? command.background : [...tasks.values()].some((t) => t.toolUseId === toolId))) continue;
         // One the hook didn't tell of never ran: it was denied, say.
         this.end(holder, toolId, command.shell && holder.hooked ? 0 : command.ms);

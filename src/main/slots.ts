@@ -133,8 +133,8 @@ export class SlotQueue {
   }
 
   /** Fix the prefix the user arranged. Leave later requests free to age normally. */
-  move(id: string, target: string) {
-    const order = this.ordered();
+  move(id: string, target: string, visible: (threadId: string) => boolean = () => true) {
+    const order = this.ordered().filter(w => visible(w.threadId));
     const from = order.findIndex(w => w.id === id);
     const to = order.findIndex(w => w.id === target);
     if (from < 0 || to < 0) throw new Error("Queue changed. Try again.");
@@ -271,7 +271,7 @@ export class SlotQueue {
   }
 
   /** Who holds slots and who waits, in the order they'll be granted, with why each waits. */
-  state(describeHolder: (id: string) => string = id => " by thread " + id): SlotState {
+  state(describeHolder: (id: string) => string = id => " by thread " + id, showCounts = true): SlotState {
     const limit = this.limit();
     const busy = this.resourceHolders();
     const short = limit !== null && this.held.size < limit && !this.hasRoom();
@@ -291,6 +291,7 @@ export class SlotQueue {
           ? `"${w.resource}" is in use${describeHolder(holder)}`
           : short
             ? "waiting for memory"
+            : !showCounts ? "waiting for capacity"
             : `${this.held.size} of ${limit} slot${limit === 1 ? "" : "s"} in use`;
         return {
           slotId: w.id,

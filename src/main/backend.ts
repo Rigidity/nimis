@@ -7822,9 +7822,18 @@ export class Backend {
     this.slots.releaseHeld(threadId);
   }
 
+  private buildVisible(id: string, linked: boolean) {
+    return !this.isLocalOnly(id) && !(linked && this.desktopView.hidden(id));
+  }
+
+  private buildTask(threadId: string, toolId: string) {
+    return [...this.tasksOf(threadId)].find(([, task]) =>
+      task.toolUseId === toolId && task.type === "command" && task.parent === null)?.[0];
+  }
+
   buildQueue(linked = false): BuildQueue {
-    const visible = (id: string) => !this.isLocalOnly(id) && !(linked && this.desktopView.hidden(id));
-    const state = this.slots.state(id => visible(id) ? " by " + (this.store.getThread(id)?.title ?? "another task") : "");
+    const visible = (id: string) => this.buildVisible(id, linked);
+    const state = this.slots.state(id => visible(id) ? " by " + (this.store.getThread(id)?.title ?? "another task") : "", false);
     const clean = (text: string) => linked ? this.desktopView.problem(this.desktopView.quotes(text)) : text;
     const rows = (entries: (typeof state.held[number] | typeof state.waiting[number])[]) => {
       const result: BuildRow[] = [];
@@ -7842,10 +7851,9 @@ export class Backend {
           result.push({ ...common, position: result.length + 1, since: e.waitingSince,
             reason: clean(e.reason), priority: e.priority, paused: e.paused });
         } else {
-          const tasks = [...this.tasksOf(e.threadId)];
           const commands = this.slotRuns.commands(e.threadId, e.slotId).map(({ toolId, command, output }) => ({
-            toolId, command: clean(command).slice(0, 8000), output: output && clean(output),
-            taskId: tasks.find(([, task]) => task.toolUseId === toolId && task.type === "command" && task.parent === null)?.[0],
+            toolId, command: clean(command).slice(0, 8000), output: output && clean(output).slice(-2000),
+            taskId: this.buildTask(e.threadId, toolId),
           }));
           result.push({ ...common, since: e.heldSince, commands });
         }
@@ -7857,22 +7865,22 @@ export class Backend {
 
   async controlBuild(input: unknown, linked = false, recheck = () => {}): Promise<void> {
     const change = buildAction.parse(input);
-    const queue = this.buildQueue(linked);
     const stale = () => new Error("Build queue changed. Check the task and try again.");
     if (change.action === "capacity") {
       await this.updateSettings({ buildSlots: change.limit });
       return;
     }
     if (change.action === "drain") {
-      if (!queue.limit) throw stale();
+      if (!this.getSettings().buildSlots) throw stale();
       this.slots.draining = change.enabled;
       this.slots.pump();
       return;
     }
+    const queue = this.slots.state();
     const held = queue.held.find(e => e.slotId === change.slotId);
     const waiting = queue.waiting.find(e => e.slotId === change.slotId);
     const row = held ?? waiting;
-    if (!row) throw stale();
+    if (!row || !this.buildVisible(row.threadId, linked)) throw stale();
     const { threadId, slotId } = row;
     switch (change.action) {
       case "boost":
@@ -7890,14 +7898,14 @@ export class Backend {
         this.slots.pause(slotId, change.enabled);
         break;
       case "move":
-        if (!queue.waiting.some(e => e.slotId === change.target)) throw stale();
-        this.slots.move(slotId, change.target);
+        this.slots.move(slotId, change.target, id => this.buildVisible(id, linked));
         break;
       case "stop": {
         const check = () => {
           recheck();
-          const current = this.buildQueue(linked).held.find(e => e.slotId === slotId && e.threadId === threadId);
-          if (!current?.commands?.some(c => c.taskId === change.taskId && c.toolId === change.toolId)) throw stale();
+          if (!this.buildVisible(threadId, linked) || !this.slots.state().held.some(e => e.slotId === slotId && e.threadId === threadId)
+            || !this.slotRuns.commands(threadId, slotId).some(c => c.toolId === change.toolId)
+            || this.buildTask(threadId, change.toolId) !== change.taskId) throw stale();
         };
         check();
         await this.stopTask(threadId, change.taskId, check);

@@ -77,8 +77,8 @@ export function BuildIndicator() {
   const waiting = queues.flatMap(q => q.waiting);
   const oldest = Math.min(...waiting.map(w => Date.parse(w.since)));
   return <Button variant="ghost" size="sm" className="no-drag h-7 gap-1.5 px-2 text-xs tabular-nums" onClick={context?.open}
-    title="Build slots across computers · occupied / capacity · queued · oldest wait">
-    <Layers className="size-3.5" /><span className="sr-only">Build slots </span>
+    title="Build slots across computers · visible holders / capacity · queued · oldest wait">
+    {context?.machines.some(m => m.trustId) && "Visible"}<Layers className="size-3.5" /><span className="sr-only">Build slots </span>
     {queues.reduce((n, q) => n + q.held.length, 0)}/{queues.reduce((n, q) => n + (q.limit ?? 0), 0)}
     <span className="text-muted-foreground">{waiting.length} queued{waiting.length ? " · " + duration(oldest) : ""}</span>
     {queues.some(q => q.draining) && "Draining"}
@@ -102,14 +102,17 @@ function ComputerQueue({ machine: { name, queue, error, trustId, control } }: { 
   const [failure, fail] = useState("");
   const [confirm, ask] = useState<string>();
   const [drag, setDrag] = useState<string>();
+  const [moved, announce] = useState<string>();
   if (!queue) return <p role="status">{name} · Queue unavailable. {error}</p>;
   const act = async (change: BuildAction) => {
     setBusy(true);
+    announce(undefined);
     fail("");
     ask(undefined);
     try {
       if (trustId) await controlBuildThere(trustId, change);
       else await window.nimis.controlBuild(change);
+      if (change.action === "move" || change.action === "next") announce(change.slotId);
     } catch (e) { fail(errorText(e)); }
     finally { refresh(); setBusy(false); }
   };
@@ -124,15 +127,15 @@ function ComputerQueue({ machine: { name, queue, error, trustId, control } }: { 
     const { slotId, position, commands } = r;
     const move = (offset: number) => {
       const target = queue.waiting[index + offset];
-      return <Button size="sm" variant="outline" aria-label={offset < 0 ? "Move up" : "Move down"} disabled={!target || busy}
-        onClick={() => act({ action: "move", slotId, target: target.slotId })}>{offset < 0 ? <ArrowUp /> : <ArrowDown />}</Button>;
+      return <Button size="sm" variant="outline" aria-label={`Move ${r.title} ${offset < 0 ? "up" : "down"}`} aria-disabled={!target || busy}
+        onClick={() => target && !busy && act({ action: "move", slotId, target: target.slotId })}>{offset < 0 ? <ArrowUp /> : <ArrowDown />}</Button>;
     };
     return <li key={slotId} className="grid min-w-0 gap-1.5 border-t p-3 wrap-anywhere"
       onDragOver={e => { if (drag && position) e.preventDefault(); }}
       onDrop={e => { if (drag && position && drag !== slotId) { e.preventDefault(); void act({ action: "move", slotId: drag, target: slotId }); } setDrag(undefined); }}>
       <div className="flex flex-wrap items-center gap-x-2 text-xs text-muted-foreground">
         {position && control && <span draggable={!busy} className="cursor-grab" onDragStart={e => { setDrag(slotId); e.dataTransfer.setData("application/x-nimis-slot", slotId); }} onDragEnd={() => setDrag(undefined)}><GripVertical className="size-4" /></span>}
-        <strong className="text-foreground">{position ? "#" + position : commands?.length ? "Running" : "Reserved"}</strong>
+        <strong className="text-foreground">{position ? "#" + position : commands?.some(c => c.taskId) ? "Running" : commands?.length ? "Command" : "Reserved"}</strong>
         {r.project} · {duration(r.since)} {position ? "waiting" : "held"} {r.resource && " · " + r.resource}
         {r.priority && <span className="ml-auto">{r.priority}</span>}
       </div>
@@ -157,7 +160,7 @@ function ComputerQueue({ machine: { name, queue, error, trustId, control } }: { 
   };
   return <div className="min-w-0 rounded-xl border">
     <div className="flex flex-wrap items-center gap-2 bg-muted/40 p-3">
-      <h3 className="mr-auto font-medium">{name} · {queue.held.length}/{queue.limit ?? "off"} occupied · {queue.waiting.length} queued</h3>
+      <h3 className="mr-auto font-medium">{name} · {queue.held.length}/{queue.limit ?? "off"} visible slots held · {queue.waiting.length} queued</h3>
       {queue.draining && <strong>Draining</strong>}
       {control && queue.limit && <>
         <label>Capacity <select className="rounded-md border bg-background p-1" disabled={busy} value={queue.limit} onChange={e => act({ action: "capacity", limit: Number(e.target.value) })}>
@@ -167,6 +170,7 @@ function ComputerQueue({ machine: { name, queue, error, trustId, control } }: { 
       </>}
       {!control && "View only"}
     </div>
+    <span role="status" className="sr-only">{queue.waiting.filter(w => w.slotId === moved).map(w => `${w.title}, position ${w.position}`)}</span>
     {failure && <p role="alert" className="p-3 text-destructive">{failure}</p>}
     <ol>{queue.held.map(row)}{queue.waiting.map(row)}</ol>
   </div>;
