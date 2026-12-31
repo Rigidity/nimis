@@ -1014,6 +1014,13 @@ export class Backend {
     return watcher.snoozedUntil !== null ? "hold" : "ready";
   }
 
+  deferPairedCancellation(id: string): boolean {
+    const thread = this.eligibleWatcher(id);
+    return !!thread && (!this.canTakeNote(thread) || this.rollbacks.stuck(id) || isBusy(thread.status) || this.inTurn(id) ||
+      this.resumes.has(id) || this.startupQueues.has(id) || this.handoffs.has(id) ||
+      this.awaitingPrReport(id) || this.holdingForHandoff(id) || this.store.listQueue(id).length > 0);
+  }
+
   /** Delivers it as local watch news is: behind a paused queue, or added to a note already waiting. False to retry. */
   pairedWatchNote(watcherId: string, text: string) {
     const state = this.pairedWatcher(watcherId);
@@ -1406,6 +1413,8 @@ export class Backend {
       lookUp: (query, cwd) => this.githubAsker.lookUp((signal) => github.query(query, cwd, signal)),
       ready: (id) => this.eligibleWatcher(id)?.snoozedUntil === null,
       abandon: (id) => this.settling.clear(id),
+      queued: () => this.watchDelivery.queuedCancellations(),
+      withdraw: watch => this.watchDelivery.withdrawCancellations(row => row.cancellation === watch),
       deliver: (id, items) => {
         this.watchDelivery.deliverWatchNews(id, items);
         // A queued report can be edited or withdrawn without ever being read.

@@ -90,12 +90,12 @@ function workerUpdate(line: string): WorkerUpdate | null {
   const status = /^: its PR (\S+) at (\S+) — (.+)\.$/.exec(body);
   if (status) {
     const [, ref, head, detail] = status;
-    const ci = /^CI rollup (passing|failing|success|failure)(?: \(\d+ failed\))?$/.test(detail);
+    const ci = /^CI rollup (passing|failing|success|failure|cancelled)(?: \((?:\d+ failed|incomplete details)\))?$/.test(detail);
     if (!ci && !/^Review decision (approved|changes-requested|review-required|none), \d+ unresolved$/.test(detail)) return null;
     return {
       ...thread, status: detail,
       rollup: { ref, head, kind: ci ? "ci" : "review" },
-      warning: /CI rollup fail|changes-requested|[1-9]\d* (unresolved|failed)/.test(detail),
+      warning: /CI rollup (fail|cancelled)|changes-requested|[1-9]\d* (unresolved|failed)/.test(detail),
     };
   }
   const pr = /^: its PR (.+) (was merged|was closed|needs follow-up|now conflicts with its base branch)\.$/.exec(event);

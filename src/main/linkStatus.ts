@@ -143,7 +143,7 @@ export class LinkStatus {
     private links: Pick<ThreadLinks, "linkContext" | "saveLinks">,
     private conflicts: Pick<PrConflicts, "callOverForConflict" | "checkConflict" | "forgetConflict" | "handlesConflict" | "reportedConflict" | "reportUnrepaired" | "revision" | "mustWait">,
     private followUps: Pick<PrFollowUps, "get" | "pauseAll" | "routePrUpdate">,
-    private delivery: Pick<WatchDelivery, "gathers" | "held" | "releaseNews" | "sleeping" | "tellWatchers">,
+    private delivery: Pick<WatchDelivery, "withdrawCancellations" | "gathers" | "held" | "releaseNews" | "sleeping" | "tellWatchers">,
     private settling: Pick<Settling, "aboutToSettle" | "confirmOnWake" | "settleWaiting" | "settlingOnWake">,
     private checkWatches: Pick<CheckWatches, "due" | "observe">,
     private options: LinkStatusOptions,
@@ -377,11 +377,12 @@ export class LinkStatus {
       if (latest?.worktreePath !== thread.worktreePath || this.host.deleting(thread.id)) continue;
       this.host.setBranch(thread.id, branch, latest.updatedAt);
     }
-    // Only with a look at everything, so they add no requests between those.
-    const checkWatches = only || linkedOnly ? [] : this.checkWatches.due();
+    // Active watches run on full polls. Revalidate queued cancellations on wake too.
+    const checkWatches = linkedOnly ? [] : this.checkWatches.due(only);
     if (this.github.unavailable) {
       this.followUps.pauseAll(only);
       this.checkWatches.observe(checkWatches, new Map());
+      if (checkWatches.length) this.delivery.releaseNews(new Set(), checkWatches);
       return;
     }
     const autoLink = !linkedOnly && this.host.settings().autoLink;
@@ -410,7 +411,11 @@ export class LinkStatus {
       asked.set(thread.id, { branchRepo });
     }
 
-    for (const { owner, repo, expression } of checkWatches) ask(repo, this.store.getThread(owner)?.cwd ?? "").commits.add(expression);
+    for (const { owner, repo, expression, pull } of checkWatches) {
+      const query = ask(repo, this.store.getThread(owner)?.cwd ?? "");
+      query.commits.add(expression);
+      if (pull) query.numbers.add(pull);
+    }
 
     // A worker may already have settled while its watcher slept. Verify
     // the closure without reopening, polling branches or changing the worker.
@@ -510,7 +515,12 @@ export class LinkStatus {
         const refKey = prIdentity(f.ref)!;
         if (f.pr.conflicts == null) unknownConflicts.add(refKey);
         const status = this.uncheckedSinceSettled.get(threadId)?.has(refKey) ? f.pr : withKnownConflicts(before, f.pr);
-        f.pr = withPreviousCI(before, status);
+        // Use the same fresh observation as the subscription, including branch lookups.
+        const withdrawn = status.head && this.delivery.withdrawCancellations(row =>
+          !!row.cancelledRollup && row.update?.id === threadId && row.status?.ref.toLowerCase() === f.ref.toLowerCase() &&
+          (row.status.head !== status.head || status.running > 0 || status.checks === "pending" ||
+           status.checks === "passing" || status.incompleteChecks || status.failed.some(c => !c.cancelled)));
+        f.pr = withdrawn ? status : withPreviousCI(before, status);
         // A rerun can start before the batch reports its first outcome. If
         // delivery drops that superseded result, the next finish is still news.
         if (f.pr.previousCI && !before?.previousCI) {
@@ -639,7 +649,7 @@ export class LinkStatus {
       for (const id of this.confirmed.keys()) if (!refreshed.has("observed:" + id)) this.confirmed.delete(id);
       for (const id of this.passingSince.keys()) if (!current.has(id)) this.passingSince.delete(id);
     }
-    this.delivery.releaseNews(refreshed);
+    this.delivery.releaseNews(refreshed, checkWatches);
     if (clearedBaseline) this.saveWatchBaselines();
     for (const [thread, link] of conflicts) await this.conflicts.checkConflict(thread, link, revision);
   }
@@ -765,7 +775,7 @@ export class LinkStatus {
       }
     }
     for (const row of this.delivery.held) {
-      if (row.ref && (waking.has(row.worker) || waking.has(row.watcher)) && !this.delivery.sleeping(row)) refresh.add(row.worker);
+      if ((row.ref || row.cancellation) && (waking.has(row.worker) || waking.has(row.watcher)) && !this.delivery.sleeping(row)) refresh.add(row.worker);
     }
     if (refresh.size) {
       for (const id of refresh) this.refreshWanted.add(id);

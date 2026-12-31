@@ -296,6 +296,7 @@ const TOOLS = {
       return {
         ...(roles && { roles, access: ROLE_CONTEXT }),
         ...threadDetails(backend, caller, self),
+        supersededChecks: backend.checkWatches.history(self),
         wakeAlarms: settings.wakeAlarms,
         phoneBackupConfigured: !!settings.ntfyTopic,
       };
@@ -511,7 +512,7 @@ const TOOLS = {
     shape: {
       threadId: threadIdArg.optional(),
       events: watchEvents.min(1).optional().describe(`Replacement events: ${watchKinds}.`),
-      checks: z.string().optional().describe('Instead of a thread, a branch or commit SHA, such as main after a merge, or owner/repo@either. Sends one update when its checks settle, never appear or run past 3 hours. Follows a branch to newer heads.'),
+      checks: z.string().optional().describe('Instead of a thread, a branch or commit SHA, such as main after a merge, or owner/repo@either. Sends one update when its checks settle, never appear or run past 3 hours. Follows a branch to newer heads. On cancellation, routine SHA watches follow a confirmed replacement PR head. Set userRequested only if the user asked to track that exact SHA.'),
       verbosePr: z.string().optional().describe("Limit selected pr-ci and pr-review reports to one linked owner/repo#number. Preserve existing choices when replacing watches."),
       maxTurns: z.number().int().positive().optional().describe("Paid turn budget for a new followPr assignment. Replacing a watch does not refill it."),
       followPr: z.string().optional().describe("Delegate up to maxTurns (default three) paid CI/review turns to your implementing child for one assigned open linked owner/repo#number. Conflicts run separately. Requires finished, failed, stopped, needs-input and pr. Omit to revoke. Survives restart with its remaining budget. New instructions cancel it. Verify each revision independently."),
@@ -520,8 +521,8 @@ const TOOLS = {
     },
     run: async ({ backend, self, call }, { checks, ...rest }) => {
       if (checks !== undefined) {
-        if (Object.values(rest).some((value) => value !== undefined)) throw new Error("Give checks alone.");
-        return backend.checkWatches.watch(self, checks, call.signal);
+        if (Object.entries(rest).some(([key, value]) => key !== "userRequested" && value !== undefined)) throw new Error("Give checks alone.");
+        return backend.checkWatches.watch(self, checks, call.signal, rest.userRequested);
       }
       const { threadId, events: wanted } = rest;
       if (!threadId || !wanted) throw new Error("Give threadId and events, or checks.");
@@ -544,7 +545,7 @@ const TOOLS = {
 
   unwatch_thread: def({
     description: "Stops watching a thread or checks (see watch_thread).",
-    shape: { threadId: threadIdArg.optional(), checks: z.string().optional().describe("As given to watch_thread.") },
+    shape: { threadId: threadIdArg.optional(), checks: z.string().optional().describe("Use the checks value from current_thread.watchingChecks, which can change after a replacement push.") },
     run: async ({ backend, self }, { threadId, checks }) => {
       if (checks !== undefined && !threadId) return await backend.checkWatches.unwatch(self, checks) ? "No longer watching those checks." : "You weren't watching those checks, or their update is already on its way.";
       if (!threadId || checks !== undefined) throw new Error("Give threadId or checks.");

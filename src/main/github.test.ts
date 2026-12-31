@@ -68,6 +68,18 @@ describe("a commit's checks", () => {
     expect(query).toContain("checkSuites(first: 100) { pageInfo { hasNextPage } nodes { status workflowRun { __typename } } }");
   });
 
+  it("associates only a unique open PR at this SHA in this repository", () => {
+    const pr = { number: 2, headRefOid: "abcdef", repository: { nameWithOwner: "A/B" }, state: "OPEN" };
+    const pull = (...nodes: object[]) => parseAnswer(q, JSON.stringify({ data: { repository: {
+      c1: { oid: "abcdef", associatedPullRequests: { nodes } },
+    } } })).commits!.abc?.pull;
+    expect(pull(pr)).toBe(2);
+    expect(pull(pr, { ...pr, number: 3 })).toBeUndefined();
+    expect(pull({ ...pr, state: "MERGED" })).toBeUndefined();
+    expect(pull({ ...pr, headRefOid: "def" })).toBeUndefined();
+    expect(pull({ ...pr, repository: { nameWithOwner: "other/b" } })).toBeUndefined();
+  });
+
   it("waits even without a rollup and only passes once all workflow suites are accounted for", () => {
     const readSuites = (status: string, hasNextPage: boolean, success: boolean) => {
       const checkSuites = { pageInfo: { hasNextPage }, nodes: [{ status, workflowRun: { __typename: "WorkflowRun" } }] };
@@ -77,6 +89,18 @@ describe("a commit's checks", () => {
     expect(readSuites("QUEUED", false, false)).toBe("pending");
     expect(readSuites("COMPLETED", true, true)).toBe("pending");
     expect(readSuites("COMPLETED", false, true)).toBe("passing");
+  });
+
+  it("keeps cancellations uncertain with unseen suites and waits for a visible rerun", () => {
+    const read = (status: string, hasNextPage: boolean, extra: object[] = []) => {
+      const checkSuites = { pageInfo: { hasNextPage }, nodes: [{ status, workflowRun: { __typename: "WorkflowRun" } }] };
+      const nodes = [run("test", 1, { conclusion: "CANCELLED" }), ...extra];
+      const c0 = { oid: "abcdef", checkSuites, statusCheckRollup: { state: "FAILURE", contexts: { nodes } } };
+      return parseAnswer(q, JSON.stringify({ data: { repository: { c0 } } })).commits!["refs/heads/main"];
+    };
+    expect(read("COMPLETED", true)).toMatchObject({ checks: "failing", uncertain: true });
+    expect(read("QUEUED", false)).toMatchObject({ checks: "pending" });
+    expect(read("QUEUED", true, [run("lint", 2, { conclusion: "FAILURE" })])).toMatchObject({ checks: "failing", failed: ["lint"] });
   });
 
   it("tells a missing commit from one GitHub failed to read", () => {

@@ -477,6 +477,7 @@ export type ReviewState = "approved" | "changes-requested" | "review-required";
 
 /** A check that failed on a PR's latest commit. */
 export interface FailedCheck {
+  cancelled?: true;
   name: string;
   /** Where its details are (a CI run's page), if GitHub gave one. */
   url: string | null;
@@ -499,6 +500,8 @@ export interface PrStatus {
   previousCI?: string;
   /** The checks that failed (some may have while others still run). */
   failed: FailedCheck[];
+  /** GitHub returned only part of the check list. */
+  incompleteChecks?: true;
   /** How many checks haven't finished yet. */
   running: number;
   /** Null when the repository doesn't require reviews and nobody has reviewed. */

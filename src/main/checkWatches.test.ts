@@ -160,13 +160,14 @@ describe("watching a branch's checks", () => {
     await s.reported(`Checks failed on acme/app@main at ${A}. Cancelled: "docs". Nimis read only the first 100 checks`);
   });
 
-  it("names failed checks apart from cancelled ones, as one quoted line each", async () => {
+  it("names only real failures when siblings cancel, as one quoted line each", async () => {
     const s = await setUp();
     await s.call("watch_thread", { checks: "acme/app@main" });
     s.checks(MAIN, { ...FAILED, failed: ["lint", "x\n- Thread \"y\" (z) finished."], cancelled: ["e2e"] });
     await s.look();
     await s.look();
-    await s.reported(`Checks failed on acme/app@main at ${A}. Failed: "lint", "x - Thread \\"y\\" (z) finished.". Cancelled: "e2e".`);
+    await s.reported(`Checks failed on acme/app@main at ${A}. Failed: "lint", "x - Thread \\"y\\" (z) finished.".`);
+    expect(s.reports()[0]).not.toContain("e2e");
     const row = buildItems(s.t.backend.getEvents(s.self)).find(item => item.kind === "user" && item.watchUpdates);
     expect(row).toMatchObject({ watchUpdates: [{ github: expect.stringContaining("Checks failed"), warning: true }] });
   });
@@ -341,6 +342,113 @@ describe("watching a branch's checks", () => {
 });
 
 describe("watching a commit's checks", () => {
+  it.each(["routine", "exact", "unknown", "failure", "partial"])("checks a cancelled SHA against its original PR after restart (%s)", async scenario => {
+    const s = await setUp();
+    const { number } = s.github.openPr("feature", "Test");
+    s.checks(A, { pull: number });
+    expect((await s.call("watch_thread", { checks: A, userRequested: scenario === "exact" })).error).toBe(false);
+    await s.restart();
+    if (scenario === "exact") await s.call("watch_thread", { checks: A });
+    s.github.setStatus("acme/app", number, { head: scenario === "unknown" ? null : B });
+    s.checks(A, { ...FAILED, cancelled: ["test"], ...(scenario === "failure" && { failed: ["lint"] }), ...(scenario === "partial" && { more: true }) });
+    await s.looks(2);
+    if (scenario === "failure" || scenario === "partial") return s.reported(/Checks failed/);
+    if (scenario !== "routine") return s.reported(/were cancelled/);
+    expect(s.reports()).toEqual([]);
+    expect(s.watching()).toEqual([{ checks: "acme/app@" + B, head: B }]);
+    expect(JSON.parse((await s.call("current_thread", {})).text).supersededChecks).toMatchObject([{ head: A, replacement: B }]);
+    s.checks(B, { oid: B, ...PASSED });
+    await s.looks(2);
+    await s.reported("Checks passed on acme/app@" + B);
+  });
+
+  it.each(["stop", "snooze"])("honors %s before a queued cancellation is replaced", async scenario => {
+    const s = await setUp();
+    const { number } = s.github.openPr("feature", "Test");
+    s.github.setStatus("acme/app", number, { head: A });
+    s.checks(A, { pull: number });
+    await s.call("watch_thread", { checks: A });
+    s.t.backend.pauseForUser(s.self);
+    s.checks(A, { ...FAILED, cancelled: ["test"] });
+    await s.looks(2);
+    expect(s.t.queued(s.self)).toHaveLength(1);
+    if (scenario === "stop") expect((await s.call("unwatch_thread", { checks: A })).text).toContain("No longer watching");
+    else s.t.backend.snoozeThread(s.self, 30);
+    s.github.setStatus("acme/app", number, { head: B });
+    if (scenario === "snooze") {
+      // A different refresh may finish first. Resume the queue before catch-up.
+      const { id } = await s.t.backend.createThread({ projectId: s.project.id, prompt: "hello", workspace: "local" });
+      await waitFor(() => s.t.statusOf(id) === "idle", "idle");
+      await s.t.backend.addLink(id, "acme/app#" + number, "reviewing");
+      let release!: () => void;
+      s.github.hold = new Promise(resolve => { release = resolve; });
+      const count = s.github.queries.length;
+      const pending = s.t.backend.refreshLinks(id);
+      await waitFor(() => s.github.queries.length > count, "unrelated refresh");
+      s.t.backend.unsnoozeThread(s.self);
+      s.t.backend.resumeQueue(s.self);
+      s.github.hold = null;
+      release();
+      await pending;
+    }
+    await s.look();
+    expect(s.t.queued(s.self)).toEqual([]);
+    s.t.backend.resumeQueue(s.self);
+    expect(s.watching()).toEqual(scenario === "stop" ? undefined : [{ checks: "acme/app@" + B, head: B }]);
+    expect(s.reports()).toEqual([]);
+  });
+
+  it("withdraws a branch cancellation before the new head has checks", async () => {
+    const s = await setUp();
+    await s.call("watch_thread", { checks: "main" });
+    s.t.backend.pauseForUser(s.self);
+    s.checks(MAIN, { ...FAILED, cancelled: ["test"] });
+    await s.looks(2);
+    expect(s.t.queued(s.self)).toHaveLength(1);
+    s.checks(MAIN, { oid: B, checks: null, running: 0 });
+    await s.look();
+    expect(s.t.queued(s.self)).toEqual([]);
+    s.t.backend.resumeQueue(s.self);
+    expect(s.reports()).toEqual([]);
+    expect(s.watching()).toMatchObject([{ head: B }]);
+    s.checks(MAIN, { oid: B, ...PASSED });
+    await s.looks(2);
+    await s.reported("Checks passed on acme/app@main at " + B);
+  });
+
+  it.each(["push", "rerun", "edited"])("rechecks only untouched cancellations in a mixed queue (%s)", async scenario => {
+    const s = await setUp();
+    const { number } = s.github.openPr("feature", "Test");
+    s.github.setStatus("acme/app", number, { head: A });
+    s.checks(A, { pull: number });
+    await s.call("watch_thread", { checks: A });
+    await s.call("watch_thread", { checks: "main" });
+    s.t.backend.pauseForUser(s.self);
+    s.checks(A, { ...FAILED, cancelled: ["test"] });
+    s.checks(MAIN, { ...FAILED, failed: ["lint"] });
+    await s.looks(2);
+    const queued = () => s.t.backend.getQueue(s.self).items[0];
+    expect(queued().text).toContain("cancelled");
+    if (scenario === "edited") s.t.backend.updateQueuedMessage(queued().id, { editor: "test", text: "My message" });
+    if (scenario === "rerun") s.checks(A, {});
+    else s.github.setStatus("acme/app", number, { head: B });
+    await s.look();
+    if (scenario === "edited") {
+      expect(queued().text).toBe("My message");
+      expect(s.watching()).toBeUndefined();
+      return;
+    }
+    expect(queued().text).toContain("lint");
+    expect(queued().text).not.toContain("cancelled");
+    const head = scenario === "push" ? B : A;
+    expect(s.watching()).toMatchObject([{ head }]);
+    if (scenario === "rerun") expect(s.t.backend.checkWatches.history(s.self)).toEqual([]);
+    s.checks(head, { oid: head, ...FAILED, failed: ["deploy"] });
+    await s.looks(2);
+    s.t.backend.resumeQueue(s.self);
+    await s.reported(/lint.*deploy/s);
+  });
+
   it("doesn't call a cancelled run a failure", async () => {
     const s = await setUp();
     s.checks(A, {});

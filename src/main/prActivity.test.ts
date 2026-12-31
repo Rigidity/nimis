@@ -6,6 +6,16 @@ const status = (over: Partial<PrStatus> = {}): PrStatus => ({ head: "a", checks:
 const check = (name: string, summary: string | null = null, url: string | null = null) => ({ name, summary, url });
 
 describe("CI watches", () => {
+  it("keeps a real failure after a cancellation of the same job, without cancelled siblings", () => {
+    const cancelled = { ...check("test"), cancelled: true as const };
+    const before = status({ checks: "failing", failed: [cancelled] });
+    const after = status({ checks: "failing", failed: [check("test"), { ...cancelled, name: "other" }] });
+    expect(ciChanged(before, after)).toBe(true);
+    expect(prActivity(before, after)?.failed).toEqual([check("test")]);
+    expect(ciChanged(after, { ...after, failed: [check("test")] })).toBe(false);
+    expect(prActivity(after, { ...after, failed: [after.failed[1]] })).toBeNull();
+  });
+
   it("tracks outcomes through pending polls, ignoring check order and log churn", () => {
     const before = status({ checks: "failing", failed: [check("test"), check("lint")] });
     const pending = withPreviousCI(withPreviousCI(before, status({ running: 2 })), status({ running: 1 }));

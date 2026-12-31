@@ -40,6 +40,8 @@ export interface GitHubQuery {
 
 /** A commit's checks, without runs a newer one replaced. */
 export interface CommitChecks {
+  /** Only when this commit uniquely identifies an open PR head in this repository. */
+  pull?: number;
   oid: string;
   checks: ChecksState | null;
   /** The names of the checks that failed, and of those that were cancelled, which GitHub counts as failed too. */
@@ -48,6 +50,7 @@ export interface CommitChecks {
   running: number;
   /** Set when GitHub lists more checks than were read. */
   more?: true;
+  uncertain?: true;
 }
 
 export interface GitHubAnswer {
@@ -267,7 +270,8 @@ export function buildQuery(q: GitHubQuery): { query: string; variables: Record<s
   q.commits?.forEach((commit, i) => {
     variables[`c${i}`] = commit;
     params.push(`$c${i}: String!`);
-    fields.push(`c${i}: object(expression: $c${i}) { ... on Commit { oid ${CHECK_ROLLUP_FIELDS} } }`);
+    const pulls = commit.startsWith("refs/heads/") ? "" : " associatedPullRequests(first: 2) { nodes { number state headRefOid repository { nameWithOwner } } }";
+    fields.push(`c${i}: object(expression: $c${i}) { ... on Commit { oid ${CHECK_ROLLUP_FIELDS}${pulls} } }`);
   });
   // rateLimit costs nothing extra; it says how much of the hourly limit is left (see GitHubAsker.lowOnQuota).
   return { query: `query(${params.join(", ")}) { rateLimit { remaining resetAt } viewer { login } repository(owner: $owner, name: $name) { ${fields.join(" ")} } }`, variables };
@@ -301,7 +305,7 @@ function failedCheck(node: Node): FailedCheck | null {
   let check: FailedCheck | null = null;
   if (node.__typename === "CheckRun" && FAILED_CONCLUSIONS.has(String(node.conclusion))) {
     const said = [text(node.title), text(node.summary)].filter(Boolean).join(": ");
-    check = { name: text(node.name) ?? "check", url: text(node.detailsUrl), summary: said || null };
+    check = { ...(node.conclusion === "CANCELLED" && { cancelled: true as const }), name: text(node.name) ?? "check", url: text(node.detailsUrl), summary: said || null };
   } else if (node.__typename === "StatusContext" && (node.state === "FAILURE" || node.state === "ERROR")) {
     check = { name: text(node.context) ?? "status", url: text(node.targetUrl), summary: text(node.description) };
   }
@@ -355,7 +359,7 @@ const isPassed = (node: Node) =>
 const hasMore = (connection: unknown) => (connection as { pageInfo?: { hasNextPage?: unknown } } | undefined)?.pageInfo?.hasNextPage === true;
 
 /** A commit's checks, from the CHECK_ROLLUP_FIELDS of a GraphQL answer. */
-function checksFrom(commit: Node | null): Pick<PrStatus, "checks" | "failed" | "running"> {
+function checksFrom(commit: Node | null): Pick<PrStatus, "checks" | "failed" | "running" | "incompleteChecks"> {
   const rollup = (commit?.statusCheckRollup ?? null) as Node | null;
   const all = nodesOf(rollup?.contexts);
   const current = currentChecks(all);
@@ -371,18 +375,26 @@ function checksFrom(commit: Node | null): Pick<PrStatus, "checks" | "failed" | "
   // Actions can wait on concurrency before creating any jobs in the rollup. Other apps
   // can leave empty suites queued indefinitely. Unseen suites can't confirm a pass,
   // but don't hide known failures behind an approval wait (see isRunning).
-  const waiting = hasMore(commit?.checkSuites) || nodesOf(commit?.checkSuites).some(s => s.workflowRun && s.status !== "COMPLETED");
-  return { checks: waiting && checks !== "failing" ? "pending" : checks, failed, running };
+  const suites = nodesOf(commit?.checkSuites);
+  const waiting = hasMore(commit?.checkSuites) || suites.some(s => s.workflowRun && s.status !== "COMPLETED");
+  const incomplete = hasMore(commit?.checkSuites) || hasMore(rollup?.contexts) || current.some(c => !isPassed(c) && !failedCheck(c) && !isRunning(c));
+  const rerunning = failed.length && failed.every(c => c.cancelled) && suites.some(s => s.workflowRun && s.status !== "WAITING" && s.status !== "COMPLETED");
+  return { checks: (waiting && checks !== "failing") || rerunning ? "pending" : checks, failed, running,
+    ...(incomplete && { incompleteChecks: true }) };
 }
 
-function commitChecks(node: Node): CommitChecks | null {
+function commitChecks(node: Node, repo: string): CommitChecks | null {
   const oid = text(node.oid);
   if (!oid) return null;
-  const { checks, running } = checksFrom(node);
-  const contexts = (node.statusCheckRollup as Node | null)?.contexts;
-  const current = currentChecks(nodesOf(contexts));
-  const names = (cancelled: boolean) => current.flatMap((c) => ((c.conclusion === "CANCELLED") === cancelled && failedCheck(c)?.name) || []);
-  return { oid, checks, failed: names(false), cancelled: names(true), running, ...(hasMore(contexts) && { more: true }) };
+  const { checks, running, failed, incompleteChecks } = checksFrom(node);
+  const names = (cancelled: boolean) => failed.filter(c => !!c.cancelled === cancelled).map(c => c.name);
+  const more = hasMore((node.statusCheckRollup as Node | null)?.contexts);
+  const pulls = nodesOf(node.associatedPullRequests);
+  const pr = pulls.length === 1 && pulls[0];
+  const pull = pr && pr.state === "OPEN" && pr.headRefOid === oid &&
+    text((pr.repository as Node)?.nameWithOwner)?.toLowerCase() === repo.toLowerCase() && typeof pr.number === "number" && pr.number;
+  return { oid, checks, failed: names(false), cancelled: names(true), running,
+    ...(more ? { more: true } : incompleteChecks && { uncertain: true }), ...(pull && { pull }) };
 }
 
 /** A PR's checks and reviews from the PR_STATUS_FIELDS of a GraphQL answer. */
@@ -473,7 +485,7 @@ export function parseAnswer(q: GitHubQuery, output: string): GitHubAnswer {
   q.commits?.forEach((commit, i) => {
     if (body.errors?.some((e) => Array.isArray(e.path) && e.path[1] === `c${i}`)) return;
     const node = repository[`c${i}`];
-    (answer.commits ??= {})[commit] = node ? commitChecks(node) : null;
+    (answer.commits ??= {})[commit] = node ? commitChecks(node, q.repo) : null;
   });
   return answer;
 }
