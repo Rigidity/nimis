@@ -240,7 +240,7 @@ const PER_PR = 100;
  */
 const CHECK_ROLLUP_FIELDS =
   `statusCheckRollup { state contexts(first: ${PER_PR}) { pageInfo { hasNextPage } nodes { __typename ` +
-  `... on CheckRun { databaseId name status conclusion title summary detailsUrl checkSuite { databaseId app { slug } workflowRun { event workflow { databaseId } } } } ` +
+  `... on CheckRun { databaseId name status conclusion title summary detailsUrl checkSuite { databaseId conclusion app { slug } workflowRun { runNumber event workflow { databaseId } } } } ` +
   `... on StatusContext { context state description targetUrl createdAt } } } } ` +
   `checkSuites(first: ${PER_PR}) { pageInfo { hasNextPage } nodes { status workflowRun { __typename } } }`;
 const PR_STATUS_FIELDS =
@@ -328,19 +328,61 @@ function isRunning(node: Node): boolean {
  * `gh pr checks` groups them), which run each is from, and which is newer. Null if GitHub didn't say
  * enough to tell, so that check is kept.
  */
-function checkVersion(node: Node): { key: string; run: number; order: number } | null {
+function checkVersion(node: Node) {
   if (node.__typename === "StatusContext") {
     const order = Date.parse(String(node.createdAt));
     return Number.isFinite(order) ? { key: JSON.stringify(["status", node.context]), run: order, order } : null;
   }
-  const suite = node.checkSuite as { databaseId?: unknown; app?: { slug?: unknown } | null; workflowRun?: { event?: unknown; workflow?: { databaseId?: unknown } | null } | null } | null | undefined;
+  const suite = node.checkSuite as { databaseId?: unknown; conclusion?: unknown; app?: { slug?: unknown } | null; workflowRun?: { runNumber?: unknown; event?: unknown; workflow?: { databaseId?: unknown } | null } | null } | null | undefined;
   const app = suite?.app?.slug;
   const workflow = suite?.workflowRun?.workflow?.databaseId;
   // Without its workflow, an Actions job could be mistaken for another workflow's job of the same name.
   if (typeof node.databaseId !== "number" || typeof suite?.databaseId !== "number" || !app || (app === "github-actions" && !workflow)) return null;
   // Each workflow run has its own suite. Suites of runs created together can be numbered out of order,
   // and re-running one keeps its number, so the check runs' own numbers say which is newer.
-  return { key: JSON.stringify([app, workflow, suite.workflowRun?.event, node.name]), run: suite.databaseId, order: node.databaseId };
+  const event = suite.workflowRun?.event;
+  const number = suite.workflowRun?.runNumber;
+  const actions = app === "github-actions" && typeof event === "string" && event && typeof number === "number"
+    ? { workflow: JSON.stringify([workflow, event]), number, conclusion: suite.conclusion } : undefined;
+  return { key: JSON.stringify([app, workflow, event, node.name]), run: suite.databaseId, order: node.databaseId, actions };
+}
+
+const matrixVariable = /\$\{\{\s*matrix\.[\w.-]+\s*\}\}/;
+
+function matchesMatrix(parts: string[], candidate: string): boolean {
+  if (!candidate.startsWith(parts[0])) return false;
+  let end = parts[0].length;
+  for (const part of parts.slice(1)) {
+    const value = /^[\w.-]+/.exec(candidate.slice(end))?.[0];
+    if (!value || !candidate.startsWith(part, end + value.length)) return false;
+    end += value.length + part.length;
+  }
+  return end === candidate.length;
+}
+
+// Cancellation before matrix expansion leaves the literal template in the rollup. Only discard
+// it when one later successful run supplies multiple new variants absent from the cancelled suite.
+function replacedMatrix(nodes: Node[], versions: ReturnType<typeof checkVersion>[], i: number): boolean {
+  const old = versions[i];
+  const name = nodes[i].name;
+  if (old?.actions?.conclusion !== "CANCELLED" || nodes[i].conclusion !== "CANCELLED" || typeof name !== "string") return false;
+  const parts = name.split(matrixVariable);
+  if (parts.length < 2 || !parts[0].trim()) return false;
+  const existing = new Set(nodes.filter((_, j) => versions[j]?.run === old.run).map(c => c.name));
+  // A more specific template (e.g. fixed Linux target, variable Node version) owns its variants.
+  const siblings = [...existing].filter((n): n is string => typeof n === "string" && n !== name)
+    .map(n => n.split(matrixVariable)).filter(other => other.length > 1 && other.length <= parts.length);
+  const matches = new Map<number, string>();
+  for (const [j, v] of versions.entries()) {
+    const candidate = nodes[j].name;
+    if (!v?.actions || v.actions.workflow !== old.actions.workflow || v.actions.number <= old.actions.number ||
+        v.actions.conclusion !== "SUCCESS" || v.order <= old.order || nodes[j].conclusion !== "SUCCESS" ||
+        typeof candidate !== "string" || candidate.includes("${{") || existing.has(candidate)) continue;
+    if (!matchesMatrix(parts, candidate) || siblings.some(other => matchesMatrix(other, candidate))) continue;
+    if (matches.has(v.run) && matches.get(v.run) !== candidate) return true;
+    matches.set(v.run, candidate);
+  }
+  return false;
 }
 
 /** The checks without those a newer run of the same check replaced, which GitHub still lists and counts. */
@@ -349,7 +391,10 @@ function currentChecks(nodes: Node[]): Node[] {
   const newest = new Map<string, { run: number; order: number }>();
   for (const v of versions) if (v && v.order > (newest.get(v.key)?.order ?? -1)) newest.set(v.key, v);
   // By run, so jobs that share a name within the newest one all count.
-  return nodes.filter((_, i) => !versions[i] || versions[i].run === newest.get(versions[i].key)?.run);
+  return nodes.filter((_, i) => {
+    const v = versions[i];
+    return !v || (v.run === newest.get(v.key)?.run && !replacedMatrix(nodes, versions, i));
+  });
 }
 
 const isPassed = (node: Node) =>
