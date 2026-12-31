@@ -219,7 +219,9 @@ function Preview({ image: { file, alt, option }, threadId }: { image: QuestionIm
   const url = useImageUrl({ kind: "file", threadId: threadId ?? "", name: file });
   const [broken, setBroken] = useState(false);
   const [actual, setActual] = useState(false);
-  const size = option ? "my-2 mr-2 w-[31%] self-center" : "max-w-[min(80%,36rem)] self-start";
+  const size = option
+    ? "mb-2 mr-2 max-sm:ml-2 max-sm:self-stretch sm:mt-2 sm:w-[31%] sm:self-center"
+    : "self-start max-sm:w-full sm:max-w-[min(80%,36rem)]";
   if (!threadId || url === null || broken) return (
     <span className={cn(size, "text-xs text-muted-foreground")}>Image unavailable. {alt}</span>
   );
@@ -229,7 +231,7 @@ function Preview({ image: { file, alt, option }, threadId }: { image: QuestionIm
       <DialogTrigger asChild>
         <button type="button" aria-label={`Enlarge ${option ?? "question"} image: ${alt}`}
           className={cn(size, "relative min-h-11 min-w-11 cursor-zoom-in overflow-hidden rounded-md border bg-muted hover:border-ring focus-visible:ring-2 focus-visible:ring-ring")}>
-          <img src={url} alt={alt} onError={() => setBroken(true)} className={cn("mx-auto object-contain", option ? "max-h-20" : "max-h-28")} />
+          <img src={url} alt={alt} onError={() => setBroken(true)} className={cn("mx-auto object-contain max-sm:w-full max-sm:max-h-64", option ? "sm:max-h-20" : "sm:max-h-28")} />
           <ZoomIn aria-hidden className="absolute right-0.5 bottom-0.5 size-4 rounded-sm bg-background/90 p-0.5" />
         </button>
       </DialogTrigger>
