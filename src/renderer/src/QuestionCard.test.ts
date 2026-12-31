@@ -85,7 +85,9 @@ it("shows the stored previews on desktop and phone, then removes them on a text-
       expect(markup).toContain("Enlarge question image: Both layouts");
       expect(markup).toContain("Enlarge Hide it image: Short list");
       expect(markup).toContain("![example](/tmp/example.png)");
-      expect(markup.match(/<img /g)).toHaveLength(2);
+      expect(markup).toContain("max-sm:flex-col");
+      expect(markup).toMatch(/Enlarge Hide it image:[^>]*max-sm:self-stretch[^>]*sm:w-\[31%\]/);
+      expect(markup.match(/<img [^>]*max-sm:w-full max-sm:max-h-64/g)).toHaveLength(2);
       expect(show(toCard({ ...question, revision: 2 }, me))).not.toContain("<img ");
     }
     expect(url.mock.calls.map(([image]) => image)).toEqual([false, true].flatMap(() =>
