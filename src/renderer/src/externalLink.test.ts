@@ -5,6 +5,7 @@ import { MessageResponse } from "@/components/ai-elements/message";
 import { RESPONSE_COMPONENTS, TextWithLinks } from "./Links";
 import { sendsInFlight } from "./attachmentFiles";
 import { reconciled, submissions, submit } from "./dashboard/submissions";
+import { claimDictation, releaseDictation, pendingTranscripts } from "./voice";
 import { deliveries } from "./dashboard/keep";
 import { externalLinkProps, externalTarget, openExternalLink } from "./externalLink";
 
@@ -68,9 +69,11 @@ it("protects a linked reply or files added after render, then resumes same-tab n
   } finally {
     deliveries.delete("peer");
   }
-  files.mockReturnValueOnce({});
-  onClickCapture!({ currentTarget });
-  expect(currentTarget.target).toBe("_blank");
+  for (const marker of ["[data-composer-files]", "[data-queue-editor]"]) {
+    files.mockImplementationOnce((selector: string) => selector.split(", ").includes(marker) ? {} : null);
+    onClickCapture!({ currentTarget });
+    expect(currentTarget.target).toBe("_blank");
+  }
   onClickCapture!({ currentTarget });
   expect(currentTarget.target).toBe("_self");
 });
@@ -97,4 +100,26 @@ it("keeps the tab during a background upload or choice-only send, even after lea
   await send;
   expect(target()).toBe("_self");
   reconciled(submissions());
+});
+
+it("keeps spoken drafts in the tab until transcription finishes", () => {
+  vi.stubGlobal("navigator", { userAgent: "iPhone" });
+  vi.stubGlobal("document", { querySelector: () => null });
+  const { onClickCapture } = externalLinkProps(pr);
+  const currentTarget = { target: "" } as HTMLAnchorElement;
+  const recording = {};
+  claimDictation(recording);
+  try {
+    onClickCapture!({ currentTarget });
+    expect(currentTarget.target).toBe("_blank");
+    pendingTranscripts.add(recording);
+    releaseDictation(recording);
+    onClickCapture!({ currentTarget });
+    expect(currentTarget.target).toBe("_blank");
+  } finally {
+    releaseDictation(recording);
+    pendingTranscripts.delete(recording);
+  }
+  onClickCapture!({ currentTarget });
+  expect(currentTarget.target).toBe("_self");
 });

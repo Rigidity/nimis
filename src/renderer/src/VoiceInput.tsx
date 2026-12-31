@@ -17,6 +17,7 @@ import { player } from "./ReadAloud";
 import { useNow } from "./time";
 import {
   claimDictation,
+  pendingTranscripts,
   releaseDictation,
   allowDictation,
   type DictationPhase,
@@ -178,6 +179,7 @@ export function VoiceInput({
     // Let go before the microphone was ready (or allowed): there's nothing to transcribe.
     if (!r.recorder) return cancel();
     recording.current = null;
+    pendingTranscripts.add(r);
     transcribing.current = true;
     setPhase("transcribing");
     try {
@@ -198,6 +200,7 @@ export function VoiceInput({
     } finally {
       // Already let go of above, unless stopping threw first.
       release(r);
+      pendingTranscripts.delete(r);
       transcribing.current = false;
       if (mounted.current) setPhase("idle");
     }

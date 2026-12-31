@@ -1,7 +1,8 @@
+import { itemAtUrl } from "@shared/links";
 import { sendsInFlight } from "./attachmentFiles";
 import { submissions } from "./dashboard/submissions";
 import { hasUnsentReply } from "./dashboard/keep";
-import { itemAtUrl } from "@shared/links";
+import { dictating, pendingTranscripts } from "./voice";
 
 /** Let mobile browsers hand a PR to GitHub without first requesting a new window.
  * If it stays on the web, Back returns to Nimis. Electron needs _blank for its system browser handler. */
@@ -20,6 +21,7 @@ export function externalTarget(href: string) {
 // Back can reload Nimis. Check at activation, even if the link rendered before the
 // user started a reply or attached files. Keep these in-memory drafts in this tab.
 function mobilePrTarget() {
+  if (dictating() || pendingTranscripts.size) return "_blank";
   // A send can outlive its composer or dashboard row.
   if (sendsInFlight.hasPending() || submissions().some(action => action.status === "sending")) return "_blank";
   return hasUnsentReply() || document.querySelector("[data-composer-files], [data-queue-editor]") ? "_blank" : "_self";
