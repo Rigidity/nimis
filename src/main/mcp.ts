@@ -545,7 +545,7 @@ const TOOLS = {
 
   unwatch_thread: def({
     description: "Stops watching a thread or checks (see watch_thread).",
-    shape: { threadId: threadIdArg.optional(), checks: z.string().optional().describe("As given to watch_thread.") },
+    shape: { threadId: threadIdArg.optional(), checks: z.string().optional().describe("Use the checks value from current_thread.watchingChecks, which can change after a replacement push.") },
     run: async ({ backend, self }, { threadId, checks }) => {
       if (checks !== undefined && !threadId) return await backend.checkWatches.unwatch(self, checks) ? "No longer watching those checks." : "You weren't watching those checks, or their update is already on its way.";
       if (!threadId || checks !== undefined) throw new Error("Give threadId or checks.");

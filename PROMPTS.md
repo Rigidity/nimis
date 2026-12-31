@@ -2640,7 +2640,7 @@ Wake one thread now, on this or a paired desktop. Requires an awake main agent o
 Stops watching a thread or checks (see watch_thread).
 
 - `threadId` — The thread's id, from list_threads or current_thread.
-- `checks` — As given to watch_thread.
+- `checks` — Use the checks value from current_thread.watchingChecks, which can change after a replacement push.
 
 ### update_schedule
 
