@@ -3,6 +3,8 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, expect, it, vi } from "vitest";
 import { MessageResponse } from "@/components/ai-elements/message";
 import { RESPONSE_COMPONENTS, TextWithLinks } from "./Links";
+import { sendsInFlight } from "./attachmentFiles";
+import { reconciled, submissions, submit } from "./dashboard/submissions";
 import { deliveries } from "./dashboard/keep";
 import { externalLinkProps, externalTarget, openExternalLink } from "./externalLink";
 
@@ -71,4 +73,28 @@ it("protects a linked reply or files added after render, then resumes same-tab n
   expect(currentTarget.target).toBe("_blank");
   onClickCapture!({ currentTarget });
   expect(currentTarget.target).toBe("_self");
+});
+
+it("keeps the tab during a background upload or choice-only send, even after leaving the row", async () => {
+  vi.stubGlobal("navigator", { userAgent: "Android" });
+  vi.stubGlobal("document", { querySelector: () => null });
+  vi.stubGlobal("window", { nimis: { dashboardReply: async () => "sent" } });
+  const { onClickCapture } = externalLinkProps(pr);
+  const target = () => {
+    const currentTarget = { target: "" } as HTMLAnchorElement;
+    onClickCapture!({ currentTarget });
+    return currentTarget.target;
+  };
+  sendsInFlight.start("thread");
+  try {
+    expect(target()).toBe("_blank");
+  } finally {
+    sendsInFlight.finish("thread");
+  }
+  expect(target()).toBe("_self");
+  const send = submit("thread", { target: { outcome: "o", revision: 2 }, text: "", choice: "Add CSV" });
+  expect(target()).toBe("_blank");
+  await send;
+  expect(target()).toBe("_self");
+  reconciled(submissions());
 });

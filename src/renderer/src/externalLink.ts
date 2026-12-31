@@ -1,3 +1,5 @@
+import { sendsInFlight } from "./attachmentFiles";
+import { submissions } from "./dashboard/submissions";
 import { hasUnsentReply } from "./dashboard/keep";
 import { itemAtUrl } from "@shared/links";
 
@@ -18,7 +20,9 @@ export function externalTarget(href: string) {
 // Back can reload Nimis. Check at activation, even if the link rendered before the
 // user started a reply or attached files. Keep these in-memory drafts in this tab.
 function mobilePrTarget() {
-  return hasUnsentReply() || document.querySelector("[data-composer-files]") ? "_blank" : "_self";
+  // A send can outlive its composer or dashboard row.
+  if (sendsInFlight.hasPending() || submissions().some(action => action.status === "sending")) return "_blank";
+  return hasUnsentReply() || document.querySelector("[data-composer-files], [data-queue-editor]") ? "_blank" : "_self";
 }
 
 export function externalLinkProps(href: string) {
