@@ -21,7 +21,7 @@ Update both [linked computers](devices.md) to see ready PRs from either one on y
 
 Open the PR row and check the diff, review feedback and checks on GitHub. To request a change, reply on the dashboard. For example, “Cover a failed payment followed by a retry.” Review the new commit before merging.
 
-On a phone, tap a GitHub PR link to open it in the GitHub app if your device allows it. If it opens on the web, use Back or close the browser sheet to return to Nimis. Nimis requests a separate tab while you have a draft saved only in memory, an unsent dashboard reply, attached files, an open queue editor, a pending send or dictation in progress. This works for PRs from linked computers too.
+On a phone, tap a GitHub PR link to open it in the GitHub app if your device allows it. If it opens on the web, use Back or close the browser sheet to return to Nimis. Nimis requests a separate tab while you have unsaved work, such as a review comment, a dashboard reply, an attachment or a pending send. This works for PRs from linked computers too.
 
 ## Choose something to try
 

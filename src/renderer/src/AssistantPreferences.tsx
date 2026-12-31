@@ -1,3 +1,4 @@
+import { unaddedPreferences as unadded } from "./reloadDrafts";
 import { Autosave, useEdits } from "./settingsDraft";
 import { AutosaveStatus } from "./AutosaveStatus";
 import { useEffect, useRef, useState } from "react";
@@ -11,9 +12,6 @@ import { errorText, showError } from "./errors";
 // an outstanding edit even if Memory is closed and reopened.
 type PreferenceEdit = { index: number; text: string; revision: { value: number } };
 const drafts = new Map<string, Autosave<{ item: PreferenceEdit }>>();
-/** New preferences not added yet, by thread, so that switching tabs or closing Memory keeps them. */
-const unadded = new Map<string, string>();
-
 /** Whether a preference is still being written, so Memory opens on it. */
 export const hasPreferenceDraft = (threadId: string) => unadded.has(threadId) || !!drafts.get(threadId)?.get().patch.item;
 

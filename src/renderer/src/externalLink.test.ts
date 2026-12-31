@@ -7,6 +7,9 @@ import { sendsInFlight } from "./attachmentFiles";
 import { reconciled, submissions, submit } from "./dashboard/submissions";
 import { claimDictation, releaseDictation, pendingTranscripts } from "./voice";
 import { DraftStore, drafts } from "./drafts";
+import { unaddedPreferences } from "./reloadDrafts";
+import { Autosave } from "./settingsDraft";
+import { updateBatch } from "./ChangesPanel";
 import { deliveries } from "./dashboard/keep";
 import { externalLinkProps, externalTarget, openExternalLink, watchAnswerDrafts } from "./externalLink";
 
@@ -167,7 +170,8 @@ it("checks local and linked answers and peer buffers at tap time", () => {
   };
   const local = new Map();
   const peers = new Map();
-  const stop = watchAnswerDrafts(local, peers);
+  const active = [{ id: "request" }];
+  const stop = watchAnswerDrafts(local, peers, active);
   try {
     const peer = { drafts: new DraftStore(() => undefined), questions: new Map() };
     peers.set("desktop", peer);
@@ -183,6 +187,9 @@ it("checks local and linked answers and peer buffers at tap time", () => {
       questions.delete("request");
       expect(target()).toBe("_self");
     }
+    local.set("request", new Map([["answer", { picked: ["Yes"], other: "" }]]));
+    active.pop();
+    expect(target()).toBe("_self");
     peer.drafts.set("thread:linked", "Wait");
     expect(target()).toBe("_blank");
     peers.clear();
@@ -190,4 +197,35 @@ it("checks local and linked answers and peer buffers at tap time", () => {
   } finally {
     stop();
   }
+});
+
+it("protects off-screen comments, preferences and autosaves until cleared", async () => {
+  vi.stubGlobal("navigator", { userAgent: "Android" });
+  vi.stubGlobal("document", { querySelector: () => null });
+  const { onClickCapture } = externalLinkProps(pr);
+  const target = () => {
+    const currentTarget = { target: "" } as HTMLAnchorElement;
+    onClickCapture!({ currentTarget });
+    return currentTarget.target;
+  };
+  const batch = [{ quotes: [], body: "Rename", source: "Changes" }];
+  try {
+    updateBatch("t", batch);
+    expect(target()).toBe("_blank");
+    updateBatch("t", batch, true);
+    expect(target()).toBe("_blank");
+    updateBatch("t", []);
+    expect(target()).toBe("_self");
+    unaddedPreferences.set("t", "Use short titles");
+    expect(target()).toBe("_blank");
+  } finally {
+    updateBatch("t", []);
+    unaddedPreferences.delete("t");
+  }
+  expect(target()).toBe("_self");
+  const edits = new Autosave<{ name: string }>();
+  edits.edit({}, "name", "Demo", async () => {}, "name", null);
+  expect(target()).toBe("_blank");
+  edits.flush();
+  await vi.waitFor(() => expect(target()).toBe("_self"));
 });

@@ -270,7 +270,7 @@ export function App() {
   // Each peer's in-memory drafts and uncertain sends survive navigation, and that computer restarting.
   const buffers = useRef(new Map<string, { drafts: DraftStore; questions: React.ContextType<typeof QuestionDrafts> }>());
   const localQuestions = useContext(QuestionDrafts);
-  useLayoutEffect(() => watchAnswerDrafts(localQuestions, buffers.current), [localQuestions]);
+  useLayoutEffect(() => watchAnswerDrafts(localQuestions, buffers.current, loaded ? approvals : undefined), [localQuestions, loaded, approvals]);
   useEffect(() => {
     const kept = new Set(peers.map(draftsKey));
     for (const key of buffers.current.keys()) if (!key || !kept.has(key)) buffers.current.delete(key);

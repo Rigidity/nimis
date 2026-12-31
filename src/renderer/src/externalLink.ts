@@ -4,6 +4,7 @@ import { submissions } from "./dashboard/submissions";
 import { hasUnsentReply } from "./dashboard/keep";
 import type { QuestionChoice } from "@shared/questions";
 import { type DraftStore, drafts } from "./drafts";
+import { hasEditorDraft } from "./reloadDrafts";
 import { dictating, pendingTranscripts } from "./voice";
 
 /** Let mobile browsers hand a PR to GitHub without first requesting a new window.
@@ -25,9 +26,11 @@ type PeerBuffer = { drafts: DraftStore; questions: Answers };
 
 // These stores belong to the app, including while a question or linked thread is off screen.
 let pendingAnswers: (() => boolean) | undefined;
-export function watchAnswerDrafts(local: Answers, peers: Map<string, PeerBuffer>) {
+export function watchAnswerDrafts(local: Answers, peers: Map<string, PeerBuffer>, approvals?: readonly { id: string }[]) {
   const answered = (questions: Answers) => {
-    for (const choices of questions.values()) {
+    for (const [id, choices] of questions) {
+      // Local answers can outlive requests resolved on another device.
+      if (questions === local && approvals && !approvals.some(a => a.id === id)) continue;
       for (const choice of choices.values()) if (choice.other || choice.picked.length) return true;
     }
     return false;
@@ -45,7 +48,7 @@ export function watchAnswerDrafts(local: Answers, peers: Map<string, PeerBuffer>
 // Back can reload Nimis. Check at activation, even if the link rendered before the
 // user started a reply or attached files. Keep these in-memory drafts in this tab.
 function mobilePrTarget() {
-  if (dictating() || pendingTranscripts.size || pendingAnswers?.() || drafts.hasMemoryOnlyDraft()) return "_blank";
+  if (hasEditorDraft() || dictating() || pendingTranscripts.size || pendingAnswers?.() || drafts.hasMemoryOnlyDraft()) return "_blank";
   // A send can outlive its composer or dashboard row.
   if (sendsInFlight.hasPending() || submissions().some(action => action.status === "sending")) return "_blank";
   return hasUnsentReply() || document.querySelector("[data-composer-files], [data-queue-editor]") ? "_blank" : "_self";
