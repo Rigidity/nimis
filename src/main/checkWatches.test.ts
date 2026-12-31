@@ -361,6 +361,24 @@ describe("watching a commit's checks", () => {
     await s.reported("Checks passed on acme/app@" + B);
   });
 
+  it("withdraws a branch cancellation before the new head has checks", async () => {
+    const s = await setUp();
+    await s.call("watch_thread", { checks: "main" });
+    s.t.backend.pauseForUser(s.self);
+    s.checks(MAIN, { ...FAILED, cancelled: ["test"] });
+    await s.looks(2);
+    expect(s.t.queued(s.self)).toHaveLength(1);
+    s.checks(MAIN, { oid: B, checks: null, running: 0 });
+    await s.look();
+    expect(s.t.queued(s.self)).toEqual([]);
+    s.t.backend.resumeQueue(s.self);
+    expect(s.reports()).toEqual([]);
+    expect(s.watching()).toMatchObject([{ head: B }]);
+    s.checks(MAIN, { oid: B, ...PASSED });
+    await s.looks(2);
+    await s.reported("Checks passed on acme/app@main at " + B);
+  });
+
   it.each(["push", "rerun", "edited"])("rechecks only untouched cancellations in a mixed queue (%s)", async scenario => {
     const s = await setUp();
     const { number } = s.github.openPr("feature", "Test");
@@ -387,6 +405,7 @@ describe("watching a commit's checks", () => {
     expect(queued().text).not.toContain("cancelled");
     const head = scenario === "push" ? B : A;
     expect(s.watching()).toMatchObject([{ head }]);
+    if (scenario === "rerun") expect(s.t.backend.checkWatches.history(s.self)).toEqual([]);
     s.checks(head, { oid: head, ...FAILED, failed: ["deploy"] });
     await s.looks(2);
     s.t.backend.resumeQueue(s.self);

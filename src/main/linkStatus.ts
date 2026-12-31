@@ -378,7 +378,7 @@ export class LinkStatus {
       this.host.setBranch(thread.id, branch, latest.updatedAt);
     }
     // Only with a look at everything, so they add no requests between those.
-    const checkWatches = only || linkedOnly ? [] : this.checkWatches.due();
+    const checkWatches = linkedOnly ? [] : this.checkWatches.due(only);
     if (this.github.unavailable) {
       this.followUps.pauseAll(only);
       this.checkWatches.observe(checkWatches, new Map());
@@ -514,7 +514,12 @@ export class LinkStatus {
         const refKey = prIdentity(f.ref)!;
         if (f.pr.conflicts == null) unknownConflicts.add(refKey);
         const status = this.uncheckedSinceSettled.get(threadId)?.has(refKey) ? f.pr : withKnownConflicts(before, f.pr);
-        f.pr = withPreviousCI(before, status);
+        // Use the same fresh observation as the subscription, including branch lookups.
+        const withdrawn = status.head && this.delivery.withdrawCancellations(row =>
+          !!row.cancelledRollup && row.update?.id === threadId && row.status?.ref.toLowerCase() === f.ref.toLowerCase() &&
+          (row.status.head !== status.head || status.running > 0 || status.checks === "pending" ||
+           status.checks === "passing" || status.failed.some(c => !c.cancelled)));
+        f.pr = withdrawn ? status : withPreviousCI(before, status);
         // A rerun can start before the batch reports its first outcome. If
         // delivery drops that superseded result, the next finish is still news.
         if (f.pr.previousCI && !before?.previousCI) {
@@ -629,12 +634,6 @@ export class LinkStatus {
       this.heldConflictAlerts = alerts;
       this.store.setSetting("heldConflictAlerts", [...alerts]);
     }
-    this.delivery.withdrawCancellations(row => {
-      if (!row.cancelledRollup || !row.status) return false;
-      const ref = parseGitHubRef(row.status.ref);
-      const current = ref && answers.get(ref.repo.toLowerCase())?.items[ref.number]?.pr;
-      return !!current?.head && (current.head !== row.status.head || current.checks === "passing" || (!current.running && current.checks === "failing" && current.failed.some(c => !c.cancelled)));
-    });
     // A merge and the end of a watch can arrive in the same reply. Register
     // the merge while its watch still holds it, before delivering the result.
     this.checkWatches.observe(checkWatches, answers);
@@ -775,7 +774,7 @@ export class LinkStatus {
       }
     }
     for (const row of this.delivery.held) {
-      if (row.ref && (waking.has(row.worker) || waking.has(row.watcher)) && !this.delivery.sleeping(row)) refresh.add(row.worker);
+      if ((row.ref || row.cancellation) && (waking.has(row.worker) || waking.has(row.watcher)) && !this.delivery.sleeping(row)) refresh.add(row.worker);
     }
     if (refresh.size) {
       for (const id of refresh) this.refreshWanted.add(id);

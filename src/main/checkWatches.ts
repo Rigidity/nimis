@@ -171,18 +171,19 @@ export class CheckWatches {
   }
 
   /** The watches to ask GitHub about now. */
-  due(): readonly CheckWatch[] {
-    return [...this.watches, ...this.host.queued()].filter(({ owner }) => this.host.ready(owner));
+  due(only?: Set<string>): readonly CheckWatch[] {
+    const queued = this.host.queued();
+    return (only ? queued.filter(w => only.has(w.owner)) : [...this.watches, ...queued]).filter(({ owner }) => this.host.ready(owner));
   }
 
   private follow(watch: CheckWatch, head: string) {
     const { owner, repo } = watch;
     const entry = { checks: label(watch), head: watch.head, replacement: head, at: this.host.now() };
-    this.store.setSetting("superseded:" + owner, [entry, ...this.history(owner)].slice(0, 10));
+    if (head !== watch.head) this.store.setSetting("superseded:" + owner, [entry, ...this.history(owner)].slice(0, 10));
     this.watches = this.watches.filter(w => w !== watch);
     const expression = isCommit(watch) ? head : watch.expression;
     if (this.watches.some(w => w.owner === owner && w.repo.toLowerCase() === repo.toLowerCase() && w.expression === expression)) return;
-    this.watches.push({ ...watch, head, expression, first: isCommit(watch) ? undefined : watch.first ?? watch.head,
+    this.watches.push({ ...watch, head, expression, first: isCommit(watch) || head === watch.head ? watch.first : watch.first ?? watch.head,
       waited: 0, waitedBefore: 0, lookedAt: entry.at, ended: undefined });
   }
 
@@ -203,7 +204,7 @@ export class CheckWatches {
         if (!commit) continue;
         const stillCancelled = ending(commit) === "cancelled";
         if (stillCancelled && (!replacement || replacement === watch.head)) continue;
-        if (!stillCancelled && !commit.checks && !commit.running) continue;
+        if (commit.oid === watch.head && !commit.checks && !commit.running) continue;
         if (this.host.withdraw(watch)) this.follow(watch, stillCancelled && replacement ? replacement : commit.oid);
         continue;
       }

@@ -3045,6 +3045,10 @@ export class Desktops {
                 !this.backend.canTakeReadyNow(item.watcher, row.rollup.ref) ||
                 !this.readyConfirmation(item.watcher, row.id, row.rollup.ref, row.rollup.head)) continue;
           }
+          // Leave cancellations with the owner until they can go straight through. It can
+          // still recheck the PR head and reruns on the next poll before acknowledgement.
+          if (item.event === "pr-ci" && item.line.endsWith(" — CI rollup cancelled.") &&
+              this.backend.deferPairedCancellation(item.watcher)) continue;
           if (!this.backend.pairedWatchNote(item.watcher, item.line)) continue;
         } finally { this.offer = undefined; }
       }

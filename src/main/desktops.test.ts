@@ -3067,10 +3067,17 @@ it("brings PR news from the owning Mac to watchers here, held while either threa
   expect(JSON.parse((await call("current_thread", {})).text)).not.toHaveProperty("watchingPaired");
 
   expect(await call("watch_thread", { threadId: worker.id, events: ["pr-ci"] })).toEqual({ error: false, text: "Watching it for: pr-ci." });
-  // While the watcher sleeps, a push replaces a cancelled run. Only the next failure is news.
-  a.store.updateThread(lead.id, { snoozedUntil: Date.now() + 60_000 });
+  // A paused queue leaves cancellation news with the owner for revalidation.
+  a.backend.pauseForUser(lead.id);
   const cancelled = { name: "test", cancelled: true, url: null, summary: null };
   await change({ checks: "failing", running: 0, failed: [cancelled] });
+  expect(a.backend.getQueue(lead.id).items).toEqual([]);
+  await change({ head: "replacement", checks: "pending", running: 1, failed: [] });
+  a.backend.resumeQueue(lead.id);
+  await x.poll();
+  expect(news()).toEqual([]);
+  // News waits while the watcher is snoozed, and is sent once it wakes.
+  a.store.updateThread(lead.id, { snoozedUntil: Date.now() + 60_000 });
   await change({ head: "replacement", checks: "failing", running: 0, failed: [cancelled, { name: "lint", url: null, summary: null }] });
   expect(news()).toEqual([]);
   await x.poll();

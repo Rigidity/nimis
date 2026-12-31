@@ -1014,6 +1014,13 @@ export class Backend {
     return watcher.snoozedUntil !== null ? "hold" : "ready";
   }
 
+  deferPairedCancellation(id: string): boolean {
+    const thread = this.eligibleWatcher(id);
+    return !!thread && (!this.canTakeNote(thread) || isBusy(thread.status) || this.inTurn(id) ||
+      this.resumes.has(id) || this.startupQueues.has(id) || this.handoffs.has(id) ||
+      this.awaitingPrReport(id) || this.holdingForHandoff(id) || this.store.listQueue(id).length > 0);
+  }
+
   /** Delivers it as local watch news is: behind a paused queue, or added to a note already waiting. False to retry. */
   pairedWatchNote(watcherId: string, text: string) {
     const state = this.pairedWatcher(watcherId);

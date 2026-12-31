@@ -1390,6 +1390,13 @@ describe("thread watches", () => {
     t.github.setStatus("acme/app", pr.number, { checks: "failing", running: 0, failed: [cancelled] });
     await t.backend.refreshLinks(worker);
     t.backend["watchDelivery"]["sendWatchNews"](t.self);
+    expect(t.backend.getQueue(t.self).items[0].text).toContain("CI rollup cancelled");
+    t.github.setStatus("acme/app", pr.number, { checks: "pending", running: 1, failed: [] });
+    await t.backend.refreshLinks(worker);
+    expect(t.queued(t.self)).toEqual([]);
+    t.github.setStatus("acme/app", pr.number, { checks: "failing", running: 0, failed: [cancelled] });
+    await t.backend.refreshLinks(worker);
+    t.backend["watchDelivery"]["sendWatchNews"](t.self);
     expect(t.queued(t.self)).toHaveLength(1);
     t.github.setStatus("acme/app", pr.number, { head: "b", checks: "pending", running: 1, failed: [] });
     await t.backend.refreshLinks(worker);
