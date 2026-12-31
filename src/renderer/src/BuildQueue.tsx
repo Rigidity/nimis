@@ -46,7 +46,9 @@ export function BuildProvider({ peers, children, onVisit }: {
       set(previous => ({ ...previous, [key]: state }));
       timers[index] = setTimeout(() => poll(index, key, trustId), open ? 1500 : 5000);
     };
-    (JSON.parse(source) as typeof targets).forEach(({ key, trustId }, i) => void poll(i, key, trustId));
+    const active = JSON.parse(source) as typeof targets;
+    set(previous => Object.fromEntries(active.filter(({ key }) => previous[key]).map(({ key }) => [key, previous[key]])));
+    active.forEach(({ key, trustId }, i) => void poll(i, key, trustId));
     return () => { disposed = true; timers.forEach(clearTimeout); };
   }, [source, open, version]);
   const machines = targets.map(({ key, ...target }) => ({ ...target, ...states[key] }));

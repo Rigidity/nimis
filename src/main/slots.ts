@@ -291,6 +291,7 @@ export class SlotQueue {
           ? `"${w.resource}" is in use${describeHolder(holder)}`
           : short
             ? "waiting for memory"
+            : limit === null || this.held.size < limit ? ""
             : !showCounts ? "waiting for capacity"
             : `${this.held.size} of ${limit} slot${limit === 1 ? "" : "s"} in use`;
         return {

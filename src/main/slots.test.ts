@@ -482,6 +482,7 @@ it("drains and skips paused and resource-blocked jobs even after moving them fir
   void t.ask("paused");
   t.queue.move(t.idOf("paused"), t.idOf("hold"));
   t.queue.pause(t.idOf("paused"), true);
+  expect(t.queue.state().waiting.map(w => w.reason)).toEqual(["Paused; Draining", "Draining", "Draining", "Draining"]);
   expect(t.queue.state().held).toHaveLength(0);
   t.queue.draining = false;
   t.queue.pump();
