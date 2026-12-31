@@ -463,3 +463,7 @@ export function withPairedThreads(api: NimisApi): NimisApi {
     },
   };
 }
+
+export function controlBuildThere(trustId: string, change: import("@shared/buildQueue").BuildAction) {
+  return act(pairedRef(pairedId(trustId, "slots"))!, "controlBuild", [change]);
+}

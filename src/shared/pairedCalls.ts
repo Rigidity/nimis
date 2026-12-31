@@ -90,6 +90,8 @@ export const PAIRED_CALLS = {
   listTemplates: "read none",
   // Only COMPUTER_SETTINGS.
   getSettings: "read none",
+  buildQueue: "view none",
+  controlBuild: "act none",
   getUsage: "read none",
 
   // What it changed.

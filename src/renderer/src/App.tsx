@@ -41,6 +41,7 @@ import { isMac, shortcutFor, shortcutLabel } from "./shortcuts";
 import { issuePrompt } from "@shared/issues";
 import { ActivitySummary } from "./ActivitySummary";
 import { afterDeletion, projectBeside, reopened, START } from "./startView";
+import { BuildProvider, BuildIndicator } from "./BuildQueue";
 import { DashboardButton, DashboardRow } from "./dashboard/DashboardButton";
 import { linkedQuestions } from "./dashboard/LinkedQuestions";
 import { DashboardPage } from "./dashboard/DashboardPage";
@@ -454,6 +455,7 @@ export function App() {
     <>
       {/* On a phone the strip is over the sidebar, whose first row is the dashboard's. */}
       {!narrow && remoteApp && <DashboardButton needs={needs} current={atDashboard} onOpen={openDashboard} />}
+      <BuildIndicator />
       {!narrow && <ComputerStats />}
       {activitySummary}
       <UsageMeter usage={usage} accounts={settings?.accounts} stopPercent={settings?.usageStopPercent ?? null} onOpenHistory={(provider) => setView({ kind: "usage-history", provider })} />
@@ -462,6 +464,7 @@ export function App() {
 
   return (
     <div className="flex h-full">
+      <BuildProvider peers={peers} onVisit={(id, trustId) => trustId ? setView({ kind: "peer", id, trustId, from: "dashboard" }) : openFromDashboard(id)}>
       <EditLengths.Provider value={editLengths}>
       <HideDefault.Provider value={settings?.hideFromComputers ?? false}>
       <QuestionDefaults.Provider value={settings?.questionModes ?? DEFAULT_QUESTION_MODES}>
@@ -622,6 +625,7 @@ export function App() {
             <Button variant="ghost" size="sm" onClick={goBack}>
               <ChevronLeft /> {back.label}
             </Button>
+            <BuildIndicator />
             {view.kind === "dashboard" ? (
               <div className="ml-auto flex flex-wrap items-center justify-end gap-x-2">
                 <ComputerStats />
@@ -836,6 +840,7 @@ export function App() {
       </QuestionDefaults.Provider>
       </HideDefault.Provider>
       </EditLengths.Provider>
+      </BuildProvider>
     </div>
   );
 }

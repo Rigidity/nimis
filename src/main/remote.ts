@@ -221,6 +221,8 @@ export const REMOTE_CALLS: { [K in ApiCall]: boolean | "id" | "home" | "queued" 
   navigateBrowser: "id",
   closeBrowser: "id",
   placeBrowser: false,
+  buildQueue: true,
+  controlBuild: true,
   getUsage: true,
   respondDecision: true,
   listPrAssignments: true,

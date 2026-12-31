@@ -541,6 +541,26 @@ describe.each(["claude", "codex"] as const)("a slot's run (%s)", (provider) => {
     t.backend["onAgentEvent"](t.a, { type: "record", event: { kind: "turn-end", ok: true, durationMs: 0, turns: 1, sessionCostUsd: 0, answers } });
   };
 
+  it("stops just the displayed command and keeps releasing a reservation separate", async () => {
+    const t = await holding();
+    t.command("build");
+    t.background("build");
+    const { slotId } = t;
+    const taskId = provider === "codex" ? "codex-build" : "task-build";
+    const stop = vi.spyOn(t.runners[0], "stopTask").mockResolvedValue(undefined);
+    const change = { action: "stop", slotId, taskId, toolId: "build" };
+    expect(t.backend.buildQueue().held[0].commands).toMatchObject([{ command: "npm test", taskId }]);
+    await expect(t.backend.controlBuild({ ...change, toolId: "other" })).rejects.toThrow(/changed/);
+    expect(stop).not.toHaveBeenCalled();
+    await t.backend.controlBuild(change);
+    expect(stop).toHaveBeenCalledWith(taskId, expect.any(Function));
+    expect(t.held()).toEqual([t.a]);
+    await t.backend.controlBuild({ action: "release", slotId });
+    expect(stop).toHaveBeenCalledTimes(1);
+    expect(t.held()).toEqual([t.b]);
+    await expect(t.backend.controlBuild(change)).rejects.toThrow(/changed/);
+  });
+
   it("frees it when it ends, however long it took, and not before", async () => {
     const t = await holding();
     await pass(60_000);

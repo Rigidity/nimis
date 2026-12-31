@@ -4,7 +4,7 @@ import { PAIRED_CALLS, PAIRED_CALLS_FEATURE, PAIRED_CHUNK_BYTES, pairedRule } fr
 import type { BackendEvent, NimisApi, StoredEvent, Thread } from "@shared/types";
 import { DraftStore, threadDraftKey } from "./drafts";
 import { type PendingFile, pendingUploads, sendWithUploads, uploadsFor } from "./attachmentFiles";
-import { fetchThere, machineOf, pairedSession, setPairedPeers, startKey, takesCalls, unsure, withPairedThreads } from "./pairedApi";
+import { controlBuildThere, fetchThere, machineOf, pairedSession, setPairedPeers, startKey, takesCalls, unsure, withPairedThreads } from "./pairedApi";
 import { ownId, pairedId, pairedPart, pairedRef, pairedThread } from "./pairedId";
 import { restoredWindow, windowAfterGrowth } from "./timelineWindow";
 import { timelineSync } from "./mergeEvents";
@@ -697,4 +697,13 @@ it("keeps drafts for linked threads while their computer is linked", () => {
   expect(store.get(threadDraftKey(ID))).toBe("kept");
   store.pruneUnlinked(new Set(["other"]));
   expect(store.get(threadDraftKey(ID))).toBe("");
+});
+
+it("routes queue controls to the owning computer and never falls back locally", async () => {
+  const change = { action: "drain", enabled: true } as const;
+  await controlBuildThere("trust", change);
+  expect(asked).toMatchObject([{ kind: "call", call: "controlBuild", id: "slots", args: [change] }]);
+  setPairedPeers([]);
+  await expect(controlBuildThere("trust", change)).rejects.toThrow(/offline/);
+  expect(ran()).toEqual([]);
 });

@@ -84,6 +84,13 @@ it("uses the current linked grant through Remote access, including for an alread
   const peer = first.peers![0];
   const target = { op: "thread", device: peer.device, trustId: peer.trustId, grant: peer.directory!.grant };
   const read = { ...target, request: { kind: "read", id, after: 0 } };
+  const capacity = { action: "capacity", limit: 2 };
+  expect((await call(phone, "controlBuild", [capacity], cookie)).ok).toBe(true);
+  expect(await (await call(phone, "buildQueue", [], cookie)).json()).toMatchObject({ limit: 2 });
+  const build = { ...target, request: { kind: "call", id: "slots", operation: operationId(), call: "controlBuild", args: [{ ...capacity, limit: 3 }] } };
+  expect((await result(build)).outcome?.state).toBe("done");
+  expect(b.backend.buildQueue().limit).toBe(3);
+  expect(a.backend.buildQueue().limit).toBe(2);
   expect((await call(phone, "desktop", [read])).ok).toBe(false);
   const next = await state(heldDirectories(first));
   expect(next.peers![0].directory).toBeUndefined();
@@ -99,6 +106,8 @@ it("uses the current linked grant through Remote access, including for an alread
   expect((await ask(read)).ok).toBe(false);
   const view = (await state()).peers![0].directory!;
   expect(view.control).toBe(false);
+  await expect(ask({ ...build, grant: view.grant, request: { ...build.request, operation: operationId() } })).resolves.toMatchObject({ ok: false });
+  expect((await ask({ ...build, request: { ...build.request, operation: operationId() } })).ok).toBe(false);
   expect((await ask({ ...read, grant: view.grant })).ok).toBe(true);
   expect((await ask({ ...send, grant: view.grant, request: { ...send.request, operation: operationId() } })).ok).toBe(false);
   await share("off");
@@ -747,4 +756,38 @@ it("takes as much as each call does, or a parameter added later would be refused
   // Checked by the compiler. A new thread's project comes in its input, and what else a new session takes is for assistants' own pages.
   const uneven: Record<Uneven, true> = { createThread: true, startNewSession: true };
   expect(uneven).toBeTruthy();
+});
+
+it("keeps build actions on the destination and out of hidden requests", async () => {
+  const { b, fetch, act, send, start } = await linked();
+  const hidden = await start({ hideFromComputers: true });
+  const id = await start();
+  const other = await start();
+  const change = (action: unknown) => act("slots", "controlBuild", action);
+  await change({ action: "capacity", limit: 1 });
+  const { slotId: secret } = await b.backend.requestSlot(hidden, "private build", "port");
+  const first = b.backend.requestSlot(id, "first", "port");
+  const second = b.backend.requestSlot(other, "second", null).catch(() => null);
+  const [one, two] = b.backend.buildQueue().waiting.map(r => r.slotId);
+  const shown = await fetch("slots", "buildQueue");
+  expect(shown).toMatchObject({ held: [], waiting: [{ position: 1, reason: '"port" is in use' }, { position: 2 }] });
+  for (const value of [secret, hidden, "private build"]) expect(JSON.stringify(shown)).not.toContain(value);
+  await expect(send("slots", "controlBuild", [{ action: "release", slotId: secret }])).rejects.toThrow(/changed/);
+  await expect(send("slots", "controlBuild", [{ action: "capacity", limit: 0 }])).rejects.toThrow();
+  await change({ action: "move", slotId: two, target: one });
+  expect(b.backend.buildQueue().waiting[0].slotId).toBe(two);
+  await change({ action: "next", slotId: one });
+  await change({ action: "pause", slotId: one, enabled: true });
+  await change({ action: "boost", slotId: one, enabled: true });
+  expect(b.backend.buildQueue().waiting[0]).toMatchObject({ slotId: one, paused: true, boostedUntil: expect.any(Number) });
+  await change({ action: "withdraw", slotId: two });
+  expect(await second).toBeNull();
+  await change({ action: "drain", enabled: true });
+  await b.backend.controlBuild({ action: "release", slotId: secret });
+  await change({ action: "pause", slotId: one, enabled: false });
+  expect(b.backend.buildQueue().held).toHaveLength(0);
+  await change({ action: "drain", enabled: false });
+  expect((await first).granted).toBe(true);
+  await expect(change({ action: "withdraw", slotId: one })).rejects.toThrow(/changed/);
+  await change({ action: "release", slotId: one });
 });

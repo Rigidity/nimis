@@ -1,3 +1,4 @@
+import { BuildPosition } from "./BuildQueue";
 import { operationId } from "@/operationId";
 import { ThreadPin } from "./ThreadPin";
 import { ASSISTANT_ORDER, organize, threadPinKey, useLayout } from "./sidebarLayout";
@@ -277,6 +278,7 @@ function SidebarThreadRow(props: {
             <span className={cn("flex h-5.5 w-full min-w-0 items-center gap-2.5", props.pinned !== undefined && "pr-6")}>
               {props.icon}
               <ThreadTitle thread={thread} titling={props.titling} className={cn("min-w-0 flex-1", props.attention && "font-medium")} />
+              <BuildPosition id={thread.id} computer={props.computer} />
               {recentRow && counts && <span className="shrink-0 @[260px]:hidden">{counts}</span>}
             </span>
             <span className={cn("flex h-4.5 w-full min-w-0 items-center gap-2 pl-5.5", recentRow && "gap-1", action && !trailing && "pr-5")}>

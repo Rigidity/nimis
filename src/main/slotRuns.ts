@@ -46,7 +46,7 @@ interface Holder {
   /** The tasks already running when it got the slot. */
   before: ReadonlySet<string>;
   /** The commands it started since that still run, by call. */
-  running: Map<string, { since: number; shell: boolean; background: boolean; ms?: number }>;
+  running: Map<string, { since: number; command: string; output?: string; shell: boolean; background: boolean; ms?: number }>;
   /** Whether one that ended lasted long enough to be what the slot was for, or the sub-agent has ended. */
   used: boolean;
 }
@@ -80,6 +80,12 @@ export class SlotRuns {
     this.notes.set(threadId, (this.notes.get(threadId) ?? []).filter((note) => note.agent !== toldFor(holder)));
   }
 
+  commands(threadId: string, slotId: string) {
+    const holder = this.holders.get(threadId);
+    if (holder?.slotId !== slotId) return [];
+    return [...holder.running].map(([toolId, { command, output }]) => ({ toolId, command, output }));
+  }
+
   /** Whether anything started with the thread's slot still runs, for which the slot outlasts the turn. */
   goesOn(threadId: string): boolean {
     const holder = this.holders.get(threadId);
@@ -97,12 +103,16 @@ export class SlotRuns {
     if (!holder) return;
     const tasks = this.tasksOf(threadId);
     if (record.kind === "reply" && record.agent === holder.agent) {
-      for (const b of record.blocks) if (b.type === "tool" && RUNS_COMMANDS.test(b.name)) holder.running.set(b.id, { since: this.now(), shell: SHELL.test(b.name), background: false });
+      for (const b of record.blocks) if (b.type === "tool" && RUNS_COMMANDS.test(b.name)) {
+        const command = (b.input as { command?: unknown } | null)?.command;
+        holder.running.set(b.id, { since: this.now(), command: typeof command === "string" ? command : b.name, shell: SHELL.test(b.name), background: false });
+      }
     } else if (record.kind === "tool-results") {
       // A Monitor's or another server's call may go on as a task. For a shell command the tasks don't tell:
       // Codex still lists one there when its result says it ended. Claude Code's hook does (see returned).
-      for (const { toolId } of record.results) {
+      for (const { toolId, text } of record.results) {
         const command = holder.running.get(toolId);
+        if (command && text) command.output = text.slice(-2000);
         if (!command || (command.shell ? command.background : [...tasks.values()].some((t) => t.toolUseId === toolId))) continue;
         // One the hook didn't tell of never ran: it was denied, say.
         this.end(holder, toolId, command.shell && holder.hooked ? 0 : command.ms);
