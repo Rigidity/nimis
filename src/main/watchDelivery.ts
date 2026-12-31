@@ -2,6 +2,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { isBusy, replyText, type Thread, type ThreadLink } from "@shared/types";
 import { compactReports, frameWatchNote, watchNoteLines } from "@shared/watchNote";
 import { isGithubUpdate, parseWatchLine, type WorkerUpdate } from "@shared/watchUpdate";
+import type { CheckWatch } from "./checkWatches";
 import type { Approvals } from "./approvals";
 import type { Store, StoredQueuedMessage, ThreadWatch } from "./db";
 import type { Desktops } from "./desktops";
@@ -20,7 +21,8 @@ export interface WatchItem {
   line: string;
   urgent: boolean;
   seq?: number;
-  /** What became of checks the thread itself watched (see checkWatches.ts): final, so it's never rechecked. */
+  cancelledRollup?: boolean;
+  cancellation?: CheckWatch;
   checks?: true;
 }
 
@@ -383,8 +385,8 @@ export class WatchDelivery {
     }
     for (const [watcher, rows] of deliver) {
       try {
-        this.deliverWatchNews(watcher, rows.map(({ event, source, key, line, urgent, seq, status, update, legacyGoal, checks }) =>
-          ({ event, source, key, line, urgent, seq, status, update, legacyGoal, checks })));
+        this.deliverWatchNews(watcher, rows.map(({ event, source, key, line, urgent, seq, status, update, legacyGoal, checks, cancellation, cancelledRollup }) =>
+          ({ event, source, key, line, urgent, seq, status, update, legacyGoal, checks, cancellation, cancelledRollup })));
       } catch {
         keep.push(...rows);
       }
@@ -434,6 +436,33 @@ export class WatchDelivery {
       this.store.dequeue(item.id);
       this.host.forgetQueuedItem(item);
     }
+  }
+
+  queuedCancellations(): CheckWatch[] {
+    return [...this.heldNews, ...[...this.queuedWatches.values()].flatMap(note => note.reports ?? [])]
+      .flatMap(row => row.cancellation ? [row.cancellation] : []);
+  }
+
+  withdrawCancellations(matches: (row: WatchItem) => boolean): boolean {
+    const held = this.heldNews.filter(row => row.editorRow || !matches(row));
+    let changed = held.length !== this.heldNews.length;
+    if (changed) this.saveHeld(held);
+    for (const [id, note] of this.queuedWatches) {
+      if (!note.reports?.some(matches)) continue;
+      const item = this.store.getQueued(id);
+      if (!item || this.host.sending(item.threadId) === id || item.attachments.length || note.hash !== watchDigest(item.text)) continue;
+      const omit = new Set(note.omit);
+      note.reports.forEach((row, i) => { if (matches(row)) omit.add(i); });
+      if (omit.size === (note.omit?.length ?? 0)) continue;
+      note.omit = [...omit];
+      if (this.host.editing(id)) this.saveQueuedWatches();
+      else {
+        this.releaseWatchNote(item, note);
+        this.host.emitQueue(item.threadId);
+      }
+      changed = true;
+    }
+    return changed;
   }
 
   /** Drop only the affected rows from mixed batches. A worker's final outcome

@@ -9,7 +9,14 @@ export { NIMIS_NOTE } from "@shared/watchNote";
 export { prActivityMessage, reviewPushMessage, type PrActivity } from "@shared/notices";
 
 /** Whether a status's failed checks are ready to tell: they failed, and nothing is still running. */
-const settledFailures = (s: PrStatus) => s.running === 0 && s.failed.length > 0;
+const settledFailures = (s: PrStatus) => s.running === 0 && s.failed.length > 0 && (s.checks !== "pending" || s.failed.some(c => !c.cancelled));
+
+export function reportableFailures(s: PrStatus) {
+  const failures = s.failed.filter(c => !c.cancelled);
+  return failures.length ? failures : s.failed;
+}
+
+const checkKey = (c: PrStatus["failed"][number]) => JSON.stringify([c.name, !!c.cancelled]);
 
 /**
  * What's new between two statuses of the same PR, or null if nothing worth telling the thread. The
@@ -20,8 +27,8 @@ const settledFailures = (s: PrStatus) => s.running === 0 && s.failed.length > 0;
  */
 export function prActivity(before: PrStatus | null, after: PrStatus | null): PrActivity | null {
   if (!before || !after) return null;
-  const told = settledFailures(before) && after.head === before.head ? new Set(before.failed.map((c) => c.name)) : new Set<string>();
-  const failed = settledFailures(after) ? after.failed.filter((c) => !told.has(c.name)) : [];
+  const told = settledFailures(before) && after.head === before.head ? new Set(reportableFailures(before).map(checkKey)) : new Set<string>();
+  const failed = settledFailures(after) ? reportableFailures(after).filter((c) => !told.has(checkKey(c))) : [];
   const newThreads = Math.max(0, after.unresolved - before.unresolved);
   const changesRequested = after.review === "changes-requested" && before.review !== "changes-requested";
   return failed.length || newThreads || changesRequested ? { failed, newThreads, changesRequested, conflicts: false } : null;
@@ -38,7 +45,7 @@ export function withKnownConflicts(before: PrStatus | null | undefined, after: P
 /** Ignore ordering, URLs and log excerpts that can change between looks. */
 function ciResult(status: PrStatus): string | undefined {
   if (status.running || !status.checks || status.checks === "pending") return undefined;
-  return JSON.stringify([status.checks, status.failed.map((check) => check.name).sort()]);
+  return JSON.stringify([status.checks, reportableFailures(status).map(c => c.cancelled ? [c.name] : c.name).sort()]);
 }
 
 /** Persist the last outcome through a pending interval, never across commits. */

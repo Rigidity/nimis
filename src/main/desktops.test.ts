@@ -3067,17 +3067,19 @@ it("brings PR news from the owning Mac to watchers here, held while either threa
   expect(JSON.parse((await call("current_thread", {})).text)).not.toHaveProperty("watchingPaired");
 
   expect(await call("watch_thread", { threadId: worker.id, events: ["pr-ci"] })).toEqual({ error: false, text: "Watching it for: pr-ci." });
-  // News waits while the watcher is snoozed, and is sent once it wakes.
+  // While the watcher sleeps, a push replaces a cancelled run. Only the next failure is news.
   a.store.updateThread(lead.id, { snoozedUntil: Date.now() + 60_000 });
-  await change({ checks: "failing", running: 0 });
+  const cancelled = { name: "test", cancelled: true, url: null, summary: null };
+  await change({ checks: "failing", running: 0, failed: [cancelled] });
+  await change({ head: "replacement", checks: "failing", running: 0, failed: [cancelled, { name: "lint", url: null, summary: null }] });
   expect(news()).toEqual([]);
   await x.poll();
   a.store.updateThread(lead.id, { snoozedUntil: null });
   await x.poll();
-  expect(news()).toEqual([expect.stringContaining("CI rollup failing")]);
+  expect(news()).toEqual([expect.stringContaining("at replacement — CI rollup failing (1 failed)")]);
   // And while the watched thread is.
   b.store.updateThread(worker.id, { snoozedUntil: Date.now() + 60_000 });
-  await change({ checks: "passing" });
+  await change({ head: "a", checks: "passing", failed: [] });
   expect(news()).toHaveLength(1);
   b.store.updateThread(worker.id, { snoozedUntil: null });
   await x.poll();

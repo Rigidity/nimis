@@ -37,6 +37,8 @@ For a GitHub stack, the agent merges the requested PRs together in one operation
 
 If the agent ends a turn to wait for checks, look in **Stuck** for **Merge unconfirmed**. You don’t need to send **Ship** again after a rebase or a new ready note. Open the original thread to check progress, cancel or ask the agent to continue if it stopped. PRs added to the stack later need a separate request.
 
+When checks fail, Nimis reports the failures and leaves out cancelled jobs. If a newer push replaces a cancelled run on a watched PR, routine check watches follow the new commit without waking the agent. You still hear about cancellations on the current commit, when the replacement is uncertain, or when you ask to track a specific commit. This also works on linked desktops. Open the run in GitHub for the full job history.
+
 Choose **Settle** to move a thread out of the active list. Nimis normally settles a thread after its PR merges. If the thread is watching checks, it can settle after the checks pass and it finishes reporting back.
 
 An assistant can also confirm that a delegated investigation, local task or one-time review is complete. The reviewed PR can stay open. This works on linked computers too. To keep a thread active, turn off **Settle when PRs are done** in its menu, even for tasks without a PR. You can reopen a settled thread before cleanup.

@@ -12,6 +12,7 @@ import type { Thread, ThreadLink } from "@shared/types";
 import { toolLabel, toolSummary } from "@shared/tools";
 export { addToWatchNote, watchNote } from "@shared/watchNote";
 import { WAITS_ON_DASHBOARD } from "./dashboardText";
+import { reportableFailures } from "./prActivity";
 import { truncate } from "./titler";
 
 export const ASSISTANT_UNWATCHED = "Other threads can't watch the assistant.";
@@ -95,14 +96,17 @@ export function watchReport(thread: WatchThread, news: WatchNews, project?: stri
     const pr = prs.find((link) => link.ref === news.ref)?.pr;
     if (pr?.head !== news.head) return;
     if (news.kind === "pr-ci" && (pr.running || !pr.checks || pr.checks === "pending")) return;
+    const failures = reportableFailures(pr);
     const detail = news.kind === "pr-ci"
-      ? `CI rollup ${pr.checks}${pr.failed.length ? ` (${pr.failed.length} failed)` : ""}`
+      ? `CI rollup ${pr.checks}${failures.length ? ` (${failures.length} failed)` : ""}`
       : `Review decision ${pr.review ?? "none"}, ${pr.unresolved} unresolved`;
-    return report(`: its PR ${news.ref} at ${news.head} — ${detail}.`, {
+    const cancelledRollup = news.kind === "pr-ci" && !pr.incompleteChecks && failures.length > 0 && failures.every(c => c.cancelled);
+    const result = report(`: its PR ${news.ref} at ${news.head} — ${detail}.`, {
       status: detail, rollup: { ref: news.ref, head: news.head, kind: news.kind === "pr-ci" ? "ci" : "review" },
       warning: news.kind === "pr-ci" ? pr.checks === "failing" || pr.failed.length > 0
         : pr.review === "changes-requested" || pr.unresolved > 0,
     });
+    return { ...result, cancelledRollup };
   }
   if (news.kind === "pr") {
     const pr = prs.find((link) => link.ref.toLowerCase() === news.ref.toLowerCase());

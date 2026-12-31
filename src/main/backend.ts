@@ -1406,6 +1406,8 @@ export class Backend {
       lookUp: (query, cwd) => this.githubAsker.lookUp((signal) => github.query(query, cwd, signal)),
       ready: (id) => this.eligibleWatcher(id)?.snoozedUntil === null,
       abandon: (id) => this.settling.clear(id),
+      queued: () => this.watchDelivery.queuedCancellations(),
+      withdraw: watch => this.watchDelivery.withdrawCancellations(row => row.cancellation === watch),
       deliver: (id, items) => {
         this.watchDelivery.deliverWatchNews(id, items);
         // A queued report can be edited or withdrawn without ever being read.

@@ -1349,12 +1349,12 @@ function report(watch: CheckWatch, how: Outcome, commit?: CommitChecks | null): 
     + (list.length > MAX_NAMES ? ` and ${list.length - MAX_NAMES} more` : "");
   const failed = commit?.failed.length ? ` Failed: ${names(commit.failed)}.` : "";
   const cancelled = commit?.cancelled.length ? ` Cancelled: ${names(commit.cancelled)}.` : "";
-  const more = commit?.more ? " Nimis read only the first 100 checks, so others may have failed or still be running." : "";
+  const more = commit?.uncertain ? " GitHub returned incomplete check details." : commit?.more ? " Nimis read only the first 100 checks, so others may have failed or still be running." : "";
   const moved = watch.first ? ` The branch has moved on from ${watch.first}.` : "";
   const said = {
     passed: `Checks passed on ${place}.`,
-    failed: `Checks failed on ${place}.${failed}${cancelled}${more}`,
-    cancelled: `Checks on ${place} were cancelled, not failed.${cancelled}${isCommit(watch) ? " A newer push often does that." : ""}`,
+    failed: `Checks failed on ${place}.${failed || cancelled}${more}`,
+    cancelled: `Checks on ${place} were cancelled, not failed.${cancelled}`,
     gone: `${label(watch)} is gone from GitHub, last seen at ${watch.head}.`,
     missing: `No checks appeared on ${place} within 15 minutes.`,
     unfinished: `Nimis didn't see the checks on ${place} finish in 3 hours of watching.${commit ? "" : " GitHub couldn't be reached at the last look."}${failed}${more}`,
@@ -2685,7 +2685,7 @@ Replace a thread's watched events, or watch a branch's or commit's checks. Paire
 
 - `threadId` — The thread's id, from list_threads or current_thread.
 - `events` — Replacement events: "finished" (it finished its turn (and any background work, except a command still running minutes later), with a short preview (get_thread for the report)), "failed" (its turn failed), "stopped" (its turn was stopped partway (by the user or another thread)), "needs-input" (it waits for a tool approval or an answer to a question), "pr-ci" (CI settled on a linked PR head or its outcome changed (rollup only, never proof of required checks)), "pr-review" (a linked PR's review decision changed or unresolved thread count increased or cleared), "pr" (a PR it's implementing was merged or closed, started to conflict, or delegated follow-up stalled).
-- `checks` — Instead of a thread, a branch or commit SHA, such as main after a merge, or owner/repo@either. Sends one update when its checks settle, never appear or run past 3 hours. Follows a branch to newer heads.
+- `checks` — Instead of a thread, a branch or commit SHA, such as main after a merge, or owner/repo@either. Sends one update when its checks settle, never appear or run past 3 hours. Follows a branch to newer heads. On cancellation, routine SHA watches follow a confirmed replacement PR head. Set userRequested only if the user asked to track that exact SHA.
 - `verbosePr` — Limit selected pr-ci and pr-review reports to one linked owner/repo#number. Preserve existing choices when replacing watches.
 - `maxTurns` — Paid turn budget for a new followPr assignment. Replacing a watch does not refill it.
 - `followPr` — Delegate up to maxTurns (default three) paid CI/review turns to your implementing child for one assigned open linked owner/repo#number. Conflicts run separately. Requires finished, failed, stopped, needs-input and pr. Omit to revoke. Survives restart with its remaining budget. New instructions cancel it. Verify each revision independently.

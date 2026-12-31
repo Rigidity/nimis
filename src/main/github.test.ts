@@ -68,6 +68,18 @@ describe("a commit's checks", () => {
     expect(query).toContain("checkSuites(first: 100) { pageInfo { hasNextPage } nodes { status workflowRun { __typename } } }");
   });
 
+  it("associates only a unique open PR at this SHA in this repository", () => {
+    const pr = { number: 2, headRefOid: "abcdef", repository: { nameWithOwner: "A/B" }, state: "OPEN" };
+    const pull = (...nodes: object[]) => parseAnswer(q, JSON.stringify({ data: { repository: {
+      c1: { oid: "abcdef", associatedPullRequests: { nodes } },
+    } } })).commits!.abc?.pull;
+    expect(pull(pr)).toBe(2);
+    expect(pull(pr, { ...pr, number: 3 })).toBeUndefined();
+    expect(pull({ ...pr, state: "MERGED" })).toBeUndefined();
+    expect(pull({ ...pr, headRefOid: "def" })).toBeUndefined();
+    expect(pull({ ...pr, repository: { nameWithOwner: "other/b" } })).toBeUndefined();
+  });
+
   it("waits even without a rollup and only passes once all workflow suites are accounted for", () => {
     const readSuites = (status: string, hasNextPage: boolean, success: boolean) => {
       const checkSuites = { pageInfo: { hasNextPage }, nodes: [{ status, workflowRun: { __typename: "WorkflowRun" } }] };

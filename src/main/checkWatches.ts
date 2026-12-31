@@ -23,7 +23,10 @@ const MAX_NAMES = 10;
 const KEY = "checkWatches.v1";
 const BRANCH = "refs/heads/";
 
-interface CheckWatch {
+export interface CheckWatch {
+  /** Set only for routine SHA watches registered on a unique open PR head. */
+  pull?: number;
+  exact?: boolean;
   owner: string;
   repo: string;
   /** What GitHub is asked for: "refs/heads/main", or a commit's whole SHA. */
@@ -52,6 +55,8 @@ export interface CheckWatchesHost {
   ready(id: string): boolean;
   /** A cancelled or inconclusive watch cannot finish pending PR work. */
   abandon(id: string): void;
+  queued(): CheckWatch[];
+  withdraw(watch: CheckWatch): boolean;
   /** Throws if the thread can't be told now. */
   deliver(id: string, items: WatchItem[]): void;
 }
@@ -66,12 +71,12 @@ function report(watch: CheckWatch, how: Outcome, commit?: CommitChecks | null): 
     + (list.length > MAX_NAMES ? ` and ${list.length - MAX_NAMES} more` : "");
   const failed = commit?.failed.length ? ` Failed: ${names(commit.failed)}.` : "";
   const cancelled = commit?.cancelled.length ? ` Cancelled: ${names(commit.cancelled)}.` : "";
-  const more = commit?.more ? " Nimis read only the first 100 checks, so others may have failed or still be running." : "";
+  const more = commit?.uncertain ? " GitHub returned incomplete check details." : commit?.more ? " Nimis read only the first 100 checks, so others may have failed or still be running." : "";
   const moved = watch.first ? ` The branch has moved on from ${watch.first}.` : "";
   const said = {
     passed: `Checks passed on ${place}.`,
-    failed: `Checks failed on ${place}.${failed}${cancelled}${more}`,
-    cancelled: `Checks on ${place} were cancelled, not failed.${cancelled}${isCommit(watch) ? " A newer push often does that." : ""}`,
+    failed: `Checks failed on ${place}.${failed || cancelled}${more}`,
+    cancelled: `Checks on ${place} were cancelled, not failed.${cancelled}`,
     gone: `${label(watch)} is gone from GitHub, last seen at ${watch.head}.`,
     missing: `No checks appeared on ${place} within 15 minutes.`,
     unfinished: `Nimis didn't see the checks on ${place} finish in 3 hours of watching.${commit ? "" : " GitHub couldn't be reached at the last look."}${failed}${more}`,
@@ -94,7 +99,7 @@ function ending(commit: CommitChecks | null): Ending | null {
   if (commit.running || (commit.checks !== "passing" && commit.checks !== "failing")) return null;
   if (commit.checks === "passing") return "passed";
   // Among checks that weren't read, one may have failed.
-  return commit.cancelled.length && !commit.failed.length && !commit.more ? "cancelled" : "failed";
+  return commit.cancelled.length && !commit.failed.length && !commit.more && !commit.uncertain ? "cancelled" : "failed";
 }
 
 /** The checks threads watch. */
@@ -115,11 +120,16 @@ export class CheckWatches {
   }
 
   forgetThread(owner: string): void {
+    if (this.history(owner).length) this.store.setSetting("superseded:" + owner, []);
     if (this.watches.some((w) => w.owner === owner)) this.save(this.watches.filter((w) => w.owner !== owner));
   }
 
+  history(owner: string) {
+    return this.store.getValue<{ checks: string; head: string; replacement: string; at: number }[]>("superseded:" + owner) ?? [];
+  }
+
   /** Watches `target`'s checks for the thread, in place of an earlier watch of the same, and returns what to tell its agent. */
-  async watch(owner: string, target: string, signal?: AbortSignal): Promise<string> {
+  async watch(owner: string, target: string, signal?: AbortSignal, exact = false): Promise<string> {
     const { repo, ref } = parseTarget(target, await this.host.defaultRepo(owner));
     // A branch's name can look like a SHA.
     const expressions = /^[0-9a-f]{7,40}$/i.test(ref) ? [BRANCH + ref, ref] : [BRANCH + ref];
@@ -136,14 +146,17 @@ export class CheckWatches {
     if (!this.store.getThread(owner)) throw new Error("Thread unavailable.");
     const now = this.host.now();
     const how = ending(found);
+    const prior = this.watches.find(w => w.owner === owner && w.repo.toLowerCase() === repo.toLowerCase() && isCommit(w) && w.head === found.oid);
+    const pinned = !expression.startsWith(BRANCH) && (exact || prior?.exact);
     const watch: CheckWatch = {
+      ...(!expression.startsWith(BRANCH) && (pinned ? { exact: true } : { pull: found.pull })),
       owner, repo, expression: expression.startsWith(BRANCH) ? expression : found.oid, head: found.oid, waited: 0, waitedBefore: 0, lookedAt: now,
       ...(how && { ended: { how, at: now } }),
     };
     const others = this.watches.filter((w) => w.owner !== owner || w.repo.toLowerCase() !== repo.toLowerCase() || w.expression !== watch.expression);
     if (others.filter((w) => w.owner === owner).length >= MAX_WATCHES) throw new Error(`You can watch the checks of at most ${MAX_WATCHES} branches and commits. Use unwatch_thread first.`);
     this.save([...others, watch]);
-    return `Watching the checks on ${label(watch)}${isCommit(watch) ? "" : `, now at ${watch.head}`}. You'll get one update.`;
+    return `Watching the checks on ${label(watch)}${isCommit(watch) ? "" : `, now at ${watch.head}`}. You'll get one update.${watch.pull ? " If cancelled after another push, tracking continues on PR #" + watch.pull + "." : ""}`;
   }
 
   /** Stops the thread watching `target`'s checks; whether it was. */
@@ -159,7 +172,18 @@ export class CheckWatches {
 
   /** The watches to ask GitHub about now. */
   due(): readonly CheckWatch[] {
-    return this.watches.filter(({ owner }) => this.host.ready(owner));
+    return [...this.watches, ...this.host.queued()].filter(({ owner }) => this.host.ready(owner));
+  }
+
+  private follow(watch: CheckWatch, head: string) {
+    const { owner, repo } = watch;
+    const entry = { checks: label(watch), head: watch.head, replacement: head, at: this.host.now() };
+    this.store.setSetting("superseded:" + owner, [entry, ...this.history(owner)].slice(0, 10));
+    this.watches = this.watches.filter(w => w !== watch);
+    const expression = isCommit(watch) ? head : watch.expression;
+    if (this.watches.some(w => w.owner === owner && w.repo.toLowerCase() === repo.toLowerCase() && w.expression === expression)) return;
+    this.watches.push({ ...watch, head, expression, first: isCommit(watch) ? undefined : watch.first ?? watch.head,
+      waited: 0, waitedBefore: 0, lookedAt: entry.at, ended: undefined });
   }
 
   /** Takes in what GitHub answered (by lowercase repository) about the watches that were `due` when it was asked. */
@@ -169,12 +193,29 @@ export class CheckWatches {
     const over = new Map<string, { watch: CheckWatch; item: WatchItem }[]>();
     // One cancelled or replaced meanwhile isn't there any more.
     for (const watch of due) {
-      if (!this.watches.includes(watch) || !this.host.ready(watch.owner)) continue;
-      const commit = answers.get(watch.repo.toLowerCase())?.commits?.[watch.expression];
+      if (!this.host.ready(watch.owner)) continue;
+      const active = this.watches.includes(watch);
+      const answer = answers.get(watch.repo.toLowerCase());
+      const commit = answer?.commits?.[watch.expression];
+      const replacement = watch.pull ? answer?.items[watch.pull]?.pr?.head : !isCommit(watch) ? commit?.oid : null;
+      // Only a previously queued cancellation can be withdrawn. Ignore stale polls after edits or re-registration.
+      if (!active) {
+        if (!commit) continue;
+        const stillCancelled = ending(commit) === "cancelled";
+        if (stillCancelled && (!replacement || replacement === watch.head)) continue;
+        if (!stillCancelled && !commit.checks && !commit.running) continue;
+        if (this.host.withdraw(watch)) this.follow(watch, stillCancelled && replacement ? replacement : commit.oid);
+        continue;
+      }
       const how = this.look(watch, commit);
+      if (how === "cancelled" && replacement && replacement !== watch.head) {
+        this.follow(watch, replacement);
+        continue;
+      }
       if (!how) continue;
       const line = report(watch, how, commit);
       const item: WatchItem = { checks: true, event: "finished", source: `checks:${label(watch)}`, key: line, line, urgent: how !== "passed" };
+      if (how === "cancelled" && !watch.exact) item.cancellation = watch;
       over.set(watch.owner, [...(over.get(watch.owner) ?? []), { watch, item }]);
     }
     for (const [owner, ended] of over) {

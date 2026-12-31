@@ -143,7 +143,7 @@ export class LinkStatus {
     private links: Pick<ThreadLinks, "linkContext" | "saveLinks">,
     private conflicts: Pick<PrConflicts, "callOverForConflict" | "checkConflict" | "forgetConflict" | "handlesConflict" | "reportedConflict" | "reportUnrepaired" | "revision" | "mustWait">,
     private followUps: Pick<PrFollowUps, "get" | "pauseAll" | "routePrUpdate">,
-    private delivery: Pick<WatchDelivery, "gathers" | "held" | "releaseNews" | "sleeping" | "tellWatchers">,
+    private delivery: Pick<WatchDelivery, "withdrawCancellations" | "gathers" | "held" | "releaseNews" | "sleeping" | "tellWatchers">,
     private settling: Pick<Settling, "aboutToSettle" | "confirmOnWake" | "settleWaiting" | "settlingOnWake">,
     private checkWatches: Pick<CheckWatches, "due" | "observe">,
     private options: LinkStatusOptions,
@@ -410,7 +410,11 @@ export class LinkStatus {
       asked.set(thread.id, { branchRepo });
     }
 
-    for (const { owner, repo, expression } of checkWatches) ask(repo, this.store.getThread(owner)?.cwd ?? "").commits.add(expression);
+    for (const { owner, repo, expression, pull } of checkWatches) {
+      const query = ask(repo, this.store.getThread(owner)?.cwd ?? "");
+      query.commits.add(expression);
+      if (pull) query.numbers.add(pull);
+    }
 
     // A worker may already have settled while its watcher slept. Verify
     // the closure without reopening, polling branches or changing the worker.
@@ -625,6 +629,12 @@ export class LinkStatus {
       this.heldConflictAlerts = alerts;
       this.store.setSetting("heldConflictAlerts", [...alerts]);
     }
+    this.delivery.withdrawCancellations(row => {
+      if (!row.cancelledRollup || !row.status) return false;
+      const ref = parseGitHubRef(row.status.ref);
+      const current = ref && answers.get(ref.repo.toLowerCase())?.items[ref.number]?.pr;
+      return !!current?.head && (current.head !== row.status.head || current.checks === "passing" || (!current.running && current.checks === "failing" && current.failed.some(c => !c.cancelled)));
+    });
     // A merge and the end of a watch can arrive in the same reply. Register
     // the merge while its watch still holds it, before delivering the result.
     this.checkWatches.observe(checkWatches, answers);
