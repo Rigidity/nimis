@@ -40,7 +40,7 @@ describe("buildQuery", () => {
     expect(query).toMatch(/reviewThreads\(last: \d+\)/);
     expect(query).toContain("pageInfo { hasNextPage }");
     expect(query).toContain("on CheckRun { databaseId name");
-    expect(query).toContain("checkSuite { databaseId app { slug } workflowRun { event workflow { databaseId } } }");
+    expect(query).toContain("checkSuite { databaseId conclusion app { slug } workflowRun { runNumber event workflow { databaseId } } }");
     expect(query).toContain("targetUrl createdAt }");
     expect(query).toMatch(/commits\(last: 1\) \{ nodes \{ commit \{ oid statusCheckRollup .* checkSuites\(first: 100\)/);
     expect(query).not.toContain("evil");
@@ -266,6 +266,31 @@ describe("parseAnswer", () => {
       return { checks, failed: failed.map((c) => c.url), running };
     };
     const cancelled = ["build", "test", "linux", "package"].map((name) => run(name, 10, "CANCELLED"));
+
+    it("recognizes a cancelled matrix before expansion only in a later successful run of that workflow", () => {
+      const job = (name: string, n: number, result = "SUCCESS", over = {}) => {
+        const c = run(name, n, result, over);
+        return { ...c, checkSuite: { ...c.checkSuite, conclusion: n === 10 ? "CANCELLED" : "SUCCESS",
+          workflowRun: { ...c.checkSuite.workflowRun, runNumber: n } } };
+      };
+      const template = "Node.js / Test ${{ matrix.settings.target }} - node@${{ matrix.node }}";
+      const old = job(template, 10, "CANCELLED");
+      const expanded = [22, 24].map(n => job("Node.js / Test linux-x64 - node@" + n, 11));
+      const jobs = [old, job("Required", 10, "FAILURE"), ...expanded, job("Required", 11)];
+      expect(read("FAILURE", jobs.reverse())).toEqual({ checks: "passing", failed: [], running: 0 });
+      const linux = job("Node.js / Test linux-x64 - node@${{ matrix.node }}", 10, "CANCELLED");
+      expect(read("FAILURE", [...jobs, linux]).failed).toEqual([old.detailsUrl]);
+      expect(read("FAILURE", [old, expanded[0]]).checks).toBe("failing");
+      expect(read("FAILURE", jobs, true).checks).toBe("failing");
+      for (const extra of [job("other", 10, "CANCELLED"), job(template, 10, "FAILURE"),
+        job(template, 10, "CANCELLED", { workflow: 2 }), job(template, 10, "CANCELLED", { event: "push" }),
+        job(template, 12, "CANCELLED"), job(template.replace(".", "+"), 10, "CANCELLED")]) {
+        expect(read("FAILURE", [...jobs, extra]).failed).toEqual([extra.detailsUrl]);
+      }
+      expect(read("FAILURE", [old, ...expanded.map(c => job(c.name, 9))]).checks).toBe("failing");
+      expect(read("FAILURE", [old, ...expanded, ...expanded.map(c => job(c.name, 10, "CANCELLED"))]).checks).toBe("failing");
+      expect(read("FAILURE", [...jobs, run("waiting", 11, null)]).checks).toBe("pending");
+    });
 
     it("passes when every job in the newer run passed, in either order", () => {
       const nodes = [...cancelled, ...["build", "test", "linux", "package"].map((name) => run(name, 11, "SUCCESS"))];
