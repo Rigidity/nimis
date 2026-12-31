@@ -35,7 +35,7 @@ Pins for local and linked threads stay on the computer or browser where you set 
 
 Press ⌘D on Mac or Ctrl+D on Linux for **Dashboard**. Open **Waiting for you** to answer local questions. For work started on a [linked computer](devices.md), check **Questions from** that computer. Expand permission requests and check the actual command, files and project. Deny anything unexpected. A reply can start another agent turn.
 
-Open a question to see any images beside it or its choices. Select an image to enlarge it without choosing an answer. Previews stay on the computer running the thread and its paired phones. Linked computers show the question text only. A dashboard question uses image attachments, so a path typed into its text stays plain text.
+Open a question to see its images. On phones, previews span the card below the question or choice. Select an image to enlarge it without choosing an answer. Previews stay on the computer running the thread and its paired phones. Linked computers show the question text only. A dashboard question uses image attachments, so a path typed into its text stays plain text.
 
 Codex can attach images its tools return in a new session. Nimis holds those previews in memory for the turn and saves selected ones with the thread, even when automatic gallery saving is off. A resumed or forked session may have only a file path. In that case, attach the image to the message that starts a new turn.
 

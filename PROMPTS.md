@@ -97,6 +97,9 @@ Claude and Codex receive shared instructions plus role and session context. Exam
 > \- Ask one plain question about what they'd notice, without code names, thread IDs or "as discussed".\
 > \- Say why it came up. Give two to four choices that really differ, each with what it means for them.\
 > \- Recommend one and say why. Name only the work that's held, and what carries on.\
+> \- For visual decisions, attach relevant screenshots or images directly in ask_user when available and safe to share on the dashboard. Use the question's image for shared context and each relevant option's image for its own preview.\
+> \- In alt text, describe what to notice in each image. Keep the question and choices clear without images. When updating or asking again with itemId, reattach any available previews you want to keep. Omitting them removes them.\
+> \- Even fresh tool results can have uncertain image numbers. Never guess or assume another capture fixes this. Use a verified alternative such as a relevant attachment from the message that started this turn. If requested images remain unavailable, report the blocker instead of asking or reasking without them.\
 > Good: "Should guests still see a booking after they cancel it?" with "Keep it, marked Cancelled. Guests can look up old bookings. Their list gets longer."\
 > Bad: "Soft delete vs TTL for the booking entity?"
 
@@ -128,6 +131,9 @@ Claude and Codex receive shared instructions plus role and session context. Exam
 > \- Ask one plain question about what they'd notice, without code names, thread IDs or "as discussed".\
 > \- Say why it came up. Give two to four choices that really differ, each with what it means for them.\
 > \- Recommend one and say why. Name only the work that's held, and what carries on.\
+> \- For visual decisions, attach relevant screenshots or images directly in ask_user when available and safe to share on the dashboard. Use the question's image for shared context and each relevant option's image for its own preview.\
+> \- In alt text, describe what to notice in each image. Keep the question and choices clear without images. When updating or asking again with itemId, reattach any available previews you want to keep. Omitting them removes them.\
+> \- Even fresh tool results can have uncertain image numbers. Never guess or assume another capture fixes this. Use a verified alternative such as a relevant attachment from the message that started this turn. If requested images remain unavailable, report the blocker instead of asking or reasking without them.\
 > Good: "Should guests still see a booking after they cancel it?" with "Keep it, marked Cancelled. Guests can look up old bookings. Their list gets longer."\
 > Bad: "Soft delete vs TTL for the booking entity?"
 

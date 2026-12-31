@@ -182,7 +182,7 @@ export function OptionCard({ option, on, id, badges, preview, children }: { opti
     </Label>
   );
   // Keep the zoom button outside the label so inspecting an option never selects it.
-  return preview ? <div className={frame}>{label}{preview}</div> : label;
+  return preview ? <div className={cn(frame, "max-sm:flex-col max-sm:gap-0")}>{label}{preview}</div> : label;
 }
 
 /** What a question call asked, readably, in place of its raw input. */
