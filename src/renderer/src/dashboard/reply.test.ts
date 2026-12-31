@@ -276,7 +276,7 @@ it("follows a slow paired send when the row closes and reopens", async () => {
   const promise = new Promise<"sent">(done => { resolve = done; });
   const paired = { trust: "slow", device: "Studio", send: vi.fn(() => promise) };
   field({ paired });
-  type("Check this");
+  fields.at(-1)!("Check this");
   expect(hasUnsentReply()).toBe(true);
   field({ paired });
   buttons.get("Send")!();
@@ -284,6 +284,7 @@ it("follows a slow paired send when the row closes and reopens", async () => {
   field({ paired });
   buttons.get("Send")!();
   expect(paired.send).toHaveBeenCalledTimes(1);
+  expect(hasUnsentReply()).toBe(true);
   resolve("sent");
   await vi.waitFor(() => expect(field({ paired })).toContain("Sent: “Check this”"));
   expect(buttons.has("Send")).toBe(false);
