@@ -21,6 +21,8 @@ Update both [linked computers](devices.md) to see ready PRs from either one on y
 
 Open the PR row and check the diff, review feedback and checks on GitHub. To request a change, reply on the dashboard. For example, “Cover a failed payment followed by a retry.” Review the new commit before merging.
 
+On a phone, tap a GitHub PR link to open it in the GitHub app if your device allows it. If it opens on the web, use Back or close the browser sheet to return to Nimis. This works for PRs from linked computers too.
+
 ## Choose something to try
 
 On the dashboard, open **Things to try** to compare demos, playtests and samples. Choose a combined session or an individual option. A time appears when the duration is known. Opening a preview shows instructions without starting work. Choosing a message or sending a reply puts that result away and can start a thread turn.

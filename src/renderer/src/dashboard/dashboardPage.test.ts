@@ -249,6 +249,16 @@ it("leaves a report to the thread that coordinates it", () => {
   expect(drawn).not.toContain("Title worker");
 });
 
+it("lets a phone follow the dashboard PR link without requesting a new tab", () => {
+  vi.stubGlobal("navigator", { userAgent: "iPhone" });
+  try {
+    const html = reviewsOpen([idle("pr", { links: [link(1, "passing")] })], "pr:acme/web#1");
+    expect(html).toContain('href="https://github.com/acme/web/pull/1" target="_self" rel="noreferrer"');
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});
+
 it("draws each part, with a way to review a PR and read a report", () => {
   const threads = [idle("pr", { links: [link(1, "passing")] }), idle("done", { attentionAt: 1 }), idle("cut", { attentionAt: 1 }), idle("busy", { status: "running" }), idle("old", { settledAt: 5 })];
   Object.assign(state, { live: live(threads, ["cut"]), failed: null });

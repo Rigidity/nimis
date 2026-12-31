@@ -1,0 +1,29 @@
+import { itemAtUrl } from "@shared/links";
+
+/** Let mobile browsers hand a PR to GitHub without first requesting a new window.
+ * If it stays on the web, Back returns to Nimis. Electron needs _blank for its system browser handler. */
+export function externalTarget(href: string) {
+  const nav = globalThis.navigator;
+  if (!nav || /Electron\//i.test(nav.userAgent)) return "_blank";
+  // iPadOS can report a desktop Mac user agent.
+  const mobile = /Android|iPhone|iPad|iPod|Mobile/i.test(nav.userAgent) || (nav.platform === "MacIntel" && nav.maxTouchPoints > 1);
+  if (mobile && URL.canParse(href)) {
+    const url = new URL(href);
+    if (url.protocol === "https:" && itemAtUrl(url.href)?.kind === "github-pr") return "_self";
+  }
+  return "_blank";
+}
+
+/** Sidebar buttons and toast actions can't contain a link. Follow one during the tap,
+ * keeping the same referrer protection as the visible anchors. */
+export function openExternalLink(href: string) {
+  if (externalTarget(href) === "_blank") {
+    window.open(href, "_blank", "noreferrer");
+    return;
+  }
+  const link = document.createElement("a");
+  link.href = href;
+  link.target = "_self";
+  link.rel = "noreferrer";
+  link.click();
+}
