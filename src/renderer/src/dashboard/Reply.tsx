@@ -6,17 +6,11 @@ import type { Thread } from "@shared/types";
 import { Button } from "@/components/ui/button";
 import { errorText, UNREACHABLE } from "../errors";
 import { ReplyField } from "../ReplyField";
-import { hasKeptDraft, useKeptDraft } from "./keep";
+import { deliveries, type Delivery, type Draft, hasKeptDraft, useKeptDraft } from "./keep";
 import { cannotReply } from "./model";
 import { submit } from "./submissions";
 import { JustOpened } from "./parts";
 
-interface Draft { revision: string; text: string }
-interface Delivery { draft: Draft; busy: boolean; status?: { text: string; failed?: true } }
-
-// A paired send can outlive the row during a disconnect or while another
-// review is open. A reopened field must follow the same in-flight request.
-const deliveries = new Map<string, Delivery>();
 const listeners = new Set<() => void>();
 function subscribe(listener: () => void) {
   listeners.add(listener);

@@ -126,7 +126,7 @@ export function ComposerAttachments({ progress, cancelState, onCancel }: { progr
   // Progress without files: a send from before the composer was opened again is still copying.
   if (!attachments.files.length && !progress) return null;
   return (
-    <PromptInputHeader className="px-3 pt-3 pb-0">
+    <PromptInputHeader data-composer-files="" className="px-3 pt-3 pb-0">
       {progress && <UploadProgressLine progress={progress} onCancel={cancelState === "available" ? onCancel : undefined} cancelling={cancelState === "requested"} />}
       <div className="flex w-full flex-wrap items-end gap-1.5 pt-1.5">
         {attachments.files.map((file) => {

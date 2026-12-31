@@ -4,7 +4,7 @@ import { ArrowRight, ChevronRight, ExternalLink } from "lucide-react";
 import { Fragment, type ReactNode, useId, useLayoutEffect, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
-import { externalTarget } from "@/externalLink";
+import { externalLinkProps } from "@/externalLink";
 import { keepPlace, useKept } from "./keep";
 
 /** One part of the page. Shown only when it has something. */
@@ -101,7 +101,7 @@ export function Row({ icon, title, detail, note, open, onToggle, onOpen, web, ac
       <div className={cn("flex items-center has-[>:first-child:is(button):hover]:bg-accent", action && actionLine)}>
         {toggle ? <button type="button" aria-expanded={!!open} aria-controls={open ? panel : undefined} onClick={toggle} className={cn(line, "text-left")}>{text}</button>
           : <div className={line}>{text}</div>}
-        {web && <Button asChild size="icon-sm" variant="ghost" className="shrink-0 text-muted-foreground @max-md/ready:size-10"><a href={web.url} target={externalTarget(web.url)} rel="noreferrer" aria-label={web.label} title={web.label}><ExternalLink /></a></Button>}
+        {web && <Button asChild size="icon-sm" variant="ghost" className="shrink-0 text-muted-foreground @max-md/ready:size-10"><a href={web.url} {...externalLinkProps(web.url)} rel="noreferrer" aria-label={web.label} title={web.label}><ExternalLink /></a></Button>}
         {action}
         {onOpen && <OpenThread title={title} onOpen={onOpen} />}
       </div>

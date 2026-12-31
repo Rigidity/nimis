@@ -3,7 +3,8 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, expect, it, vi } from "vitest";
 import { MessageResponse } from "@/components/ai-elements/message";
 import { RESPONSE_COMPONENTS, TextWithLinks } from "./Links";
-import { externalTarget, openExternalLink } from "./externalLink";
+import { deliveries } from "./dashboard/keep";
+import { externalLinkProps, externalTarget, openExternalLink } from "./externalLink";
 
 const pr = "https://github.com/acme/app/pull/12/files?diff=split#discussion";
 afterEach(() => vi.unstubAllGlobals());
@@ -37,7 +38,7 @@ it("only changes HTTPS GitHub PR destinations on mobile", () => {
 it("follows sidebar and toast actions synchronously on Android and preserves desktop opens", () => {
   const link = { click: vi.fn() };
   const open = vi.fn();
-  vi.stubGlobal("document", { createElement: () => link });
+  vi.stubGlobal("document", { createElement: () => link, querySelector: () => null });
   vi.stubGlobal("window", { open });
   vi.stubGlobal("navigator", { userAgent: "Android" });
   openExternalLink(pr);
@@ -50,4 +51,24 @@ it("follows sidebar and toast actions synchronously on Android and preserves des
     expect(open).toHaveBeenCalledWith(pr, "_blank", "noreferrer");
     open.mockClear();
   }
+});
+
+it("protects a linked reply or files added after render, then resumes same-tab navigation", () => {
+  vi.stubGlobal("navigator", { userAgent: "iPhone" });
+  const files = vi.fn();
+  vi.stubGlobal("document", { querySelector: files });
+  const { onClickCapture } = externalLinkProps(pr);
+  const currentTarget = { target: "_self" } as HTMLAnchorElement;
+  deliveries.set("peer", { draft: { revision: "1", text: "Wait" }, busy: false });
+  try {
+    onClickCapture!({ currentTarget });
+    expect(currentTarget.target).toBe("_blank");
+  } finally {
+    deliveries.delete("peer");
+  }
+  files.mockReturnValueOnce({});
+  onClickCapture!({ currentTarget });
+  expect(currentTarget.target).toBe("_blank");
+  onClickCapture!({ currentTarget });
+  expect(currentTarget.target).toBe("_self");
 });

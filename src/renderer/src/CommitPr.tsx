@@ -7,7 +7,7 @@ import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogTitle } f
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
-import { externalTarget, openExternalLink } from "@/externalLink";
+import { externalLinkProps, openExternalLink } from "@/externalLink";
 import { changedSince, type CommitPrEdit, type CommitPrText, committedFirst, dropCommitMessage, forgetCommitPr, keepCommitPr, keepTyped, keptCommitPr, openCommitPr, sameText, submitCommitPr } from "./commitPrEdits";
 import { errorText } from "./errors";
 import { machineOf } from "./pairedApi";
@@ -162,7 +162,7 @@ export function CommitPrDialog({ thread, onClose }: { thread: Thread; onClose: (
               {draft.pr && (
                 <>
                   {" · "}
-                  <a className="underline" href={draft.pr.url} target={externalTarget(draft.pr.url)} rel="noreferrer">
+                  <a className="underline" href={draft.pr.url} {...externalLinkProps(draft.pr.url)} rel="noreferrer">
                     PR #{draft.pr.number}
                   </a>
                 </>

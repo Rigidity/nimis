@@ -9,6 +9,7 @@ import type { ReviewPr } from "./model";
 import { reviewTarget } from "@shared/dashboardReview";
 import { reconciled, submissions } from "./submissions";
 import { shipAction } from "./Ship";
+import { deliveries, hasUnsentReply } from "./keep";
 import { Reply } from "./Reply";
 
 // Static markup can't be clicked and runs no effects, so state lives here between renders and buttons are kept by label.
@@ -18,7 +19,7 @@ vi.mock("react", async original => ({ ...await original<object>(), useSyncExtern
   if (!(at in state.slots)) state.slots[at] = typeof initial === "function" ? initial() : initial;
   return [state.slots[at], (value: unknown) => { state.slots[at] = typeof value === "function" ? value(state.slots[at]) : value; }];
 }, useEffect: (run: () => unknown, deps: unknown[]) => { state.effects.push({ run, deps: JSON.stringify(deps) }); } }));
-vi.mock("./keep", () => ({ hasKeptDraft: (key: string) => state.kept.has(key), useKeptDraft: ([key]: string[], initial: unknown) => {
+vi.mock("./keep", async original => ({ ...await original<object>(), hasKeptDraft: (key: string) => state.kept.has(key), useKeptDraft: ([key]: string[], initial: unknown) => {
   if (!state.kept.has(key)) state.kept.set(key, initial);
   return [state.kept.get(key), (value: unknown) => state.kept.set(key, value)];
 } }));
@@ -60,6 +61,7 @@ const draw = (element: ReactNode) => {
 };
 beforeEach(() => vi.stubGlobal("window", { nimis: api }));
 afterEach(() => {
+  deliveries.clear();
   reconciled(submissions());
   vi.unstubAllGlobals();
   vi.clearAllMocks();
@@ -164,6 +166,7 @@ it("keeps a draft about a stack with the rest once its bottom PR merged, or anot
   const open = (...keys: string[]) => { state.next = 0; state.slots = []; return useKeptDraft(keys, empty); };
   open("#1", "#2", "#3")[1]({ text: "Wait for" });
   open("#1", "#2", "#3")[1]({ text: "Wait for CI" });
+  expect(hasUnsentReply()).toBe(true);
   expect(open("#2", "#3")[0].text).toBe("Wait for CI");
   expect(open("#4")[0]).toBe(empty);
   // "Send anyway" confirms it and clears it once it's sent, both from the same drawing.
@@ -174,6 +177,7 @@ it("keeps a draft about a stack with the rest once its bottom PR merged, or anot
   open("#1", "#2", "#3")[1]({ text: "Wait for CI" });
   // Sent, or cleared, it's gone everywhere.
   open("#2", "#3")[1]({ text: "" });
+  expect(hasUnsentReply()).toBe(false);
   expect(["#1", "#2", "#3"].map((key) => open(key)[0].text)).toEqual(["", "", ""]);
 });
 
@@ -273,6 +277,7 @@ it("follows a slow paired send when the row closes and reopens", async () => {
   const paired = { trust: "slow", device: "Studio", send: vi.fn(() => promise) };
   field({ paired });
   type("Check this");
+  expect(hasUnsentReply()).toBe(true);
   field({ paired });
   buttons.get("Send")!();
   state.slots = [];
@@ -282,6 +287,7 @@ it("follows a slow paired send when the row closes and reopens", async () => {
   resolve("sent");
   await vi.waitFor(() => expect(field({ paired })).toContain("Sent: “Check this”"));
   expect(buttons.has("Send")).toBe(false);
+  expect(hasUnsentReply()).toBe(false);
   state.slots = [];
   state.kept.clear();
   const reopened = { paired, target: target("new mark") };

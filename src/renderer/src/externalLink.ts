@@ -1,3 +1,4 @@
+import { hasUnsentReply } from "./dashboard/keep";
 import { itemAtUrl } from "@shared/links";
 
 /** Let mobile browsers hand a PR to GitHub without first requesting a new window.
@@ -14,10 +15,26 @@ export function externalTarget(href: string) {
   return "_blank";
 }
 
+// Back can reload Nimis. Check at activation, even if the link rendered before the
+// user started a reply or attached files. Keep these in-memory drafts in this tab.
+function mobilePrTarget() {
+  return hasUnsentReply() || document.querySelector("[data-composer-files]") ? "_blank" : "_self";
+}
+
+export function externalLinkProps(href: string) {
+  const target = externalTarget(href);
+  return target === "_blank" ? { target } : {
+    target,
+    onClickCapture: ({ currentTarget }: { currentTarget: HTMLAnchorElement }) => {
+      currentTarget.target = mobilePrTarget();
+    },
+  };
+}
+
 /** Sidebar buttons and toast actions can't contain a link. Follow one during the tap,
  * keeping the same referrer protection as the visible anchors. */
 export function openExternalLink(href: string) {
-  if (externalTarget(href) === "_blank") {
+  if (externalTarget(href) === "_blank" || mobilePrTarget() === "_blank") {
     window.open(href, "_blank", "noreferrer");
     return;
   }
