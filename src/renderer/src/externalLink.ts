@@ -2,7 +2,8 @@ import { itemAtUrl } from "@shared/links";
 import { sendsInFlight } from "./attachmentFiles";
 import { submissions } from "./dashboard/submissions";
 import { hasUnsentReply } from "./dashboard/keep";
-import { drafts } from "./drafts";
+import type { QuestionChoice } from "@shared/questions";
+import { type DraftStore, drafts } from "./drafts";
 import { dictating, pendingTranscripts } from "./voice";
 
 /** Let mobile browsers hand a PR to GitHub without first requesting a new window.
@@ -19,10 +20,32 @@ export function externalTarget(href: string) {
   return "_blank";
 }
 
+type Answers = Map<string, Map<string, QuestionChoice>>;
+type PeerBuffer = { drafts: DraftStore; questions: Answers };
+
+// These stores belong to the app, including while a question or linked thread is off screen.
+let pendingAnswers: (() => boolean) | undefined;
+export function watchAnswerDrafts(local: Answers, peers: Map<string, PeerBuffer>) {
+  const answered = (questions: Answers) => {
+    for (const choices of questions.values()) {
+      for (const choice of choices.values()) if (choice.other || choice.picked.length) return true;
+    }
+    return false;
+  };
+  pendingAnswers = () => {
+    if (answered(local)) return true;
+    for (const peer of peers.values()) {
+      if (peer.drafts.hasMemoryOnlyDraft() || answered(peer.questions)) return true;
+    }
+    return false;
+  };
+  return () => { pendingAnswers = undefined; };
+}
+
 // Back can reload Nimis. Check at activation, even if the link rendered before the
 // user started a reply or attached files. Keep these in-memory drafts in this tab.
 function mobilePrTarget() {
-  if (dictating() || pendingTranscripts.size || drafts.hasMemoryOnlyDraft()) return "_blank";
+  if (dictating() || pendingTranscripts.size || pendingAnswers?.() || drafts.hasMemoryOnlyDraft()) return "_blank";
   // A send can outlive its composer or dashboard row.
   if (sendsInFlight.hasPending() || submissions().some(action => action.status === "sending")) return "_blank";
   return hasUnsentReply() || document.querySelector("[data-composer-files], [data-queue-editor]") ? "_blank" : "_self";

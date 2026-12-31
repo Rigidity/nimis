@@ -6,9 +6,9 @@ import { RESPONSE_COMPONENTS, TextWithLinks } from "./Links";
 import { sendsInFlight } from "./attachmentFiles";
 import { reconciled, submissions, submit } from "./dashboard/submissions";
 import { claimDictation, releaseDictation, pendingTranscripts } from "./voice";
-import { drafts } from "./drafts";
+import { DraftStore, drafts } from "./drafts";
 import { deliveries } from "./dashboard/keep";
-import { externalLinkProps, externalTarget, openExternalLink } from "./externalLink";
+import { externalLinkProps, externalTarget, openExternalLink, watchAnswerDrafts } from "./externalLink";
 
 const pr = "https://github.com/acme/app/pull/12/files?diff=split#discussion";
 afterEach(() => vi.unstubAllGlobals());
@@ -154,4 +154,40 @@ it("keeps a draft after a failed write until saved, cleared or discarded", () =>
     drafts.discardThread("mobile");
   }
   expect(target()).toBe("_self");
+});
+
+it("checks local and linked answers and peer buffers at tap time", () => {
+  vi.stubGlobal("navigator", { userAgent: "Android" });
+  vi.stubGlobal("document", { querySelector: () => null });
+  const { onClickCapture } = externalLinkProps(pr);
+  const target = () => {
+    const currentTarget = { target: "" } as HTMLAnchorElement;
+    onClickCapture!({ currentTarget });
+    return currentTarget.target;
+  };
+  const local = new Map();
+  const peers = new Map();
+  const stop = watchAnswerDrafts(local, peers);
+  try {
+    const peer = { drafts: new DraftStore(() => undefined), questions: new Map() };
+    peers.set("desktop", peer);
+    for (const questions of [local, peer.questions]) {
+      const choices = new Map();
+      questions.set("request", choices);
+      choices.set("answer", { other: "Later", picked: [] });
+      expect(target()).toBe("_blank");
+      choices.set("answer", { other: "", picked: [] });
+      expect(target()).toBe("_self");
+      choices.set("answer", { other: "", picked: ["Yes"] });
+      expect(target()).toBe("_blank");
+      questions.delete("request");
+      expect(target()).toBe("_self");
+    }
+    peer.drafts.set("thread:linked", "Wait");
+    expect(target()).toBe("_blank");
+    peers.clear();
+    expect(target()).toBe("_self");
+  } finally {
+    stop();
+  }
 });
