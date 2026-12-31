@@ -375,7 +375,22 @@ describe("watching a commit's checks", () => {
     if (scenario === "stop") expect((await s.call("unwatch_thread", { checks: A })).text).toContain("No longer watching");
     else s.t.backend.snoozeThread(s.self, 30);
     s.github.setStatus("acme/app", number, { head: B });
-    if (scenario === "snooze") s.t.backend.unsnoozeThread(s.self);
+    if (scenario === "snooze") {
+      // A different refresh may finish first. Resume the queue before catch-up.
+      const { id } = await s.t.backend.createThread({ projectId: s.project.id, prompt: "hello", workspace: "local" });
+      await waitFor(() => s.t.statusOf(id) === "idle", "idle");
+      await s.t.backend.addLink(id, "acme/app#" + number, "reviewing");
+      let release!: () => void;
+      s.github.hold = new Promise(resolve => { release = resolve; });
+      const count = s.github.queries.length;
+      const pending = s.t.backend.refreshLinks(id);
+      await waitFor(() => s.github.queries.length > count, "unrelated refresh");
+      s.t.backend.unsnoozeThread(s.self);
+      s.t.backend.resumeQueue(s.self);
+      s.github.hold = null;
+      release();
+      await pending;
+    }
     await s.look();
     expect(s.t.queued(s.self)).toEqual([]);
     s.t.backend.resumeQueue(s.self);

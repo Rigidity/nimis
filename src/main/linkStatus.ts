@@ -382,6 +382,7 @@ export class LinkStatus {
     if (this.github.unavailable) {
       this.followUps.pauseAll(only);
       this.checkWatches.observe(checkWatches, new Map());
+      if (checkWatches.length) this.delivery.releaseNews(new Set(), checkWatches);
       return;
     }
     const autoLink = !linkedOnly && this.host.settings().autoLink;
@@ -518,7 +519,7 @@ export class LinkStatus {
         const withdrawn = status.head && this.delivery.withdrawCancellations(row =>
           !!row.cancelledRollup && row.update?.id === threadId && row.status?.ref.toLowerCase() === f.ref.toLowerCase() &&
           (row.status.head !== status.head || status.running > 0 || status.checks === "pending" ||
-           status.checks === "passing" || status.failed.some(c => !c.cancelled)));
+           status.checks === "passing" || status.incompleteChecks || status.failed.some(c => !c.cancelled)));
         f.pr = withdrawn ? status : withPreviousCI(before, status);
         // A rerun can start before the batch reports its first outcome. If
         // delivery drops that superseded result, the next finish is still news.
@@ -648,7 +649,7 @@ export class LinkStatus {
       for (const id of this.confirmed.keys()) if (!refreshed.has("observed:" + id)) this.confirmed.delete(id);
       for (const id of this.passingSince.keys()) if (!current.has(id)) this.passingSince.delete(id);
     }
-    this.delivery.releaseNews(refreshed);
+    this.delivery.releaseNews(refreshed, checkWatches);
     if (clearedBaseline) this.saveWatchBaselines();
     for (const [thread, link] of conflicts) await this.conflicts.checkConflict(thread, link, revision);
   }

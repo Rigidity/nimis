@@ -318,7 +318,7 @@ export class WatchDelivery {
 
   // Wait for an actual response on open PRs. A cached head or a conflict
   // carried forward through an unknown GitHub answer cannot release a report.
-  releaseNews(fresh = new Set<string>()): void {
+  releaseNews(fresh = new Set<string>(), observed: readonly CheckWatch[] = []): void {
     if (!this.heldNews.length || this.host.quitting() || this.host.snoozing().resuming || this.host.launching()) return;
     const deliver = new Map<string, HeldNews[]>();
     const subscriptions = new Map<string, ThreadWatch[]>();
@@ -328,7 +328,9 @@ export class WatchDelivery {
       const t = this.store.getThread(worker);
       const recipient = worker === watcher ? t : this.host.eligibleWatcher(watcher);
       if (!t || !recipient) continue;
-      if ((row.editorRow && this.host.editing(row.editorRow)) || t.snoozedUntil !== null || recipient.snoozedUntil !== null) {
+      // An unrelated poll can finish between wake and the catch-up poll.
+      if ((row.cancellation && !observed.includes(row.cancellation)) ||
+          (row.editorRow && this.host.editing(row.editorRow)) || t.snoozedUntil !== null || recipient.snoozedUntil !== null) {
         keep.push(row);
         continue;
       }

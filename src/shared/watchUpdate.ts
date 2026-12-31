@@ -90,7 +90,7 @@ function workerUpdate(line: string): WorkerUpdate | null {
   const status = /^: its PR (\S+) at (\S+) — (.+)\.$/.exec(body);
   if (status) {
     const [, ref, head, detail] = status;
-    const ci = /^CI rollup (passing|failing|success|failure|cancelled)(?: \(\d+ failed\))?$/.test(detail);
+    const ci = /^CI rollup (passing|failing|success|failure|cancelled)(?: \((?:\d+ failed|incomplete details)\))?$/.test(detail);
     if (!ci && !/^Review decision (approved|changes-requested|review-required|none), \d+ unresolved$/.test(detail)) return null;
     return {
       ...thread, status: detail,

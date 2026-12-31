@@ -1378,6 +1378,29 @@ describe("thread watches", () => {
     t.backend.shutdown();
   });
 
+  it("keeps an incomplete CI result when the same visible jobs previously looked cancelled", async () => {
+    const t = await setUp(60_000);
+    const worker = await t.start();
+    const pr = t.github.openPr("feature", "Change");
+    await t.backend.addLink(worker, "acme/app#" + pr.number, "implementing");
+    await t.backend.refreshLinks(worker);
+    t.backend.watchThread(t.self, worker, ["pr-ci"]);
+    t.backend.pauseForUser(t.self);
+    const cancelled = { name: "test", cancelled: true as const, url: null, summary: null };
+    t.github.setStatus("acme/app", pr.number, { checks: "failing", running: 0, failed: [cancelled] });
+    await t.backend.refreshLinks(worker);
+    t.backend["watchDelivery"]["sendWatchNews"](t.self);
+    t.github.setStatus("acme/app", pr.number, { incompleteChecks: true });
+    await t.backend.refreshLinks(worker);
+    t.backend["watchDelivery"]["sendWatchNews"](t.self);
+    t.github.setStatus("acme/app", pr.number, { head: "b", checks: "pending", running: 1, failed: [] });
+    await t.backend.refreshLinks(worker);
+    const text = t.backend.getQueue(t.self).items[0].text;
+    expect(text).toContain("CI rollup failing (incomplete details)");
+    expect(text).not.toMatch(/cancelled|1 failed/);
+    t.backend.shutdown();
+  });
+
   it("withdraws only a queued cancellation when a push replaces its PR head", async () => {
     const t = await setUp(60_000);
     const worker = await t.start();

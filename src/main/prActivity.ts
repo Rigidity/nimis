@@ -45,7 +45,7 @@ export function withKnownConflicts(before: PrStatus | null | undefined, after: P
 /** Ignore ordering, URLs and log excerpts that can change between looks. */
 function ciResult(status: PrStatus): string | undefined {
   if (status.running || !status.checks || status.checks === "pending") return undefined;
-  return JSON.stringify([status.checks, reportableFailures(status).map(c => c.cancelled ? [c.name] : c.name).sort()]);
+  return JSON.stringify([status.checks, reportableFailures(status).map(c => c.cancelled ? [c.name, !!status.incompleteChecks] : c.name).sort()]);
 }
 
 /** Persist the last outcome through a pending interval, never across commits. */

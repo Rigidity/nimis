@@ -97,10 +97,14 @@ export function watchReport(thread: WatchThread, news: WatchNews, project?: stri
     if (pr?.head !== news.head) return;
     if (news.kind === "pr-ci" && (pr.running || !pr.checks || pr.checks === "pending")) return;
     const failures = reportableFailures(pr);
-    const cancelledRollup = news.kind === "pr-ci" && !pr.incompleteChecks && failures.length > 0 && failures.every(c => c.cancelled);
-    const detail = cancelledRollup ? "CI rollup cancelled" : news.kind === "pr-ci"
-      ? `CI rollup ${pr.checks}${failures.length ? ` (${failures.length} failed)` : ""}`
-      : `Review decision ${pr.review ?? "none"}, ${pr.unresolved} unresolved`;
+    const onlyCancelled = news.kind === "pr-ci" && failures.length > 0 && failures.every(c => c.cancelled);
+    const cancelledRollup = onlyCancelled && !pr.incompleteChecks;
+    let detail = `Review decision ${pr.review ?? "none"}, ${pr.unresolved} unresolved`;
+    if (news.kind === "pr-ci") {
+      detail = `CI rollup ${pr.checks}`;
+      if (onlyCancelled) detail = cancelledRollup ? "CI rollup cancelled" : "CI rollup failing (incomplete details)";
+      else if (failures.length) detail += ` (${failures.length} failed)`;
+    }
     const result = report(`: its PR ${news.ref} at ${news.head} — ${detail}.`, {
       status: detail, rollup: { ref: news.ref, head: news.head, kind: news.kind === "pr-ci" ? "ci" : "review" },
       warning: news.kind === "pr-ci" ? pr.checks === "failing" || pr.failed.length > 0
