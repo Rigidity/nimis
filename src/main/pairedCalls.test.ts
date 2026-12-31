@@ -308,7 +308,7 @@ it("lets a view-only computer read what the conversation shows and nothing else"
   await share("view");
   // Written out, so that opening one more to view is a decision made here too.
   expect(Object.keys(PAIRED_CALLS).filter((call) => pairedRule(call).access === "view").sort()).toEqual([
-    "getChanges", "getFileDiff", "previewAttachment", "readAttachment", "reviewCommits", "reviewFile", "reviewList", "toolImage", "viewedPaths",
+    "buildQueue", "getChanges", "getFileDiff", "previewAttachment", "readAttachment", "reviewCommits", "reviewFile", "reviewList", "toolImage", "viewedPaths",
   ]);
   // Checked there as well, whatever the asking computer believes.
   const owner = new PairedThreads(b.backend, b.store, false);
@@ -322,6 +322,7 @@ it("lets a view-only computer read what the conversation shows and nothing else"
     if (access === "read") await expect(fetch(id, call as PairedFetch), call).rejects.toThrow(/view only/i);
   }
   expect(await fetch(id, "getChanges")).toBeTruthy();
+  expect(await fetch("slots", "buildQueue")).toMatchObject({ held: [], waiting: [] });
   vi.spyOn(b.backend.sideChats, "get").mockReturnValue([{ question: "q", answer: "a" }] as never);
   vi.spyOn(b.backend, "getBrowser").mockReturnValue({ url: "http://localhost" } as never);
   vi.spyOn(b.backend, "getUsage").mockReturnValue({ claude: { windows: [] } } as never);
@@ -637,6 +638,7 @@ it("does a call once, and finds out how it went when the answer was lost", async
   // The same request can arrive again by another route. A read is answered again, and nothing else is done again.
   x.transport = async (...args) => (await wire(...args), wire(...args));
   expect(await fetch(id, "getChanges")).toBeTruthy();
+  expect(await fetch("slots", "buildQueue")).toMatchObject({ held: [], waiting: [] });
   await send(id, "renameThread", ["Thrice"]);
   expect(add.mock.calls.map(([, title]) => title)).toEqual(["Once", "Thrice"]);
   // How it went is only told about the thread it was for.
@@ -749,7 +751,7 @@ it("asks and closes the side chat there", async () => {
 type Count<T extends unknown[]> = Required<T>["length"];
 type Rest<T extends unknown[]> = Required<T> extends [unknown, ...infer R] ? R : [];
 /** What travels: all but the thread it's about. */
-type Sent<K extends keyof typeof ARGS> = (typeof PAIRED_CALLS)[K] extends `${string} part` ? Parameters<NimisApi[K]> : Rest<Parameters<NimisApi[K]>>;
+type Sent<K extends keyof typeof ARGS> = (typeof PAIRED_CALLS)[K] extends `${string} part` | "act none" ? Parameters<NimisApi[K]> : Rest<Parameters<NimisApi[K]>>;
 type Uneven = { [K in keyof typeof ARGS]: Count<z.output<(typeof ARGS)[K]>> extends Count<Sent<K>> ? never : K }[keyof typeof ARGS];
 
 it("takes as much as each call does, or a parameter added later would be refused there", () => {
