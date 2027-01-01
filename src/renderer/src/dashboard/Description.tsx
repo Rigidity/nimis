@@ -6,6 +6,7 @@ import { gfm } from "micromark-extension-gfm";
 import type { Description, ReviewTarget } from "@shared/dashboardReview";
 import { Button } from "@/components/ui/button";
 import { takeCalloutMarker } from "@shared/callouts";
+import { externalLinkProps } from "@/externalLink";
 import { Callout } from "../Callout";
 import { timeAgoPhrase } from "../time";
 
@@ -69,7 +70,7 @@ export function ReviewMarkdown({ body, repo, auto }: { body: string; repo: strin
           case "link": {
             const href = https(n.type === "link" ? n.url : definitions.get(n.identifier) ?? "");
             if (!href || containsMedia(n)) return children;
-            return <a href={href.href} className="text-info underline" target="_blank" rel="noopener noreferrer">{children}</a>;
+            return <a href={href.href} className="text-info underline" {...externalLinkProps(href.href)} rel="noopener noreferrer">{children}</a>;
           }
           case "image": return media(n.url, n.alt);
           case "imageReference": return media(definitions.get(n.identifier) ?? "", n.alt);

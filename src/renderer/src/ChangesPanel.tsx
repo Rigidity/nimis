@@ -1,6 +1,7 @@
 // What a thread has changed, next to the chat: its worktree's commits since its base and what isn't
 // committed yet, or one turn, commit or PR, file by file, with each file's diff on demand.
 
+import { reviewDrafts as drafts, emptyBatch, type Pending } from "./reloadDrafts";
 import { Button } from "@/components/ui/button";
 import { ChevronRight, FileDiff, Loader2, RotateCw } from "lucide-react";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
@@ -38,15 +39,6 @@ const STATUS: Record<FileChangeStatus, { letter: string; label: string; classNam
   renamed: { letter: "R", label: "Renamed", className: "text-info" },
 };
 
-interface Pending {
-  quotes: DiffQuote[];
-  body: string;
-  source: string;
-}
-// A paired request can still be in flight when the user closes and reopens
-// Changes. Keep its submission state with the draft until it settles.
-const emptyBatch = { pending: [] as Pending[], busy: false, error: "" };
-const drafts = new Map<string, typeof emptyBatch>();
 const listeners = new Set<() => void>();
 function subscribe(listener: () => void) {
   listeners.add(listener);

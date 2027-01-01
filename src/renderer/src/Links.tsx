@@ -16,6 +16,7 @@ import { canPreviewLocalImage } from "@shared/localLink";
 import { splitReply } from "@shared/messageRefs";
 import { canPreviewLocalText, previewKind } from "@shared/textPreview";
 import { MessageResponse } from "@/components/ai-elements/message";
+import { externalLinkProps, openExternalLink } from "@/externalLink";
 import { Callout } from "./Callout";
 import { cn } from "@/lib/utils";
 import { count } from "./activity";
@@ -144,7 +145,7 @@ function LinkChip({ link, repo, locked }: { link: ThreadLink; repo: string | nul
       <Tooltip>
         <TooltipTrigger asChild>
           {link.url ? (
-            <a href={link.url} target="_blank" rel="noreferrer" className={cn(chip, "hover:bg-accent hover:text-foreground")}>
+            <a href={link.url} {...externalLinkProps(link.url)} rel="noreferrer" className={cn(chip, "hover:bg-accent hover:text-foreground")}>
               {body}
             </a>
           ) : (
@@ -167,7 +168,7 @@ function LinkChip({ link, repo, locked }: { link: ThreadLink; repo: string | nul
         <DropdownMenuContent align="start" className="w-52">
           {link.url ? (
             <DropdownMenuItem asChild>
-              <a href={link.url} target="_blank" rel="noreferrer">
+              <a href={link.url} {...externalLinkProps(link.url)} rel="noreferrer">
                 <ExternalLink /> Open in browser
               </a>
             </DropdownMenuItem>
@@ -351,9 +352,6 @@ function FittedLinks({ links, repo, machine }: { links: ThreadLink[]; repo: stri
   );
 }
 
-/** Opens a URL from inside a sidebar row, which is a button and so can't hold an anchor; the main process hands it to the system browser. */
-const openFromRow = (url: string) => window.open(url, "_blank", "noreferrer");
-
 /** Keeps events in a row's link list from reaching the row through React's tree (the list is portalled, but React bubbles anyway). */
 const stop = (e: { stopPropagation: () => void }) => e.stopPropagation();
 
@@ -385,7 +383,7 @@ function RowGroup({ group, repo, machine }: { group: LinkGroup; repo: string | n
           url
             ? (e) => {
                 e.stopPropagation();
-                openFromRow(url);
+                openExternalLink(url);
               }
             : undefined
         }
@@ -433,7 +431,7 @@ function RowGroup({ group, repo, machine }: { group: LinkGroup; repo: string | n
           );
           const row = "flex min-w-0 items-center gap-1.5 rounded-sm px-2 py-1 text-xs";
           return link.url ? (
-            <a key={link.id} href={link.url} target="_blank" rel="noreferrer" title={linkTooltip(link, machine).join("\n")} className={cn(row, "hover:bg-accent hover:text-accent-foreground")} onClick={() => setOpen(false)}>
+            <a key={link.id} href={link.url} {...externalLinkProps(link.url)} rel="noreferrer" title={linkTooltip(link, machine).join("\n")} className={cn(row, "hover:bg-accent hover:text-accent-foreground")} onClick={() => setOpen(false)}>
               {content}
             </a>
           ) : (
@@ -449,8 +447,7 @@ function RowGroup({ group, repo, machine }: { group: LinkGroup; repo: string | n
 
 /**
  * A link's pill on a sidebar row, opening it in the browser on click rather than opening the thread.
- * The row is a button, which can't hold an anchor, so the pill opens it with window.open (which the
- * main process hands to the system browser). A link with no URL is a plain pill.
+ * The row is a button, which can't hold an anchor, so the pill opens it from its click handler. A link with no URL is a plain pill.
  */
 function RowPill({ link, repo, machine }: { link: ThreadLink; repo: string | null; machine: string | null }) {
   const url = link.url;
@@ -466,7 +463,7 @@ function RowPill({ link, repo, machine }: { link: ThreadLink; repo: string | nul
         url
           ? (e) => {
               e.stopPropagation();
-              window.open(url, "_blank", "noreferrer");
+              openExternalLink(url);
             }
           : undefined
       }
@@ -482,7 +479,7 @@ function RowPill({ link, repo, machine }: { link: ThreadLink; repo: string | nul
 function RefLink({ url, text, title }: { url: string | null; text: string; title?: string }) {
   const { threadId } = useContext(LinksContext);
   return url ? (
-    <a href={url} target="_blank" rel="noreferrer" title={title} className="flex shrink-0 items-center gap-0.5 font-medium text-foreground/85 hover:underline">
+    <a href={url} {...externalLinkProps(url)} rel="noreferrer" title={title} className="flex shrink-0 items-center gap-0.5 font-medium text-foreground/85 hover:underline">
       {text}
       <ExternalLink className="size-3" />
     </a>
@@ -537,7 +534,7 @@ function UrlChip({ item, text }: { item: UrlItem; text?: ReactNode }) {
   return (
     <a
       href={item.url}
-      target="_blank"
+      {...externalLinkProps(item.url)}
       rel="noreferrer"
       title={item.url}
       className="mx-px inline-flex max-w-full items-center gap-1 rounded-md border bg-muted/40 px-1.5 align-[-0.2em] text-[0.9em] leading-snug font-medium text-foreground no-underline hover:bg-accent"

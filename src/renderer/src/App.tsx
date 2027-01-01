@@ -6,7 +6,7 @@ import { NO_PROJECT, generalTasks } from "@shared/types";
 import { withOwnerSettings } from "@shared/pairedCalls";
 import { CodexModels, useModelDiscovery } from "./codexModels";
 import { ArrowDownWideNarrow, CalendarClock, ChevronLeft, ChevronRight, FolderPlus, Plus, Search, Settings as SettingsIcon } from "lucide-react";
-import { Profiler, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { Profiler, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
 import {
   type Project,
@@ -59,6 +59,7 @@ import { SchedulesView } from "./Schedules";
 import { useDiskWarning } from "./BuildOutput";
 import { useFailedUpdateNotice } from "./failedUpdate";
 import { ProjectStorageCard } from "./Storage";
+import { watchAnswerDrafts } from "./externalLink";
 import { QuestionDrafts } from "./Question";
 import type { DesktopDirectory, DesktopState } from "@shared/desktop";
 import { machineName, pairedSession, setPairedPeers, takesCalls, unsure } from "./pairedApi";
@@ -268,6 +269,8 @@ export function App() {
   const directory = peer?.directory;
   // Each peer's in-memory drafts and uncertain sends survive navigation, and that computer restarting.
   const buffers = useRef(new Map<string, { drafts: DraftStore; questions: React.ContextType<typeof QuestionDrafts> }>());
+  const localQuestions = useContext(QuestionDrafts);
+  useLayoutEffect(() => watchAnswerDrafts(localQuestions, buffers.current, loaded ? approvals : undefined), [localQuestions, loaded, approvals]);
   useEffect(() => {
     const kept = new Set(peers.map(draftsKey));
     for (const key of buffers.current.keys()) if (!key || !kept.has(key)) buffers.current.delete(key);

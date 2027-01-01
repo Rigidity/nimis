@@ -7,6 +7,7 @@ import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogTitle } f
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
+import { externalLinkProps, openExternalLink } from "@/externalLink";
 import { changedSince, type CommitPrEdit, type CommitPrText, committedFirst, dropCommitMessage, forgetCommitPr, keepCommitPr, keepTyped, keptCommitPr, openCommitPr, sameText, submitCommitPr } from "./commitPrEdits";
 import { errorText } from "./errors";
 import { machineOf } from "./pairedApi";
@@ -114,7 +115,7 @@ export function CommitPrDialog({ thread, onClose }: { thread: Thread; onClose: (
     try {
       const { pr } = await submitCommitPr(thread.id, text);
       toast.success(pr.created ? `Opened PR #${pr.number}` : `Pushed ${draft.branch} to PR #${pr.number}`, {
-        action: { label: "Open", onClick: () => window.open(pr.url, "_blank", "noreferrer") },
+        action: { label: "Open", onClick: () => openExternalLink(pr.url) },
       });
       onClose();
     } catch (err) {
@@ -161,7 +162,7 @@ export function CommitPrDialog({ thread, onClose }: { thread: Thread; onClose: (
               {draft.pr && (
                 <>
                   {" · "}
-                  <a className="underline" href={draft.pr.url} target="_blank" rel="noreferrer">
+                  <a className="underline" href={draft.pr.url} {...externalLinkProps(draft.pr.url)} rel="noreferrer">
                     PR #{draft.pr.number}
                   </a>
                 </>

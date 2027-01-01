@@ -1,4 +1,5 @@
 import { afterEach, expect, it, vi } from "vitest";
+import { pendingTranscripts } from "./voice";
 import { drafts } from "./drafts";
 import { boxEntered } from "./insertion";
 import { insertIntoDraft, VoiceInput } from "./VoiceInput";
@@ -78,8 +79,10 @@ it("adds a finished dictation to the draft when its composer was left while it w
   t.stop();
   unmount();
   await vi.waitFor(() => expect(t.transcribe).toHaveBeenCalledOnce());
+  expect(pendingTranscripts.size).toBe(1);
   t.heard("It fails twice.");
   await vi.waitFor(() => expect(drafts.get("thread:t")).toBe("Look at this. It fails twice."));
+  expect(pendingTranscripts.size).toBe(0);
   expect(onText).not.toHaveBeenCalled();
   drafts.set("thread:t", "");
 });

@@ -568,7 +568,7 @@ function QueueEditor({
     }
   };
   return (
-    <div className="flex min-w-0 flex-1 flex-col gap-1.5" onDragOver={onDragOver} onDrop={onDrop}>
+    <div data-queue-editor="" className="flex min-w-0 flex-1 flex-col gap-1.5" onDragOver={onDragOver} onDrop={onDrop}>
       {reply && <ReplyQuote reply={reply} className="pt-1.5" onRemove={onRemoveQuote} />}
       <AttachmentList threadId={threadId} attachments={attachments} className="pt-1.5" onRemove={remove} />
       {progress && <UploadProgressLine progress={progress} />}

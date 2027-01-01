@@ -92,6 +92,10 @@ export class SendsInFlight {
     return this.sends.get(key);
   }
 
+  hasPending(): boolean {
+    return this.sends.size > 0;
+  }
+
   /** Starts a send, or returns false if the last one from this composer hasn't finished. */
   start(key: string): boolean {
     if (this.sends.has(key)) return false;

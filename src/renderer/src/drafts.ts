@@ -133,6 +133,18 @@ export class DraftStore {
     }
   }
 
+  /** A reload would lose edits if a write failed or another tab replaced our draft. */
+  hasMemoryOnlyDraft(): boolean {
+    try {
+      for (const [key, snapshot] of this.memory) {
+        if (snapshot && this.storage()?.getItem(DRAFT_PREFIX + key) !== snapshot) return true;
+      }
+      return false;
+    } catch {
+      return true;
+    }
+  }
+
   /** An answer from the timeline or side chat, or the user's own words, ready to add to the editable draft. */
   withAnswer(key: string, answer: string | MessageText): MessageText {
     return joinMessage([this.message(key), answer], "\n");

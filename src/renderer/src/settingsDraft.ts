@@ -1,3 +1,4 @@
+import { trackEdits } from "./reloadDrafts";
 import { useSyncExternalStore } from "react";
 import type { Settings } from "@shared/types";
 import { errorText } from "./errors";
@@ -25,6 +26,7 @@ type Edit<T> = {
  * serialize writes. A rejected group doesn't block the other settings.
  */
 export class Autosave<T extends object> {
+  private readonly ref = new WeakRef(this);
   private edits = new Map<string, Edit<T>>();
   private listeners = new Set<() => void>();
   private writing = false;
@@ -38,6 +40,7 @@ export class Autosave<T extends object> {
 
   private publish() {
     const edits = [...this.edits.values()];
+    trackEdits(this.ref, edits.some(edit => !edit.refresh));
     this.snapshot = {
       patch: Object.assign({}, ...edits.map(e => e.patch)),
       errors: edits.flatMap(e => e.error ? [e.error] : []),

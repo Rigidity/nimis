@@ -86,6 +86,9 @@ export function releaseDictation(recording: object): void {
   if (dictation === recording) dictation = null;
 }
 
+// Decoding and transcription can outlive the composer and overlap a new recording.
+export const pendingTranscripts = new Set<object>();
+
 // The global dictation shortcut runs in capture, before a dialog handles keys.
 export function allowDictation(root: Pick<Document, "querySelector">): boolean {
   return !root.querySelector("[role=alertdialog]");

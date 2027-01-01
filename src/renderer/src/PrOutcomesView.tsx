@@ -1,6 +1,7 @@
 import { modelLabel, type ProviderId } from "@shared/providers";
 import { modelOutcomes, type PrAverage, type PrOutcome } from "@shared/prOutcomes";
 import { Card } from "@/components/ui/card";
+import { externalLinkProps } from "@/externalLink";
 import { count } from "./activity";
 import { useCodexModels } from "./codexModels";
 import { formatTokens } from "./timelineItems";
@@ -93,7 +94,7 @@ function PrRow({ pr }: { pr: PrOutcome }) {
   return (
     <div className="space-y-1 border-t px-4.5 py-2.5 text-sm">
       <div className="flex items-baseline gap-2">
-        <a href={pr.url} target="_blank" rel="noreferrer" title={title} className="min-w-0 truncate hover:underline">{title}</a>
+        <a href={pr.url} {...externalLinkProps(pr.url)} rel="noreferrer" title={title} className="min-w-0 truncate hover:underline">{title}</a>
         {pr.title && <span className="shrink-0 text-xs text-muted-foreground">{pr.ref}</span>}
         <span className="ml-auto shrink-0 text-xs text-muted-foreground">{date(pr.mergedAt)}</span>
       </div>
