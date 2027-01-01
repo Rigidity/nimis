@@ -1,0 +1,123 @@
+import type { Backend } from "./backend";
+import type { Thread } from "@shared/types";
+import { prIdentity } from "@shared/workDecision";
+import type { DashboardItem, DashboardSnapshot } from "@shared/dashboard";
+import type { DashboardLive } from "@shared/dashboardPage";
+
+/** Human directory only. Derive both the projection and action eligibility from current sharing. */
+export function linkedDashboard(b: Backend, threads: Thread[], hidden: boolean): { snapshot: DashboardSnapshot; live: DashboardLive } {
+  const view = b.desktopView;
+  const visible = new Set(threads.map((t) => t.id));
+  const refs = new Set(threads.flatMap((t) => t.links.map((l) => prIdentity(l.ref))));
+  const snapshot = b.getDashboard();
+  const live = b.dashboardLive(false);
+  const filter = (items: DashboardItem[]) =>
+    items.flatMap<DashboardItem>((i) => {
+      if (!i.threadId || !visible.has(i.threadId)) return [];
+      if (i.leadId && !visible.has(i.leadId)) i = { ...i, leadId: null };
+      if (i.body.kind === "question" && i.body.decided) {
+        const decided = i.body.decided;
+        i = {
+          ...i,
+          body: {
+            ...i.body,
+            decided: {
+              ...decided,
+              reliedOnBy: decided.reliedOnBy.map((r) => (r.threadId && !visible.has(r.threadId) ? { label: r.label } : r)),
+            },
+          },
+        };
+      }
+      if (view.mentions(i)) return [];
+      if (i.body.kind === "ready" && hidden) {
+        const { kind, reviewedHead, noCi, notReady } = i.body;
+        return [
+          {
+            ...i,
+            images: undefined,
+            body: { kind, reviewedHead, noCi, changed: null, tested: null, lookClosely: null, notReady: notReady ? "Not ready" : null },
+          },
+        ];
+      }
+      return [i];
+    });
+  const known = <T>(values: Record<string, T>) => Object.fromEntries(Object.entries(values).filter(([key]) => refs.has(key)));
+  return {
+    snapshot: {
+      items: filter(snapshot.items),
+      closed: filter(snapshot.closed),
+      dismissed: snapshot.dismissed?.filter((k) => refs.has(k)),
+      stale: snapshot.stale?.filter((k) => refs.has(k)),
+      edits: known(snapshot.edits),
+      actions: snapshot.actions.filter((a) => visible.has(a.threadId) && !view.mentions(a)),
+    },
+    live: {
+      since: live.since,
+      merged: known(live.merged),
+      open: Object.fromEntries(
+        Object.entries(live.open)
+          .filter(([id]) => visible.has(id))
+          .map(([id, o]) => [
+            id,
+            {
+              stopped: o.stopped,
+              coordinators: o.coordinators.filter((t) => visible.has(t)),
+              heardBy: o.heardBy.filter((t) => visible.has(t)),
+              attendedBy: o.attendedBy?.filter((t) => visible.has(t.id)),
+            },
+          ]),
+      ),
+    },
+  };
+}
+
+import { isQuestion, marksReady, notesByPr } from "@shared/dashboard";
+import { openReviews, type ReviewTarget } from "@shared/dashboardReview";
+import { latestLink, mergeRevision } from "@shared/readyMerges";
+
+/** Check the complete order, then this computer's portion against its current dashboard. */
+export function validateReview(prs: ReviewTarget[], threads: Thread[], snapshot: DashboardSnapshot, ship: boolean) {
+  const changed = () => Error("The review changed. Check the whole stack, commits and open questions again.");
+  const links = openReviews(threads);
+  const notes = notesByPr(snapshot.items);
+  const included = new Set(prs.map((p) => p.ref));
+  if (!prs.length || prs.length > 50 || included.size !== prs.length) throw changed();
+  for (const [index, p] of prs.entries()) {
+    const [key, head, , , , , below] = JSON.parse(p.revision);
+    if (key !== p.ref || prIdentity(p.ref) !== key) throw changed();
+    if (
+      ship &&
+      (!/^[a-f0-9]{40}$/.test(head) ||
+        (index === 0 ? below !== null : !below || p.ref.replace(/\d+$/, String(below)) !== prs[index - 1].ref))
+    )
+      throw changed();
+    if (p.threadId === "external") continue;
+    const workers = links.get(key);
+    if (!workers?.some((w) => w.thread.id === p.threadId && w.thread.snoozedUntil === null)) throw changed();
+    const link = latestLink(workers);
+    if (mergeRevision(link) !== p.revision) throw changed();
+    const mark = notes.get(key);
+    if (
+      ship &&
+      (!mark ||
+        (p.mark !== undefined && p.mark !== mark.revision) ||
+        mark.threadId !== p.threadId ||
+        !marksReady(mark.body, link) ||
+        snapshot.stale?.includes(key) ||
+        snapshot.edits?.[key] !== p.afterEdit)
+    )
+      throw changed();
+  }
+  if (!ship) return;
+  if (
+    snapshot.items.some(
+      (q) => isQuestion(q) && !q.body.decided && (q.pr ? included.has(prIdentity(q.pr)!) : prs.some((p) => p.threadId === q.threadId)),
+    )
+  )
+    throw changed();
+  if (snapshot.actions?.some((a) => a.reviews.some((r) => included.has(r.ref)))) throw changed();
+  for (const [ref, workers] of links) {
+    const below = latestLink(workers).pr?.below;
+    if (below && !included.has(ref) && included.has(ref.replace(/\d+$/, String(below)))) throw changed();
+  }
+}

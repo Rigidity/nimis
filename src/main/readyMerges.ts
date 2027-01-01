@@ -67,8 +67,14 @@ export class ReadyMerges {
   private running?: Promise<void>;
 
   /** The pairs that conflict, of those checked so far. */
-  async conflicts(projects: Project[]): Promise<string[]> {
+  async conflicts(projects: Project[], linked:ThreadLink[]=[]): Promise<string[]> {
     const ready = this.ready();
+    for(const link of linked) {
+      const key=prIdentity(link.ref);
+      if(!key || ready.has(key) || link.pr?.below!==null) continue;
+      const matching=projects.filter(p=>p.githubRepo?.toLowerCase()===mergeRepo(link));
+      ready.set(key,{link,projects:new Set(matching.map(p=>p.id))});
+    }
     const pairs = new Map<string, { path: string; left: ThreadLink; right: ThreadLink }>();
     let fresh = 0;
     for (const { id, githubRepo, path, assistant } of projects) {

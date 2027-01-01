@@ -1,3 +1,6 @@
+import { latestLink } from "@shared/readyMerges";
+import { openReviews, dashboardAction, type ReplyInput, type ReplySent } from "@shared/dashboardReview";
+import { linkedDashboard, validateReview } from "./linkedDashboard";
 import { deflateRawSync, inflateRawSync } from "node:zlib";
 import { attentionStamp } from "./attentionDelivery";
 import { isOrdinary } from "@shared/privacy";
@@ -965,7 +968,49 @@ export class Desktops {
     if (outcome.state === "unknown") throw new Error("The other computer didn't get this. Try again.");
     return { outcome };
   }
+  private async review(id:string,input:ReplyInput):Promise<DesktopResponse> {
+    const {target}=input;
+    const prs="stack" in target ? target.stack : "ref" in target ? [target] : [];
+    const changed="Review unavailable. Check the owning computers and refresh the dashboard.";
+    requireThat(prs.length && prs[0].threadId===id && prs.length<=50,changed);
+    const peers=[...this.peers.values()].filter(p=>p.online && p.directory?.control && p.directory.dashboard);
+    const owners=prs.map(pr=>{
+      if(!pr.threadId.startsWith("paired/")) {
+        requireThat(pr.threadId!=="external" && !this.backend.desktopView.hidden(pr.threadId),changed);
+        return undefined;
+      }
+      const p=peers.find(p=>pr.threadId.startsWith("paired/"+this.trustId(p)+"/"));
+      requireThat(p && pr.threadId.split("/").length===3,changed);
+      return p;
+    });
+    const grant=peers.map(p=>p.directory!.grant);
+    const ship=dashboardAction(id,input).ship;
+    await Promise.all(peers.map(async p=>{
+      if(p.refreshing) await p.refreshing;
+      await this.refreshDirectory(p);
+    }));
+    const forOwner=(p?:Peer)=>prs.map((pr,i)=>owners[i]===p ? {...pr,threadId:p ? pr.threadId.split("/")[2] : pr.threadId}
+      : {ref:pr.ref,revision:pr.revision,threadId:"external"});
+    const {homes}=this.readyHomes(peers);
+    if(ship) prs.forEach((pr,i)=>requireThat(homes.get(pr.ref)===owners[i],changed));
+    validateReview(forOwner(),this.backend.pollThreads(),this.backend.getDashboard(),ship);
+    peers.forEach((p,i)=>{
+      const d=this.check(p).directory;
+      requireThat(p.online && d?.control && d.grant===grant[i] && d.dashboard,changed);
+      validateReview(forOwner(p),d.threads,d.dashboard.snapshot,ship);
+    });
+    const p=owners[0];
+    const scoped=forOwner(p);
+    const message={...input,target:"stack" in target ? {stack:scoped} : scoped[0]};
+    if(!p) return {sent:this.backend.dashboardReply(id,message,true)};
+    const result=await this.ui({op:"thread",trustId:this.trustId(p),device:p.device,grant:p.directory!.grant,
+      request:{kind:"call",call:"dashboardReply",operation:randomUUID(),id:scoped[0].threadId,args:[message]}});
+    if(result.outcome?.state!=="done") throw Error("Check the receiving thread before trying again.");
+    return {sent:result.outcome.value as ReplySent};
+  }
+
   async ui(a: DesktopAction): Promise<DesktopResponse> {
+    if(a.op==="review") return this.review(a.id,a.input);
     switch (a.op) {
       case "lan": {
         const manual = a.enabled && a.manual ? endpoint(a.manual) : undefined;
@@ -1444,6 +1489,8 @@ export class Desktops {
           requireThat(host && body.device === this.data.id, "Thread sharing is disabled on the owning computer.");
           if (body.op === "directory") {
             const directory = this.directory(host);
+            if (host.control && body.ready === true)
+              directory.dashboard = linkedDashboard(this.backend, directory.threads, this.store.hasHiddenThreads());
             if (this.supportsQuestions(this.trustId(p))) {
               directory.questions = linkedQuestions(this.store, directory.threads, this.trustId(p), host.grant, this.backend.now()).map(q => q.row);
             }
@@ -2270,6 +2317,28 @@ export class Desktops {
   }
 
   /** Agent callers get references on control links only, never human dismissal tokens. */
+  linkedConflictCandidates() {
+    const {homes,stack}=this.readyHomes([...this.peers.values()].filter(p=>p.online && p.directory?.control));
+    return [...stack].flatMap(([key,row])=>{
+      const home=homes.get(key);
+      if(!home?.directory?.dashboard || row.snoozed) return [];
+      const workers=openReviews(home.directory.threads).get(key);
+      return workers ? [latestLink(workers)]:[];
+    });
+  }
+
+  pairedDashboard(closed:boolean) {
+    return [...this.peers.values()].filter(p=>this.agentReady(p)).flatMap(p=>{
+      const snapshot=p.directory?.dashboard?.snapshot;
+      if(!snapshot) return [];
+      return (closed ? snapshot.closed:snapshot.items).map(i=>({
+        device:desktopName(p),threadId:i.threadId,kind:i.body.kind,state:i.state,
+        ...(i.pr && {pr:i.pr}),...(i.body.kind==="ready" ? {notReady:i.body.notReady,reviewedHead:i.body.reviewedHead}
+          : i.body.kind==="question" ? {question:i.body.question,decidedForNow:!!i.body.decided} : {title:i.body.title}),
+      }));
+    });
+  }
+
   pairedReady(elsewhere?: Set<string>) {
     const peers = [...this.peers.values()].filter(p => this.agentReady(p));
     const { homes, stack } = this.readyHomes(peers);

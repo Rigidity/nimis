@@ -1,3 +1,4 @@
+import { machineOf } from "../pairedApi";
 import { useId, useState } from "react";
 import { toast } from "sonner";
 import type { QuestionItem } from "@shared/dashboard";
@@ -22,8 +23,12 @@ export function shipAction(prs: ReviewPr[], questions: readonly QuestionItem[], 
   if (prs[0].basedOn) return <span className="mr-2 text-xs text-warning @max-md/ready:max-w-16">Lower PR missing</span>;
   if (questionOpen(prs, questions))
     return <span className="mr-2 text-xs text-warning @max-md/ready:max-w-16">Question open</span>;
-  if (prs.some(p => !/^[a-f0-9]{40}$/.test(p.link.pr?.head ?? "")) || prs.length > 50) return null;
-  const targets = prs.map(p => reviewTarget(p.thread.id, p.link, p.afterEdit));
+  if (prs.some(p => !/^[a-f0-9]{40}$/.test(p.link.pr?.head ?? "")) || prs.length > 50)
+    return prs.some(p => machineOf(p.thread.id)) ? <span className="mr-2 text-xs text-warning">Can’t verify all commits</span> : null;
+  const linked = prs.some(p => machineOf(p.thread.id));
+  if (linked && prs.some((p,i)=>i && p.basedOn!==prIdentity(prs[i-1].link.ref)))
+    return <span className="mr-2 text-xs text-warning">Check stack order</span>;
+  const targets = prs.map(p => ({...reviewTarget(p.thread.id, p.link, p.afterEdit),...(linked && p.note && {mark:p.note.revision})}));
   const target = prs.length === 1 ? targets[0] : { stack: targets };
   return <Ship conflicts={conflicts} prs={prs} target={target} viewing={prs.length > 1 ? viewing : undefined} />;
 }
@@ -60,7 +65,7 @@ function Request({ conflicts, prs, target, viewing, changed }: ShipProps & { cha
   return (
     <Popover open={preview !== null} onOpenChange={next => setPreview(next ? conflicts : null)}>
       <PopoverTrigger asChild>
-        <Button size="sm" variant="outline" className="mr-2 pointer-coarse:h-10 @max-md/ready:h-10 @max-md/ready:px-2.5" aria-label={label}>
+        <Button size="sm" variant="outline" className="mr-2 pointer-coarse:h-10 @max-md/ready:h-10 @max-md/ready:px-2.5" aria-label={machineOf(first.thread.id) ? label+" · "+machineOf(first.thread.id)+" · "+prs.map(p=>p.link.ref).join(", ") : label}>
           Ship
         </Button>
       </PopoverTrigger>
@@ -68,11 +73,12 @@ function Request({ conflicts, prs, target, viewing, changed }: ShipProps & { cha
         <p id={question} className="font-medium text-balance">Ask the agent to merge {stack ? `these ${prs.length} PRs in this order` : "this PR"}?</p>
         {changed && <p role="alert" className="text-warning">This review changed. Check the latest commits before sending.</p>}
         <div id={details} className="space-y-2 wrap-anywhere">
+          {prs.some(p=>machineOf(p.thread.id)) && <p>Send to {first.link.ref} on <bdi>{machineOf(threadId) ?? "this computer"}</bdi></p>}
           <ol aria-label="Pull requests in merge order" tabIndex={0} className={cn("max-h-40 space-y-2 overflow-auto rounded-sm focus-visible:outline-2 focus-visible:outline-ring", stack && "list-decimal pl-6 marker:text-muted-foreground")}>
             {prs.map(p => <li key={p.id}>
               <bdi>{p.link.title || p.thread.title}</bdi>
               <div className="text-xs text-muted-foreground">
-                {p.link.ref} · <code>{p.link.pr!.head!.slice(0, 7)}</code>{!stack && destination && <> → <bdi>{destination}</bdi></>}
+                {machineOf(p.thread.id) ?? "This computer"} · {p.link.ref} · <code>{p.link.pr!.head!.slice(0, 7)}</code>{!stack && destination && <> → <bdi>{destination}</bdi></>}
               </div>
             </li>)}
           </ol>

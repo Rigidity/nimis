@@ -51,7 +51,7 @@ It doesn't stop work already running there, delete anything it copied, or change
 
 ## Using threads on another computer
 
-For work started on one computer from another, [dashboard questions](dashboard.md#linked-computers) can be answered on either computer or its paired phone when both are up to date and share control. Answer another thread's on the dashboard of the computer running it.
+With control and both computers updated, use the [dashboard](dashboard.md#linked-computers) on either computer or its paired phone to review visible threads, approvals, questions and results, including work started on the other computer.
 
 Click a linked computer's thread to open it. It looks and works like a thread on this computer, with the same header, message box, queue, shortcuts and panels. The computer's name is in the header, and everything you do there happens on that computer.
 
@@ -155,7 +155,7 @@ Before each run of a schedule that an agent on another computer made, Nimis chec
 
 ## Ready PRs
 
-With both computers updated, the [dashboard](dashboard.md#linked-computers) shows ready PRs alongside local ones. It reads them from their own computer over the existing thread connection. View access lets you read them. With control you can reply to the worker and dismiss the note from either computer or a paired phone. A missing list is labeled until the connection can refresh it.
+With both computers updated, view access shows linked ready PRs. With control, review the description and checks, reply to a whole stack, request **Ship** or dismiss and undo a note. The dashboard names unavailable computers until they reconnect.
 
 Hidden threads contribute no rows or counts. While any threads are hidden, including deleted hidden threads, free text in PR notes stays on that computer because a coordinator can have written about other work. Results and suggestions stay there too. Questions and choices from visible threads stay shared with the computer that started them, even if the text mentions private work.
 

@@ -72,6 +72,8 @@ for (const path of ["server", "direct"] as const)
     await sync();
     const listed = async (args: object = { scope: "all" }) => JSON.parse((await call("list_dashboard", { ...args })).text);
     expect(await listed()).toMatchObject({ items: [], linkedReady: [{ pr, threadId: idle, device: expect.any(String) }] });
+    expect(await listed()).toMatchObject({linkedItems:[{kind:"ready",pr,threadId:idle,device:expect.any(String)}]});
+    expect(await listed({})).not.toHaveProperty("linkedItems");
     expect(JSON.stringify(await listed())).not.toContain(item.id);
     expect(await listed({})).not.toHaveProperty("linkedReady");
     expect((await call("mark_ready", { pr, notReady: "Check" })).error).toBe(true);

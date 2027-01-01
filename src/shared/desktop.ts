@@ -129,6 +129,7 @@ export interface DesktopResponse {
   update?: DesktopUpdate;
 }
 export type DesktopAction =
+  | {op:"review";id:string;input:import("./dashboardReview").ReplyInput}
   | { op: "approve"; fingerprint: string }
   | { op: "reconnect"; trustId: string; manual?: string }
   | { op: "sharing"; trustId: string; access: ThreadAccess }
@@ -175,6 +176,7 @@ export type SidebarAction =
   | { action: "unsnooze" | "settle" | "unsettle" | "regenerate" };
 
 export interface DesktopDirectory extends Omit<DesktopView, "work"> {
+  dashboard?: {snapshot: import("./dashboard").DashboardSnapshot; live: import("./dashboardPage").DashboardLive};
   questions?: LinkedQuestion[];
   /** Older hosts omit sidebar. View-only hosts omit mutation revisions. */
   sidebar?: {

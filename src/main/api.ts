@@ -197,7 +197,7 @@ export function createHandlers(backend: Backend, host: HostServices): Handlers {
     getAssistantTracking: id => backend.getAssistantTracking(id),
     getDashboard: () => backend.getDashboard(),
     dashboardDescription: target => backend.reviews.description(target),
-    readyConflicts: () => backend.readyMerges.conflicts(backend.listProjects()),
+    readyConflicts: () => backend.readyMerges.conflicts(backend.listProjects(),backend.desktops.linkedConflictCandidates()),
     answerDashboardItem: (input, device) => backend.dashboard.answer(input, device),
     resendDashboardAnswer: (id) => backend.dashboard.resend(id),
     dismissDashboardItem: (id, revision) => backend.dashboard.dismiss(id, revision),

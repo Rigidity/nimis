@@ -341,3 +341,52 @@ it("keeps an unread report out of Ready while the phone sends its last answer", 
     await sending;
   }
 });
+
+it("gives adjacent full-control and local reviews their own native Ship, with no shortcut for a blocked top", async () => {
+  const { combined } = await import("./combined");
+  const head = "a".repeat(40);
+  const worker = (n: number, below: number | null) => ({
+    ...threads[0],
+    links: [{ ...threads[0].links[0], title: "Tax " + n, ref: "acme/web#" + n, pr: { ...threads[0].links[0].pr!, head, below } }],
+  });
+  const peer = {
+    name: "Studio",
+    device: "studio01",
+    trustId: "remote",
+    online: true,
+    directory: {
+      control: true,
+      projects,
+      approvals: [],
+      tasks: {},
+      threads: [worker(2, null)],
+      dashboard: { snapshot: { items: [{ ...note({ reviewedHead: head }), pr: "acme/web#2" }], closed: [] }, live },
+    },
+  } as unknown as DesktopState;
+  const local = { items: [note({ reviewedHead: head })], closed: [] };
+  const render = () => {
+    const all = combined([peer], local);
+    return renderToStaticMarkup(
+      createElement(DashboardPage, {
+        projects: [...projects, ...all.projects],
+        threads: [worker(1, null), ...all.threads],
+        saved: { snapshot: all.snapshot, cards: null, failed: "test" },
+        waiting: [],
+        tasks: {},
+        settings: null,
+        loadRemoteImages: false,
+        loaded: true,
+        linked: null,
+        extra: all.live,
+        onOpen,
+      }),
+    );
+  };
+  const html = render();
+  expect(html.match(/>Ship</g)).toHaveLength(2);
+  expect(html).toContain("Studio · studio01 · web acme/web#2");
+  peer.directory!.threads[0].links.push({ ...worker(3, 2).links[0], state: "draft" });
+  expect(render().match(/>Ship</g)).toHaveLength(1);
+  peer.online = false;
+  expect(render()).not.toContain("Tax 2");
+});

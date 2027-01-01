@@ -3,6 +3,8 @@
 // can't go there fails: it's never carried out on this computer instead. One that names no thread or project,
 // like getSettings, is about this computer, so shared pages take its value as a prop or use `fetchThere`.
 
+import { pairedItem } from "./dashboard/combined";
+import type { DashboardItem, DashboardResult } from "@shared/dashboard";
 import { operationId } from "@/operationId";
 import type { DesktopRequest, DesktopResponse, DesktopState } from "@shared/desktop";
 import { type PAIRED_CALLS, PAIRED_CALLS_FEATURE, PAIRED_CHUNK_BYTES, pairedRule, type PairedCall, type PairedFetch } from "@shared/pairedCalls";
@@ -174,6 +176,13 @@ const reachable = (trustId: string) => {
 export const machineName = (peer: DesktopState | undefined): string => (peer ? computerName(peer, peers) : "the linked computer");
 
 /** What the thread's computer is called, or null for a thread on this one. */
+export function decisionOwner(threadId: string) {
+  const ref = pairedRef(threadId);
+  if (!ref) return;
+  const p = peerOf(ref.trustId);
+  return { trustId: ref.trustId, device: p?.device ?? "", grant: p?.directory?.grant, disabled: !p?.online || !p.directory?.control };
+}
+
 export function machineOf(threadId: string | null | undefined): string | null {
   const ref = pairedRef(threadId);
   return ref && machineName(peerOf(ref.trustId));
@@ -224,6 +233,7 @@ function subject(name: string, args: readonly unknown[]): PairedRef | null {
     const { threadId, projectId } = (value ?? {}) as { threadId?: unknown; projectId?: unknown };
     return pairedRef(threadId) ?? pairedRef(projectId);
   };
+  if(name==="answerDashboardItem") return pairedRef((args[0] as {id:string}).id) ?? pairedRef(args[0]);
   const { where } = pairedRule(name);
   if (where === "first" || where === "part") return pairedRef(args[0]);
   if (where === "last") return pairedRef(args.at(-1));
@@ -363,12 +373,48 @@ async function fromPage(name: string, ref: PairedRef): Promise<unknown> {
 async function route(name: string, ref: PairedRef, given: unknown[]): Promise<unknown> {
   const { access, where } = pairedRule(name);
   // Closes this computer's own notification about it (see main/notifications.ts). The page tells the thread's computer it was seen.
-  if (name === "markThreadSeen") return given.length > 1 ? undefined : host!.markThreadSeen(ref.thread);
+  if (name === "markThreadSeen") {
+    if (given.length === 1) return host!.markThreadSeen(ref.thread);
+    const at = (given[1] as { attentionAt?: number })?.attentionAt;
+    const directory = peerOf(ref.trustId)?.directory;
+    if (at != null && directory?.control) await ask(ref, { kind: "seen", id: ref.id, at, wake: directory.wakes?.[ref.id] });
+    return;
+  }
   if (access === "page") return fromPage(name, ref);
   if (access === false || access === "here") throw new Error(`That can only be done on ${machineName(peerOf(ref.trustId))}.`);
   const peer = peerOf(ref.trustId);
   if (peer?.online && !takesCalls(peer)) throw new Error(`Update Nimis on ${machineName(peer)} to do this from here.`);
   if (access !== "view" && peer?.directory && !peer.directory.control) throw new Error(`${machineName(peer)} only shares its threads to view.`);
+  if (name === "dashboardDescription")
+    return (await ask(ref, { kind: "fetch", id: ref.id, call: name, args: [{ ...(given[0] as object), threadId: ref.id }] })).value;
+  if (name === "answerDashboardItem") {
+    const { id, replaces, ...input } = given[0] as import("@shared/dashboard").DashboardAnswerInput;
+    const result = (await act(ref, name, [ownPart(ref, id), { ...input, replaces: replaces && ownPart(ref, replaces) }])) as DashboardResult;
+    return { ...result, item: pairedItem(ref.trustId, result.item) };
+  }
+  if (name === "resendDashboardAnswer" || name === "reopenDashboardItem")
+    return pairedItem(ref.trustId, (await act(ref, name, [ownPart(ref, given[0] as string)])) as DashboardItem);
+  if (name === "startDashboardItem") {
+    const thread = (await act(ref, name, [ownPart(ref, given[0] as string), given[1]])) as Thread;
+    return { ...thread, id: pairedId(ref.trustId, thread.id) };
+  }
+  if (name === "dashboardReply") {
+    const input = given[1] as import("@shared/dashboardReview").ReplyInput;
+    const t = input.target;
+    const target =
+      "outcome" in t
+        ? { ...t, outcome: ownPart(ref, t.outcome) }
+        : "suggestion" in t
+          ? { ...t, suggestion: ownPart(ref, t.suggestion) }
+          : "version" in t
+            ? {
+                ...t,
+                version: JSON.stringify([ref.id, ...JSON.parse(t.version).slice(1)]),
+                conflict: t.conflict && { ...t.conflict, threadId: ref.id },
+              }
+            : t;
+    return act(ref, name, [{ ...input, target }], { once: message(ref) });
+  }
   if (name === "startUpload") return copying(ref, start(ref, given[0] as number));
   if (name === "uploadChunk") return copying(ref, sendPiece(ref, given[1] as number, given[2] as string));
   const args = where === "last" ? given.slice(0, -1) : where === "part" ? [ref.part, ...given.slice(1)] : given.slice(1);
@@ -435,6 +481,18 @@ export function withPairedThreads(api: NimisApi): NimisApi {
   const open = () => [...sessions.values()].filter((s) => s.isOpen);
   const routed = Object.fromEntries(Object.entries(api).filter(([name]) => name !== "onEvent").map(([name, call]) => [name, (...args: unknown[]) => {
     const run = call as (...a: unknown[]) => unknown;
+    if (name==="readyConflicts" && !args.length) return Promise.all([api.readyConflicts(),...peers.flatMap(p=>p.online && p.directory?.dashboard && p.trustId ?
+      [fetchThere(pairedId(p.trustId,"dashboard"),"readyConflicts").catch(()=>[])] : [])]).then(all=>all.flat());
+    if (name==="dashboardReply") {
+      const {target}=args[1] as import("@shared/dashboardReview").ReplyInput;
+      if (target && ("ref" in target || "stack" in target)) {
+        const prs="stack" in target ? target.stack : [target];
+        if(prs.some(p=>pairedRef(p.threadId))) return api.desktop({op:"review",id:args[0] as string,input:args[1] as import("@shared/dashboardReview").ReplyInput}).then(r=>{
+          if(!r.sent) throw Error("Check the receiving thread before trying again.");
+          return r.sent;
+        });
+      }
+    }
     const ref = subject(name, args);
     if (!ref) return run(...args);
     // It runs on this computer, where the thread it's for isn't known.

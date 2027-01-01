@@ -1,3 +1,5 @@
+import { combined } from "./dashboard/combined";
+import { pairedRef } from "./pairedId";
 import type { TaskCounts, Thread } from "@shared/types";
 import { prIdentity } from "@shared/workDecision";
 import { nanoid } from "nanoid";
@@ -119,6 +121,7 @@ export class DashboardItems {
   async applyResponse<T extends DashboardResult | DashboardItem>(response: Promise<T>) {
     const before = this.state.snapshot;
     const result = await response;
+    if (pairedRef(("item" in result ? result.item : result as DashboardItem).id)) return result;
     if (before !== this.state.snapshot) await this.load();
     else this.apply("item" in result ? result.item : result);
     return result;
@@ -229,9 +232,10 @@ export const cardsNeeded = ({ waiting, decided }: Pick<DashboardCards, "waiting"
 /** The dashboard's saved items, with the questions among them as cards. `cards` is null until they've loaded. */
 export type SavedCards = Omit<State, "retrying"> & { cards: DashboardCards | null; retry?: () => void };
 
-export function useDashboardItems(): SavedCards {
+export function useDashboardItems(peers: readonly import("@shared/desktop").DesktopState[] = []): SavedCards {
   const state = useSyncExternalStore(dashboardItems.subscribe, dashboardItems.get, dashboardItems.get);
-  const { snapshot, failed, retrying } = state;
+  const { failed, retrying } = state;
+  const snapshot = useMemo(()=>combined(peers,state.snapshot).snapshot,[peers,state.snapshot]);
   const local = useSyncExternalStore(onSubmission, submissions, submissions);
   const shown = useMemo(() => {
     if (!snapshot || !local.length) return snapshot;

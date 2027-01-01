@@ -8,6 +8,7 @@ export interface ReviewTarget {
   ref: string;
   revision: string;
   afterEdit?: string;
+  mark?: number;
 }
 
 export function reviewTarget(threadId: string, link: ThreadLink, afterEdit?: string): ReviewTarget {

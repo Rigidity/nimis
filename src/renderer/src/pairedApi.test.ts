@@ -707,3 +707,34 @@ it("routes queue controls to the owning computer and never falls back locally", 
   await expect(controlBuildThere("trust", change)).rejects.toThrow(/offline/);
   expect(ran()).toEqual([]);
 });
+
+it("routes dashboard cards, linked reports and a confirmed stack to their named computers", async () => {
+  const item = pairedPart(ID, "item");
+  const original = { id: "item", threadId: "t1", projectId: "p", leadId: null, answer: null };
+  answer = (request) =>
+    request.kind === "call"
+      ? { outcome: { state: "done", value: request.call === "answerDashboardItem" ? { item: original, status: "done" } : original } }
+      : { value: "there" };
+  await api.dismissDashboardItem(item, 2);
+  expect((await api.reopenDashboardItem(item)).id).toBe(item);
+  await api.organizeOutcome(item, 2, "save");
+  expect((await api.answerDashboardItem({ id: item, revision: 2, choice: "Keep", replaces: pairedPart(ID, "prior") })).item.threadId).toBe(ID);
+  expect(asked).toMatchObject([
+    { call: "dismissDashboardItem", id: "t1", args: ["item", 2] },
+    { call: "reopenDashboardItem", id: "t1", args: ["item"] },
+    { call: "organizeOutcome", id: "t1", args: ["item", 2, "save"] },
+    { call: "answerDashboardItem", id: "t1", args: ["item", { choice: "Keep", revision: 2, replaces: "prior" }] },
+  ]);
+  const target = { threadId: ID, ref: "a/b#1", revision: "r" };
+  await api.dashboardDescription(target);
+  await api.latestReply(ID);
+  expect(asked.slice(-2)).toMatchObject([
+    { call: "dashboardDescription", args: [{ ...target, threadId: "t1" }] },
+    { call: "latestReply", id: "t1" },
+  ]);
+  here.desktop.mockResolvedValueOnce({ sent: "queued" });
+  const input = { text: "Ship the stack", target: { stack: [target, { threadId: "here", ref: "a/b#2", revision: "s" }] } };
+  expect(await api.dashboardReply(ID, input)).toBe("queued");
+  expect(here.desktop).toHaveBeenLastCalledWith({ op: "review", id: ID, input });
+  expect(here.dashboardReply).not.toHaveBeenCalled();
+});

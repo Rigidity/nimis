@@ -99,6 +99,7 @@ it("keeps question and choice images on the owner and retires the previous reply
   expect(updated).toMatchObject({ id: row.id, revision: row.revision + 1 });
   expect(updated.body).toEqual(row.body);
   expect(updated).not.toHaveProperty("images");
+  expect(x.state().directory?.dashboard?.snapshot.items[0].images).toEqual(images);
   for (const { file, alt } of images) {
     expect(JSON.stringify(updated)).not.toContain(file);
     expect(JSON.stringify(updated)).not.toContain(alt);
@@ -467,4 +468,45 @@ it.each(["project", "thread"])("keeps the origin when reopening and forgets it o
   if (which === "project") await b.backend.removeProject(b.project.id);
   else await b.backend.deleteThread(thread.id, false);
   expect(b.store.getValue(questionSource(thread.id))).toBeNull();
+});
+
+it("syncs an owner-started question, its first answer and a correction through a controlling directory", async () => {
+  const { b, x } = await setup();
+  createHandlers(b.backend, { openPath: async () => {}, launch: async () => {} } as never);
+  await b.backend.updateSettings({ questionModes: { own: "dashboard", agents: "ask" } });
+  const { id } = await b.backend.createThread({ projectId: b.project.id, workspace: "local", prompt: "askuser" });
+  await waitFor(() => b.statusOf(id) === "idle", "owner question");
+  await x.poll();
+  const { directory, device, trustId } = x.state();
+  const item = directory!.dashboard!.snapshot.items[0];
+  if (item.body.kind !== "question") throw Error("expected question");
+  expect(x.state().questions).toEqual([]);
+  const submit = (choice: string, replaces?: string) =>
+    x.ui({
+      op: "thread",
+      device: device!,
+      trustId: trustId!,
+      grant: directory!.grant,
+      request: {
+        kind: "call",
+        call: "answerDashboardItem",
+        id,
+        operation: randomUUID(),
+        args: [item.id, { choice, revision: item.revision, replaces }],
+      },
+    });
+  const choices = item.body.options;
+  const first = await submit(choices[0].label);
+  expect(first.outcome).toMatchObject({ state: "done", value: { status: "done" } });
+  await x.poll();
+  const previous = x.state().directory!.dashboard!.snapshot.closed.find((i) => i.id === item.id)!.answer!;
+  expect(previous.choice).toEqual(choices[0].label);
+  expect((await submit(choices[1].label)).outcome).toMatchObject({ value: { status: "answered" } });
+  expect((await submit(choices[1].label, previous.id)).outcome).toMatchObject({ value: { status: "done" } });
+  await x.poll();
+  expect(x.state().directory!.dashboard!.snapshot.closed.find((i) => i.id === item.id)?.answer?.choice).toBe(choices[1].label);
+  b.backend.setHideFromComputers(id, true);
+  await expect(submit(choices[0].label)).rejects.toThrow();
+  await x.poll();
+  expect(JSON.stringify(x.state().directory?.dashboard)).not.toContain(item.id);
 });

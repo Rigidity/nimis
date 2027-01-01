@@ -5623,7 +5623,7 @@ export class Backend {
    * Sends what the user wrote on the dashboard as their own message, quoting what it's about.
    * Checks and sends synchronously, so another device cannot replace a result or start a turn in between.
    */
-  dashboardReply(threadId: string, { target, text, choice, viewing }: ReplyInput): ReplySent {
+  dashboardReply(threadId: string, { target, text, choice, viewing }: ReplyInput, linked=false): ReplySent {
     if (this.isLocalOnly(threadId)) throw new Error("Thread unavailable.");
     const thread = this.mustThread(threadId);
     if (["ref", "stack", "outcome", "suggestion", "version"].filter((kind) => kind in target).length !== 1) throw new Error("Choose one item to reply to.");
@@ -5644,12 +5644,12 @@ export class Backend {
       throw new Error("Give a message or choose one next step.");
     }
     const state = (id: string) => !this.store.getQueued(id) ? "sent" : this.queuePaused.has(threadId) ? "paused" : "queued";
-    const quoted = this.dashboardQuote(thread, target, choice, viewing);
+    const quoted = this.dashboardQuote(thread, target, choice, viewing,linked);
     const action = dashboardAction(threadId, { target, text });
     const requests = this.dashboardActions();
     if (action.ship) {
       // A local preview can outlive the review it showed after reconnect.
-      if (this.desktops.state().peers?.some(peer => action.reviews.some(pr => peer.readyElsewhere?.includes(pr.ref)))) {
+      if (this.desktops.state().peers?.some(peer => action.reviews.some(pr => peer.readyElsewhere?.includes(pr.ref) && !(linked && "stack" in target && target.stack.some(t=>t.ref===pr.ref && t.threadId==="external"))))) {
         throw new Error("This review moved to another computer. Check the dashboard again.");
       }
       const targets = "stack" in target ? target.stack : "ref" in target ? [target] : [];
@@ -5681,7 +5681,7 @@ export class Backend {
     // Honor "do not push" on receipt, even when queued. A choice is still the agent's wording:
     // send as a note so it can't run a slash command or resume paused conflict work.
     this.prInput(threadId, said, { direct: true });
-    const others = "stack" in target ? new Set(target.stack.map((pr) => pr.threadId).filter((id) => id !== threadId)) : [];
+    const others = "stack" in target ? new Set(target.stack.map((pr) => pr.threadId).filter((id) => id !== threadId && id!=="external")) : [];
     // Only the bottom thread gets the message, but a stop, or work that lifts one, is for all of them.
     const pausing = scopedConflictPause(said);
     for (const other of others) {
@@ -5701,9 +5701,9 @@ export class Backend {
   }
 
   /** What a reply on the dashboard quotes. Throws if that changed since the user saw it. */
-  private dashboardQuote(thread: Thread, target: ReplyInput["target"], choice?: string, viewing?: string): MessageRef | null {
+  private dashboardQuote(thread: Thread, target: ReplyInput["target"], choice?: string, viewing?: string,linked=false): MessageRef | null {
     const { id: threadId, title } = thread;
-    if ("ref" in target || "stack" in target) return this.reviews.quote(threadId, target, viewing, this.now());
+    if ("ref" in target || "stack" in target) return this.reviews.quote(threadId, target, viewing, this.now(),linked);
     if ("outcome" in target) {
       const item = this.store.dashboard.get(target.outcome);
       if (item?.body.kind !== "outcome" || item.state !== "open" || item.threadId !== threadId

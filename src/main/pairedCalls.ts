@@ -3,6 +3,9 @@
 // about a thread hidden from other computers is answered or changed, and answers go through desktopView.
 
 import { buildAction } from "./buildAction";
+import { mergeRevision } from "@shared/readyMerges";
+import { dashboardAction } from "@shared/dashboardReview";
+import { linkedDashboard, validateReview } from "./linkedDashboard";
 import { realpathSync } from "node:fs";
 import { homedir } from "node:os";
 import { z } from "zod";
@@ -38,7 +41,24 @@ const kept = z.union([
 ]);
 
 /** Each call's arguments, without the thread it's about. */
+const review = z.strictObject({threadId:word, ref:word, revision:text, afterEdit:word.optional(), mark:count.optional()});
+const reply = z.strictObject({
+  text, choice: text.optional(), viewing: word.optional(),
+  target:z.union([review,z.strictObject({stack:z.array(review).min(1).max(50)}),
+    z.strictObject({version:text,report:count.optional(),conflict:review.optional()}),
+    z.strictObject({outcome:word,revision:count}),z.strictObject({suggestion:word,revision:count})])
+});
 export const ARGS = {
+  dashboardReply:z.tuple([reply]),
+  dashboardDescription:z.tuple([review]),
+  latestReply:none,
+  readyConflicts:none,
+  answerDashboardItem:z.tuple([word,z.strictObject({revision:count,choice:text.nullable(),note:text.optional(),client:word.optional(),replaces:word.optional()})]),
+  resendDashboardAnswer:z.tuple([word]),
+  dismissDashboardItem:z.tuple([word,count.optional()]),
+  organizeOutcome:z.tuple([word,count,z.enum(["save","restore","try","ready"])]),
+  reopenDashboardItem:z.tuple([word]),
+  startDashboardItem:z.tuple([word,count]),
   // Ones left out before the last arrive as null.
   sendMessage: z.tuple([text, uploads.nullish(), z.boolean().nullish(), plainNames.nullish(), z.boolean().optional()]),
   resendMessage: z.tuple([word]),
@@ -183,6 +203,72 @@ export class PairedCalls {
     if (!handlers) throw new Error("Not available on the owning computer yet.");
     const run = (...all: unknown[]) => (handlers[call] as (...args: unknown[]) => unknown)(...all);
     if (UPLOADS.has(call)) return run(...args);
+    const view = this.b.desktopView;
+    const board = () => linkedDashboard(this.b, view.threads(this.b.pollThreads()), this.store.hasHiddenThreads()).snapshot;
+    if (call === "readyConflicts") {
+      const pairs = (await run()) as string[];
+      const visible = view.threads(this.b.pollThreads());
+      const refs = new Set(visible.flatMap((t) => t.links.map((l) => mergeRevision(l))));
+      return pairs.filter((pair) => pair.split("\n").every((r) => refs.has(r)));
+    }
+    if (call === "dashboardDescription") {
+      const [target] = args as Parameters<Handlers["dashboardDescription"]>;
+      if (target.threadId !== id) throw Error(UNAVAILABLE);
+      return run(target);
+    }
+    if (call === "dashboardReply") {
+      const [input] = args as [import("@shared/dashboardReview").ReplyInput];
+      const { target } = input;
+      if ("outcome" in target || "suggestion" in target) {
+        const key = "outcome" in target ? target.outcome : target.suggestion;
+        if (!board().items.some((i) => i.id === key && i.threadId === id)) throw Error(UNAVAILABLE);
+      }
+      if ("stack" in target || "ref" in target) {
+        validateReview(
+          "stack" in target ? target.stack : [target],
+          view.threads(this.b.pollThreads()),
+          this.b.getDashboard(),
+          dashboardAction(id, input).ship,
+        );
+        return this.b.dashboardReply(id, input, true);
+      }
+      return this.b.dashboardReply(id, input);
+    }
+    if (call === "latestReply") {
+      const result = this.b.latestReply(id);
+      if (!result) return null;
+      return {
+        ...result,
+        text: view.quotes(result.text),
+        error: result.error && view.problem(result.error),
+        about: this.store.hasHiddenThreads() ? undefined : result.about,
+      };
+    }
+    if (
+      call === "answerDashboardItem" ||
+      call === "resendDashboardAnswer" ||
+      call === "dismissDashboardItem" ||
+      call === "organizeOutcome" ||
+      call === "reopenDashboardItem" ||
+      call === "startDashboardItem"
+    ) {
+      const snapshot = board();
+      const item = [...snapshot.items, ...snapshot.closed].find(
+        (i) => i.threadId === id && (call === "resendDashboardAnswer" ? i.answer?.id : i.id) === args[0],
+      );
+      if (!item) throw Error(UNAVAILABLE);
+      const result = await (call === "answerDashboardItem" ? run({ ...(args[1] as object), id: item.id }, "Linked computer") : run(...args));
+      if (call === "startDashboardItem") {
+        const thread = result as Thread;
+        if (!this.shared(thread.id)) throw Error("Started on the owning computer. The new thread is hidden there.");
+        return view.thread(thread);
+      }
+      if (!result) return;
+      const updated = board();
+      const current = [...updated.items, ...updated.closed].find((i) => i.id === item.id);
+      if (!current) throw Error(UNAVAILABLE);
+      return call === "answerDashboardItem" ? { status: (result as { status: string }).status, item: current } : current;
+    }
     if (pairedRule(call).where === "part") {
       if (this.store.getQueued(args[0] as string)?.threadId !== id) throw new Error("That message isn't in the queue any more.");
       if (call !== "updateQueuedMessage") return run(...args);

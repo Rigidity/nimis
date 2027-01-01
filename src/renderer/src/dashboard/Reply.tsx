@@ -66,11 +66,13 @@ export function Reply({ thread, target, choices, viewing, placeholder, paired, m
     : ["outcome" in target ? target.outcome : "suggestion" in target ? target.suggestion : thread.id];
   const revision = JSON.stringify([target, choices]);
   const remote = paired && JSON.stringify([paired.trust, thread.id, items[0]]);
+  const owners=("stack" in target ? target.stack.map(p=>p.threadId) : [thread.id]).filter(id=>id.startsWith("paired/"));
+  const scope=owners.length ? JSON.stringify(owners)+":" : "";
   // When the last linked sibling merges, keep a draft for this PR
   // separate from any earlier draft about the whole stack.
   const single = "ref" in target && (member || hasKeptDraft(`member:${target.ref}`));
   const { draft, write, busy, setBusy, status, setStatus } = useReply(
-    items.map(item => remote ?? (single ? `member:${item}` : `reply:${item}`)), revision, remote);
+    items.map(item => remote ?? scope+(single ? `member:${item}` : `reply:${item}`)), revision, remote);
   // They reply to what they opened, even if they began writing after it changed: "Ship it" is about the commit they
   // read. Only a thread's version also moves by itself, such as once its report is loaded.
   const seen = "version" in target && !draft.text ? revision : draft.revision;

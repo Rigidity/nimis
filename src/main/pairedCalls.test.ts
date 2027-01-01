@@ -368,6 +368,8 @@ it("gives and changes nothing of a hidden thread by any call", async () => {
   const kept = JSON.stringify(b.backend.getThread(secret));
   const unthreaded = new Set(["createThread", "startUpload", "uploadChunk", "cancelUpload"]);
   const ARGS: Record<string, unknown[]> = {
+    dashboardReply:[{target:{version:"x"},text:"hi"}], dashboardDescription:[{threadId:secret,ref:"a/b#1",revision:"x"}],
+    answerDashboardItem:["i",{choice:"a",revision:1}],resendDashboardAnswer:["a"],dismissDashboardItem:["i"],organizeOutcome:["i",1,"save"],reopenDashboardItem:["i"],startDashboardItem:["i",1],
     sendMessage: ["hi"], resendMessage: ["u"], toolImage: ["f"], readAttachment: ["p"], previewAttachment: ["p"], previewLocalImage: ["a.png"], previewLocalFile: ["file:///a.md"],
     updateQueuedMessage: ["m", { editor: "e" }], removeQueuedMessage: ["m"], reorderQueue: [[]], sendQueuedMessage: ["m", "now"], interruptThread: [false], stopTask: ["t"], backgroundTask: ["t"],
     setPermissionMode: ["plan"], setEffort: ["low"], setModel: ["m"], previewProviderSwitch: ["codex"], switchProvider: [{ provider: "codex" }], previewRollback: [1], rollBack: [1, "x"],
@@ -756,7 +758,7 @@ type Uneven = { [K in keyof typeof ARGS]: Count<z.output<(typeof ARGS)[K]>> exte
 
 it("takes as much as each call does, or a parameter added later would be refused there", () => {
   // Checked by the compiler. A new thread's project comes in its input, and what else a new session takes is for assistants' own pages.
-  const uneven: Record<Uneven, true> = { createThread: true, startNewSession: true };
+  const uneven: Record<Uneven, true> = { createThread: true, startNewSession: true, dashboardDescription: true };
   expect(uneven).toBeTruthy();
 });
 

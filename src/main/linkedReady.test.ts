@@ -13,12 +13,12 @@ import { RemoteAccess, type CallTable } from "./remote";
 const ref = "acme/app#12";
 const note = { changed: "Show tax.", tested: "Receipts" };
 
-async function worker(b: Awaited<ReturnType<typeof setup>>["b"], number = 12, below: number | null = null) {
+async function worker(b: Awaited<ReturnType<typeof setup>>["b"], number = 12, below: number | null = null, head="first") {
   const { backend, project, github } = b;
   const { id } = await backend.createThread({ projectId: project.id, workspace: "local", prompt: "work", permissionMode: "auto" });
   await waitFor(() => b.statusOf(id) === "idle", "worker");
   github.put("acme/app", { kind: "github-pr", number, title: "Receipts " + number, state: "open",
-    status: { head: "first", checks: "passing", failed: [], running: 0, review: null, unresolved: 0, conflicts: false, below } });
+    status: { head, checks: "passing", failed: [], running: 0, review: null, unresolved: 0, conflicts: false, below } });
   const pr = "acme/app#" + number;
   await backend.addLink(id, pr, "implementing");
   await backend.refreshLinks(id);
@@ -178,6 +178,7 @@ it("allows only a fresh control grant to dismiss, and tolerates a directory with
 it("shares the same ready list and thread directory with a phone while keeping routing work private", async () => {
   const { a, b, x } = await setup();
   const { backend, store } = a;
+  createHandlers(b.backend,{openPath:async()=>{},launch:async()=>{}} as never);
   const { item } = await worker(b);
   const quiet = await worker(b, 16);
   b.backend.snoozeThread(quiet.id, 10);
@@ -203,6 +204,20 @@ it("shares the same ready list and thread directory with a phone while keeping r
   expect(response.status).toBe(200);
   expect(b.store.dashboard.get(item.id)?.closed?.reason).toBe("dismissed");
   expect(x.state().readyPrs).toEqual([]);
+  await x.poll();
+  const d = x.state().directory!;
+  expect(d.dashboard?.snapshot.closed.some((i) => i.id === item.id)).toBe(true);
+  const undo = {
+    op: "thread",
+    device,
+    trustId,
+    grant: d.grant,
+    request: { kind: "call", id: item.threadId, operation: randomUUID(), call: "reopenDashboardItem", args: [item.id] },
+  };
+  expect((await call(phone, "desktop", [undo], cookie)).ok).toBe(true);
+  await x.poll();
+  expect(x.state().directory?.dashboard?.snapshot.items.some((i) => i.id === item.id)).toBe(true);
+  expect((await call(phone, "desktop", [undo], cookie)).ok).toBe(false);
 });
 
 it("transfers the mark to the new worker, uses the latest visible status and protects a hidden replacement", async () => {
@@ -645,4 +660,37 @@ it("blocks a stale linked reply when the viewer has already queued Ship for the 
   await expect(ship(mark)).rejects.toThrow(/list changed/);
   expect(b.backend.getDashboard().actions).toEqual([]);
   expect((await ship(fresh)).sent).toBe("sent");
+});
+
+it.each(["single", "stack", "split"])("rechecks %s before delivering exactly one request to the linked bottom worker", async (kind) => {
+  const { a, b, x, y, hold } = await setup();
+  hold.a = false;
+  createHandlers(b.backend, { openPath: async () => {}, launch: async () => {} } as never);
+  const base = await worker(b, 12, null, "a".repeat(40));
+  const upper = kind === "split" ? a : b;
+  const top = kind === "single" ? undefined : await worker(upper, 13, 12, "b".repeat(40));
+  await y.poll();
+  await x.poll();
+  const paired = (id: string) => "paired/" + x.state().trustId + "/" + id;
+  const id = paired(base.id);
+  const first = reviewTarget(id, b.backend.getThread(base.id)!.links[0]);
+  const second = top && reviewTarget(upper === a ? top.id : paired(top.id), upper.backend.getThread(top.id)!.links[0]);
+  const action: DesktopAction = {
+    op: "review",
+    id,
+    input: { target: second ? { stack: [first, second] } : first, text: second ? "Ship the stack" : "Ship it" },
+  };
+  expect(x.state().directory?.dashboard?.snapshot.items.some((i) => i.threadId === base.id)).toBe(true);
+  if (top) await expect(x.ui({ ...action, input: { target: first, text: "Ship it" } })).rejects.toThrow(/changed/);
+  await expect(
+    x.ui({ ...action, input: { target: { ...first, revision: first.revision.replace(/"[0-9a-f]{40}"/, '"wrong"') }, text: "Ship it" } }),
+  ).rejects.toThrow();
+  const results = await Promise.allSettled([x.ui(action), x.ui(action)]);
+  expect(results.map((r) => r.status).sort()).toEqual(["fulfilled", "rejected"]);
+  expect(b.backend.getDashboard().actions).toMatchObject([
+    { threadId: base.id, ship: true, reviews: second ? [{ ref }, { ref: second.ref }] : [{ ref }] },
+  ]);
+  expect(a.backend.getDashboard().actions).toEqual([]);
+  await x.poll();
+  expect(x.state().directory?.dashboard?.snapshot.actions).toMatchObject([{ threadId: base.id, ship: true }]);
 });
