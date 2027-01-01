@@ -481,7 +481,7 @@ describe.each(["claude", "codex"] as const)("a slot's run (%s)", (provider) => {
     });
     if (provider === "codex") emit(codex.notification("turn/started", { threadId: "root", turn: { id: "turn" } }));
     const started = new Map<string, number>();
-    const claudeResult = (id: string, agent?: string) => claude({ type: "user", ...parent(agent), message: { content: [{ type: "tool_result", tool_use_id: id, content: "" }] } });
+    const claudeResult = (id: string, agent?: string, content = "") => claude({ type: "user", ...parent(agent), message: { content: [{ type: "tool_result", tool_use_id: id, content }] } });
     let asked = 0;
     return {
       command(id: string, agent?: string) {
@@ -501,11 +501,11 @@ describe.each(["claude", "codex"] as const)("a slot's run (%s)", (provider) => {
        * The command goes on in the background: Claude Code's call returns, after its hook, and Codex's stays
        * open. Codex lists any command still running, as its terminals do (see BackgroundTerminals).
        */
-      background(id: string, agent?: string) {
+      background(id: string, agent?: string, output = "") {
         if (provider === "codex") return emit([{ type: "record", event: { kind: "task", change: "started", type: "command", taskId: `codex-${id}`, toolId: id, commandCwd: "/", background: true, ambient: false, description: "npm test" } }]);
         system({ subtype: "task_started", task_id: `task-${id}`, tool_use_id: id, description: "npm test", task_type: "local_bash", is_backgrounded: true });
         returned({ id, background: true }, agent);
-        claudeResult(id, agent);
+        claudeResult(id, agent, output);
       },
       /** The command's process ends. Codex says so in its result, before its terminals notice. */
       backgroundEnds(id: string, status = "completed") {
@@ -540,6 +540,13 @@ describe.each(["claude", "codex"] as const)("a slot's run (%s)", (provider) => {
     const answers = t.backend.getEvents(t.a).flatMap(({ event }) => (event.kind === "user" && event.uuid ? [event.uuid] : []));
     t.backend["onAgentEvent"](t.a, { type: "record", event: { kind: "turn-end", ok: true, durationMs: 0, turns: 1, sessionCostUsd: 0, answers } });
   };
+
+  if (provider === "claude") it("shows the latest output returned while a background task still runs", async () => {
+    const t = await holding();
+    t.command("build");
+    t.background("build", undefined, "earlier" + "x".repeat(2000) + "latest");
+    expect(t.backend.buildQueue().held[0].commands?.[0].output).toBe("x".repeat(1994) + "latest");
+  });
 
   it("stops just the displayed command and keeps releasing a reservation separate", async () => {
     const t = await holding();
