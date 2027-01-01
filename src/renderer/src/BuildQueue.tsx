@@ -227,7 +227,7 @@ function ComputerQueue({ machine: { name, queue, error, trustId, control } }: { 
     </div>
     <span role="status" className="sr-only">{queue.waiting.filter(w => w.slotId === moved).map(w => `${w.title}, position ${w.position}`)}</span>
     {failure && <p role="alert" className="p-3 text-destructive">{failure}</p>}
-    {!queue.held.length && !queue.waiting.length && <p className="border-t px-3 py-2 text-muted-foreground">No builds running or queued.</p>}
+    {!queue.held.length && !queue.waiting.length && <p className="border-t px-3 py-2 text-muted-foreground">No visible builds running or queued.</p>}
     <ol>{queue.held.map(row)}{queue.waiting.map(row)}</ol>
   </div>;
 }

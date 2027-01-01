@@ -2594,9 +2594,9 @@ export interface NimisApi {
   /** Tells git to forget the listed worktrees whose folders are gone. Branches are kept. */
   pruneMissingWorktrees(): Promise<PruneResult>;
 
-  /** Each provider's plan usage as last reported; a provider none of whose sessions has reported any is left out. */
   buildQueue(): Promise<import("./buildQueue").BuildQueue>;
   controlBuild(action: import("./buildQueue").BuildAction): Promise<void>;
+  /** Each provider's plan usage as last reported; a provider none of whose sessions has reported any is left out. */
   getUsage(): Promise<ProviderUsage>;
   /** Usage history: the turns that finished at or after `since` (ms since the epoch), oldest first. */
   getUsageHistory(since: number): Promise<TurnUsage[]>;

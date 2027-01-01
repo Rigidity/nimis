@@ -134,7 +134,7 @@ export class SlotQueue {
 
   /** Fix the prefix the user arranged. Leave later requests free to age normally. */
   move(id: string, target: string, visible: (threadId: string) => boolean = () => true) {
-    const order = this.ordered().filter(w => visible(w.threadId));
+    const order = this.ordered().map(({ w }) => w).filter(w => visible(w.threadId));
     const from = order.findIndex(w => w.id === id);
     const to = order.findIndex(w => w.id === target);
     if (from < 0 || to < 0) throw new Error("Queue changed. Try again.");
@@ -285,7 +285,7 @@ export class SlotQueue {
         interactive: e.interactive,
         heldSince: new Date(e.grantedAt).toISOString(),
       })),
-      waiting: this.ordered().map((w, i) => {
+      waiting: this.ordered().map(({ w, priority }, i) => {
         const holder = w.resource ? busy.get(w.resource) : undefined;
         const why = holder !== undefined
           ? `"${w.resource}" is in use${describeHolder(holder)}`
@@ -302,7 +302,7 @@ export class SlotQueue {
           interactive: w.interactive,
           ...(w.prioritizedAt !== null ? { prioritized: true as const } : {}),
           ...(w.paused && { paused: true }),
-          priority: this.priority(w),
+          priority,
           waitingSince: new Date(w.requestedAt).toISOString(),
           position: i + 1,
           reason: [w.paused && "Paused", this.draining && "Draining", why, !w.answer && "skipped until the thread asks again"].filter(Boolean).join("; "),
@@ -320,10 +320,9 @@ export class SlotQueue {
     return "Arrival order";
   }
 
-  private ordered(): Waiter[] {
-    return this.waiting.map(w => ({ w, rank: ranks[this.priority(w)] }))
-      .sort((a, b) => a.rank - b.rank || (b.w.prioritizedAt ?? 0) - (a.w.prioritizedAt ?? 0) || a.w.requestedAt - b.w.requestedAt)
-      .map(({ w }) => w);
+  private ordered() {
+    return this.waiting.map(w => ({ w, priority: this.priority(w) }))
+      .sort((a, b) => ranks[a.priority] - ranks[b.priority] || (b.w.prioritizedAt ?? 0) - (a.w.prioritizedAt ?? 0) || a.w.requestedAt - b.w.requestedAt);
   }
 
   private hasRoom(): boolean {
@@ -335,7 +334,7 @@ export class SlotQueue {
     const limit = this.limit();
     if (limit === null || this.draining) return;
     const busy = this.resourceHolders();
-    for (const w of this.ordered()) {
+    for (const { w } of this.ordered()) {
       if (this.held.size >= limit) return;
       if (w.paused || !w.answer || (w.resource && busy.has(w.resource))) continue;
       if (!this.hasRoom()) return;
