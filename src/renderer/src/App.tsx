@@ -41,7 +41,7 @@ import { isMac, shortcutFor, shortcutLabel } from "./shortcuts";
 import { issuePrompt } from "@shared/issues";
 import { ActivitySummary } from "./ActivitySummary";
 import { afterDeletion, projectBeside, reopened, START } from "./startView";
-import { BuildProvider, BuildIndicator } from "./BuildQueue";
+import { BuildProvider, BuildIndicator, BuildSlotsPage, BuildSlotsRow } from "./BuildQueue";
 import { DashboardButton, DashboardRow } from "./dashboard/DashboardButton";
 import { linkedQuestions } from "./dashboard/LinkedQuestions";
 import { DashboardPage } from "./dashboard/DashboardPage";
@@ -103,11 +103,12 @@ export type View =
   | { kind: "empty" }
   /** Where Nimis opens. `visit` is a new number each time the user goes there, so the page takes the focus. */
   | { kind: "dashboard"; visit?: number }
+  | { kind: "build-slots" }
   /**
    * `at` is a message to show, from a search result; a new object each time, so choosing it again shows it again.
    * `from` is set when it was opened from the dashboard, where a phone's back button then goes.
    */
-  | { kind: "thread"; threadId: string; at?: MessageFocus; from?: "dashboard" }
+  | { kind: "thread"; threadId: string; at?: MessageFocus; from?: "dashboard" | "build-slots" }
   /**
    * `request` tells one ask for a new thread from the next, so asking again applies `workspace` again.
    * Explicit workspaces override role defaults. Without one, use the restored role or a worktree.
@@ -464,7 +465,8 @@ export function App() {
 
   return (
     <div className="flex h-full">
-      <BuildProvider peers={peers} onVisit={(id, trustId) => setView(trustId ? { kind: "peer", id, trustId } : { kind: "thread", threadId: id })}>
+      <BuildProvider peers={peers} current={view.kind === "build-slots"} onOpen={() => setView({ kind: "build-slots" })}
+        onVisit={(id, trustId) => setView(trustId ? { kind: "peer", id, trustId, from: "build-slots" } : { kind: "thread", threadId: id, from: "build-slots" })}>
       <EditLengths.Provider value={editLengths}>
       <HideDefault.Provider value={settings?.hideFromComputers ?? false}>
       <QuestionDefaults.Provider value={settings?.questionModes ?? DEFAULT_QUESTION_MODES}>
@@ -524,6 +526,7 @@ export function App() {
 
         <div className="px-2 pt-2">
           <DashboardRow needs={needs} current={atDashboard} onOpen={openDashboard} />
+          <BuildSlotsRow />
         </div>
 
         {searching && (
@@ -634,6 +637,7 @@ export function App() {
             ) : back.to !== "dashboard" && <DashboardButton needs={needs} current={false} onOpen={openDashboard} className="mr-1 ml-auto h-8" />}
           </div>
         )}
+        {view.kind === "build-slots" && <BuildSlotsPage />}
         {onDashboard && (
           <DashboardPage questions={questions} projects={allProjects} threads={threads} waiting={waiting} saved={saved} tasks={tasks} settings={settings} loadRemoteImages={loadRemoteImages}
             loaded={loaded} failure={listsFailure} visit={view.kind === "dashboard" ? view.visit : undefined} linked={peers.length ? linkedCount : null}

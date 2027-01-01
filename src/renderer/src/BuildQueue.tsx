@@ -5,7 +5,7 @@ import type { DesktopState } from "@shared/desktop";
 import type { BuildAction, BuildQueue, BuildRow } from "@shared/buildQueue";
 import { Button } from "@/components/ui/button";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
-import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
+import { cn } from "@/lib/utils";
 import { controlBuildThere, fetchThere, machineName, takesCalls } from "./pairedApi";
 import { pairedId } from "./pairedId";
 import { errorText } from "./errors";
@@ -18,16 +18,15 @@ interface Machine {
   error?: string;
 }
 
-const Builds = createContext<{ machines: Machine[]; open: () => void; visit: (id: string, trust?: string) => void; refresh: () => void } | null>(null);
+const Builds = createContext<{ machines: Machine[]; current: boolean; open: () => void; visit: (id: string, trust?: string) => void; refresh: () => void } | null>(null);
 const duration = (since: string | number) => {
   const seconds = Math.max(0, Math.floor((Date.now() - new Date(since).getTime()) / 1000));
   return seconds < 60 ? seconds + "s" : seconds < 3600 ? Math.floor(seconds / 60) + "m" : Math.floor(seconds / 3600) + "h " + Math.floor(seconds / 60) % 60 + "m";
 };
 
-export function BuildProvider({ peers, children, onVisit }: {
-  peers: readonly DesktopState[]; children: ReactNode; onVisit: (id: string, trust?: string) => void;
+export function BuildProvider({ peers, current, onOpen, children, onVisit }: {
+  peers: readonly DesktopState[]; current: boolean; onOpen: () => void; children: ReactNode; onVisit: (id: string, trust?: string) => void;
 }) {
-  const [open, show] = useState(false);
   const [version, update] = useState(0);
   const [states, set] = useState<Record<string, Pick<Machine, "queue" | "error">>>({});
   const targets = [{ key: "local", name: "This computer", control: true, trustId: undefined as string | undefined },
@@ -45,27 +44,26 @@ export function BuildProvider({ peers, children, onVisit }: {
       } catch (e) { state = { error: errorText(e) }; }
       if (disposed) return;
       set(previous => ({ ...previous, [key]: state }));
-      timers[index] = setTimeout(() => poll(index, key, trustId), open ? 1500 : 5000);
+      timers[index] = setTimeout(() => poll(index, key, trustId), current ? 1500 : 5000);
     };
     const active = JSON.parse(source) as Pick<typeof targets[number], "key" | "trustId">[];
     set(previous => Object.fromEntries(active.filter(({ key }) => previous[key]).map(({ key }) => [key, previous[key]])));
     active.forEach(({ key, trustId }, i) => void poll(i, key, trustId));
     return () => { disposed = true; timers.forEach(clearTimeout); };
-  }, [source, open, version]);
+  }, [source, current, version]);
   const machines = targets.map(({ key, ...target }) => ({ ...target, ...states[key] }));
-  const visit = (id: string, trust?: string) => { show(false); onVisit(id, trust); };
-  return <Builds.Provider value={{ machines, open: () => show(true), visit, refresh: () => update(v => v + 1) }}>
+  return <Builds.Provider value={{ machines, current, open: onOpen, visit: onVisit, refresh: () => update(v => v + 1) }}>
     {children}
-    <Dialog open={open} onOpenChange={show}>
-      <DialogContent className="max-h-[85dvh] overflow-y-auto p-4 sm:max-w-2xl">
-        <DialogHeader>
-          <DialogTitle>Build slots</DialogTitle>
-          <DialogDescription>Each computer grants the next eligible request when capacity and memory allow.</DialogDescription>
-        </DialogHeader>
-        <BuildPanel />
-      </DialogContent>
-    </Dialog>
   </Builds.Provider>;
+}
+
+export function BuildSlotsRow() {
+  const context = useContext(Builds);
+  if (!context?.machines.some(m => m.queue?.limit || m.queue?.held.length || m.error) && !context?.current) return null;
+  return <button type="button" aria-current={context.current ? "page" : undefined} onClick={context.open}
+    className={cn("flex h-8 w-full items-center gap-2 rounded-md px-2 text-sm font-medium hover:bg-sidebar-accent pointer-coarse:h-10", context.current && "bg-sidebar-accent text-sidebar-accent-foreground")}>
+    <Layers className="size-4" /> Build slots
+  </button>;
 }
 
 export function BuildPosition({ id, computer }: { id: string; computer?: string }) {
@@ -88,14 +86,17 @@ export function BuildIndicator() {
   </Button>;
 }
 
-function BuildPanel() {
+export function BuildSlotsPage() {
   const context = useContext(Builds);
   if (!context) return null;
   const machines = context.machines.filter(m => m.error || m.queue?.limit || m.queue?.held.length);
-  if (!machines.length) return null;
-  return <section className="grid min-w-0 gap-3 text-sm">
-    {machines.map(m => <ComputerQueue key={m.trustId ?? "local"} machine={m} />)}
-  </section>;
+  return <div className="overflow-y-auto pointer-coarse:overscroll-none">
+    <div className="mx-auto grid w-full max-w-4xl gap-4 px-6 pt-13 pb-10 text-sm max-md:px-3 max-md:pt-4">
+      <h1 className="text-xl font-semibold tracking-tight">Build slots</h1>
+      {!machines.length && <p className="text-muted-foreground">Turn on build slots in Settings → Limits and approvals.</p>}
+      {machines.map(m => <ComputerQueue key={m.trustId ?? "local"} machine={m} />)}
+    </div>
+  </div>;
 }
 
 function ComputerQueue({ machine: { name, queue, error, trustId, control } }: { machine: Machine }) {
@@ -226,6 +227,7 @@ function ComputerQueue({ machine: { name, queue, error, trustId, control } }: { 
     </div>
     <span role="status" className="sr-only">{queue.waiting.filter(w => w.slotId === moved).map(w => `${w.title}, position ${w.position}`)}</span>
     {failure && <p role="alert" className="p-3 text-destructive">{failure}</p>}
+    {!queue.held.length && !queue.waiting.length && <p className="border-t px-3 py-2 text-muted-foreground">No builds running or queued.</p>}
     <ol>{queue.held.map(row)}{queue.waiting.map(row)}</ol>
   </div>;
 }

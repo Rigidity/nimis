@@ -27,3 +27,10 @@ describe("phoneBack", () => {
     }
   });
 });
+
+it("returns from local and linked builds to the queue, then to the sidebar", () => {
+  for (const kind of ["thread", "peer"]) {
+    expect(phoneBack({ kind, from: "build-slots" })).toEqual({ label: "Build slots", to: "build-slots", swipe: true });
+  }
+  expect(phoneBack({ kind: "build-slots" })).toEqual({ label: "Threads", to: "sidebar", swipe: true });
+});
