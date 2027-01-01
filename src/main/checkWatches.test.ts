@@ -140,7 +140,7 @@ describe("watching a branch's checks", () => {
     const read = (state: string) => {
       const other = { __typename: "StatusContext", context: "external", state };
       const c0 = { oid: A, statusCheckRollup: { state: "FAILURE", contexts: { nodes: [...jobs, other] } } };
-      const n1 = { __typename: "PullRequest", number: 1, state: "OPEN", headRefOid: A, mergeable: "MERGEABLE",
+      const n1 = { __typename: "PullRequest", number: 1, title: "Retry", state: "OPEN", headRefOid: A, mergeable: "MERGEABLE",
         commits: { nodes: [{ commit: c0 }] } };
       const answer = parseAnswer(q, JSON.stringify({ data: { repository: { c0, n1 } } }));
       expect(prReady({ kind: "github-pr", state: "open", pr: answer.items[1].pr! })).toBe(state === "SUCCESS");
