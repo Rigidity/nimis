@@ -43,11 +43,11 @@ Open each thread’s **Changes** to inspect the diff. If the agent started a loc
 
 ## Manage build slots
 
-In **Settings → Limits and approvals**, turn on **Take turns at heavy builds and tests**. Open **Dashboard → Build slots** or select the slot count at the top on desktop or phone. It shows occupied slots, capacity, queued requests and the oldest wait across connected computers. Thread rows show each request’s position on its computer.
+In **Settings → Limits and approvals**, turn on **Take turns at heavy builds and tests**. Select the slot count at the top on desktop or phone. It shows occupied slots, capacity, queued requests and the oldest wait across connected computers. Thread rows show each request’s position on its computer.
 
-Select a thread title to open it. Expand **Command** for details and any recent output the agent reported. **Stop command** asks the provider to stop that task when supported. **Release slot** frees capacity and any exclusive resource while the command can keep running.
+Expand a row for the full task, wait reason, command and any recent output. Open its **…** menu to visit the thread or manage the request. **Stop command** asks the provider to stop that task when supported. **Release slot** frees capacity and any exclusive resource while the command can keep running.
 
-- Drag the grip or use the arrows to set the order through the last row moved. **Run next** puts a request first. **Pause** keeps its place in line. **Withdraw** removes it.
+- Drag the grip or choose **Move up** or **Move down** in the menu to set the order through the last row moved. **Run next** puts a request first. **Pause** keeps its place in line. **Withdraw** removes it.
 - **Drain** lets current runs finish and holds new grants until you resume. Changing capacity applies immediately without stopping work. Memory limits and busy resources still apply. A paused or blocked request, or one whose thread needs to ask again, lets other eligible requests through.
 - Manual order comes first. After ten minutes, the oldest eligible request goes before all automatic boosts. Next come projects you boost for 15 minutes, one-time returns within ten minutes of a previous run, interactive threads and then other requests in arrival order. Restarting clears the queue, boosts and drain state.
 

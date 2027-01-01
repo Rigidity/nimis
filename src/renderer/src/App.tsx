@@ -464,7 +464,7 @@ export function App() {
 
   return (
     <div className="flex h-full">
-      <BuildProvider peers={peers} onVisit={(id, trustId) => trustId ? setView({ kind: "peer", id, trustId, from: "dashboard" }) : openFromDashboard(id)}>
+      <BuildProvider peers={peers} onVisit={(id, trustId) => setView(trustId ? { kind: "peer", id, trustId } : { kind: "thread", threadId: id })}>
       <EditLengths.Provider value={editLengths}>
       <HideDefault.Provider value={settings?.hideFromComputers ?? false}>
       <QuestionDefaults.Provider value={settings?.questionModes ?? DEFAULT_QUESTION_MODES}>

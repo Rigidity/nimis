@@ -1,9 +1,10 @@
 import { createContext, useContext, useEffect, useState, type ReactNode } from "react";
-import { ArrowDown, ArrowUp, GripVertical, Layers } from "lucide-react";
+import { ChevronRight, Ellipsis, GripVertical, Layers } from "lucide-react";
 import { MAX_BUILD_SLOTS } from "@shared/types";
 import type { DesktopState } from "@shared/desktop";
 import type { BuildAction, BuildQueue, BuildRow } from "@shared/buildQueue";
 import { Button } from "@/components/ui/button";
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { controlBuildThere, fetchThere, machineName, takesCalls } from "./pairedApi";
 import { pairedId } from "./pairedId";
@@ -46,7 +47,7 @@ export function BuildProvider({ peers, children, onVisit }: {
       set(previous => ({ ...previous, [key]: state }));
       timers[index] = setTimeout(() => poll(index, key, trustId), open ? 1500 : 5000);
     };
-    const active = JSON.parse(source) as typeof targets;
+    const active = JSON.parse(source) as Pick<typeof targets[number], "key" | "trustId">[];
     set(previous => Object.fromEntries(active.filter(({ key }) => previous[key]).map(({ key }) => [key, previous[key]])));
     active.forEach(({ key, trustId }, i) => void poll(i, key, trustId));
     return () => { disposed = true; timers.forEach(clearTimeout); };
@@ -87,13 +88,12 @@ export function BuildIndicator() {
   </Button>;
 }
 
-export function BuildPanel({ dashboard = false }: { dashboard?: boolean }) {
+function BuildPanel() {
   const context = useContext(Builds);
   if (!context) return null;
   const machines = context.machines.filter(m => m.error || m.queue?.limit || m.queue?.held.length);
   if (!machines.length) return null;
   return <section className="grid min-w-0 gap-3 text-sm">
-    {dashboard && <h2 className="font-semibold">Build slots</h2>}
     {machines.map(m => <ComputerQueue key={m.trustId ?? "local"} machine={m} />)}
   </section>;
 }
@@ -102,7 +102,8 @@ function ComputerQueue({ machine: { name, queue, error, trustId, control } }: { 
   const { visit, refresh } = useContext(Builds)!;
   const [busy, setBusy] = useState(false);
   const [failure, fail] = useState("");
-  const [confirm, ask] = useState<string>();
+  const [confirm, ask] = useState<{ slotId: string; label: string; warning: string; change: BuildAction }>();
+  const [over, setOver] = useState<string>();
   const [drag, setDrag] = useState<string>();
   const [moved, announce] = useState<string>();
   if (!queue) return <p role="status">{name} · Queue unavailable. {error}</p>;
@@ -118,57 +119,108 @@ function ComputerQueue({ machine: { name, queue, error, trustId, control } }: { 
     } catch (e) { fail(errorText(e)); }
     finally { refresh(); setBusy(false); }
   };
-  const action = (label: string, change: BuildAction, warning?: string) => {
-    const key = JSON.stringify(change);
-    return confirm === key ? <span className="flex flex-wrap items-center gap-2">
-      {warning}<Button size="sm" variant="destructive" onClick={() => act(change)}>Confirm {label.toLowerCase()}</Button>
-      <Button size="sm" variant="outline" onClick={() => ask(undefined)}>Cancel</Button>
-    </span> : <Button size="sm" variant="outline" disabled={busy} onClick={() => warning ? ask(key) : act(change)}>{label}</Button>;
-  };
   const row = (r: BuildRow, index: number) => {
     const { slotId, position, commands } = r;
+    const state = position ? `#${position}` : commands?.some(c => c.taskId) ? "Running" : commands?.length ? "Command" : "Reserved";
+    const summary = [r.paused ? "Paused" : r.resource, r.priority].filter(Boolean).join(" · ");
     const move = (offset: number) => {
       const target = queue.waiting[index + offset];
-      return <Button size="sm" variant="outline" aria-label={`Move ${r.title} ${offset < 0 ? "up" : "down"}`} aria-disabled={!target || busy}
-        onClick={() => target && !busy && act({ action: "move", slotId, target: target.slotId })}>{offset < 0 ? <ArrowUp /> : <ArrowDown />}</Button>;
+      return <DropdownMenuItem disabled={!target} onSelect={() => target && act({ action: "move", slotId, target: target.slotId })}>
+        {offset < 0 ? "Move up" : "Move down"}
+      </DropdownMenuItem>;
     };
-    return <li key={slotId} className="grid min-w-0 gap-1.5 border-t p-3 wrap-anywhere"
-      onDragOver={e => { if (drag && position) e.preventDefault(); }}
-      onDrop={e => { if (drag && position && drag !== slotId) { e.preventDefault(); void act({ action: "move", slotId: drag, target: slotId }); } setDrag(undefined); }}>
-      <div className="flex flex-wrap items-center gap-x-2 text-xs text-muted-foreground">
-        {position && control && <span draggable={!busy} className="cursor-grab" onDragStart={e => { setDrag(slotId); e.dataTransfer.setData("application/x-nimis-slot", slotId); }} onDragEnd={() => setDrag(undefined)}><GripVertical className="size-4" /></span>}
-        <strong className="text-foreground">{position ? "#" + position : commands?.some(c => c.taskId) ? "Running" : commands?.length ? "Command" : "Reserved"}</strong>
-        {r.project} · {duration(r.since)} {position ? "waiting" : "held"} {r.resource && " · " + r.resource}
-        {r.priority && <span className="ml-auto">{r.priority}</span>}
+    const endDrag = () => { setDrag(undefined); setOver(undefined); };
+    return <li key={slotId} className="min-w-0 border-t data-[over=true]:bg-accent" data-over={over === slotId}
+      onDragOver={e => {
+        if (!drag || !position) return;
+        if (drag === slotId) return setOver(undefined);
+        e.preventDefault();
+        setOver(slotId);
+      }}
+      onDrop={e => {
+        if (drag && position && drag !== slotId && !busy) {
+          e.preventDefault();
+          void act({ action: "move", slotId: drag, target: slotId });
+        }
+        endDrag();
+      }}>
+      <div className="flex items-start gap-1 px-2 py-1.5">
+        {position && control && <span draggable={!busy} title="Drag to reorder" className="flex h-9 cursor-grab items-center text-muted-foreground"
+          onDragStart={e => {
+            setDrag(slotId);
+            e.dataTransfer.effectAllowed = "move";
+            e.dataTransfer.setData("application/x-nimis-slot", slotId);
+          }} onDragEnd={endDrag}><GripVertical className="size-4" /></span>}
+        <details className="group min-w-0 flex-1">
+          <summary title={r.label} className="flex cursor-pointer list-none items-center gap-1 rounded-sm [&::-webkit-details-marker]:hidden">
+            <ChevronRight className="size-3.5 shrink-0 text-muted-foreground group-open:rotate-90" />
+            <span className="min-w-0 flex-1">
+              <span className="flex items-baseline gap-2 leading-5">
+                <span className="shrink-0 text-xs font-medium tabular-nums">{state}</span>
+                <span className="truncate font-medium">{r.title}</span>
+                <span className="ml-auto shrink-0 text-xs text-muted-foreground tabular-nums">{duration(r.since)}</span>
+              </span>
+              <span className="flex gap-2 text-xs leading-4 text-muted-foreground">
+                <span className="min-w-0 flex-1 truncate">{r.project} · {r.label}</span>
+                {summary && <span className="max-w-[45%] truncate">{summary}</span>}
+              </span>
+            </span>
+          </summary>
+          <div className="grid min-w-0 gap-1.5 py-2 pl-4 text-xs wrap-anywhere">
+            <button className="w-fit text-left font-medium underline" onClick={() => visit(r.threadId, trustId)}>{r.title}</button>
+            <span>{r.project} · {r.label}</span>
+            {r.resource && <span>Resource · {r.resource}</span>}
+            {r.reason && <span>{r.priority} · {r.reason}</span>}
+            {commands?.map(c => <div key={c.toolId} className="min-w-0">
+              <pre className="max-h-44 overflow-auto rounded bg-muted p-2 whitespace-pre-wrap">{c.command}{c.output && "\n" + c.output}</pre>
+              {control && !c.taskId && <span>No task stop available.</span>}
+            </div>)}
+          </div>
+        </details>
+        <DropdownMenu>
+          <DropdownMenuTrigger asChild>
+            <Button variant="ghost" size="icon-sm" aria-label={`Actions for ${r.title}`} aria-disabled={busy}><Ellipsis /></Button>
+          </DropdownMenuTrigger>
+          <DropdownMenuContent align="end" className="max-w-72">
+            <DropdownMenuItem onSelect={() => visit(r.threadId, trustId)}>Open thread</DropdownMenuItem>
+            {control && !busy && <>
+              {position && <>
+                <DropdownMenuItem onSelect={() => act({ action: "next", slotId })}>Run next</DropdownMenuItem>
+                {move(-1)}{move(1)}
+                <DropdownMenuItem onSelect={() => act({ action: "pause", slotId, enabled: !r.paused })}>{r.paused ? "Resume" : "Pause"}</DropdownMenuItem>
+              </>}
+              {queue.limit && <DropdownMenuItem onSelect={() => act({ action: "boost", slotId, enabled: !r.boostedUntil })}>
+                {r.boostedUntil ? "End project boost" : "Boost project for 15 min"}
+              </DropdownMenuItem>}
+              <DropdownMenuSeparator />
+              {commands?.map(c => c.taskId && <DropdownMenuItem key={c.toolId} variant="destructive" onSelect={() => ask({
+                slotId, label: "Stop command", warning: `Stop ${c.command}?`, change: { action: "stop", slotId, taskId: c.taskId!, toolId: c.toolId },
+              })}><span className="truncate">Stop command{commands.length > 1 && " · " + c.command}</span></DropdownMenuItem>)}
+              <DropdownMenuItem variant="destructive" onSelect={() => ask(position
+                ? { slotId, label: "Withdraw", warning: "Remove this request?", change: { action: "withdraw", slotId } }
+                : { slotId, label: "Release slot", warning: "Commands keep running. Another job may use the slot and resource.", change: { action: "release", slotId } })}>
+                {position ? "Withdraw" : "Release slot"}
+              </DropdownMenuItem>
+            </>}
+          </DropdownMenuContent>
+        </DropdownMenu>
       </div>
-      <button className="w-fit text-left font-medium hover:underline" onClick={() => visit(r.threadId, trustId)}>{r.title}</button>
-      <div>{r.label}</div>
-      {r.reason && <div className="text-xs text-muted-foreground">{r.reason}</div>}
-      {commands?.map(c => <details key={c.toolId}>
-        <summary className="cursor-pointer text-xs">Command{c.output && " and recent output"}</summary>
-        <pre className="my-2 max-h-44 overflow-auto rounded bg-muted p-2 text-xs whitespace-pre-wrap">{c.command}{c.output && "\n" + c.output}</pre>
-        {control && (c.taskId ? action("Stop command", { action: "stop", taskId: c.taskId, toolId: c.toolId, slotId }, "Stop this command?") : "No task stop available.")}
-      </details>)}
-      {control && <div className="flex flex-wrap items-center gap-1.5 pt-1">
-        {position ? <>
-          {move(-1)}{move(1)}
-          {action("Run next", { action: "next", slotId })}
-          {action(r.paused ? "Resume" : "Pause", { action: "pause", slotId, enabled: !r.paused })}
-          {action("Withdraw", { action: "withdraw", slotId }, "Remove this request?")}
-        </> : action("Release slot", { action: "release", slotId }, "Commands keep running. Another job may use the slot and resource.")}
-        {queue.limit && action(r.boostedUntil ? "End project boost" : "Boost project 15m", { action: "boost", slotId, enabled: !r.boostedUntil })}
+      {control && confirm?.slotId === slotId && <div role="alert" className="flex flex-wrap items-center gap-2 px-3 pb-2 text-xs wrap-anywhere">
+        <span className="max-h-24 overflow-auto">{confirm.warning}</span>
+        <Button size="sm" variant="destructive" onClick={() => act(confirm.change)}>Confirm {confirm.label.toLowerCase()}</Button>
+        <Button size="sm" variant="outline" onClick={() => ask(undefined)}>Cancel</Button>
       </div>}
     </li>;
   };
   return <div className="min-w-0 rounded-xl border">
-    <div className="flex flex-wrap items-center gap-2 bg-muted/40 p-3">
+    <div className="flex flex-wrap items-center gap-2 bg-muted/40 px-3 py-1.5 text-xs">
       <h3 className="mr-auto font-medium">{name} · {queue.held.length}/{queue.limit ?? "off"} visible slots held · {queue.waiting.length} queued</h3>
       {queue.draining && <strong>Draining</strong>}
       {control && queue.limit && <>
         <label>Capacity <select className="rounded-md border bg-background p-1" disabled={busy} value={queue.limit} onChange={e => act({ action: "capacity", limit: Number(e.target.value) })}>
           {Array.from({ length: MAX_BUILD_SLOTS }, (_, i) => <option key={i}>{i + 1}</option>)}
         </select></label>
-        {action(queue.draining ? "Resume grants" : "Drain", { action: "drain", enabled: !queue.draining })}
+        <Button size="xs" variant="outline" disabled={busy} onClick={() => act({ action: "drain", enabled: !queue.draining })}>{queue.draining ? "Resume grants" : "Drain"}</Button>
       </>}
       {!control && "View only"}
     </div>

@@ -1,4 +1,3 @@
-import { BuildPanel } from "../BuildQueue";
 import { prIdentity } from "@shared/workDecision";
 import type { DesktopState } from "@shared/desktop";
 import { linkedPrs } from "./LinkedPrs";
@@ -128,7 +127,6 @@ export function DashboardPage({ questions: linkedQuestions, projects, threads, w
             Can’t check ready PRs on {missing.join(", ") || "linked computers — couldn’t refresh"}.
           </p>}
         </header>
-        <BuildPanel dashboard />
         {!loaded && failure}
         {ready && (
           <>
