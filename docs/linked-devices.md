@@ -187,7 +187,7 @@ Hiding takes effect within seconds. A computer that's offline can show the threa
 
 Nimis leaves a hidden thread out of what it writes itself in visible threads, such as links between threads, watch updates, sender notes and its own tools' calls and results. While you have hidden threads, it also leaves out counts and names that would give them away, such as how many threads are working and what [merged PRs took](github.md#what-merged-prs-took).
 
-When another thread puts an image from the hidden thread's own folder on the dashboard by its path, other computers don't get it, even if they ask for the saved copy by its file name. If a tool returns that same image in the other thread's chat afterwards, they don't get it there either. Show the hidden thread again and it's back.
+When another thread puts an image from the hidden thread's own folder on the dashboard by its path, other computers don't get it, even if they ask for the saved copy by its file name. If a tool returns that same image in the other thread's chat afterwards, they don't get it there either. It's back once you show the hidden thread again, attach the image to the other thread yourself, or its agent uses the same image from a file that isn't the hidden thread's.
 
 It can't do that for everything:
 

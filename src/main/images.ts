@@ -4,7 +4,7 @@
 
 import { createHash, randomUUID } from "node:crypto";
 import { appendFileSync, existsSync, linkSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
-import { basename, dirname, join, relative, sep } from "node:path";
+import { basename, dirname, join, sep } from "node:path";
 import { UNKNOWN_OWNER } from "./fileOwners";
 import { IMAGE_EXTENSIONS, isShownImageType, MAX_ATTACHMENT_BYTES, UPLOAD_CHUNK_BYTES } from "@shared/types";
 
@@ -125,18 +125,16 @@ export class ImageFiles {
     }
   }
 
-  /** The same for a real path, if it's one of these. */
-  originOf(path: string): string[] {
-    const own = this.kept(path);
-    return own ? this.origin(own.threadId, basename(own.path)) : [];
-  }
-
   /** A real path as one of a thread's images or attached files: which thread's, and the path `path` and `attachedFile` give. */
   kept(real: string): { threadId: string; path: string } | null {
     try {
-      const [threadId, ...rest] = relative(realpathSync.native(this.dir), real).split(sep);
-      const path = threadId && rest.length === 1 ? this.path(threadId, rest[0]!) : threadId ? this.attachedFile(threadId, real) : null;
-      return path ? { threadId: threadId!, path } : null;
+      const [name = "", folder = "", , owner = ""] = real.split(sep).reverse();
+      const image = this.path(folder, name);
+      const path = image ?? this.attachedFile(owner, join(this.dir, owner, "files", folder, name));
+      if (!path) return null;
+      // By what's there, as a Mac has more than one path to it, such as through /System/Volumes/Data.
+      const [a, b] = [statSync(path), statSync(real)];
+      return a.dev === b.dev && a.ino === b.ino ? { threadId: image ? folder : owner, path } : null;
     } catch {
       return null;
     }

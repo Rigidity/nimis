@@ -10,9 +10,9 @@ const hook = (matcher: string, more = {}) => ({ event: "PreToolUse", matcher, ..
 const file = (contents: string) => ({ contents, absPath: "/x", encoding: "base64" });
 
 /** A session that answers as Claude Code did when asked: about files in its folders, and what the helper then says. */
-function setup({ inside = null as unknown, outside = file("outside") as unknown, hooks = [] as object[], blocked = false as boolean | undefined, rules = [] as object[], known = undefined as object[] | undefined, state = {}, mode = "bypassPermissions" as string | null, plugins = [{ path: "builtin" }] as { path: string }[] | null } = {}) {
+function setup({ inside = null as unknown, outside = file("outside") as unknown, hooks = [] as object[], blocked = false as boolean | undefined, rules = [] as object[], known = undefined as object[] | undefined, state = {}, policy = {} as object | undefined, mode = "bypassPermissions" as string | null, plugins = [{ path: "builtin" }] as { path: string }[] | null } = {}) {
   const live = {
-    readFile: vi.fn(async () => inside), getHooksListing: vi.fn(async () => ({ hooks })),
+    readFile: vi.fn(async () => inside), getHooksListing: vi.fn(async () => ({ hooks, policy })),
     listPermissionRules: vi.fn(async () => ({ state: { rules, originalCwd: "/repo/worktree", ...state } })),
     getSettings: vi.fn(async () => ({ applied: { outsideFileToolReadsBlocked: blocked } })),
   };
@@ -118,6 +118,15 @@ it("closes a helper that doesn't answer", async () => {
   } finally {
     vi.useRealTimers();
   }
+});
+
+it("can't tell when an administrator's hooks are left out of the list", async () => {
+  const read = (policy?: object) => setup({ inside: file("inside"), ...(policy ? { policy } : {}) }).read();
+  expect(await read({ managedOnly: false, policyHookCount: 0 })).toBe("inside");
+  for (const policy of [{ managedOnly: true, policyHookCount: 1 }, { policyUnreadable: "parse" }]) expect(await read(policy), JSON.stringify(policy)).toBeNull();
+  const older = setup({ inside: file("inside") });
+  older.live.getHooksListing.mockResolvedValue({ hooks: [] } as never);
+  expect(await older.read()).toBeNull();
 });
 
 it("fails rather than guess when Claude Code lacks a question, and refuses text", async () => {

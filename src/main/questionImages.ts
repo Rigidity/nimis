@@ -4,7 +4,7 @@
 import { existsSync, statSync } from "node:fs";
 import { realpath } from "node:fs/promises";
 import { homedir } from "node:os";
-import { join, resolve } from "node:path";
+import { join, resolve, sep } from "node:path";
 import { z } from "zod";
 import { DASHBOARD_LIMITS, type DashboardItem, type QuestionImage } from "@shared/dashboard";
 import { canPreviewLocalImage, isViewedImage, localLinkPath } from "@shared/localLink";
@@ -109,7 +109,7 @@ export class QuestionImages {
     if (!statSync(path).isFile()) throw new Error(NOT_IMAGE);
     const data = await this.backend.readAsAgent(threadId, path, MAX_PREVIEW_IMAGE + 1);
     // @prompt Dashboard image the agent may not read
-    if (data === null) throw new Error("Nimis can't confirm that you may read this file. Your permission rules, mode, sandbox or hooks may not allow it. If a rule forbids it, don't use it. Otherwise open it with your own tools first, then give the path of the copy current_thread with images lists, or source with number. If it lists this same path, Nimis saved no copy, so only source with number can work, in this turn. If that's refused too, don't use the image and say why.");
+    if (data === null) throw new Error("Nimis can't confirm that you may read this file. Your permission rules, mode, sandbox or hooks may not allow it. If a rule forbids it, don't use it. Otherwise open it with your own tools first, then give the path of the copy current_thread with images lists, or source with number. If it lists this same path, Nimis saved no copy, so only source with number can work, for the main agent in a turn started by a message. If that's refused too, don't use the image and say why.");
     // @endprompt
     if (base64Bytes(data) > MAX_PREVIEW_IMAGE) throw new Error(TOO_LARGE);
     const mediaType = sniffImageType(data);
@@ -168,7 +168,13 @@ export class QuestionImages {
 
   /** The other threads whose files an image Nimis keeps was copied from, by its real path. */
   originOf(path: string): string[] {
-    return this.files?.originOf(path) ?? [];
+    const kept = this.files?.kept(path);
+    if (!kept) return [];
+    const [name, folder] = kept.path.split(sep).reverse();
+    const from = this.files!.origin(kept.threadId, name!);
+    // A file a fork has from its source, which may have it from its own, is in a folder of the same name there.
+    for (let t = this.store.getThread(kept.threadId); t?.forkedFrom?.files?.some((f) => f.endsWith(sep + folder + sep + name)); t = this.store.getThread(t.forkedFrom.threadId)) from.push(t.forkedFrom.threadId);
+    return from;
   }
 
   status(threadId: string | null, image: QuestionImage | undefined): "none" | "saved" | "unavailable" {

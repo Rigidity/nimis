@@ -1134,7 +1134,7 @@ if (!bypass && this.approvals.hasAssistantProposal()) throw new Error("Another a
 [`src/main/backend.ts`](src/main/backend.ts)
 
 ~~~~ts
-const instead = "Pass the image's path instead. current_thread with images lists the ones this thread has. One it doesn't list has to be saved to a file first.";
+const instead = "Pass the image's path instead. current_thread with images lists the ones this thread has. One it doesn't list has to be saved to a file first. If its path was refused, leave the image out and say why.";
 const images = this.previewImages(threadId);
 if (!images) throw new Error(`Image numbers need an active turn started by a message. ${instead}`);
 const files = images[source];
@@ -1907,7 +1907,7 @@ if (!path) throw new Error("The file is missing or can't be read. If it was temp
 [`src/main/questionImages.ts`](src/main/questionImages.ts)
 
 ~~~~ts
-if (data === null) throw new Error("Nimis can't confirm that you may read this file. Your permission rules, mode, sandbox or hooks may not allow it. If a rule forbids it, don't use it. Otherwise open it with your own tools first, then give the path of the copy current_thread with images lists, or source with number. If it lists this same path, Nimis saved no copy, so only source with number can work, in this turn. If that's refused too, don't use the image and say why.");
+if (data === null) throw new Error("Nimis can't confirm that you may read this file. Your permission rules, mode, sandbox or hooks may not allow it. If a rule forbids it, don't use it. Otherwise open it with your own tools first, then give the path of the copy current_thread with images lists, or source with number. If it lists this same path, Nimis saved no copy, so only source with number can work, for the main agent in a turn started by a message. If that's refused too, don't use the image and say why.");
 ~~~~
 
 ### Images of a fork whose source is gone
@@ -1989,7 +1989,7 @@ export function omittedAssignments(entries: StoredEvent[]): string {
 
 ~~~~ts
 /** What a helper can do instead, when a call it can't make counts the current turn's images. */
-export const helperImages = (name: string) => (name === "ask_user" || name === "share_outcome" ? " Give images by path instead." : "");
+export const helperImages = (name: string) => (name === "ask_user" || name === "share_outcome" ? " Give images by path instead. If a path was refused, leave the image out and say why." : "");
 ~~~~
 
 ### Changed follow-up binding

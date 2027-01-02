@@ -26,7 +26,7 @@ const numbered = (image: unknown) => !!image && typeof image === "object" && ("s
 
 // @prompt Images from a helper
 /** What a helper can do instead, when a call it can't make counts the current turn's images. */
-export const helperImages = (name: string) => (name === "ask_user" || name === "share_outcome" ? " Give images by path instead." : "");
+export const helperImages = (name: string) => (name === "ask_user" || name === "share_outcome" ? " Give images by path instead. If a path was refused, leave the image out and say why." : "");
 // @endprompt
 
 // Ordinary sends retain their existing behavior, including from helpers.

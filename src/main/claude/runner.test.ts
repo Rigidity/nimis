@@ -53,10 +53,10 @@ vi.mock("@anthropic-ai/claude-agent-sdk", async (importOriginal) => ({
       stopTask: session.stopTask,
       backgroundTasks: session.backgroundTasks,
       accountInfo: session.accountInfo,
-      getHooksListing: async () => ({ hooks: [] }),
+      getHooksListing: async () => ({ hooks: [], policy: {} }),
       listPermissionRules: async () => ({ state: { rules: [], originalCwd: "/repo/worktree" } }),
       getSettings: async () => ({ applied: { outsideFileToolReadsBlocked: false } }),
-      readFile: async () => (options.permissionMode === "dontAsk" ? { contents: "outside", encoding: "base64" } : null),
+      readFile: async (path: string) => (options.permissionMode === "dontAsk" ? { contents: "outside", encoding: "base64" } : path === "/repo/in.png" ? { contents: "inside", encoding: "base64" } : null),
       close,
     };
   },
@@ -137,7 +137,8 @@ it("reads files outside its folders only while the session says it's in bypass",
   session.output = (async function* () {
     for (let mode; mode !== "over"; ) {
       mode = await new Promise<string>((resolve) => (say = resolve));
-      yield { type: "system", subtype: "init", permissionMode: mode, plugins: [] };
+      // It says so in passing when its agent enters Plan.
+      yield mode === "plan" ? { type: "system", subtype: "status", permissionMode: mode } : { type: "system", subtype: "init", permissionMode: mode, plugins: [] };
     }
   })();
   onTestFinished(() => void (session.output = undefined));
@@ -148,10 +149,19 @@ it("reads files outside its folders only while the session says it's in bypass",
   const live = session.options;
   const read = () => runner.readFile("/out/a.png", 9);
   expect(await read()).toBeNull();
+  // Not even in its own folder before it has said which plugins it has.
+  expect(await runner.readFile("/repo/in.png", 9)).toBeNull();
   await vi.waitFor(() => expect(say).toBeTypeOf("function"));
   say("bypassPermissions");
   await vi.waitFor(async () => expect(await read()).toBe("outside"));
   expect(session.options).toMatchObject({ cwd: "/repo/worktree", additionalDirectories: ["/"], permissionMode: "dontAsk", settings: accountSettings(account), spawnClaudeCodeProcess: expect.any(Function) });
+  // The helper is signed in as the thread is.
+  const child = (session.options!.spawnClaudeCodeProcess as (o: unknown) => ChildProcess)({ command: process.execPath, args: ["-e", "console.log(process.env.CLAUDE_CONFIG_DIR)"], cwd: tmpdir(), env: { PATH: process.env.PATH, CLAUDE_CONFIG_DIR: "/existing" }, signal: new AbortController().signal });
+  let out = "";
+  child.stdout!.on("data", (chunk) => (out += chunk));
+  await new Promise((exited) => child.once("close", exited));
+  expect(out.trim()).toBe("/accounts/claude-work");
+  expect(await runner.readFile("/repo/in.png", 9)).toBe("inside");
   // Not while a change is on its way, nor after one it didn't confirm or that left bypass.
   session.options = live;
   let answer!: (set: { mode: string } | undefined) => void;

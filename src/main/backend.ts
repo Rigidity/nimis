@@ -4041,7 +4041,7 @@ export class Backend {
    */
   numberedImage(threadId: string, source: "attachment" | "tool", number: number) {
     // @prompt Numbered dashboard images
-    const instead = "Pass the image's path instead. current_thread with images lists the ones this thread has. One it doesn't list has to be saved to a file first.";
+    const instead = "Pass the image's path instead. current_thread with images lists the ones this thread has. One it doesn't list has to be saved to a file first. If its path was refused, leave the image out and say why.";
     const images = this.previewImages(threadId);
     if (!images) throw new Error(`Image numbers need an active turn started by a message. ${instead}`);
     const files = images[source];

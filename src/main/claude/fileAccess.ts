@@ -22,7 +22,7 @@ export interface SaidOfItself {
 
 /** What the SDK's Query has but its type leaves out. */
 interface Session extends Pick<Query, "readFile"> {
-  getHooksListing(): Promise<{ hooks: Hook[] }>;
+  getHooksListing(): Promise<{ hooks: Hook[]; policy?: { managedOnly?: boolean; policyUnreadable?: unknown } }>;
   listPermissionRules(): Promise<SDKControlListPermissionRulesResponse>;
   getSettings(): Promise<{ applied?: { outsideFileToolReadsBlocked?: boolean } }>;
 }
@@ -63,7 +63,9 @@ export async function readAsClaude(q: Query, said: () => SaidOfItself, path: str
   const session = q as unknown as Session;
   const { plugins } = said();
   if (!plugins || plugins.some(hasHooksModule)) return null;
-  const [{ hooks }, listed] = await Promise.all([session.getHooksListing(), session.listPermissionRules()]);
+  const [{ hooks, policy }, listed] = await Promise.all([session.getHooksListing(), session.listPermissionRules()]);
+  // An administrator's hooks are left out of the list when only those may run.
+  if (!policy || policy.managedOnly || policy.policyUnreadable) return null;
   // readFile goes only by rules about paths.
   const limits = readLimits(listed);
   if (hooks.some(guardsRead) || limits.whole || listed.state.withheld) return null;
@@ -89,7 +91,10 @@ export async function readAsClaude(q: Query, said: () => SaidOfItself, path: str
   }
 }
 
-/** A session for that one question: its folders are the whole disk, so only the user's rules can say no. It's sent no prompt, and runs no hooks, servers or tools. */
+/**
+ * A session for that one question: its folders are the whole disk, so only the permission rules can say no. Those include the project's, so unlike
+ * Nimis's other helpers it loads every settings source. It's sent no prompt, and runs no hooks, servers or tools.
+ */
 export const wholeDisk = (options: Pick<Options, "cwd" | "settings" | "spawnClaudeCodeProcess">): Options => ({
   ...options,
   additionalDirectories: ["/"],

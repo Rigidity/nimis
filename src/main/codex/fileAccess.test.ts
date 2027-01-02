@@ -55,6 +55,7 @@ it("can't tell when a hook could stop the agent's commands, or an administrator 
     expect(await t.read(), JSON.stringify(no)).toBeNull();
     expect(t.request).not.toHaveBeenCalledWith("command/exec", expect.anything());
   }
+  for (const matcher of ["Bash", "shell", "shell_command", "local_shell", "exec_command", "unified_exec", "view_image"]) expect(await setup({ hooks: [hook({ matcher })] }).read(), matcher).toBeNull();
   const harmless = [hook({ matcher: "apply_patch|Edit" }), hook({ matcher: "mcp__.*" }), hook({ enabled: false }), hook({ trustStatus: "untrusted" }), hook({ trustStatus: "modified" }), hook({ async: true }), hook({ eventName: "postToolUse" })];
   expect(text(await setup({ hooks: harmless }).read())).toBe("contents");
 });
@@ -115,6 +116,8 @@ it("goes by the mode of the turn that's running", async () => {
   expect(await t.backend.readAsAgent(plan.id, join(accounts, "a.png"), 9)).toBeNull();
   expect(server.count("command/exec")).toBe(asked);
   server.handle("hooks/list", () => { throw new Error("unknown method"); });
-  expect(await t.backend.readAsAgent(auto.id, path, 9)).toBeNull();
+  const warned = vi.spyOn(console, "warn").mockImplementation(() => {});
+  expect(await t.backend.readAsAgent(plan.id, path, 9)).toBeNull();
+  expect(warned).toHaveBeenCalledWith(expect.stringContaining("unknown method"));
   expect(await t.backend.readAsAgent("nobody", path, 9)).toBeNull();
 });
