@@ -55,7 +55,7 @@ const outcomeShape = {
   choices: z.array(text(DASHBOARD_LIMITS.title).regex(/^(?!\/)[^\p{Cc}\p{Cf}\p{Default_Ignorable_Code_Point}\u2800]+$/u)).min(1).max(4)
     .describe('One to four distinct next steps, like "Add CSV export" or "Compare Excel support". Each button sends exactly those words to this thread. Name the activity in each choice and use distinct messages across your experiences. No tool approvals.'),
   title: text(DASHBOARD_LIMITS.title).describe('What came of it, in one line, like "CSV is the best export format for us".'),
-  text: text(DASHBOARD_LIMITS.outcome).describe("The result in Markdown, complete without this conversation: what was done or found, then what's left."),
+  text: text(DASHBOARD_LIMITS.outcome).describe("The result in Markdown, complete without this conversation: what was done or found, then what's left. Its image shows above this, or beside the title in Things to try."),
 };
 
 type ReadyArgs = z.infer<z.ZodObject<typeof readyShape>>;
@@ -188,7 +188,9 @@ export class DashboardNotes {
     if (experience) body.experience = { ...experience, ...(experience.group && { group: oneLine(experience.group) }) };
     if (before?.body.saved) body.saved = true;
     if (before?.body.movedToTry) body.movedToTry = true;
-    const images = image ? [questionImages.chosen(picked, image, oneLine(image.alt), null)] : image === null ? undefined : before?.images;
+    // One the user replied to or dismissed is closed. Sharing it again still keeps its image.
+    const last = before ?? named(dashboard.closed(self), "outcome").find(i => i.threadId === self && i.closed!.reason !== "withdrawn" && same(i.body.title, body.title));
+    const images = image ? [questionImages.chosen(picked, image, oneLine(image.alt), null)] : image === null ? undefined : last?.images;
     const stored = images ? { ...body, images } : body;
     const item = questionImages.save(self, picked, () => before ? dashboard.reword(before.id, stored, this.now())
       : dashboard.add({ body: stored, ...this.about(caller), leadId: caller.parentId }, this.now()));
@@ -258,7 +260,7 @@ export function dashboardNoteTools(define: DefineTool, mustProject: (backend: Ba
       shape: outcomeShape,
       run: async ({ backend, self }, args) => {
         const { id, threadId, images } = await backend.notes.shareOutcome(self, args);
-        return { itemId: id, ...(images && { image: backend.questionImages.status(threadId, images[0]) }) };
+        return { itemId: id, image: backend.questionImages.status(threadId, images?.[0]) };
       },
     }),
     suggest_work: define({

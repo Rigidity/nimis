@@ -1134,7 +1134,7 @@ if (!bypass && this.approvals.hasAssistantProposal()) throw new Error("Another a
 [`src/main/backend.ts`](src/main/backend.ts)
 
 ~~~~ts
-const instead = "Pass the image's path instead. current_thread with images lists the ones this thread has.";
+const instead = "Pass the image's path instead. current_thread with images lists the ones this thread has. One it doesn't list has to be saved to a file first.";
 const images = this.previewImages(threadId);
 if (!images) throw new Error(`Image numbers need an active turn started by a message. ${instead}`);
 const files = images[source];
@@ -2649,7 +2649,7 @@ Share a result only when the user can act on it here. Give concrete choices they
 - `image.anyOf.0.alt` — Describe the relevant visual difference for someone who can't see it. Leave out secrets.
 - `choices` — One to four distinct next steps, like "Add CSV export" or "Compare Excel support". Each button sends exactly those words to this thread. Name the activity in each choice and use distinct messages across your experiences. No tool approvals.
 - `title` — What came of it, in one line, like "CSV is the best export format for us".
-- `text` — The result in Markdown, complete without this conversation: what was done or found, then what's left.
+- `text` — The result in Markdown, complete without this conversation: what was done or found, then what's left. Its image shows above this, or beside the title in Things to try.
 
 ### snapshot
 

@@ -156,6 +156,11 @@ export class QuestionImages {
     this.files?.shareImages(from, to, this.itemsOf(to).flatMap((item) => (item.images ?? []).map((i) => i.file)));
   }
 
+  /** Gives the thread an item goes to the images it shows. They're still from the files of the one that had it. */
+  move({ threadId, images }: DashboardItem, to: string): void {
+    if (threadId && threadId !== to) this.files?.shareImages(threadId, to, (images ?? []).map((i) => i.file), [threadId]);
+  }
+
   private itemsOf(threadId: string): DashboardItem[] {
     return [...this.store.dashboard.open({ threadId }), ...this.store.dashboard.closed(threadId)];
   }

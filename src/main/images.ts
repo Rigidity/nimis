@@ -198,15 +198,15 @@ export class ImageFiles {
     });
   }
 
-  /** Gives a thread images saved for another, as shareFiles does. */
-  shareImages(fromThreadId: string, threadId: string, names: string[]): void {
+  /** Gives a thread images saved for another, as shareFiles does, noting `from` beside each (see saveOrigin). */
+  shareImages(fromThreadId: string, threadId: string, names: string[], from: string[] = []): void {
     if (!THREAD_ID.test(threadId)) return;
     for (const name of names) {
       const source = this.path(fromThreadId, name);
       if (!source || this.path(threadId, name)) continue;
       try {
         mkdirSync(join(this.dir, threadId), { recursive: true });
-        this.saveOrigin(threadId, name, this.origin(fromThreadId, name));
+        this.saveOrigin(threadId, name, [...this.origin(fromThreadId, name), ...from]);
         linkSync(source, join(this.dir, threadId, name));
       } catch (err) {
         console.warn(`[nimis] Couldn't share an image with thread ${threadId}: ${err instanceof Error ? err.message : String(err)}`);

@@ -4039,7 +4039,7 @@ export class Backend {
    */
   numberedImage(threadId: string, source: "attachment" | "tool", number: number) {
     // @prompt Numbered dashboard images
-    const instead = "Pass the image's path instead. current_thread with images lists the ones this thread has.";
+    const instead = "Pass the image's path instead. current_thread with images lists the ones this thread has. One it doesn't list has to be saved to a file first.";
     const images = this.previewImages(threadId);
     if (!images) throw new Error(`Image numbers need an active turn started by a message. ${instead}`);
     const files = images[source];
@@ -10733,6 +10733,7 @@ export class Backend {
       now: () => this.now(),
       update: (id, patch) => this.update(id, patch),
       emit: (event) => this.emit(event),
+      moving: (item, to) => this.questionImages.move(item, to),
       unreachable: (id) => this.unreachableFor(id),
       waiting: (threadId) => {
         // A fresh answer can start a turn, but must not take paused answers along.

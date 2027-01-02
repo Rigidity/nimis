@@ -18,8 +18,8 @@ export function linkedDashboard(b: Backend, threads: Thread[], hidden: boolean):
   const live = b.dashboardLive(false, 0);
   const filter = (items: DashboardItem[]) =>
     items.flatMap<DashboardItem>((i) => {
-      if (i.images) i = { ...i, images: sharedImages(i.threadId, i.images) };
       if (!i.threadId || !visible.has(i.threadId) || (isQuestion(i) && i.threadId === i.leadId)) return [];
+      if (i.images) i = { ...i, images: sharedImages(i.threadId, i.images) };
       if (i.leadId && !visible.has(i.leadId)) i = { ...i, leadId: null };
       if (i.body.kind === "question" && i.body.decided) {
         const decided = i.body.decided;

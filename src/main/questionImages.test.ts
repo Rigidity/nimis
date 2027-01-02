@@ -64,7 +64,9 @@ it("takes files by path in a turn a background task started, and keeps its own c
   expect(numbered.error).toMatch(/active turn started by a message.*path instead.*current_thread/);
   const { itemId, images } = await t.call("ask_user", { ...ask, image: { path: both, alt: "Both" }, options: [{ ...ask.options[0], image: { path: blue, alt: "Blue" } }, ask.options[1]] });
   expect(images).toEqual({ question: "saved", options: ["saved", "none"] });
-  expect((await t.call("ask_user", { ...ask, itemId, context: "The image above is the one we have." })).warning).toMatch(/images show below/);
+  const says = async (context: string, extra = {}) => (await t.call("ask_user", { ...ask, itemId, context, ...extra })).warning;
+  expect(await says("The image above is the one we have.")).toMatch(/image shows below/);
+  expect(await says("It puts the image above the title.")).toBeUndefined();
   const demo = await t.call("share_outcome", { ...result, image: { path: both, alt: "Both" } });
   expect(demo).toEqual({ itemId: expect.any(String), image: "saved" });
   rmSync(both);
@@ -117,8 +119,11 @@ it("keeps, replaces and removes images on an update, each with its own choice", 
   // Renamed, twice over in case the first answer was lost, and with the two trading labels.
   for (let i = 0; i < 2; i++) await update({ recommended: "Navy", options: [{ ...blue, label: "Navy", renamedFrom: "blue" }, green] });
   expect(t.shown(itemId)).toEqual({ question: all.question, Navy: all.Blue, Green: all.Green });
-  await update({ recommended: "Navy", options: [{ ...blue, label: "Green", renamedFrom: "Navy" }, { ...green, label: "Navy", renamedFrom: "Green" }] });
-  expect(t.shown(itemId)).toEqual({ question: all.question, Green: all.Blue, Navy: all.Green });
+  const trade = { recommended: "Navy", options: [{ ...blue, label: "Green", renamedFrom: "Navy" }, { ...green, label: "Navy", renamedFrom: "Green" }] };
+  for (let i = 0; i < 2; i++) {
+    expect(await update(trade)).not.toHaveProperty("warning");
+    expect(t.shown(itemId), String(i)).toEqual({ question: all.question, Green: all.Blue, Navy: all.Green });
+  }
   // Each taking the next one's label, again twice over.
   const [one, two] = [{ ...blue, label: "Navy", renamedFrom: "Green" }, { ...green, label: "Teal", renamedFrom: "Navy" }];
   for (let i = 0; i < 2; i++) expect(await update({ recommended: "Navy", options: [one, two] })).not.toHaveProperty("warning");
@@ -141,11 +146,32 @@ it("keeps, replaces and removes images on an update, each with its own choice", 
   ] as const) expect((await update({ options })).error).toMatch(why);
   expect((await t.call("ask_user", { ...ask, question: "New?", options: [{ ...blue, renamedFrom: "Red" }, green] })).error).toMatch(/goes with the itemId/);
 
+  // A new choice under the label another one had gets none of its image.
+  const other = await t.call("ask_user", { ...ask, question: "Which blue?", options: [{ ...blue, image: image("blue") }, green] });
+  const added = { ...ask, itemId: other.itemId, question: "Which blue?", options: [{ ...blue, label: "Navy", renamedFrom: "Blue" }, { label: "Blue", consequence: "New." }, green] };
+  for (let i = 0; i < 2; i++) await t.call("ask_user", added);
+  expect(t.shown(other.itemId)).toEqual({ Navy: all.Blue });
+
   const shared = await t.call("share_outcome", { ...result, image: image("both") });
   expect(await t.call("share_outcome", { ...result, text: "Again." })).toEqual(shared);
   expect(t.shown(shared.itemId)).toEqual({ question: url("both") });
-  expect(await t.call("share_outcome", { ...result, image: null })).toEqual({ itemId: shared.itemId });
+  expect(await t.call("share_outcome", { ...result, image: null })).toEqual({ itemId: shared.itemId, image: "none" });
   expect(t.store.dashboard.get(shared.itemId)!.images).toBeUndefined();
+  // One the user closed is a new item when it's shared again, with the same image. One the agent withdrew starts afresh.
+  let last = await t.call("share_outcome", { ...result, image: image("both") });
+  t.backend.dashboard.dismiss(last.itemId);
+  const again = await t.call("share_outcome", { ...result, text: "Again." });
+  expect(again).toEqual({ itemId: expect.not.stringContaining(last.itemId), image: "saved" });
+  expect(t.shown(again.itemId)).toEqual({ question: url("both") });
+  t.backend.dashboard.dismiss(again.itemId);
+  last = await t.call("share_outcome", { ...result, image: null });
+  expect(last.image).toBe("none");
+  t.backend.dashboard.dismiss(last.itemId);
+  last = await t.call("share_outcome", result);
+  expect(last.image).toBe("none");
+  await t.call("share_outcome", { ...result, image: image("both") });
+  await t.call("close_item", { itemId: last.itemId, as: "withdrawn", note: "Wrong" });
+  expect((await t.call("share_outcome", result)).image).toBe("none");
 });
 
 it("goes by how things stand once files are read", async () => {
@@ -209,8 +235,12 @@ it("lists a thread's earlier images to use again, leaving out those that are gon
   t.store.appendEvent(t.id, { kind: "reply", blocks: [{ type: "tool", id: "view", name: "Read", input: { file_path: viewed } }, { type: "tool", id: "view2", name: "Read", input: { file_path: join(t.dir, "deleted.png") } }] });
   t.store.appendEvent(t.id, { kind: "tool-results", results: ["view", "view2"].map((toolId) => ({ toolId, text: "Viewed the image.", isError: false })) });
 
+  // A conversation brought in from elsewhere.
+  const imported = new ImageFiles(join(t.dir, "images")).save(t.id, "image/png", png("imported").toString("base64"))!;
+  t.store.appendEvent(t.id, { kind: "imported", message: { kind: "tool-results", results: [{ toolId: "imported", text: "", isError: false, images: [{ mediaType: "image/png", file: imported }] }] } });
+
   const { images, missing } = await t.call("current_thread", { images: 20 });
-  expect(images.map((i: { name: string; from: string }) => `${i.from}: ${i.name}`)).toEqual(["tool: viewed.png", "tool: Tool result", "tool: Tool result", "tool: chart.png", "attachment: first.png"]);
+  expect(images.map((i: { name: string; from: string }) => `${i.from}: ${i.name}`)).toEqual(["tool: Tool result", "tool: viewed.png", "tool: Tool result", "tool: Tool result", "tool: chart.png", "attachment: first.png"]);
   expect(missing).toBe(3);
   // Several from one result are newest first too, and one too big to show doesn't count.
   const shots = ["one", "two"].map((name) => ({ mediaType: "image/png", data: png(name).toString("base64") }));
@@ -226,7 +256,7 @@ it("lists a thread's earlier images to use again, leaving out those that are gon
   // Once on the dashboard it's still one image.
   await t.call("close_item", { itemId, as: "withdrawn", note: "Not needed" });
   const after = (await t.call("current_thread", { images: 20 })).images;
-  expect(after).toHaveLength(7);
+  expect(after).toHaveLength(8);
   expect(after[0]).toMatchObject({ name: "The chart", from: "dashboard" });
 });
 
@@ -237,6 +267,7 @@ it("lets a fork use the images of the conversation it continues, and outlive its
   const parent = await t.start({ workspace: "worktree", attachments: [["first.png", png("first")], ["large.png", large]].map(([name, data]) => ({ kind: "upload" as const, name: name as string, mediaType: "image/png", data: (data as Buffer).toString("base64") })) });
   await waitFor(() => forkPoints(t.backend.getEvents(parent)).every((p) => t.store.turnCommit(parent, p.resultSeq) !== null), "the turn's commit");
   const shown = await caller(t, parent)("share_outcome", { ...result, image: { path: t.file("shown"), alt: "Shown" } });
+  await waitFor(() => Date.now() > t.store.dashboard.get(shown.itemId)!.updatedAt, "a later time");
   t.store.appendEvent(parent, { kind: "tool-results", results: [{ toolId: "early", text: "", isError: false, images: [{ mediaType: "image/png", data: png("early").toString("base64") }] }] });
   t.backend.sendUserMessage(parent, "again");
   await waitFor(() => forkPoints(t.backend.getEvents(parent)).length === 2 && t.statusOf(parent) === "idle", "another turn");
@@ -270,6 +301,19 @@ it("keeps a question's images when its assistant is reset", async () => {
   expect(t.store.dashboard.get(itemId)!.threadId).toBe(next);
   expect(files.origin(next, file)).toEqual(["other"]);
   expect(t.shown(itemId)).toEqual({ question: url("a") });
+});
+
+it("keeps a question's images when another thread has it from then on, noting whose they were", async () => {
+  const t = await setup();
+  const { itemId } = await t.call("ask_user", { ...ask, image: { path: t.file("a"), alt: "A" } });
+  const [{ file }] = t.store.dashboard.get(itemId)!.images!;
+  const lead = await t.start();
+  const answer = { answerId: "a", itemId, question: ask.question, choice: "Blue", note: "", kind: "first" } as never;
+  // The thread that asked can't take the answer, so it reaches the one coordinating it.
+  t.backend.dashboard.delivered([answer], "message", lead);
+  expect(t.store.dashboard.get(itemId)!.threadId).toBe(lead);
+  expect(t.shown(itemId)).toEqual({ question: url("a") });
+  expect(new ImageFiles(join(t.dir, "images")).origin(lead, file)).toEqual([t.id]);
 });
 
 it("shows linked computers a question's images, except one from a hidden thread's files", async () => {

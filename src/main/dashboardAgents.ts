@@ -94,7 +94,7 @@ const normal = (text: string) => text.normalize("NFKC").replace(/[“”]/g, '"'
 const UUID = /\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b/i;
 const COMMIT = /\b(?=[0-9a-f]*[a-f])(?=[0-9a-f]*\d)[0-9a-f]{7,40}\b/;
 const ELSEWHERE = /\bas (?:we )?(?:discussed|mentioned|agreed|noted|said)\b|\bsee above\b|\bthe above\b|\bmentioned (?:above|earlier)\b|\bearlier in (?:this|our)\b/i;
-const IMAGE_ABOVE = /\b(?:image|picture|preview|screenshot)s? (?:shown )?above\b/i;
+const IMAGE_ABOVE = /\b(?:image|picture|preview|screenshot)s? (?:shown )?above\b(?!\s+(?:\d|(?:the|an?|its|all|each|every)\b))/i;
 const OTHER = /^(?:other|others|something else|none of (?:these|the above))\b/i;
 
 /** Checks what the schema can't, naming the field to fix, and builds the item's body. */
@@ -133,8 +133,7 @@ export function questionBody(args: AskArgs, instructed: boolean): { body: Questi
     } : null,
   };
   const elsewhere = Object.entries(texts).find(([, text]) => text && ELSEWHERE.test(text))?.[0];
-  const warning = elsewhere ? `${elsewhere} points at a conversation the user may not have open. Update the item (itemId) so that it makes sense alone.`
-    : IMAGE_ABOVE.test(body.context) ? "context says an image is above it, but the question's images show below. Update the item (itemId) to say so." : null;
+  const warning = elsewhere ? `${elsewhere} points at a conversation the user may not have open. Update the item (itemId) so that it makes sense alone.` : null;
   return { body, warning };
 }
 
@@ -173,7 +172,9 @@ export class DashboardAgents {
     }
     const pr = args.pr !== undefined ? this.pr(caller, args.pr) : before ? before.pr : this.onlyPr(caller);
     const { images, warning: lost } = this.images(picked, args, before);
-    const warning = [wording, lost].filter(Boolean).join(" ") || null;
+    const misplaced = images?.some((i) => i.option === null) && IMAGE_ABOVE.test(body.context)
+      && "context says an image is above it, but the question's image shows below. Update the item (itemId) to say so.";
+    const warning = [wording, lost, misplaced].filter(Boolean).join(" ") || null;
     const stored = images ? { ...body, images } : body;
     if (before) {
       this.hear(before);
@@ -195,9 +196,12 @@ export class DashboardAgents {
     const give = (input: ImageInput, option: string | null) => input && questionImages.chosen(picked, input, flat(input.alt), option);
     const old = before?.images ?? [];
     const same = (a: string, b: string) => normal(a) === normal(b);
-    const has = (label: string) => !!before?.body.options.some((o) => same(o.label, label));
-    // An update that went through already, sent again: every choice is there under its new label.
-    const repeated = args.options.every((o) => has(o.label)) && args.options.some((o) => o.renamedFrom !== undefined && !has(o.renamedFrom));
+    const stored = (label: string) => before?.body.options.find((o) => same(o.label, label))?.consequence;
+    const has = (label: string) => stored(label) !== undefined;
+    // An update that went through already, sent again: every choice is there under its new label. If they traded labels,
+    // the old ones are there too, but then each already has its own consequence.
+    const repeated = args.options.every((o) => has(o.label)) && (args.options.some((o) => o.renamedFrom !== undefined && !has(o.renamedFrom))
+      || args.options.every(({ label, consequence, renamedFrom: from }) => same(stored(label)!, consequence) && (from === undefined || !same(stored(from)!, consequence))));
     const options = args.options.map((o) => ({ label: flat(o.label), was: repeated ? undefined : o.renamedFrom, image: o.image }));
     const was = options.flatMap((o) => (o.was === undefined ? [] : [o.was]));
     for (const [i, label] of was.entries()) {

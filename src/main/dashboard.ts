@@ -35,6 +35,8 @@ export interface DashboardHost {
   emit(event: BackendEvent): void;
   /** Whether the initiating computer can only receive questions in chat. */
   needsNative(id: string): boolean;
+  /** The item is about to go to another thread, or stay with this one. */
+  moving(item: DashboardItem, threadId: string): void;
   /** Why the thread can't be sent anything, now or once it's free, or null. */
   unreachable(id: string): string | null;
   /** The message with answers that waits in the thread's queue, untouched, if there is one. */
@@ -291,6 +293,13 @@ export class Dashboard {
 
   // Getting answers to threads
 
+  /** Gives a question to the thread that hears about it from now on, with its images. */
+  private assign(itemId: string, threadId: string): void {
+    const item = this.store.dashboard.get(itemId);
+    if (item) this.host.moving(item, threadId);
+    this.store.dashboard.assign(itemId, threadId);
+  }
+
   /** Sends an answer to the thread that asked, else to the one coordinating it, with what already waits there. `from` told it, so it knows. */
   deliver(answer: DashboardAnswer, from?: string): void {
     const { dashboard } = this.store;
@@ -300,7 +309,7 @@ export class Dashboard {
     const to = asker === null ? item.threadId : lead && this.host.unreachable(lead) === null ? lead : null;
     if (to && to === from) {
       this.takeBack(item.id, answer.id);
-      dashboard.assign(item.id, to);
+      this.assign(item.id, to);
       return dashboard.setDelivery([answer.id], "sent", { messageId: this.host.turnMessage(to) });
     }
     this.takeBack(item.id, answer.id, to && this.host.waiting(to)?.id);
@@ -408,7 +417,7 @@ export class Dashboard {
   delivered(answers: readonly DashboardReply[], messageId: string, threadId: string): void {
     const { dashboard } = this.store;
     dashboard.setDelivery(answers.map((a) => a.answerId), "sent", { messageId });
-    for (const { itemId } of answers) dashboard.assign(itemId, threadId);
+    for (const { itemId } of answers) this.assign(itemId, threadId);
     // Not when it's sent again.
     const changes = answers.filter((a) => a.kind === "change");
     const told = changes.length ? this.store.dashboardAnswersTold(threadId) : [];
@@ -482,7 +491,7 @@ export class Dashboard {
       const got = messageId && [item.threadId, item.leadId].find((to) => to && this.store.userMessage(to, messageId));
       if (got) {
         dashboard.setDelivery([id], "sent", { messageId });
-        dashboard.assign(item.id, got);
+        this.assign(item.id, got);
       } else if (item.answer?.id !== id) dashboard.setDelivery([id], "unsent", { problem: REPLACED });
       else this.deliver(answer);
     }
