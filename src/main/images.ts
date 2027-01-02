@@ -127,9 +127,8 @@ export class ImageFiles {
 
   /** The same for a real path, if it's one of these. */
   originOf(path: string): string[] {
-    const [name, thread] = path.split(sep).reverse();
-    const own = thread ? this.path(thread, name) : null;
-    return own && realpathSync.native(own) === path ? this.origin(thread, name) : [];
+    const own = this.kept(path);
+    return own ? this.origin(own.threadId, basename(own.path)) : [];
   }
 
   /** A real path as one of a thread's images or attached files: which thread's, and the path `path` and `attachedFile` give. */

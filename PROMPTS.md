@@ -1896,8 +1896,9 @@ export const dashboardImage = z.strictObject({
 
 ~~~~ts
 if (/^(?:https?|data|blob):/i.test(given)) throw new Error("Give a file on this computer. Download an image from the web first.");
-if (!pathsFor(given, this.store.getThread(threadId)?.cwd).length) throw new Error("Give the file's absolute path.");
-const path = this.localFile(threadId, given);
+const paths = pathsFor(given, this.store.getThread(threadId)?.cwd);
+if (!paths.length) throw new Error("Give the file's absolute path.");
+const path = paths.find((p) => existsSync(p));
 if (!path) throw new Error("The file is missing or can't be read. If it was temporary, it may have been deleted. current_thread with images lists the ones this thread still has.");
 ~~~~
 
@@ -1906,7 +1907,7 @@ if (!path) throw new Error("The file is missing or can't be read. If it was temp
 [`src/main/questionImages.ts`](src/main/questionImages.ts)
 
 ~~~~ts
-if (data === null) throw new Error("Nimis can't confirm that you may read this file. Your permission rules, mode, sandbox or hooks may not allow it. If a rule forbids it, leave it out. Otherwise open it with your own tools first, then give the path current_thread with images lists for it, or source with number.");
+if (data === null) throw new Error("Nimis can't confirm that you may read this file. Your permission rules, mode, sandbox or hooks may not allow it. If a rule forbids it, don't use it. Otherwise open it with your own tools first, then give the path of the copy current_thread with images lists, or source with number. If it lists this same path, Nimis has no copy, so don't use the image and say why.");
 ~~~~
 
 ### Images of a fork whose source is gone

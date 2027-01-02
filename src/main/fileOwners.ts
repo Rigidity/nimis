@@ -8,10 +8,11 @@ export const ID = /[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}/gi;
 
 /** A worktree no thread has now, which may have been a hidden one's. */
 export const UNKNOWN_OWNER = "unknown";
+
 /**
  * The threads a file belongs to: those with a folder around it that only they work in, any its path names, as what Nimis
- * keeps for a thread does, and those an image it keeps was copied from. UNKNOWN_OWNER stands for a worktree no thread has now, which may have been a
- * deleted one's. `asking` is the thread it's read for, whose folder others can share. Takes any spelling of a path.
+ * keeps for a thread does, and those an image it keeps was copied from, or UNKNOWN_OWNER. `asking` is the thread
+ * it's read for, whose folder others can share. Takes any spelling of a path.
  */
 export function fileOwners(backend: Backend, store: Store, path: string, asking: string): string[] {
   const known = new Map<string, string>();

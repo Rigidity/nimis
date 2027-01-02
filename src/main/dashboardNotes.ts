@@ -169,9 +169,10 @@ export class DashboardNotes {
     return item;
   }
 
-  async shareOutcome(self: string, { title: rawTitle, text, choices, experience, image }: OutcomeArgs): Promise<DashboardItem> {
+  async shareOutcome(self: string, { title: rawTitle, text, choices, experience, image }: OutcomeArgs, signal?: AbortSignal): Promise<DashboardItem> {
     const { questionImages } = this.backend;
     const picked = await questionImages.pick(self, [image]);
+    signal?.throwIfAborted();
     const caller = this.backend.activeCaller(self, "personal");
     const steps = choices.map(oneLine);
     if (new Set(steps.map(step => step.toLowerCase())).size !== steps.length) throw new Error("Give different next steps.");
@@ -258,8 +259,8 @@ export function dashboardNoteTools(define: DefineTool, mustProject: (backend: Ba
         "Share a result only when the user can act on it here. Give concrete choices they can send back to you in one tap. Leave reports with no next step in chat. " +
         "Nimis already lists merged PRs and a finished thread's final reply, so don't repeat those. The same title replaces yours. Only its image stays unless you pass another or null, even after the user replied to it. Pass experience again to keep it in Things to try.",
       shape: outcomeShape,
-      run: async ({ backend, self }, args) => {
-        const { id, threadId, images } = await backend.notes.shareOutcome(self, args);
+      run: async ({ backend, self, call }, args) => {
+        const { id, threadId, images } = await backend.notes.shareOutcome(self, args, call.signal);
         return { itemId: id, image: backend.questionImages.status(threadId, images?.[0]) };
       },
     }),

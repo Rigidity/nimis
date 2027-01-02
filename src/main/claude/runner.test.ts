@@ -53,6 +53,10 @@ vi.mock("@anthropic-ai/claude-agent-sdk", async (importOriginal) => ({
       stopTask: session.stopTask,
       backgroundTasks: session.backgroundTasks,
       accountInfo: session.accountInfo,
+      getHooksListing: async () => ({ hooks: [] }),
+      listPermissionRules: async () => ({ state: { rules: [] } }),
+      getSettings: async () => ({ applied: { outsideFileToolReadsBlocked: false } }),
+      readFile: async () => (options.permissionMode === "dontAsk" ? { contents: "outside", encoding: "base64" } : null),
       close,
     };
   },
@@ -125,6 +129,46 @@ it("allows ordinary Plan results through canUseTool but keeps explicit asks and 
     t.backend.resolveApproval(card.id, false);
     expect(await pending).toMatchObject({ behavior: "deny" });
   }
+});
+
+it("reads files outside its folders only while the session says it's in bypass", async () => {
+  let say!: (mode: string) => void;
+  const heard = vi.fn();
+  session.output = (async function* () {
+    for (let mode; mode !== "over"; ) {
+      mode = await new Promise<string>((resolve) => (say = resolve));
+      yield { type: "system", subtype: "init", permissionMode: mode };
+    }
+  })();
+  onTestFinished(() => void (session.output = undefined));
+  const nimis: NimisMcp = { server: () => ({ name: "nimis", instructions: "", tools: [] }), call: async () => ({ content: [] }) };
+  const account: AccountLogin = { key: "claude:work", provider: "claude", label: "Work", home: "/accounts/claude-work", identity: identityOf("me@example.com", null) };
+  session.accountInfo.mockResolvedValue({ email: "me@example.com", subscriptionType: "max", tokenSource: "claude.ai", apiProvider: "firstParty" });
+  const runner = new ClaudeRunner(thread, { onEvent: heard, onExit: () => {}, requestApproval: vi.fn(), nimis, account });
+  const live = session.options;
+  const read = () => runner.readFile("/out/a.png", 9);
+  expect(await read()).toBeNull();
+  await vi.waitFor(() => expect(say).toBeTypeOf("function"));
+  say("bypassPermissions");
+  await vi.waitFor(async () => expect(await read()).toBe("outside"));
+  expect(session.options).toMatchObject({ cwd: thread.cwd, additionalDirectories: ["/"], permissionMode: "dontAsk", settings: accountSettings(account), spawnClaudeCodeProcess: expect.any(Function) });
+  // Not while a change is on its way, nor after one it didn't confirm or that left bypass.
+  session.options = live;
+  let answer!: (set: { mode: string } | undefined) => void;
+  session.setPermissionMode.mockReturnValueOnce(new Promise((resolve) => (answer = resolve)));
+  const changing = runner.setPermissionMode("bypassPermissions");
+  expect(await read()).toBeNull();
+  answer(undefined);
+  await changing;
+  expect(await read()).toBeNull();
+  await runner.setPermissionMode("bypassPermissions");
+  expect(await read()).toBeNull();
+  expect(session.options).toBe(live);
+  session.setPermissionMode.mockResolvedValueOnce({ mode: "bypassPermissions" });
+  await runner.setPermissionMode("bypassPermissions");
+  expect(await read()).toBe("outside");
+  say("over");
+  await runner.stop();
 });
 
 describe("on an added account", () => {

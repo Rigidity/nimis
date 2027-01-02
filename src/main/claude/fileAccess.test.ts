@@ -1,4 +1,6 @@
 import type { Query } from "@anthropic-ai/claude-agent-sdk";
+import { readFileSync } from "node:fs";
+import { createRequire } from "node:module";
 import { expect, it, vi } from "vitest";
 import { readAsClaude, wholeDisk } from "./fileAccess";
 
@@ -6,9 +8,10 @@ const hook = (matcher: string, more = {}) => ({ event: "PreToolUse", matcher, ..
 const file = (contents: string) => ({ contents, absPath: "/x", encoding: "base64" });
 
 /** A session that answers as Claude Code did when asked: about files in its folders, and what the helper then says. */
-function setup({ inside = null as unknown, outside = file("outside") as unknown, hooks = [] as object[], blocked = false as boolean | undefined, mode = "bypassPermissions" as string | null } = {}) {
+function setup({ inside = null as unknown, outside = file("outside") as unknown, hooks = [] as object[], blocked = false as boolean | undefined, rules = [] as object[], mode = "bypassPermissions" as string | null } = {}) {
   const live = {
     readFile: vi.fn(async () => inside), getHooksListing: vi.fn(async () => ({ hooks })),
+    listPermissionRules: vi.fn(async () => ({ state: { rules } })),
     getSettings: vi.fn(async () => ({ applied: { outsideFileToolReadsBlocked: blocked } })),
   };
   const helper = { readFile: vi.fn(async () => outside), close: vi.fn() };
@@ -58,15 +61,39 @@ it("can't tell when a hook could stop a Read", async () => {
   expect(await read(harmless)).toBe("inside");
 });
 
+it("goes by rules about the whole tool, which Claude Code's answer leaves out", async () => {
+  const rule = (text: string, behavior = "deny", source = "userSettings") => ({ behavior, source, rule: text });
+  const read = (rules: object[]) => setup({ inside: file("inside"), rules }).read();
+  // A rule from no settings file, such as one a skill set, is one a helper doesn't have.
+  for (const r of [rule("Read"), rule("Read", "ask"), rule("*"), rule("R*"), rule("*d", "ask"), rule("Read(./a/**)", "deny", "session")]) expect(await read([r]), JSON.stringify(r)).toBeNull();
+  expect(await read([rule("Read", "allow"), rule("Read(./a/**)"), rule("Bash"), rule("Bash(Read *)"), rule("mcp__x__*"), rule("ReadMcpResource"), rule("Rea.")])).toBe("inside");
+});
+
+it("closes a helper that doesn't answer", async () => {
+  vi.useFakeTimers();
+  try {
+    const t = setup();
+    t.helper.readFile.mockReturnValue(new Promise(() => {}));
+    void t.read();
+    await vi.advanceTimersByTimeAsync(12_000);
+    expect(t.helper.close).toHaveBeenCalledOnce();
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
 it("fails rather than guess when Claude Code lacks a question, and refuses text", async () => {
   const t = setup({ inside: { contents: "text", absPath: "/x" }, mode: "auto" });
   expect(await t.read()).toBeNull();
+  // The SDK's types leave these out, so an update could drop them unseen.
+  const sdk = readFileSync(createRequire(import.meta.url).resolve("@anthropic-ai/claude-agent-sdk"), "utf8");
+  for (const method of ["getHooksListing", "listPermissionRules", "getSettings", "readFile"]) expect(sdk, method).toMatch(new RegExp(`\\b${method}\\(`));
   await expect(readAsClaude({ readFile: t.live.readFile } as unknown as Query, () => null, "/a", 9, t.whole)).rejects.toThrow();
 });
 
 it("starts a helper that can only answer, keeping an added account's settings", () => {
   expect(wholeDisk({ cwd: "/repo", settings: { env: { A: "1" } } })).toMatchObject({
     cwd: "/repo", additionalDirectories: ["/"], permissionMode: "dontAsk", tools: ["Read"], mcpServers: {}, strictMcpConfig: true, persistSession: false,
-    settings: { env: { A: "1" }, disableAllHooks: true, disableSkillShellExecution: true },
+    settingsDelivery: "argv", extraArgs: { "disable-slash-commands": null }, settings: { env: { A: "1" }, disableAllHooks: true, disableSkillShellExecution: true },
   });
 });

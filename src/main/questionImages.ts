@@ -85,13 +85,14 @@ export class QuestionImages {
   private async read(threadId: string, given: string): Promise<Picked> {
     // @prompt Dashboard image path errors
     if (/^(?:https?|data|blob):/i.test(given)) throw new Error("Give a file on this computer. Download an image from the web first.");
-    if (!pathsFor(given, this.store.getThread(threadId)?.cwd).length) throw new Error("Give the file's absolute path.");
-    const path = this.localFile(threadId, given);
+    const paths = pathsFor(given, this.store.getThread(threadId)?.cwd);
+    if (!paths.length) throw new Error("Give the file's absolute path.");
+    const path = paths.find((p) => existsSync(p));
     if (!path) throw new Error("The file is missing or can't be read. If it was temporary, it may have been deleted. current_thread with images lists the ones this thread still has.");
     // @endprompt
     const real = await realpath(path);
     const data = this.isKept(threadId, real) ? await readImageFile(real) : await this.readAsAgent(threadId, path);
-    // Whose it is goes by where it is, so that has to be where it was.
+    // Whose it is goes by where it really is, so a link can't have moved meanwhile.
     if ((await realpath(path).catch(() => null)) !== real) throw new Error("The file changed while Nimis read it. Try again.");
     return { file: imageName(data.mediaType, data.data)!, data, from: fileOwners(this.backend, this.store, real, threadId).filter((id) => id !== threadId) };
   }
@@ -108,7 +109,7 @@ export class QuestionImages {
     if (!statSync(path).isFile()) throw new Error(NOT_IMAGE);
     const data = await this.backend.readAsAgent(threadId, path, MAX_PREVIEW_IMAGE + 1);
     // @prompt Dashboard image the agent may not read
-    if (data === null) throw new Error("Nimis can't confirm that you may read this file. Your permission rules, mode, sandbox or hooks may not allow it. If a rule forbids it, leave it out. Otherwise open it with your own tools first, then give the path current_thread with images lists for it, or source with number.");
+    if (data === null) throw new Error("Nimis can't confirm that you may read this file. Your permission rules, mode, sandbox or hooks may not allow it. If a rule forbids it, don't use it. Otherwise open it with your own tools first, then give the path of the copy current_thread with images lists, or source with number. If it lists this same path, Nimis has no copy, so don't use the image and say why.");
     // @endprompt
     if (base64Bytes(data) > MAX_PREVIEW_IMAGE) throw new Error(TOO_LARGE);
     const mediaType = sniffImageType(data);
@@ -271,8 +272,10 @@ export class QuestionImages {
 /** The files a path can mean: as the filesystem has it, or as a reply would write it, with %20 for a space. */
 export function pathsFor(given: string, cwd?: string): string[] {
   if (/^file:/i.test(given)) return [localLinkPath(given)].filter((p) => p !== null);
-  const full = given.startsWith("~/") ? join(homedir(), given.slice(2)) : given.startsWith("/") || !cwd ? given : resolve(cwd, given);
-  if (!full.startsWith("/") || full.includes("\0")) return [];
+  const named = given.startsWith("~/") ? join(homedir(), given.slice(2)) : given.startsWith("/") || !cwd ? given : resolve(cwd, given);
+  if (!named.startsWith("/") || named.includes("\0")) return [];
+  // Without "..", which the agent's tools and the filesystem can take differently after a link.
+  const full = resolve(named);
   const decoded = given.includes("%") ? localLinkPath("file://" + full) : null;
   return [full, ...(decoded && decoded !== full ? [decoded] : [])];
 }

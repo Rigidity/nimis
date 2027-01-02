@@ -1594,6 +1594,12 @@ for (const path of ["server", "direct"] as const) {
     writeFileSync(join(t.dir, "plan.png"), Buffer.from("iVBORw0KGgoBAgME", "base64"));
     const byPath = { path: join(t.dir, "plan.png"), alt: "The plan" };
     expect(JSON.parse(await invoke("ask_user", { ...asked, question: "Which plan?", userRequested: true, image: byPath })).images).toEqual(status);
+    // Only one its session says it may read.
+    const refused = vi.spyOn(backend, "readAsAgent").mockResolvedValue(null);
+    await invoke("ask_user", { ...asked, question: "Which plan?", userRequested: true, image: byPath }, /can't confirm that you may read/);
+    await invoke("share_outcome", { ...demo, image: byPath }, /can't confirm that you may read/);
+    expect(refused).toHaveBeenCalledWith(self, byPath.path, expect.any(Number));
+    refused.mockRestore();
     const pictured = JSON.parse(await invoke("list_dashboard")).items.find((i: { question?: string }) => i.question === "Which plan?");
     await invoke("close_item", { itemId: pictured.itemId, as: "withdrawn", note: "Not needed" });
     await invoke("ask_user", { ...asked, question: "Which plan?", userRequested: true, image: { ...byPath, path: join(t.dir, "gone.png") } }, /missing or can't be read/);

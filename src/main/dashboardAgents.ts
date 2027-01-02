@@ -144,9 +144,10 @@ const DECIDED = "Recorded as your choice for now, not the user's approval. Carry
 export class DashboardAgents {
   constructor(private readonly store: Store, private readonly backend: Backend, private readonly now: () => number) {}
 
-  async ask(self: string, args: AskArgs, toolUseId?: string) {
+  async ask(self: string, args: AskArgs, toolUseId?: string, signal?: AbortSignal) {
     // Files are read first. Everything after this goes by how things stand once they are, in one go.
     const picked = await this.backend.questionImages.pick(self, [args.image, ...args.options.map((o) => o.image)]);
+    signal?.throwIfAborted();
     const { dashboard } = this.store;
     // Plan mode can still reply about a question that's already there.
     const adds = args.itemId === undefined;
@@ -453,7 +454,7 @@ export function dashboardAgentTools(define: DefineTool) {
         "Ask the user something on their dashboard without stopping, or with decidedForNow, record a choice you made for now. Returns at once, and their answer arrives as a message. " +
         "Only for what they'd care about: decide names, code style and other details yourself. Hold only the work that depends on it. Unanswered is never a yes, and an answer can't approve a tool or permission request.",
       shape: askShape,
-      run: ({ backend, self, call }, args) => backend.dashboardAgents.ask(self, args, call.toolUseId),
+      run: ({ backend, self, call }, args) => backend.dashboardAgents.ask(self, args, call.toolUseId, call.signal),
     }),
     list_dashboard: define({
       description: "Questions, choices made for now and notes on the user's dashboard for this computer: yours and those of threads you coordinate, or all. All also lists ready PRs and dashboard summaries on online linked computers sharing control. notListed says why a marked PR isn't listed as ready, including a PR below it in the stack. Look before asking something a worker may already have asked.",

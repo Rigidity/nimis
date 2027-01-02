@@ -103,6 +103,16 @@ it("reads a path however it's written, and says why one can't be used without ch
   expect(t.store.dashboard.open()).toEqual(before);
   expect(pathsFor("~/a.png")[0]).toMatch(/^\/.*\/a\.png$/);
   expect(pathsFor("a\0.png", "/tmp")).toEqual([]);
+  // One file whoever follows it, a link or not.
+  expect(pathsFor("/a/link/../b%20c.png")).toEqual(["/a/b%20c.png", "/a/b c.png"]);
+  // Stopped while it read: nothing shows for a turn that's over.
+  const stop = new AbortController();
+  vi.spyOn(t.runners[0], "readFile").mockImplementation(async () => (stop.abort(), png("a").toString("base64")));
+  for (const [name, input] of [["ask_user", { ...ask, question: "Late?" }], ["share_outcome", result]] as const) {
+    const late = await nimisMcp(t.backend, t.id).call(name, { ...input, image: { path, alt: "A" } }, { signal: stop.signal });
+    expect(late.isError, name).toBe(true);
+  }
+  expect(t.store.dashboard.open().some((i) => /Late|Toolbars/.test(JSON.stringify(i)))).toBe(false);
 });
 
 it("takes a file only if the agent's session says it may read it, but always what the thread has already", async () => {
@@ -346,7 +356,13 @@ it("lets a fork use the images of the conversation it continues, and outlive its
   expect(images).toMatchObject([{ name: "Tool result", from: "tool" }, { name: "Shown", from: "dashboard" }, { name: "large.png", from: "attachment" }, { name: "first.png", from: "attachment" }]);
   expect(note).toBeUndefined();
   expect(shown.image).toBe("saved");
+  // Its own session can't read its source's copies, as in Auto, but it had those images too. Not what came after.
+  const own = vi.spyOn(t.runners.at(-1)!, "readFile").mockResolvedValue(null);
   const { itemId } = await call("ask_user", { ...ask, image: { path: images[3].path, alt: "First" } });
+  const [later] = (await caller(t, parent)("current_thread", { images: 1 })).images;
+  expect(later.name).toBe("After");
+  expect((await call("share_outcome", { ...result, image: { path: later.path, alt: "After" } })).error).toMatch(/can't confirm/);
+  expect(own).toHaveBeenCalledOnce();
   await t.backend.deleteThread(parent, true);
   expect(t.shown(itemId)).toEqual({ question: url("first") });
   expect(await call("current_thread", { images: 20 })).toMatchObject({ images: [{ name: "First", from: "dashboard" }, { name: "large.png", from: "attachment" }], note: expect.stringContaining("was deleted") });
@@ -404,7 +420,7 @@ it("keeps the note of whose an image was when a call that would clear it fails",
 
 it("shows linked computers a question's images, except one from a hidden thread's files", async () => {
   const { b, x } = await linkedPair();
-  createHandlers(b.backend, {} as never);
+  const handlers = createHandlers(b.backend, {} as never);
   await b.backend.updateSettings({ questionModes: { agents: "decide", own: "dashboard" } });
   const start = async (extra = {}) => {
     const { id } = await b.backend.createThread({ projectId: b.project.id, workspace: "local", prompt: "hello", ...extra });
@@ -435,8 +451,8 @@ it("shows linked computers a question's images, except one from a hidden thread'
   expect(await linked()).toEqual([images[0], withheld("Blue")]);
   await expect(opened(secretFile)).rejects.toThrow("isn't shared with linked computers");
   expect(await opened(openFile)).toBe(url("open"));
-  // Here it's all still there.
-  expect(b.backend.toolImage(id, secretFile)).toBe(url("secret"));
+  // Here, and on paired phones, which make the same call, it's all still there.
+  expect(handlers.toolImage(id, secretFile)).toBe(url("secret"));
   expect(b.backend.getDashboard().items.find((i) => i.id === itemId)!.images).toHaveLength(2);
 
   // An update that keeps it, and using Nimis's copy again, in any thread, don't make it anyone else's.

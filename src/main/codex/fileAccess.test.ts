@@ -38,6 +38,9 @@ it("reads the file with a command in the turn's sandbox", async () => {
   const t = setup();
   expect(text(await t.read())).toBe("contents");
   expect(t.request).toHaveBeenLastCalledWith("command/exec", expect.objectContaining({ cwd: t.dir, sandboxPolicy: { type: "readOnly" } }));
+  expect(t.request).toHaveBeenCalledWith("hooks/list", { threadId: "c" });
+  // Room for all of it as base64.
+  expect((t.request.mock.calls.at(-1)![1] as { outputBytesCap: number }).outputBytesCap).toBeGreaterThan(Math.ceil(100 / 3) * 4);
   expect(text(await t.read(undefined, {}, 4))).toBe("cont");
   expect(await t.read(join(t.dir, "gone.png"))).toBeNull();
   // Long enough that some systems break the base64 into lines.
@@ -46,13 +49,13 @@ it("reads the file with a command in the turn's sandbox", async () => {
 });
 
 it("can't tell when a hook could stop the agent's commands, or an administrator set rules", async () => {
-  for (const no of [{ hooks: [hook()] }, { hooks: [hook({ trustStatus: "managed" })] }, { requirements: {} }, { requirements: undefined }, { listed: {} }, { listed: { data: [{ hooks: [], errors: [{ message: "bad" }] }] } }]) {
+  for (const no of [{ hooks: [hook()] }, { hooks: [hook({ matcher: null })] }, { hooks: [hook({ matcher: "^view_" })] }, { hooks: [hook({ matcher: "(" })] }, { hooks: [hook({ trustStatus: "managed" })] }, { requirements: {} }, { requirements: undefined }, { listed: {} }, { listed: { data: [{ hooks: [], errors: [{ message: "bad" }] }] } }]) {
     const t = setup(no);
     if ("requirements" in no && no.requirements === undefined) t.request.mockImplementation(async () => ({ data: [] }));
     expect(await t.read(), JSON.stringify(no)).toBeNull();
     expect(t.request).not.toHaveBeenCalledWith("command/exec", expect.anything());
   }
-  const harmless = [hook({ enabled: false }), hook({ trustStatus: "untrusted" }), hook({ trustStatus: "modified" }), hook({ async: true }), hook({ eventName: "postToolUse" })];
+  const harmless = [hook({ matcher: "apply_patch|Edit" }), hook({ matcher: "mcp__.*" }), hook({ enabled: false }), hook({ trustStatus: "untrusted" }), hook({ trustStatus: "modified" }), hook({ async: true }), hook({ eventName: "postToolUse" })];
   expect(text(await setup({ hooks: harmless }).read())).toBe("contents");
 });
 
@@ -64,6 +67,8 @@ it("keeps to what the turn's profile hides, by any name, where the most specific
   symlinkSync(at("accounts/other"), at("way"));
   const hidden = { [at("accounts")]: "deny", [at("accounts/mine")]: "read", [at("accounts/mine/auth.json")]: "deny" } as const;
   const may = async (path: string) => (await t.read(at(path), { hidden })) !== null;
+  // A Mac's folders go by any case.
+  if (process.platform === "darwin") expect(await may("ACCOUNTS/other/a.png")).toBe(false);
   expect(await Promise.all(["accounts/other/a.png", "way/a.png", "accounts/mine/auth.json", "accounts/mine/a.png", "accounts-2.png"].map(may))).toEqual([false, false, false, true, true]);
 });
 
@@ -90,7 +95,15 @@ it("goes by the mode of the turn that's running", async () => {
   await t.backend.setPermissionMode(auto.id, "plan");
   await t.backend.readAsAgent(auto.id, path, 9);
   expect(server.last("command/exec")!.sandboxPolicy).toMatchObject({ type: "workspaceWrite" });
-  expect((await policy("plan")).type).toBe("readOnly");
+  const plan = await policy("plan");
+  expect(plan.type).toBe("readOnly");
+  // Its profile hides every added account, which the plain sandbox wouldn't.
+  const asked = server.count("command/exec");
+  const accounts = join(t.dir, "accounts");
+  mkdirSync(accounts, { recursive: true });
+  writeFileSync(join(accounts, "a.png"), "x");
+  expect(await t.backend.readAsAgent(plan.id, join(accounts, "a.png"), 9)).toBeNull();
+  expect(server.count("command/exec")).toBe(asked);
   server.handle("hooks/list", () => { throw new Error("unknown method"); });
   expect(await t.backend.readAsAgent(auto.id, path, 9)).toBeNull();
   expect(await t.backend.readAsAgent("nobody", path, 9)).toBeNull();
