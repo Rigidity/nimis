@@ -5,9 +5,9 @@
 import { buildAction } from "./buildAction";
 import { mergeRevision } from "@shared/readyMerges";
 import { LINKED_CLIENT } from "./linkedQuestions";
+import { UNKNOWN_OWNER } from "@shared/dashboard";
 import { dashboardAction } from "@shared/dashboardReview";
 import { linkedDashboard, validateReview } from "./linkedDashboard";
-import { realpathSync } from "node:fs";
 import { homedir } from "node:os";
 import { z } from "zod";
 import { type AttachmentUpload, type CommitPrDraft, EFFORT_LEVELS, base64Bytes, MAX_ATTACHMENTS, MAX_INLINE_MESSAGE_BYTES, MAX_INLINE_UPLOAD_BYTES, NO_PROJECT, PERMISSION_MODES, type Settings, type Thread, type ThreadQueue } from "@shared/types";
@@ -18,7 +18,7 @@ import type { SideExchange } from "@shared/sideChat";
 import type { Handlers } from "@shared/apiCalls";
 import type { Backend } from "./backend";
 import type { Store } from "./db";
-import { withinFolder } from "./insideFolder";
+import { fileOwners } from "./fileOwners";
 
 type Call = PairedFetch | PairedCall;
 
@@ -359,22 +359,8 @@ export class PairedCalls {
    */
   private checkPath(id: string, path: string | undefined): void {
     if (!path || !this.store.hasHiddenThreads()) return;
-    const real = (p: string) => {
-      try { return realpathSync.native(p); } catch { return p; }
-    };
-    const file = real(path);
-    const asking = this.b.getThread(id);
-    // Threads here share these folders, whichever of them are hidden.
-    const shared = [...this.b.listProjects().map((p) => p.path), asking?.worktreePath ?? asking?.cwd].flatMap((p) => (p ? [real(p)] : []));
-    const threads = this.store.listThreads(undefined, true);
-    const hidden = threads.some((t) => {
-      const folder = t.worktreePath ?? t.cwd;
-      if (!folder || !this.b.desktopView.hidden(t.id)) return false;
-      return (t.worktreePath || !shared.includes(real(folder))) && withinFolder(file, real(folder));
-    });
-    const left = () => withinFolder(file, real(this.b.getSettings().worktreesDir))
-      && !threads.some((t) => t.worktreePath && !this.b.desktopView.hidden(t.id) && withinFolder(file, real(t.worktreePath)));
-    if (hidden || left() || this.b.desktopView.mentions(file)) throw new Error("That file isn't shared with linked computers.");
+    const hidden = fileOwners(this.b, this.store, path, id).some((owner) => owner === UNKNOWN_OWNER || this.b.desktopView.hidden(owner));
+    if (hidden) throw new Error("That file isn't shared with linked computers.");
   }
 
   /**

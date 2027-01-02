@@ -260,7 +260,7 @@ it.each(["mark_ready", "share_outcome", "suggest_work"])("takes a waiting %s cal
 it("keeps a hidden name out of a coordinator’s dashboard choice in the queue and conversation", async () => {
   const { backend, open, view } = await fixture();
   const choice = `Continue ${TITLE}`;
-  const { id, revision } = backend.notes.shareOutcome(open.id, { title: "Next steps", text: "Done.", choices: [choice] });
+  const { id, revision } = await backend.notes.shareOutcome(open.id, { title: "Next steps", text: "Done.", choices: [choice] });
   backend.sendUserMessage(open.id, "slow");
   expect(backend.dashboardReply(open.id, { target: { outcome: id, revision }, text: "", choice })).toBe("queued");
   const queue = backend.getQueue(open.id);
@@ -279,12 +279,12 @@ it("keeps a hidden name out of a coordinator’s dashboard choice in the queue a
 
 it("keeps what a dashboard reply quotes off linked computers while a thread is hidden, but not the user's words", async () => {
   const { backend, store, secret, open, view } = await fixture();
-  const reply = (text: string) => {
-    const { id, revision } = backend.notes.shareOutcome(open.id, { title: "Next steps", text: `Done with ${TITLE}.`, choices: ["Go on"] });
+  const reply = async (text: string) => {
+    const { id, revision } = await backend.notes.shareOutcome(open.id, { title: "Next steps", text: `Done with ${TITLE}.`, choices: ["Go on"] });
     return backend.dashboardReply(open.id, { target: { outcome: id, revision }, text });
   };
   backend.sendUserMessage(open.id, "slow");
-  expect(reply("Continue")).toBe("queued");
+  expect(await reply("Continue")).toBe("queued");
   const queue = backend.getQueue(open.id);
   expect(queue.items[0].text).toContain(TITLE);
   const shown = expect.stringMatching(/^\[Quoted something on the user's dashboard, [^\]]+\]\n\nContinue$/);

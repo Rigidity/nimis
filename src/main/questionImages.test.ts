@@ -1,0 +1,238 @@
+// Images on the dashboard by file path: any turn, earlier ones again, and what an update keeps.
+import { mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { pathToFileURL } from "node:url";
+import { expect, it } from "vitest";
+import { forkPoints } from "@shared/forks";
+import { NO_PROJECT } from "@shared/types";
+import { holdNextTurn, makeBackend, makeProject, waitFor } from "../test/helpers";
+import { setup as linkedPair } from "../test/pairedDesktops";
+import { feedSdk } from "../test/sdkEvents";
+import { createHandlers } from "./api";
+import { MAX_PREVIEW_IMAGE } from "./localLink";
+import { nimisMcp, type NimisToolName } from "./mcp";
+import { pathsFor } from "./questionImages";
+
+const PNG = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGO4c+cOAAWAAr+nwcFpAAAAAElFTkSuQmCC", "base64");
+/** A different image for each name. */
+const png = (name: string) => Buffer.concat([PNG, Buffer.from(name)]);
+const url = (name: string) => `data:image/png;base64,${png(name).toString("base64")}`;
+const ask = {
+  question: "Which toolbar should we use?", context: "Both fit on a phone.", recommended: "Blue", why: "It matches.", held: "The toolbar",
+  options: [{ label: "Blue", consequence: "Matches the logo." }, { label: "Green", consequence: "Stands out." }],
+};
+const result = { title: "Toolbars compared", text: "Blue reads best.", choices: ["Use blue"] };
+type Test = Awaited<ReturnType<typeof makeProject>>;
+
+const caller = (t: Pick<Test, "backend">, thread: string) => async (name: NimisToolName, input: object) => {
+  const { content: [{ text }], isError } = await nimisMcp(t.backend, thread).call(name, input as Record<string, unknown>);
+  return isError ? { error: text } : JSON.parse(text);
+};
+
+async function setup() {
+  const t = await makeProject();
+  await t.backend.updateSettings({ questionModes: { agents: "decide", own: "dashboard" } });
+  const start = async (extra: Partial<Parameters<Test["backend"]["createThread"]>[0]> = {}) => {
+    const { id } = await t.backend.createThread({ projectId: t.project.id, prompt: "hello", workspace: "local", permissionMode: "bypassPermissions", ...extra });
+    await waitFor(() => t.statusOf(id) === "idle", "idle");
+    return id;
+  };
+  const file = (name: string, data = png(name)) => {
+    const path = join(t.dir, name);
+    writeFileSync(path, data);
+    return path;
+  };
+  const shown = (itemId: string) => Object.fromEntries((t.store.dashboard.get(itemId)!.images ?? []).map(({ file: name, option }) =>
+    [option ?? "question", t.backend.toolImage(t.store.dashboard.get(itemId)!.threadId!, name)]));
+  const id = await start();
+  return { ...t, id, start, file, shown, call: caller(t, id) };
+}
+
+const toolResult = (data: Buffer, toolId = "shot", agent: string | null = null) => ({ type: "user", parent_tool_use_id: agent, message: { role: "user", content: [
+  { type: "tool_result", tool_use_id: toolId, content: [{ type: "image", mimeType: "image/png", data: data.toString("base64") }] },
+] } });
+
+it("takes files by path in a turn a background task started, and keeps its own copy", async () => {
+  const t = await setup();
+  // The session reports back by itself, answering no message. This is where agents were refused.
+  feedSdk(t.backend, t.id, { type: "assistant", parent_tool_use_id: null, message: { role: "assistant", content: [{ type: "text", text: "The build is done." }] } });
+  expect(t.statusOf(t.id)).toBe("running");
+  const [both, blue] = [t.file("both toolbars.png"), t.file("100% #1?.png")];
+  const numbered = await t.call("ask_user", { ...ask, image: { source: "tool", number: 1, alt: "Both" } });
+  expect(numbered.error).toMatch(/active turn started by a message.*path instead.*current_thread/);
+  const { itemId, images } = await t.call("ask_user", { ...ask, image: { path: both, alt: "Both" }, options: [{ ...ask.options[0], image: { path: blue, alt: "Blue" } }, ask.options[1]] });
+  expect(images).toEqual({ question: "saved", options: ["saved", "none"] });
+  const demo = await t.call("share_outcome", { ...result, image: { path: both, alt: "Both" } });
+  expect(demo).toEqual({ itemId: expect.any(String), image: "saved" });
+  rmSync(both);
+  rmSync(blue);
+  // Neither the files nor this run of Nimis is needed any more.
+  await t.backend.shutdown();
+  const { backend, store } = await makeBackend(t.dir);
+  const [question, outcome] = [itemId, demo.itemId].map((item) => store.dashboard.get(item)!);
+  expect(question.images!.map((i) => [i.option, backend.toolImage(t.id, i.file)])).toEqual([[null, url("both toolbars.png")], ["Blue", url("100% #1?.png")]]);
+  expect(outcome.body).not.toHaveProperty("experience");
+  expect(backend.toolImage(t.id, outcome.images![0].file)).toBe(url("both toolbars.png"));
+  expect((await caller({ backend }, t.id)("list_dashboard", {})).items).toMatchObject([{ images }, { image: "saved" }]);
+});
+
+it("reads a path however it's written, and says why one can't be used without changing anything", async () => {
+  const t = await setup();
+  const path = t.file("a b.png");
+  const given = (input: object) => t.call("ask_user", { ...ask, image: { alt: "A", ...input } });
+  const { itemId } = await given({ path });
+  for (const same of [path.replaceAll(" ", "%20"), pathToFileURL(path).href, join(t.dir, "x", "..").concat("/./a b.png")]) expect(await given({ path: same }), same).toMatchObject({ itemId });
+  writeFileSync(join(t.backend.getThread(t.id)!.cwd, "here.png"), png("here"));
+  expect(t.shown((await t.call("ask_user", { ...ask, question: "Here?", image: { path: "here.png", alt: "A" } })).itemId)).toEqual({ question: url("here") });
+  const before = t.store.dashboard.open();
+  const big = t.file("big.png", Buffer.concat([PNG, Buffer.alloc(MAX_PREVIEW_IMAGE)]));
+  mkdirSync(join(t.dir, "folder.png"));
+  for (const [input, why] of [
+    [{ path: join(t.dir, "gone.png") }, /missing or can't be read/], [{ path: big }, /larger than 8 MB/], [{ path: t.file("note.png", Buffer.from("text")) }, /isn't a PNG/],
+    [{ path: join(t.dir, "folder.png") }, /isn't a PNG/], [{ path: "https://example.org/a.png" }, /missing|absolute path/], [{ path, source: "tool", number: 1 }, /not both/],
+    [{ source: "tool" }, /path, or source with number/], [{}, /path, or source with number/],
+  ] as const) expect((await given(input)).error, JSON.stringify(input)).toMatch(why);
+  const option = await t.call("ask_user", { ...ask, options: [ask.options[0], { ...ask.options[1], image: { path: join(t.dir, "gone.png"), alt: "A" } }] });
+  expect(option.error).toMatch(/^Image for "Green": .*Nothing was changed\.$/);
+  expect(t.store.dashboard.open()).toEqual(before);
+  expect(pathsFor("~/a.png")[0]).toMatch(/^\/.*\/a\.png$/);
+  expect(pathsFor("a\0.png", "/tmp")).toEqual([]);
+});
+
+it("keeps, replaces and removes images on an update, each with its own choice", async () => {
+  const t = await setup();
+  const image = (name: string) => ({ path: t.file(name), alt: name });
+  const [blue, green] = ask.options;
+  const { itemId } = await t.call("ask_user", { ...ask, image: image("both"), options: [{ ...blue, image: image("blue") }, { ...green, image: image("green") }] });
+  const update = (input: object) => t.call("ask_user", { ...ask, itemId, ...input });
+  const all = { question: url("both"), Blue: url("blue"), Green: url("green") };
+  // Nothing given, in another order, and with the labels in another case.
+  expect(await update({ why: "It reads best." })).not.toHaveProperty("warning");
+  expect(t.shown(itemId)).toEqual(all);
+  await update({ options: [green, { ...blue, label: "BLUE" }] });
+  expect(t.shown(itemId)).toEqual({ question: all.question, Green: all.Green, BLUE: all.Blue });
+  // Renamed, and with the two trading labels.
+  await update({ recommended: "Navy", options: [{ ...blue, label: "Navy", renamedFrom: "blue" }, green] });
+  expect(t.shown(itemId)).toEqual({ question: all.question, Navy: all.Blue, Green: all.Green });
+  await update({ recommended: "Navy", options: [{ ...blue, label: "Green", renamedFrom: "Navy" }, { ...green, label: "Navy", renamedFrom: "Green" }] });
+  expect(t.shown(itemId)).toEqual({ question: all.question, Green: all.Blue, Navy: all.Green });
+  // One replaced, one removed, and the question's kept.
+  await update({ recommended: "Navy", options: [{ ...blue, label: "Green", image: image("new") }, { ...green, label: "Navy", image: null }] });
+  expect(t.shown(itemId)).toEqual({ question: all.question, Green: url("new") });
+  // A new choice never takes the image of the one it replaces, and the agent hears where that one is.
+  const swapped = await update({ options: [blue, { ...green, label: "Red" }] });
+  expect(t.shown(itemId)).toEqual({ question: all.question });
+  const [, path] = /again: (\/.*\.png)\.$/.exec(swapped.warning)!;
+  await update({ image: null, options: [blue, { ...green, label: "Red", image: { path, alt: "new" } }] });
+  expect(t.shown(itemId)).toEqual({ Red: url("new") });
+  for (const [options, why] of [
+    [[{ ...blue, renamedFrom: "Purple" }, green], /no choice "Purple".*"Blue", "Red"/],
+    [[{ ...blue, renamedFrom: "Red" }, { ...green, renamedFrom: "red" }], /name the same one/],
+  ] as const) expect((await update({ options })).error).toMatch(why);
+  expect((await t.call("ask_user", { ...ask, question: "New?", options: [{ ...blue, renamedFrom: "Red" }, green] })).error).toMatch(/goes with the itemId/);
+
+  const shared = await t.call("share_outcome", { ...result, image: image("both") });
+  expect(await t.call("share_outcome", { ...result, text: "Again." })).toEqual(shared);
+  expect(t.shown(shared.itemId)).toEqual({ question: url("both") });
+  expect(await t.call("share_outcome", { ...result, image: null })).toEqual({ itemId: shared.itemId });
+  expect(t.store.dashboard.get(shared.itemId)!.images).toBeUndefined();
+});
+
+it("keeps a question's image through an update after its file is lost, and says so", async () => {
+  const t = await setup();
+  const { itemId } = await t.call("ask_user", { ...ask, image: { path: t.file("a"), alt: "A" } });
+  rmSync(join(t.dir, "images", t.id), { recursive: true });
+  expect((await t.call("ask_user", { ...ask, itemId, why: "It reads best." })).images).toEqual({ question: "unavailable", options: ["none", "none"] });
+  expect((await t.call("ask_user", { ...ask, itemId, image: { path: join(t.dir, "a"), alt: "A" } })).images.question).toBe("saved");
+});
+
+it("lists a thread's earlier images to use again, leaving out those that are gone", async () => {
+  const t = await setup();
+  const upload = (name: string) => ({ kind: "upload", name, mediaType: "image/png", data: png(name).toString("base64") } as const);
+  t.backend.sendUserMessage(t.id, "Compare", [upload("first.png")]);
+  await waitFor(() => t.statusOf(t.id) === "idle", "the first turn");
+  const release = holdNextTurn(t.runners[0]);
+  t.backend.sendUserMessage(t.id, "And this");
+  feedSdk(t.backend, t.id, { type: "assistant", parent_tool_use_id: null, message: { role: "assistant", content: [{ type: "tool_use", id: "read", name: "Read", input: { file_path: "/tmp/chart.png" } }] } });
+  feedSdk(t.backend, t.id, toolResult(png("chart"), "read"));
+  feedSdk(t.backend, t.id, toolResult(png("helper"), "other", "helper"));
+  release();
+  await waitFor(() => t.statusOf(t.id) === "idle", "the second turn");
+  // From before images were kept in files, and one whose file and data are both gone.
+  t.store.appendEvent(t.id, { kind: "tool-results", results: [{ toolId: "old", text: "", isError: false, images: [{ mediaType: "image/png", data: png("old").toString("base64") }] }] });
+  t.store.appendEvent(t.id, { kind: "tool-results", results: [{ toolId: "lost", text: "", isError: false, images: [{ mediaType: "image/png" }, { mediaType: "image/png", file: `${"0".repeat(64)}.png` }] }] });
+  // Codex records only the path it looked at.
+  const viewed = t.file("viewed.png");
+  t.store.appendEvent(t.id, { kind: "reply", blocks: [{ type: "tool", id: "view", name: "Read", input: { file_path: viewed } }, { type: "tool", id: "view2", name: "Read", input: { file_path: join(t.dir, "deleted.png") } }] });
+  t.store.appendEvent(t.id, { kind: "tool-results", results: ["view", "view2"].map((toolId) => ({ toolId, text: "Viewed the image.", isError: false })) });
+
+  const { images, missing } = await t.call("current_thread", { images: 20 });
+  expect(images.map((i: { name: string; from: string }) => `${i.from}: ${i.name}`).sort()).toEqual(["attachment: first.png", "tool: Tool result", "tool: Tool result", "tool: chart.png", "tool: viewed.png"]);
+  expect(missing).toBe(3);
+  expect((await t.call("current_thread", { images: 1 })).images).toHaveLength(1);
+  expect(await t.call("current_thread", {})).not.toHaveProperty("images");
+  const chart = images.find((i: { name: string }) => i.name === "chart.png");
+  const { itemId } = await t.call("ask_user", { ...ask, image: { path: chart.path, alt: "The chart" } });
+  expect(t.shown(itemId)).toEqual({ question: url("chart") });
+  // Once on the dashboard it's still one image.
+  expect((await t.call("current_thread", { images: 20 })).images).toHaveLength(5);
+});
+
+it("lets a fork use the images of the conversation it continues, and outlive its source", { timeout: 60_000 }, async () => {
+  const t = await setup();
+  const parent = await t.start({ workspace: "worktree", attachments: [{ kind: "upload", name: "first.png", mediaType: "image/png", data: png("first").toString("base64") }] });
+  await waitFor(() => forkPoints(t.backend.getEvents(parent)).every((p) => t.store.turnCommit(parent, p.resultSeq) !== null), "the turn's commit");
+  const [{ seq }] = forkPoints(t.backend.getEvents(parent));
+  t.store.appendEvent(parent, { kind: "tool-results", results: [{ toolId: "later", text: "", isError: false, images: [{ mediaType: "image/png", data: png("later").toString("base64") }] }] });
+  const fork = await t.start({ workspace: "worktree", fork: { threadId: parent, seq } });
+  const call = caller(t, fork);
+  const { images } = await call("current_thread", { images: 20 });
+  // Nothing from after the fork.
+  expect(images).toMatchObject([{ name: "first.png", from: "attachment" }]);
+  const { itemId } = await call("ask_user", { ...ask, image: { path: images[0].path, alt: "First" } });
+  await t.backend.deleteThread(parent, true);
+  expect(t.shown(itemId)).toEqual({ question: url("first") });
+  expect((await call("current_thread", { images: 20 })).images).toMatchObject([{ name: "First", from: "dashboard" }]);
+});
+
+it("keeps a question's images when its assistant is reset", async () => {
+  const t = await setup();
+  const assistant = await t.backend.createAssistant({ permissionMode: "auto" });
+  const { itemId } = await caller(t, assistant.id)("ask_user", { ...ask, image: { path: t.file("a"), alt: "A" } });
+  await t.backend.manageAssistant(assistant.id, "disable");
+  await t.backend.manageAssistant(assistant.id, "reset");
+  expect(t.store.dashboard.get(itemId)!.threadId).toBe(t.store.getAssistantThread()!.id);
+  expect(t.shown(itemId)).toEqual({ question: url("a") });
+});
+
+it("shows linked computers a question's images, except one from a hidden thread's files", async () => {
+  const { b, x } = await linkedPair();
+  createHandlers(b.backend, {} as never);
+  await b.backend.updateSettings({ questionModes: { agents: "decide", own: "dashboard" } });
+  const start = async (extra = {}) => {
+    const { id } = await b.backend.createThread({ projectId: b.project.id, workspace: "local", prompt: "hello", ...extra });
+    await waitFor(() => b.statusOf(id) === "idle", "idle");
+    return id;
+  };
+  const [id, other] = [await start(), await start({ projectId: NO_PROJECT })];
+  const secret = join(b.backend.getThread(other)!.cwd, "plan.png");
+  const open = join(b.repo, "open.png");
+  writeFileSync(secret, png("secret"));
+  writeFileSync(open, png("open"));
+  const { itemId } = await caller(b, id)("ask_user", { ...ask, image: { path: open, alt: "Open" }, options: [{ ...ask.options[0], image: { path: secret, alt: "Plan" } }, ask.options[1]] });
+  const linked = async () => {
+    await x.poll();
+    return x.state().directory!.dashboard!.snapshot.items.find((i) => i.id === itemId)!.images!;
+  };
+  const images = await linked();
+  expect(images.map((i) => i.alt)).toEqual(["Open", "Plan"]);
+  // Where they were copied from stays here.
+  expect(JSON.stringify(images)).not.toContain("from");
+  const { device, trustId, directory } = x.state();
+  const { value } = await x.ui({ op: "thread", device: device!, trustId: trustId!, grant: directory!.grant, request: { kind: "fetch", id, call: "toolImage", args: [images[1].file] } });
+  expect(value).toBe(url("secret"));
+  b.store.updateThread(other, { hideFromComputers: true });
+  expect((await linked()).map((i) => i.alt)).toEqual(["Open"]);
+  // Here it's all still there.
+  expect(b.backend.getDashboard().items.find((i) => i.id === itemId)!.images).toHaveLength(2);
+});

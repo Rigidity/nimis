@@ -384,6 +384,9 @@ describe("ClaudeRunner", () => {
       expect(await ask(illustrated)).toEqual({});
     }
     expect(await ask({ options: [{}] }, "child")).toEqual({});
+    // A path doesn't count the main agent's turn, so a helper can give one.
+    const byPath = { path: "/tmp/plan.png", alt: "Ship" };
+    expect(await ask({ image: byPath, options: [{ image: byPath }, { image: null }] }, "child")).toEqual({});
     const preview = { ...parent, tool_name: "mcp__nimis__share_outcome", tool_input: { image, experience: { kind: "demo" } } };
     expect(await guard.hooks[0](preview)).toEqual({});
     expect(await guard.hooks[0]({ ...preview, agent_id: "child" })).toMatchObject({ hookSpecificOutput: { permissionDecision: "deny" } });

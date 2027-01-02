@@ -101,20 +101,20 @@ describe("messages the user writes while a turn runs", () => {
     t.release();
   });
 
-  it.each<[string, (t: Awaited<ReturnType<typeof busy>>) => void, number?]>([
+  it.each<[string, (t: Awaited<ReturnType<typeof busy>>) => void | Promise<void>, number?]>([
     ["queued on a linked desktop", (t) => void t.backend.sendUserMessage(t.id, "other work")],
     ["a command", (t) => void t.say("/context")],
     ["another thread's that they edited", (t) => {
       t.backend.sendMessage(t.id, "other work", t.id);
       t.backend.updateQueuedMessage(t.backend.getQueue(t.id).items[0].id, { editor: "w", text: "other work, edited" });
     }],
-    ["a reply about a result", (t) => {
-      const { id, revision } = t.backend.notes.shareOutcome(t.id, { title: "Report", text: "Done", choices: [] });
+    ["a reply about a result", async (t) => {
+      const { id, revision } = await t.backend.notes.shareOutcome(t.id, { title: "Report", text: "Done", choices: [] });
       expect(t.api.dashboardReply(t.id, { target: { outcome: id, revision }, text: "also try the next idea" })).toBe("queued");
     }],
   ])("go in ahead of what waits on purpose (%s)", async (_, wait) => {
     const t = await busy();
-    wait(t);
+    await wait(t);
     expect(t.queued()).toHaveLength(1);
     t.say("use tabs");
     expect(t.sent()).toEqual([["use tabs", true]]);
@@ -385,7 +385,7 @@ describe("dashboard replies while a turn runs", () => {
 
   it("queue replies about a result, which can start other work", async () => {
     const t = await onPr();
-    const { id, revision } = t.backend.notes.shareOutcome(t.id, { title: "Report", text: "Done", choices: ["Try the next idea"] });
+    const { id, revision } = await t.backend.notes.shareOutcome(t.id, { title: "Report", text: "Done", choices: ["Try the next idea"] });
     expect(t.api.dashboardReply(t.id, { target: { outcome: id, revision }, text: "", choice: "Try the next idea" })).toBe("queued");
     expect(t.sent()).toEqual([]);
   });

@@ -66,10 +66,10 @@ it("attaches the first wrapped view immediately and pins only selected model out
   expect(backend.getDashboard().items).toHaveLength(0);
   raw(output);
   const file = imageName("image/png", png)!;
-  expect(backend.questionImage(id, "tool", 1)).toBe(file);
+  expect(backend.numberedImage(id, "tool", 1).file).toBe(file);
   raw(wrapped);
   raw(output);
-  expect(() => backend.questionImage(id, "tool", 2)).toThrow(/No saved image/);
+  expect(() => backend.numberedImage(id, "tool", 2).file).toThrow(/No saved image/);
   expect(backend.toolImage(id, file)).toBeNull();
   const options = [{ ...question.options[0], image: { ...preview, number: 2 } }, question.options[1]];
   expect((await ask({ ...question, options })).error).toMatch(/No saved image/);
@@ -84,7 +84,7 @@ it("attaches the first wrapped view immediately and pins only selected model out
   raw(normal);
   completed({ type: "imageView", id: "read", path: "missing.png" });
   raw({ type: "function_call_output", call_id: "read", output: [image(other), image(unused)] });
-  const change = { ...question, itemId: result.itemId, image: undefined, options };
+  const change = { ...question, itemId: result.itemId, image: null, options };
   const { answer } = t.store.dashboard.answer(result.itemId, 1, {
     kind: "ask-back", choice: null, note: "Why?", device: null, client: null,
   }, Date.now()).item;
@@ -108,15 +108,15 @@ it("attaches the first wrapped view immediately and pins only selected model out
   raw({ ...wrapped, call_id: "shot" });
   completed({ type: "dynamicToolCall", id: "exec-shot", contentItems: [{ type: "inputImage", imageUrl: image(png).image_url }] });
   raw({ ...output, call_id: "shot" });
-  expect(backend.questionImage(id, "tool", 4)).toBe(file);
-  expect(() => backend.questionImage(id, "tool", 5)).toThrow(/No saved image/);
+  expect(backend.numberedImage(id, "tool", 4).file).toBe(file);
+  expect(() => backend.numberedImage(id, "tool", 5).file).toThrow(/No saved image/);
   expect(JSON.stringify(backend.getEvents(id))).not.toMatch(/private output|iVBOR/);
   raw({ ...wrapped, call_id: "gap" });
   raw({ ...output, call_id: "gap", output: [{ type: "input_image", file_id: "missing" }, image(png)] });
   expect((await ask(question)).error).toMatch(/numbers are uncertain/);
   server.notify("turn/completed", { ...ctx, turn: { id: turnId, status: "completed" } });
   await waitFor(() => t.statusOf(id) === "idle", "turn end");
-  expect(() => backend.questionImage(id, "tool", 1)).toThrow(/active turn/);
+  expect(() => backend.numberedImage(id, "tool", 1).file).toThrow(/active turn/);
   // A continued turn has a fresh list even when the wrapper reuses a call id.
   server.handle("turn/start", () => ({ turn: { id: "next" } }));
   backend.sendUserMessage(id, "Another preview");
@@ -127,10 +127,10 @@ it("attaches the first wrapped view immediately and pins only selected model out
   server.notify("item/started", { ...next, item: { type: "userMessage", clientId: server.last("turn/start")!.clientUserMessageId } });
   raw(wrapped);
   raw(output);
-  expect(() => backend.questionImage(id, "tool", 1)).toThrow(/No saved image/);
+  expect(() => backend.numberedImage(id, "tool", 1).file).toThrow(/No saved image/);
   raw(wrapped, next);
   raw(output, next);
-  expect(backend.questionImage(id, "tool", 1)).toBe(file);
+  expect(backend.numberedImage(id, "tool", 1).file).toBe(file);
   server.notify("turn/completed", { ...next, turn: { id: "next", status: "completed" } });
   await waitFor(() => t.statusOf(id) === "idle", "continued turn end");
   await backend.shutdown();
@@ -179,7 +179,7 @@ it.each(["direct", "wrapped"])("rejects uncertain positions after a missing %s i
     server.notify("item/completed", { ...ctx, item: { type: "imageView", id: "view", path: "only-a-path.png" } });
   } else {
     shot("direct", png);
-    expect(backend.questionImage(id, "tool", 1)).toBe(imageName("image/png", png));
+    expect(backend.numberedImage(id, "tool", 1).file).toBe(imageName("image/png", png));
     // The model sees only the second nested screenshot. No raw output tells us which.
     shot("exec-hidden", Buffer.concat([Buffer.from(png, "base64"), Buffer.from("hidden")]).toString("base64"));
     shot("exec-shown", png);

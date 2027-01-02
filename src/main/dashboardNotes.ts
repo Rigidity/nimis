@@ -9,7 +9,7 @@ import { openReviews } from "@shared/dashboardReview";
 import { latestLink } from "@shared/readyMerges";
 import { prIdentity } from "@shared/workDecision";
 import { hasCredential } from "@shared/credentialMarkers";
-import { dashboardImage } from "./dashboardAgents";
+import { dashboardImage } from "./questionImages";
 import type { Backend } from "./backend";
 import type { Store } from "./db";
 import { type FoundLink, type LinkContext, mustLinkTarget } from "./links";
@@ -169,7 +169,9 @@ export class DashboardNotes {
     return item;
   }
 
-  shareOutcome(self: string, { title: rawTitle, text, choices, experience, image }: OutcomeArgs): DashboardItem {
+  async shareOutcome(self: string, { title: rawTitle, text, choices, experience, image }: OutcomeArgs): Promise<DashboardItem> {
+    const { questionImages } = this.backend;
+    const picked = await questionImages.pick(self, [image]);
     const caller = this.backend.activeCaller(self, "personal");
     const steps = choices.map(oneLine);
     if (new Set(steps.map(step => step.toLowerCase())).size !== steps.length) throw new Error("Give different next steps.");
@@ -182,14 +184,13 @@ export class DashboardNotes {
       throw new Error("Another experience in this thread offers the same message. Name this activity in each choice.");
     }
     if (experience?.combined && !experience.group) throw new Error("Name the group for a combined session.");
-    if (image && !experience) throw new Error("Only an experience takes a preview image.");
     if (hasCredential([experience?.group, image?.alt].join("\n"))) throw new Error("Leave passwords and keys out of the preview.");
     if (experience) body.experience = { ...experience, ...(experience.group && { group: oneLine(experience.group) }) };
     if (before?.body.saved) body.saved = true;
     if (before?.body.movedToTry) body.movedToTry = true;
-    const images = image && [{ file: this.backend.questionImage(self, image.source, image.number), alt: oneLine(image.alt), option: null }];
+    const images = image ? [questionImages.chosen(picked, image, oneLine(image.alt), null)] : image === null ? undefined : before?.images;
     const stored = images ? { ...body, images } : body;
-    const item = this.backend.withQuestionImages(self, () => before ? dashboard.reword(before.id, stored, this.now())
+    const item = questionImages.save(self, picked, () => before ? dashboard.reword(before.id, stored, this.now())
       : dashboard.add({ body: stored, ...this.about(caller), leadId: caller.parentId }, this.now()));
     this.backend.dashboard.changed();
     return item;
@@ -253,9 +254,12 @@ export function dashboardNoteTools(define: DefineTool, mustProject: (backend: Ba
     share_outcome: define({
       description:
         "Share a result only when the user can act on it here. Give concrete choices they can send back to you in one tap. Leave reports with no next step in chat. " +
-        "Nimis already lists merged PRs and a finished thread's final reply, so don't repeat those. The same title replaces yours.",
+        "Nimis already lists merged PRs and a finished thread's final reply, so don't repeat those. The same title replaces yours, keeping its image unless you give another or null.",
       shape: outcomeShape,
-      run: ({ backend, self }, args) => ({ itemId: backend.notes.shareOutcome(self, args).id }),
+      run: async ({ backend, self }, args) => {
+        const { id, threadId, images } = await backend.notes.shareOutcome(self, args);
+        return { itemId: id, ...(images && { image: backend.questionImages.status(threadId, images[0]) }) };
+      },
     }),
     suggest_work: define({
       description:

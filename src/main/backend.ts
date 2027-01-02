@@ -25,7 +25,7 @@ import { STALE_DECISION, prIdentity, workDecision, type DecisionResponse, type P
 import { notificationOrigin } from "../shared/notificationOrigin";
 import { mergeEdits } from "../shared/mergeSettings";
 import { createHash, randomUUID } from "node:crypto";
-import { accessSync, unlinkSync, constants, rmdirSync, copyFileSync, lstatSync, mkdirSync, mkdtempSync, existsSync, readdirSync, readlinkSync, statSync } from "node:fs";
+import { accessSync, constants, rmdirSync, copyFileSync, lstatSync, mkdirSync, mkdtempSync, existsSync, readdirSync, readlinkSync, statSync } from "node:fs";
 import { homedir, totalmem } from "node:os";
 import { basename, dirname, isAbsolute, join, resolve, sep } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
@@ -202,6 +202,7 @@ import { browserTools } from "./browserTools";
 import { viewedImageSource } from "@shared/localLink";
 import { readLocalImage } from "./localLink";
 import { ImageFiles, imageName } from "./images";
+import { pathsFor, QuestionImages } from "./questionImages";
 import { Themes } from "./themes";
 import type { OutcomeReport } from "./prOutcomes";
 import type { PrOutcome } from "@shared/prOutcomes";
@@ -1370,6 +1371,7 @@ export class Backend {
   readonly dashboard: Dashboard;
   readonly dashboardAgents: DashboardAgents;
   readonly notes: DashboardNotes;
+  readonly questionImages: QuestionImages;
   private scheduler: Scheduler;
   readonly attention: DesktopAttention;
   private readonly phoneDigest: PhoneDigest;
@@ -1470,6 +1472,7 @@ export class Backend {
       console.warn(`[nimis] Couldn't delete the temporary files an Incognito conversation left: ${errorMessage(err)}`);
     });
     this.images = options.imagesDir ? new ImageFiles(options.imagesDir) : null;
+    this.questionImages = new QuestionImages(this, store, this.images);
     this.themes = new Themes(store, () => emit({ type: "themes-changed" }),
       options.imagesDir ? new ThemeImages(join(dirname(options.imagesDir), THEME_IMAGES_DIR)) : null);
     this.sizes = new SizeCache(() => this.now());
@@ -4030,50 +4033,26 @@ export class Backend {
     return (uuid === undefined ? pending[0] : pending.find(m => m.uuid === uuid))?.images;
   }
 
-  /** A steer can be saved before the model reads it, even across a restart. Count only live results since dispatch. */
-  questionImage(threadId: string, source: "attachment" | "tool", number: number): string {
+  /**
+   * The image at a position in the turn, for a dashboard question. A steer can be saved before the model reads it, even
+   * across a restart, so only live results since dispatch count.
+   */
+  numberedImage(threadId: string, source: "attachment" | "tool", number: number) {
+    // @prompt Numbered dashboard images
+    const instead = "Pass the image's path instead. current_thread with images lists the ones this thread has.";
     const images = this.previewImages(threadId);
-    if (!images) throw new Error("Question images need an active turn started by a message. Omit the image.");
+    if (!images) throw new Error(`Image numbers need an active turn started by a message. ${instead}`);
     const files = images[source];
-    if (!files) throw new Error("Some images from this source are missing, so their numbers are uncertain. Codex may omit image data on resume or fork. Use a starting message attachment or omit the image.");
+    if (!files) throw new Error(`Some images from this source are missing, so their numbers are uncertain. ${instead}`);
     const file = files[number - 1];
-    if (!file) throw new Error(`No saved image at that position in this turn. ${files.length} available from ${source}. ` +
-      (source === "tool" ? "Return the image and finish the tool call first. Resumed or forked Codex sessions may only report a path. Use a starting message attachment or a direct screenshot outside functions.exec instead. " : "") +
-      "Check the source and number or omit the image.");
-    return file;
+    if (!file) throw new Error(`No saved image at that position in this turn. ${files.length} available from ${source}. ${instead}`);
+    // @endprompt
+    return { file, data: images.previews?.get(file) };
   }
 
-  /** Check ownership and delivery before writing previews. If any write fails,
-   * undo the item and only the files this call created, keeping a retry possible. */
-  withQuestionImages(threadId: string, change: () => DashboardItem): DashboardItem {
-    const previews = this.previewImages(threadId)?.previews;
-    if (!previews?.size) return change();
-    const created: string[] = [];
-    try {
-      const item = this.store.dashboard.atomic(() => {
-        const item = change();
-        for (const file of new Set(item.images?.map(i => i.file))) {
-          const image = previews.get(file);
-          if (!image) continue;
-          const existing = this.images?.path(threadId, file);
-          if (!this.images || this.images.save(threadId, image.mediaType, image.data) !== file)
-            throw new Error("Could not save the dashboard image. Retry or omit it.");
-          if (!existing) created.push(this.images.path(threadId, file)!);
-        }
-        return item;
-      });
-      for (const { file } of item.images ?? []) previews.delete(file);
-      return item;
-    } catch (error) {
-      for (const path of created) {
-        try { unlinkSync(path); } catch { /* Never return a local path in tool feedback. */ }
-      }
-      throw error;
-    }
-  }
-
-  hasQuestionImage(threadId: string | null, file: string): boolean {
-    return !!threadId && !!this.images?.path(threadId, file);
+  /** Where a file an agent named is, or null if it's gone. */
+  localFile(threadId: string, path: string): string | null {
+    return pathsFor(path, this.store.getThread(threadId)?.cwd).find((p) => existsSync(p)) ?? null;
   }
 
   /** An image saved from one of a thread's tool results, as a data: URL; null if there's none. */
@@ -9458,6 +9437,7 @@ export class Backend {
         clearAssistantMemory(this.store, thread.projectId);
         this.store.setSetting(this.store.assistantKey("assistantPreferences", thread.projectId), { revision: readPreferences(this.store, thread.projectId).revision + 1, items: [] });
       });
+      if (next) this.questionImages.handOver(threadId, next.id);
     } else this.store.deleteThread(threadId);
     if (thread.projectId === NO_PROJECT) {
       // Never recursively delete files the user or the agent may have saved.

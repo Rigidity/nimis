@@ -99,6 +99,14 @@ export class ImageFiles {
     return file && existsSync(file) ? file : null;
   }
 
+  /** Deletes one saved image. Never throws. */
+  remove(threadId: string, name: string): void {
+    const file = this.path(threadId, name);
+    try {
+      if (file) rmSync(file);
+    } catch { /* Never return a local path in tool feedback. */ }
+  }
+
   /** How long a saved image is as base64, or 0 if there's no such image. */
   base64Length(threadId: string, name: string): number {
     if (!THREAD_ID.test(threadId) || !NAME.test(name)) return 0;
@@ -155,6 +163,21 @@ export class ImageFiles {
         return [];
       }
     });
+  }
+
+  /** Gives a thread images saved for another, as shareFiles does. */
+  shareImages(fromThreadId: string, threadId: string, names: string[]): void {
+    if (!THREAD_ID.test(threadId)) return;
+    for (const name of names) {
+      const source = this.path(fromThreadId, name);
+      if (!source || this.path(threadId, name)) continue;
+      try {
+        mkdirSync(join(this.dir, threadId), { recursive: true });
+        linkSync(source, join(this.dir, threadId, name));
+      } catch (err) {
+        console.warn(`[nimis] Couldn't share an image with thread ${threadId}: ${err instanceof Error ? err.message : String(err)}`);
+      }
+    }
   }
 
   /**

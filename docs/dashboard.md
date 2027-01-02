@@ -74,7 +74,7 @@ Snoozed threads aren't listed. An assistant is in In progress only while it's wo
 
 ## Things to try
 
-Pick a session or an individual option. **How to play**, **How to listen** and **Preview** show instructions and next steps. A time appears only when the agent supplies one, such as a clip length or a timed exercise. Select a thumbnail to enlarge a screenshot from the thread. Opening details or an image starts nothing. A message button sends its exact words to that option’s thread, which can start work. The other options stay available.
+Pick a session or an individual option. **How to play**, **How to listen** and **Preview** show instructions and next steps. A time appears only when the agent supplies one, such as a clip length or a timed exercise. Select a thumbnail to enlarge the agent’s image. Opening details or an image starts nothing. A message button sends its exact words to that option’s thread, which can start work. The other options stay available.
 
 **Save for later** (**Save** on a phone) moves just that result out of the counts and into **Saved for later**. It stays there across restarts and updates to the same result. **Restore** returns it to its section. Saving sends nothing and leaves separate questions, unread replies and approvals alone.
 

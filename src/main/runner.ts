@@ -22,12 +22,15 @@ import type { AccountLogin } from "./accounts";
  */
 export const TURN_BOUND_TOOLS: readonly string[] = ["ask_user", "manage_thread", "manage_project", "add_project", "create_thread", "notify_user", "complete_worker", "watch_thread", "manage_desktop_work", "propose_assistant_settings", "send_message", "snooze_thread", "unsnooze_thread"] satisfies NimisToolName[];
 
+const numbered = (image: unknown) => !!image && typeof image === "object" && ("source" in image || "number" in image);
+
 // Ordinary sends retain their existing behavior, including from helpers.
 export function needsCurrentTurn(name: string, input: unknown): boolean {
   const args = input as Record<string, unknown> | undefined;
   switch (name) {
-    case "share_outcome": return args?.image !== undefined;
-    case "ask_user": return args?.image !== undefined || (Array.isArray(args?.options) && args.options.some(o => o?.image !== undefined));
+    // A number counts the current turn's images. A path means the same to anyone.
+    case "share_outcome": return numbered(args?.image);
+    case "ask_user": return numbered(args?.image) || (Array.isArray(args?.options) && args.options.some(o => numbered(o?.image)));
     case "send_message": return args?.delivery !== undefined || args?.overrideUsageStop === true;
     case "create_thread": return args?.overrideUsageStop === true;
     case "add_project": return args?.repo !== undefined || args?.device !== undefined;

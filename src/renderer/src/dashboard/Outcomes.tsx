@@ -5,6 +5,7 @@ import type { OutcomeAction } from "@shared/dashboard";
 import type { Thread } from "@shared/types";
 import { Button } from "@/components/ui/button";
 import { showError } from "../errors";
+import { ImageLightbox, SavedThumbnail } from "../ToolImages";
 import { timeAgoPhrase } from "../time";
 import { cannotReply } from "./model";
 import type { Outcome } from "./notes";
@@ -59,8 +60,15 @@ export function Organize({ item, action }: { item: Outcome; action: OutcomeActio
 }
 
 export function OutcomeDetails({ item, thread, context, preview = false }: OutcomeProps & { preview?: boolean }) {
+  const image = item.images?.[0];
+  const [enlarged, setEnlarged] = useState<string | null>(null);
   return (
     <div className="flex flex-col gap-3 px-3.5 py-3">
+      {/* Things to try shows it on the row. */}
+      {!preview && image && thread && <>
+        <SavedThumbnail image={{ kind: "file", threadId: thread.id, name: image.file }} alt={image.alt} size="large" onOpen={setEnlarged} />
+        <ImageLightbox url={enlarged} alt={image.alt} onClose={() => setEnlarged(null)} />
+      </>}
       <ReportText text={item.body.text} at={item.updatedAt} projectId={item.projectId} threadId={thread?.id ?? null} links={thread?.links} context={context} />
       {!thread && <p className="text-sm text-muted-foreground">The original thread is gone.</p>}
       {thread && <div className="space-y-2 wrap-anywhere">

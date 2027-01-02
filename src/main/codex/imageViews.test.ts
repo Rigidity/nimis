@@ -53,7 +53,7 @@ it("keeps live Codex views only on opt-in, across overwrites, deletion and resta
   const a = await saving;
   expect(a).toMatch(/^[a-f0-9]{64}\.png$/);
   expect(await view("again", path)).toBe(a);
-  expect(() => backend.questionImage(id, "tool", 1)).toThrow();
+  expect(() => backend.numberedImage(id, "tool", 1).file).toThrow();
   write("two");
   const second = await previewLocalImage(viewedImageSource(name), "", repo);
   expect(second).not.toEqual(first);
@@ -158,7 +158,7 @@ it("never holds a numbered screenshot, tool dispatch or new text stream behind a
   item("user", "userMessage", { clientId: server.last("turn/start")!.clientUserMessageId }, "started");
   item("wait1", "imageView", { path: "a.png" });
   item("shot", "mcpToolCall", { result: { content: [{ type: "image", mimeType: "image/png", data: "AAAA" }] } });
-  expect(backend.questionImage(id, "tool", 1)).toMatch(/\.png$/);
+  expect(backend.numberedImage(id, "tool", 1).file).toMatch(/\.png$/);
 
   item("launch", "subAgentActivity", { kind: "started", agentThreadId: "child" });
   item("wait2", "imageView", { path: "b.png" });

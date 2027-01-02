@@ -166,10 +166,15 @@ export async function previewLocalImage(src: unknown, home: string | Places, cwd
   return `data:${mediaType};base64,${data}`;
 }
 
-export async function readLocalImage(src: unknown, home: string | Places, cwd?: string) {
+export const readLocalImage = (src: unknown, home: string | Places, cwd?: string) => readImage(() => imagePath(src, home, cwd));
+
+/** The same for a path as the filesystem has it, rather than as Markdown writes it. */
+export const readImageFile = (path: string) => readImage(async () => ({ real: await realpath(path), check: undefined }));
+
+async function readImage(locate: () => ReturnType<typeof imagePath>) {
   let problem = "The file is missing or can't be read. If it was temporary, it may have been deleted.";
   try {
-    const { real, check } = await imagePath(src, home, cwd);
+    const { real, check } = await locate();
     const bytes = await readPreview(real, ({ size }) => size, (info) => {
       check?.(info);
       if (info.isFile() && info.size <= MAX_PREVIEW_IMAGE) return;

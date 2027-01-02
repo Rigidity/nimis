@@ -28,7 +28,7 @@ export const questionMode = (thread: Pick<Thread, "questionMode" | "startedByAge
 /** Longest texts, in characters. */
 export const DASHBOARD_LIMITS = {
   question: 160, context: 600, label: 60, consequence: 160, why: 200, held: 160, cost: 200,
-  reply: 600, title: 120, outcome: 4000, note: 500, prompt: 4000, answer: 4000,
+  reply: 600, alt: 600, title: 120, outcome: 4000, note: 500, prompt: 4000, answer: 4000,
 } as const;
 
 export interface DashboardOption {
@@ -204,7 +204,13 @@ export interface QuestionImage {
   file: string;
   alt: string;
   option: string | null;
+  /** The other threads whose files it was copied from, or "unknown" for a worktree nobody has now. Linked computers
+   * don't get one from a hidden thread, and are never sent this. */
+  from?: string[];
 }
+
+/** Stands in QuestionImage.from for a thread that can't be told any more. */
+export const UNKNOWN_OWNER = "unknown";
 
 export interface DashboardItem<B extends DashboardBody = DashboardBody> {
   /** On the owner's dashboard, for work started from a linked computer. */

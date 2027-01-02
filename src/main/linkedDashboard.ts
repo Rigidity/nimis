@@ -1,4 +1,4 @@
-import { isQuestion, marksReady, notesByPr } from "@shared/dashboard";
+import { isQuestion, marksReady, notesByPr, type QuestionImage, UNKNOWN_OWNER } from "@shared/dashboard";
 import { openReviews, type ReviewTarget } from "@shared/dashboardReview";
 import { latestLink, mergeRevision } from "@shared/readyMerges";
 
@@ -18,6 +18,7 @@ export function linkedDashboard(b: Backend, threads: Thread[], hidden: boolean):
   const live = b.dashboardLive(false, 0);
   const filter = (items: DashboardItem[]) =>
     items.flatMap<DashboardItem>((i) => {
+      if (i.images) i = { ...i, images: sharedImages(i.images) };
       if (!i.threadId || !visible.has(i.threadId) || (isQuestion(i) && i.threadId === i.leadId)) return [];
       if (i.leadId && !visible.has(i.leadId)) i = { ...i, leadId: null };
       if (i.body.kind === "question" && i.body.decided) {
@@ -49,6 +50,11 @@ export function linkedDashboard(b: Backend, threads: Thread[], hidden: boolean):
       }
       return [i];
     });
+  // Whose files they were is this computer's business, and a hidden thread's aren't shown.
+  const sharedImages = (images: QuestionImage[]) => {
+    const shown = images.filter(({ from }) => !hidden || !from?.some((id) => id === UNKNOWN_OWNER || view.hidden(id)));
+    return shown.length ? shown.map(({ from: _, ...image }) => image) : undefined;
+  };
   const known = <T>(values: Record<string, T>) => Object.fromEntries(Object.entries(values).filter(([key]) => refs.has(key)));
   return {
     snapshot: {

@@ -1,5 +1,5 @@
 // The agents' half of the dashboard: asking without stopping, recording a choice made for now, seeing
-// what's open and closing it. Selected previews stay with the thread inside Nimis.
+// what's open and closing it. Images go through questionImages.ts.
 // None can approve anything or answer for the user, which is why ask_user and close_item skip the ordinary permission check
 // (see RunnerHooks.requestApproval in backend.ts).
 
@@ -19,6 +19,7 @@ import { CARRY_ON, flat, saidShortly } from "./dashboardText";
 import type { Store } from "./db";
 import { openWork } from "./links";
 import type { DefineTool } from "./mcp";
+import { dashboardImage, type ImageInput, keptImages, type PickedImages } from "./questionImages";
 
 /** Most questions a thread can have waiting at once, and again as many choices made for now. */
 export const MAX_ASKED = 3;
@@ -33,18 +34,13 @@ const reliedOn = z.strictObject({
   pr: z.string().trim().min(1).optional().describe("Its pull request, if it has one: a URL or owner/repo#12."),
 });
 
-export const dashboardImage = z.strictObject({
-  source: z.enum(["attachment", "tool"]).describe("Main agent only. Images attached to the message that started this turn, or images returned by your completed tools since then. With functions.exec, forward images with image(...) and finish the call before asking. Resumed or forked Codex sessions may omit image data and wrapped outputs. Use a starting attachment or a direct screenshot outside functions.exec."),
-  number: z.number().int().positive().describe("Which image from that source, starting at 1 in conversation order."),
-  alt: line(MAX.consequence).describe("Describe the relevant visual difference for someone who can't see it. Leave out secrets."),
-}).optional().describe("Show an existing image from this thread. Use only images safe for the dashboard. Keep the text understandable alone. On update, omit to remove.");
-
 const askShape = {
   image: dashboardImage,
   question: line(MAX.question).describe('One plain question about what the user will notice, ending in "?". Like "Should guests still see a booking after they cancel it?"'),
   context: z.string().trim().min(1).max(MAX.context).describe("Why it came up, for someone who hasn't seen this conversation. No jargon, ids or commit hashes."),
   options: z.array(z.strictObject({
     label: line(MAX.label),
+    renamedFrom: line(MAX.label).optional().describe("With itemId: the label this choice had before, if you're changing it. Its image stays with it."),
     image: dashboardImage,
     consequence: line(MAX.consequence).describe("What picking it means for the user, not how it's built."),
   })).min(2).max(4).describe('The choices that really differ. Not "Other": the user can always write their own.'),
@@ -147,7 +143,9 @@ const DECIDED = "Recorded as your choice for now, not the user's approval. Carry
 export class DashboardAgents {
   constructor(private readonly store: Store, private readonly backend: Backend, private readonly now: () => number) {}
 
-  ask(self: string, args: AskArgs, toolUseId?: string) {
+  async ask(self: string, args: AskArgs, toolUseId?: string) {
+    // Files are read first. Everything after this goes by how things stand once they are, in one go.
+    const picked = await this.backend.questionImages.pick(self, [args.image, ...args.options.map((o) => o.image)]);
     const { dashboard } = this.store;
     // Plan mode can still reply about a question that's already there.
     const adds = args.itemId === undefined;
@@ -165,38 +163,48 @@ export class DashboardAgents {
       throw new Error("The user makes the choices in this thread. Ask without decidedForNow, or pass userRequested if they told you to decide.");
     }
     // @endprompt
-    const { body, warning } = questionBody(args, before?.body.decided?.instructed ?? mode !== "decide");
+    const { body, warning: wording } = questionBody(args, before?.body.decided?.instructed ?? mode !== "decide");
     for (const relied of body.decided?.reliedOnBy ?? []) {
       if (relied.threadId) this.reliedThread(relied.threadId);
       if (relied.pr) relied.pr = this.pr(caller, relied.pr);
     }
     const pr = args.pr !== undefined ? this.pr(caller, args.pr) : before ? before.pr : this.onlyPr(caller);
-    const images = this.images(self, args);
+    const { images, warning: lost } = this.images(picked, args, before);
+    const warning = [wording, lost].filter(Boolean).join(" ") || null;
     const stored = images ? { ...body, images } : body;
     if (before) {
       this.hear(before);
-      return this.result(this.backend.withQuestionImages(self, () => dashboard.reword(before.id, stored, this.now(), pr)), warning);
+      return this.result(this.backend.questionImages.save(self, picked, () => dashboard.reword(before.id, stored, this.now(), pr)), warning);
     }
     const twin = this.twin(self, body, pr, images);
     if (twin) return { ...this.repeated(twin), images: this.imageStatus(twin) };
     const limit = this.limit(caller, body);
     if (limit) throw new Error(limit);
-    const item = this.backend.withQuestionImages(self, () =>
+    const item = this.backend.questionImages.save(self, picked, () =>
       dashboard.add({ body: stored, ...this.backend.dashboard.about(caller), pr, toolUseId }, this.now()));
     return this.result(item, warning);
   }
 
-  /** Resolve positions once, before saving. Never read a caller-supplied path, URL or thread id. */
-  private images(self: string, args: AskArgs): QuestionImage[] | undefined {
-    const result: QuestionImage[] = [];
-    const add = (input: AskArgs["image"], option: string | null) => {
-      if (!input) return;
-      const file = this.backend.questionImage(self, input.source, input.number);
-      result.push({ file, alt: flat(input.alt), option });
-    };
-    add(args.image, null);
-    for (const o of args.options) add(o.image, flat(o.label));
-    return result.length ? result : undefined;
+  /** The images the question shows now, and a warning about any that went with a choice. */
+  private images(picked: PickedImages, args: AskArgs, before: QuestionItem | null): { images?: QuestionImage[]; warning: string | null } {
+    const { questionImages } = this.backend;
+    const give = (input: ImageInput, option: string | null) => input && questionImages.chosen(picked, input, flat(input.alt), option);
+    const old = before?.images ?? [];
+    const same = (a: string, b: string) => normal(a) === normal(b);
+    const was = args.options.flatMap((o) => (o.renamedFrom === undefined ? [] : [o.renamedFrom]));
+    for (const [i, label] of was.entries()) {
+      if (!before) throw new Error("renamedFrom goes with the itemId of the question you're updating.");
+      if (!before.body.options.some((o) => same(o.label, label))) throw new Error(`renamedFrom: the question has no choice "${label}". Its choices are ${before.body.options.map((o) => `"${o.label}"`).join(", ")}.`);
+      if (was.findIndex((other) => same(other, label)) !== i) throw new Error("renamedFrom: two choices name the same one.");
+    }
+    const shared = give(args.image, null) ?? (args.image === null ? undefined : old.find((i) => i.option === null));
+    const { images, dropped } = keptImages(old, args.options.map((o) => ({ label: flat(o.label), was: o.renamedFrom, image: give(o.image, flat(o.label)) })), same);
+    const all = [...(shared ? [shared] : []), ...images];
+    // @prompt Images that went with a choice
+    const warning = dropped.length ? `No choice has ${dropped.map((i) => `"${i.option}"`).join(" or ")} as its label now, so the image went too. If you renamed it, update the item with that image again: ${
+      dropped.map((i) => questionImages.path(before!.threadId, i) ?? "its file is gone").join(", ")}.` : null;
+    // @endprompt
+    return { ...(all.length && { images: all }), warning };
   }
 
   /** Native Codex questions have no recommendation or decision, like a question the user could once put off. */
@@ -247,10 +255,7 @@ export class DashboardAgents {
 
   /** Report positions in the stored wording, without exposing file names or descriptions. */
   private imageStatus({ threadId, images, body }: DashboardItem) {
-    const status = (option: string | null) => {
-      const image = images?.find(i => i.option === option);
-      return !image ? "none" : this.backend.hasQuestionImage(threadId, image.file) ? "saved" : "unavailable";
-    };
+    const status = (option: string | null) => this.backend.questionImages.status(threadId, images?.find(i => i.option === option));
     return { question: status(null), options: body.kind === "question" ? body.options.map(o => status(o.label)) : [] };
   }
 
@@ -362,7 +367,7 @@ export class DashboardAgents {
       question: body.question, images: this.imageStatus(item), options: body.options.map((o) => o.label), recommended: body.recommended,
       ...(body.held && { waitsForIt: body.held }),
       ...(body.decided && { decidedForNow: { costNow: body.decided.costNow, costLater: body.decided.costLater, until: body.decided.step ?? body.decided.until, toChange: stage } }),
-    } : body.kind === "ready" ? { ...(body.changed && { changed: body.changed }), ...(body.reviewedHead && { reviewedHead: body.reviewedHead }), ...(body.notReady && { notReady: body.notReady }), ...(notListed && { notListed }) } : { title: body.title };
+    } : body.kind === "ready" ? { ...(body.changed && { changed: body.changed }), ...(body.reviewedHead && { reviewedHead: body.reviewedHead }), ...(body.notReady && { notReady: body.notReady }), ...(notListed && { notListed }) } : { title: body.title, ...(item.images && { image: this.backend.questionImages.status(threadId, item.images[0]) }) };
     return {
       itemId: id, kind: body.kind, state, ...about, ...(pr && { pr }), project: projectName,
       ...(threadId === self ? { yours: true } : { thread: threadTitle, threadId }),
