@@ -1505,7 +1505,7 @@ for (const path of ["server", "direct"] as const)
     expect([...sent("idle only"), ...queued("idle only")]).toEqual([]);
 
     // A lost reply can follow delivery, so nothing is sent again.
-    const agent = vi.spyOn(a.backend.desktops, "send" as never).mockRejectedValueOnce(new Error("Connection reset.") as never);
+    const agent = vi.spyOn(a.backend.desktops as unknown as { send: () => Promise<unknown> }, "send").mockRejectedValueOnce(new Error("Connection reset."));
     expect(await send("lost")).toMatchObject({ error: true, receipt: expect.stringContaining("outcome is unknown") });
     expect(agent).toHaveBeenCalledOnce();
     agent.mockRestore();
