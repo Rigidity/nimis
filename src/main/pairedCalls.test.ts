@@ -619,7 +619,10 @@ it("tells nothing of its accounts, and gives each thread the usage it goes by", 
   expect(JSON.stringify([read, settings, preview, draft, refused, after, x.state().directory])).not.toMatch(/Heron|claude:/);
 });
 
-it("does a call once, and finds out how it went when the answer was lost", async () => {
+it.each([
+  ["the connection hung up", new Error("socket hang up")],
+  ["an open connection lost its route", new TypeError("fetch failed", { cause: Object.assign(new Error("read EHOSTUNREACH"), { code: "EHOSTUNREACH", syscall: "read" }) })],
+])("does a call once, and finds out how it went when the answer was lost (%s)", async (_, lost) => {
   const { b, x, y, fetch, send, start, target } = await linked();
   const id = await start();
   x.callRetryMs = 1;
@@ -628,7 +631,7 @@ it("does a call once, and finds out how it went when the answer was lost", async
   let drop = 1;
   x.transport = async (...args) => {
     const answer = await wire(...args);
-    if (drop-- > 0) throw new Error("socket hang up");
+    if (drop-- > 0) throw lost;
     return answer;
   };
   const operation = randomUUID();
