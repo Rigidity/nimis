@@ -19,7 +19,7 @@ function setup({ inside = null as unknown, outside = file("outside") as unknown,
   const helper = { readFile: vi.fn(async () => outside), listPermissionRules: vi.fn(async () => ({ state: { rules: known ?? rules } })), close: vi.fn() };
   const whole = vi.fn((_cwd: string) => helper as unknown as Query);
   const said = { mode, plugins };
-  return { live, helper, whole, said, read: () => readAsClaude(live as unknown as Query, () => said, "/out/a.png", 9, whole) };
+  return { live, helper, whole, said, read: () => readAsClaude(live as unknown as Query, said, "/out/a.png", 9, whole) };
 }
 const rule = (text: string, behavior = "deny", source = "userSettings", more = {}) => ({ behavior, source, rule: text, ...more });
 
@@ -135,7 +135,7 @@ it("fails rather than guess when Claude Code lacks a question, and refuses text"
   // The SDK's types leave these out, so an update could drop them unseen.
   const sdk = readFileSync(createRequire(import.meta.url).resolve("@anthropic-ai/claude-agent-sdk"), "utf8");
   for (const method of ["getHooksListing", "listPermissionRules", "getSettings", "readFile"]) expect(sdk, method).toMatch(new RegExp(`\\b${method}\\(`));
-  await expect(readAsClaude({ readFile: t.live.readFile } as unknown as Query, () => ({ mode: null, plugins: [] }), "/a", 9, t.whole)).rejects.toThrow();
+  await expect(readAsClaude({ readFile: t.live.readFile } as unknown as Query, { mode: null, plugins: [] }, "/a", 9, t.whole)).rejects.toThrow();
 });
 
 it("doesn't leave a project's own rules out of the helper, as Nimis's other helpers do", () => {

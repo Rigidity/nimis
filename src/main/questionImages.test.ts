@@ -1,6 +1,5 @@
 // Images on the dashboard by file path: any turn, earlier ones again, and what an update keeps.
-import { randomUUID } from "node:crypto";
-import { mkdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { basename, join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { expect, it, vi } from "vitest";
@@ -11,7 +10,7 @@ import { setup as linkedPair } from "../test/pairedDesktops";
 import { feedSdk } from "../test/sdkEvents";
 import { createHandlers } from "./api";
 import { quotesDashboard } from "./dashboardText";
-import { UNKNOWN_OWNER } from "./fileOwners";
+import { fileOwners, UNKNOWN_OWNER } from "./fileOwners";
 import { ImageFiles } from "./images";
 import { MAX_PREVIEW_IMAGE } from "./localLink";
 import { nimisMcp, type NimisToolName } from "./mcp";
@@ -508,6 +507,12 @@ it("shows linked computers a question's images, except one from a hidden thread'
     const shared = await call("share_outcome", { ...result, title: "Otherwise", image: { path, alt: "Plan" } });
     expect(await linked(shared.itemId)).toEqual([withheld(null)]);
   }
+  // The note beside the copy says whose it is. By its number on the disk, a Mac opens a file without saying where it is.
+  expect(fileOwners(b.backend, b.store, copy + ".from", id)).toContain(other);
+  if (process.platform === "darwin") {
+    const { dev, ino } = statSync(copy);
+    expect(fileOwners(b.backend, b.store, `/.vol/${dev}/${ino}`, id)).toEqual([UNKNOWN_OWNER]);
+  }
   for (const path of [secret, copy, ...otherwise]) await expect(preview(path), path).rejects.toThrow("isn't shared with linked computers");
   expect(await preview(open)).toMatchObject({ value: url("open") });
   vi.spyOn(b.backend, "numberedImage").mockReturnValue({ file: basename(copy), data: { mediaType: "image/png", data: png("secret").toString("base64") } } as never);
@@ -525,22 +530,6 @@ it("shows linked computers a question's images, except one from a hidden thread'
   b.backend.sendUserMessage(id, "This one", [{ kind: "upload", name: "plan.png", mediaType: "image/png", data: png("secret").toString("base64") }]);
   await waitFor(() => b.statusOf(id) === "idle", "the message");
   expect(await opened(secretFile)).toBe(url("secret"));
-});
-
-it("keeps a hidden thread's attached file from linked computers when a fork uses its own link to it", async () => {
-  const { b } = await linkedPair();
-  const attach = (id: string, name: string) => b.backend["images"]!.saveFile(id, name, png(name));
-  const ids = ["source", "fork", "second"].map((): string => randomUUID());
-  const thread = (id: string | undefined, forkedFrom: object | null) => ({ ...b.backend.listThreads()[0], id, forkedFrom }) as never;
-  const original = attach(ids[0], "large.png");
-  const [copy] = b.backend["images"]!.shareFiles(ids[0], ids[1], [original]);
-  const [again] = b.backend["images"]!.shareFiles(ids[1], ids[2], [copy]);
-  const threads = new Map([[ids[0], thread(ids[0], null)], [ids[1], thread(ids[1], { threadId: ids[0], files: [copy] })], [ids[2], thread(ids[2], { threadId: ids[1], files: [again] })]]);
-  vi.spyOn(b.store, "getThread").mockImplementation((id) => threads.get(id));
-  const from = (path: string) => b.backend.questionImages.originOf(realpathSync.native(path));
-  expect([from(original), from(copy), from(again)]).toEqual([[], [ids[0]], [ids[1], ids[0]]]);
-  // One attached to the fork itself is its own.
-  expect(from(attach(ids[1], "own.png"))).toEqual([]);
 });
 
 it("treats an unknown owner, or a note that can't be read, as a hidden thread's while there is one", async () => {

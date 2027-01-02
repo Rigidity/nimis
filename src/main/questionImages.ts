@@ -4,7 +4,7 @@
 import { existsSync, statSync } from "node:fs";
 import { realpath } from "node:fs/promises";
 import { homedir } from "node:os";
-import { join, resolve, sep } from "node:path";
+import { basename, join, resolve } from "node:path";
 import { z } from "zod";
 import { DASHBOARD_LIMITS, type DashboardItem, type QuestionImage } from "@shared/dashboard";
 import { canPreviewLocalImage, isViewedImage, localLinkPath } from "@shared/localLink";
@@ -15,13 +15,13 @@ import { sniffImageType } from "./attachments";
 import type { Backend } from "./backend";
 import type { Store } from "./db";
 import { fileOwners } from "./fileOwners";
-import { imageName, type ImageFiles } from "./images";
+import { imageName, type ImageFiles, ORIGIN } from "./images";
 import { MAX_PREVIEW_IMAGE, NOT_IMAGE, readImageFile, TOO_LARGE } from "./localLink";
 
 // @prompt Dashboard image arguments
 export const dashboardImage = z.strictObject({
   path: z.string().min(1).optional().describe(`A PNG, JPEG, GIF or WebP file on this computer, up to ${MAX_PREVIEW_IMAGE / 1024 ** 2} MB, by its absolute path. Works in any turn, without opening it first, if Nimis can confirm you may read it. If it can't, the error says what to do. Nimis keeps a copy. For an image from earlier in this thread without a file you know, current_thread with images lists paths.`),
-  source: z.enum(["attachment", "tool"]).optional().describe("Instead of path, with number. Only for the main agent, in a turn started by a message: images attached to that message, or returned by your completed tools since."),
+  source: z.enum(["attachment", "tool"]).optional().describe("Instead of path, with number. Only for the main agent, in a turn started by a message: images attached to that message, or returned by your completed tools since. In functions.exec, forward images with image(...) and finish that call first."),
   number: z.number().int().positive().optional().describe("With source: which image, from 1 in conversation order. Use path if you aren't sure."),
   alt: z.string().trim().min(1).max(DASHBOARD_LIMITS.alt).describe("Describe the relevant visual difference for someone who can't see it. Leave out secrets."),
 }).nullable().optional().describe("An image to show, given by path. Use only images safe for the dashboard. Keep the text understandable alone. On update, omit to keep the current one, or pass null to remove it.");
@@ -168,13 +168,9 @@ export class QuestionImages {
 
   /** The other threads whose files an image Nimis keeps was copied from, by its real path. */
   originOf(path: string): string[] {
-    const kept = this.files?.kept(path);
-    if (!kept) return [];
-    const [name, folder] = kept.path.split(sep).reverse();
-    const from = this.files!.origin(kept.threadId, name!);
-    // A file a fork has from its source, which may have it from its own, is in a folder of the same name there.
-    for (let t = this.store.getThread(kept.threadId); t?.forkedFrom?.files?.some((f) => f.endsWith(sep + folder + sep + name)); t = this.store.getThread(t.forkedFrom.threadId)) from.push(t.forkedFrom.threadId);
-    return from;
+    // The note itself names them.
+    const kept = this.files?.kept(path.endsWith(ORIGIN) ? path.slice(0, -ORIGIN.length) : path);
+    return kept ? this.files!.origin(kept.threadId, basename(kept.path)) : [];
   }
 
   status(threadId: string | null, image: QuestionImage | undefined): "none" | "saved" | "unavailable" {

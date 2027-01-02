@@ -59,10 +59,9 @@ function readLimits({ state }: SDKControlListPermissionRulesResponse): { whole: 
 }
 
 /** The start of the file as base64, up to `maxBytes`, or null. `whole` starts a helper in a folder (see wholeDisk). */
-export async function readAsClaude(q: Query, said: () => SaidOfItself, path: string, maxBytes: number, whole: (cwd: string) => Query): Promise<string | null> {
+export async function readAsClaude(q: Query, said: Readonly<SaidOfItself>, path: string, maxBytes: number, whole: (cwd: string) => Query): Promise<string | null> {
   const session = q as unknown as Session;
-  const { plugins } = said();
-  if (!plugins || plugins.some(hasHooksModule)) return null;
+  if (!said.plugins || said.plugins.some(hasHooksModule)) return null;
   const [{ hooks, policy }, listed] = await Promise.all([session.getHooksListing(), session.listPermissionRules()]);
   // An administrator's hooks are left out of the list when only those may run.
   if (!policy || policy.managedOnly || policy.policyUnreadable) return null;
@@ -74,7 +73,7 @@ export async function readAsClaude(q: Query, said: () => SaidOfItself, path: str
     return file?.encoding === "base64" ? file.contents : null;
   };
   const data = await read(session);
-  const bypass = () => said().mode === "bypassPermissions";
+  const bypass = () => said.mode === "bypassPermissions";
   // Outside the session's folders it says no even in bypass, where Read goes anywhere that no rule or setting forbids.
   if (data !== null || !bypass() || (await session.getSettings()).applied?.outsideFileToolReadsBlocked !== false) return data;
   // The folder the session's rules go by, which its agent can change by entering a worktree.

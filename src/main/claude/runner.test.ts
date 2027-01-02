@@ -134,11 +134,12 @@ it("allows ordinary Plan results through canUseTool but keeps explicit asks and 
 it("reads files outside its folders only while the session says it's in bypass", async () => {
   let say!: (mode: string) => void;
   const heard = vi.fn();
+  let plugins: { path: string }[] = [];
   session.output = (async function* () {
     for (let mode; mode !== "over"; ) {
       mode = await new Promise<string>((resolve) => (say = resolve));
       // It says so in passing when its agent enters Plan.
-      yield mode === "plan" ? { type: "system", subtype: "status", permissionMode: mode } : { type: "system", subtype: "init", permissionMode: mode, plugins: [] };
+      yield mode === "plan" ? { type: "system", subtype: "status", permissionMode: mode } : { type: "system", subtype: "init", permissionMode: mode, plugins };
     }
   })();
   onTestFinished(() => void (session.output = undefined));
@@ -180,6 +181,14 @@ it("reads files outside its folders only while the session says it's in bypass",
   // Nor once the session says it left by itself.
   say("plan");
   await vi.waitFor(async () => expect(await read()).toBeNull());
+  // Nor in its own folder once it has a plugin whose hooks can't be seen.
+  const dir = mkdtempSync(join(tmpdir(), "nimis-plugin-"));
+  onTestFinished(() => rmSync(dir, { recursive: true, force: true }));
+  mkdirSync(join(dir, "hooks"));
+  writeFileSync(join(dir, "hooks", "hooks.json"), '{"modules":["./mod.ts"]}');
+  plugins = [{ path: dir }];
+  say("auto");
+  await vi.waitFor(async () => expect(await runner.readFile("/repo/in.png", 9)).toBeNull());
   say("over");
   await runner.stop();
 });

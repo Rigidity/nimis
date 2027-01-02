@@ -297,6 +297,8 @@ Nimis can't confirm a path if:
 - an administrator manages Codex's settings on this computer, or allows only their own hooks in Claude Code
 - the session doesn't answer within 15 seconds
 
+Two limits of this check: in Bypass, a rule about a relative folder, such as `Read(build/**)`, also counts for folders of that name outside the thread's. And a hook that changes what Read returned, rather than stopping it, isn't considered.
+
 For a file the agent may read but Nimis can't confirm, the agent opens it with its own tools first, which goes through your usual rules and approvals. It then uses the copy Nimis kept of what it saw. Images the thread already has always work by the paths `current_thread` lists, including attachments, images its tools returned and the ones it put on the dashboard, even if the original file is now off limits. Codex gives Nimis no copy of an image it opens with `view_image`, so that original file is checked again. If Nimis still can't confirm it, the main agent can use the image by number in the turn that opened it, as [described below](#the-older-form-by-number), if Codex returned it. [Saving Codex views](conversations.md#finding-images-in-a-thread) keeps copies of later ones.
 
 **Updating keeps images.** With `itemId`, an image left out stays as it is. Another one replaces it, and `null` removes it. A choice keeps its image if its label stays the same, wherever it is in the list. If the label changes, `renamedFrom` with the old one keeps the image with it. When an image goes with a removed choice, the agent is told where the saved copy is. Sharing a result again under the same title updates it, and its image stays the same way, even if you replied to it or dismissed it since.

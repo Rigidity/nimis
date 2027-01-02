@@ -269,7 +269,7 @@ export class ClaudeRunner implements AgentRunner {
   /** Set by a turn's end, when Claude Code says no background work or scheduled wakeup is left. */
   canClose = false;
   private exited: Promise<void>;
-  private said: SaidOfItself = { mode: null, plugins: null };
+  private readonly said: SaidOfItself = { mode: null, plugins: null };
   private wholeDisk: (cwd: string) => Query;
   /** The end of what Claude Code wrote to stderr, for the error if it exits with one. */
   private stderr: StderrTail = { tail: "" };
@@ -459,7 +459,7 @@ export class ClaudeRunner implements AgentRunner {
   }
 
   async readFile(path: string, maxBytes: number): Promise<string | null> {
-    return readAsClaude(this.q, () => this.said, path, maxBytes, this.wholeDisk);
+    return readAsClaude(this.q, this.said, path, maxBytes, this.wholeDisk);
   }
 
   async setEffort(effort: EffortLevel): Promise<void> {

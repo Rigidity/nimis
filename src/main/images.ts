@@ -17,7 +17,7 @@ const THREAD_ID = /^[0-9a-zA-Z-]{1,64}$/;
 /** Where uploads wait to be attached, in the images folder; not a thread id, so never a thread's folder. */
 const UPLOADS = ".uploads";
 /** Ends the name of what saveOrigin notes beside an image. */
-const ORIGIN = ".from";
+export const ORIGIN = ".from";
 /** An upload untouched for this long is deleted, as one nothing will attach. */
 export const UPLOAD_TTL_MS = 24 * 60 * 60_000;
 

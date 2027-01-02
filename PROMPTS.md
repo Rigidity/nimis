@@ -1134,7 +1134,7 @@ if (!bypass && this.approvals.hasAssistantProposal()) throw new Error("Another a
 [`src/main/backend.ts`](src/main/backend.ts)
 
 ~~~~ts
-const instead = "Pass the image's path instead. current_thread with images lists the ones this thread has. One it doesn't list has to be saved to a file first. If its path was refused, leave the image out and say why.";
+const instead = "Pass the image's path instead. current_thread with images lists the ones this thread has. One it doesn't list has to be saved to a file first. If its path was refused, don't use the image and say why.";
 const images = this.previewImages(threadId);
 if (!images) throw new Error(`Image numbers need an active turn started by a message. ${instead}`);
 const files = images[source];
@@ -1884,7 +1884,7 @@ ${memory.trim() ? `Standing instructions the user saved for this conversation (q
 ~~~~ts
 export const dashboardImage = z.strictObject({
   path: z.string().min(1).optional().describe(`A PNG, JPEG, GIF or WebP file on this computer, up to ${MAX_PREVIEW_IMAGE / 1024 ** 2} MB, by its absolute path. Works in any turn, without opening it first, if Nimis can confirm you may read it. If it can't, the error says what to do. Nimis keeps a copy. For an image from earlier in this thread without a file you know, current_thread with images lists paths.`),
-  source: z.enum(["attachment", "tool"]).optional().describe("Instead of path, with number. Only for the main agent, in a turn started by a message: images attached to that message, or returned by your completed tools since."),
+  source: z.enum(["attachment", "tool"]).optional().describe("Instead of path, with number. Only for the main agent, in a turn started by a message: images attached to that message, or returned by your completed tools since. In functions.exec, forward images with image(...) and finish that call first."),
   number: z.number().int().positive().optional().describe("With source: which image, from 1 in conversation order. Use path if you aren't sure."),
   alt: z.string().trim().min(1).max(DASHBOARD_LIMITS.alt).describe("Describe the relevant visual difference for someone who can't see it. Leave out secrets."),
 }).nullable().optional().describe("An image to show, given by path. Use only images safe for the dashboard. Keep the text understandable alone. On update, omit to keep the current one, or pass null to remove it.");
@@ -1989,7 +1989,7 @@ export function omittedAssignments(entries: StoredEvent[]): string {
 
 ~~~~ts
 /** What a helper can do instead, when a call it can't make counts the current turn's images. */
-export const helperImages = (name: string) => (name === "ask_user" || name === "share_outcome" ? " Give images by path instead. If a path was refused, leave the image out and say why." : "");
+export const helperImages = (name: string) => (name === "ask_user" || name === "share_outcome" ? " Give images by path instead. If a path was refused, don't use the image and say why." : "");
 ~~~~
 
 ### Changed follow-up binding
@@ -2125,7 +2125,7 @@ Ask the user something on their dashboard without stopping, or with decidedForNo
 
 - `image` — An image to show, given by path. Use only images safe for the dashboard. Keep the text understandable alone. On update, omit to keep the current one, or pass null to remove it.
 - `image.anyOf.0.path` — A PNG, JPEG, GIF or WebP file on this computer, up to 8 MB, by its absolute path. Works in any turn, without opening it first, if Nimis can confirm you may read it. If it can't, the error says what to do. Nimis keeps a copy. For an image from earlier in this thread without a file you know, current_thread with images lists paths.
-- `image.anyOf.0.source` — Instead of path, with number. Only for the main agent, in a turn started by a message: images attached to that message, or returned by your completed tools since.
+- `image.anyOf.0.source` — Instead of path, with number. Only for the main agent, in a turn started by a message: images attached to that message, or returned by your completed tools since. In functions.exec, forward images with image(...) and finish that call first.
 - `image.anyOf.0.number` — With source: which image, from 1 in conversation order. Use path if you aren't sure.
 - `image.anyOf.0.alt` — Describe the relevant visual difference for someone who can't see it. Leave out secrets.
 - `question` — One plain question about what the user will notice, ending in "?". Like "Should guests still see a booking after they cancel it?"
@@ -2133,7 +2133,7 @@ Ask the user something on their dashboard without stopping, or with decidedForNo
 - `options.items.renamedFrom` — With itemId: the label this choice had before, if this call changes it. Its image stays with it. Leave it out of later calls.
 - `options.items.image` — An image to show, given by path. Use only images safe for the dashboard. Keep the text understandable alone. On update, omit to keep the current one, or pass null to remove it.
 - `options.items.image.anyOf.0.path` — A PNG, JPEG, GIF or WebP file on this computer, up to 8 MB, by its absolute path. Works in any turn, without opening it first, if Nimis can confirm you may read it. If it can't, the error says what to do. Nimis keeps a copy. For an image from earlier in this thread without a file you know, current_thread with images lists paths.
-- `options.items.image.anyOf.0.source` — Instead of path, with number. Only for the main agent, in a turn started by a message: images attached to that message, or returned by your completed tools since.
+- `options.items.image.anyOf.0.source` — Instead of path, with number. Only for the main agent, in a turn started by a message: images attached to that message, or returned by your completed tools since. In functions.exec, forward images with image(...) and finish that call first.
 - `options.items.image.anyOf.0.number` — With source: which image, from 1 in conversation order. Use path if you aren't sure.
 - `options.items.image.anyOf.0.alt` — Describe the relevant visual difference for someone who can't see it. Leave out secrets.
 - `options.items.consequence` — What picking it means for the user, not how it's built.
@@ -2653,7 +2653,7 @@ Share a result only when the user can act on it here. Give concrete choices they
 - `experience.combined` — True only for a session covering multiple options in this group. Keep individual options available.
 - `image` — An image to show, given by path. Use only images safe for the dashboard. Keep the text understandable alone. On update, omit to keep the current one, or pass null to remove it.
 - `image.anyOf.0.path` — A PNG, JPEG, GIF or WebP file on this computer, up to 8 MB, by its absolute path. Works in any turn, without opening it first, if Nimis can confirm you may read it. If it can't, the error says what to do. Nimis keeps a copy. For an image from earlier in this thread without a file you know, current_thread with images lists paths.
-- `image.anyOf.0.source` — Instead of path, with number. Only for the main agent, in a turn started by a message: images attached to that message, or returned by your completed tools since.
+- `image.anyOf.0.source` — Instead of path, with number. Only for the main agent, in a turn started by a message: images attached to that message, or returned by your completed tools since. In functions.exec, forward images with image(...) and finish that call first.
 - `image.anyOf.0.number` — With source: which image, from 1 in conversation order. Use path if you aren't sure.
 - `image.anyOf.0.alt` — Describe the relevant visual difference for someone who can't see it. Leave out secrets.
 - `choices` — One to four distinct next steps, like "Add CSV export" or "Compare Excel support". Each button sends exactly those words to this thread. Name the activity in each choice and use distinct messages across your experiences. No tool approvals.
