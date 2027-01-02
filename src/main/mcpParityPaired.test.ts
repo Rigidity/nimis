@@ -1494,6 +1494,11 @@ for (const path of ["server", "direct"] as const)
       return [sent(text).length, queued(text).length];
     };
     expect(await loseReply("lost steer")).toEqual([1, 0]);
+    // One that never left can be sent again.
+    const offline = vi.spyOn(desktops, "send").mockRejectedValueOnce(Object.assign(new Error("Connection refused."), { code: "ECONNREFUSED" }));
+    expect(await send("never left")).toEqual({ error: true, receipt: "Connection refused." });
+    offline.mockRestore();
+    expect([...sent("never left"), ...queued("never left")]).toEqual([]);
 
     // An older owner refuses the steer, so it isn't asked.
     const p = a.backend.desktops.pairedTarget(threadId)!.p;

@@ -2594,13 +2594,13 @@ export class Desktops {
       return await this.send(p, "human", { op: "agent", device: p.device, boot: this.boot, request: { ...request, sender } });
     } catch (error) {
       // A lost reply can follow delivery. Never invite a blind repeat.
+      const toAssistant = request.kind === "send" && p.directory?.threads.find(t => t.id === request.id)?.assistant;
       const cannotLand = (request.kind === "answer" && (request.lengthError || request.circle || beforeDelivery(error)))
-        || (request.kind === "interrupt" && beforeDelivery(error));
+        || ((request.kind === "interrupt" || toAssistant) && beforeDelivery(error));
       if (!readOnly && !READ_KINDS.includes(request.kind) && !(error instanceof PeerRefusal) && !cannotLand) {
         if (request.kind === "addProject") throw new UnknownOutcome(message(error) + " The outcome is unknown. Call add_project again: it never adds or clones a project twice.");
         // An assistant's messages don't show here, so there's nothing to check.
-        if (request.kind === "send" && p.directory?.threads.find(t => t.id === request.id)?.assistant)
-          throw new UnknownOutcome(message(error) + " The outcome is unknown, and get_thread can't show an assistant's messages from here. Don't send it again unless the user asks.");
+        if (toAssistant) throw new UnknownOutcome(message(error) + " The outcome is unknown, and get_thread can't show an assistant's messages from here. Don't send it again unless the user asks.");
         throw new UnknownOutcome(message(error) + ` The outcome is unknown: check ${OUTCOME_CHECKS[request.kind] ?? "get_thread"} before trying again.`);
       }
       throw error;
