@@ -156,7 +156,7 @@ it("reads files outside its folders only while the session says it's in bypass",
   expect(await runner.readFile("/repo/in.png", 9)).toBeNull();
   await vi.waitFor(() => expect(say).toBeTypeOf("function"));
   say("bypassPermissions");
-  await vi.waitFor(() => expect(runner["said"]).toMatchObject({ mode: "bypassPermissions", plugins: [] }));
+  await vi.waitFor(() => expect(runner["said"]).toMatchObject({ mode: "bypassPermissions", codedHooks: false }));
   // Nor before it has said whether it runs as an agent of its own, or if it does.
   expect(await read()).toBeNull();
   await prompted({ agent_type: "guard" });
@@ -202,6 +202,12 @@ it("reads files outside its folders only while the session says it's in bypass",
   plugins = [{ path: dir }];
   say("auto");
   await vi.waitFor(async () => expect(await runner.readFile("/repo/in.png", 9)).toBeNull());
+  // Which the session keeps even if the plugin is changed or gone since.
+  rmSync(dir, { recursive: true });
+  plugins = [];
+  say("bypassPermissions");
+  await vi.waitFor(() => expect(runner["said"].mode).toBe("bypassPermissions"));
+  expect(await runner.readFile("/repo/in.png", 9)).toBeNull();
   say("over");
   await runner.stop();
 });

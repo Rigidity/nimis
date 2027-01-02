@@ -17,7 +17,8 @@ interface Hook {
 /** What a session last said of itself. Null is what it hasn't said yet. */
 export interface SaidOfItself {
   mode: string | null;
-  plugins: { path: string }[] | null;
+  /** Whether any of its plugins had hooks written as code when it named them. It keeps those, whatever becomes of the files. */
+  codedHooks: boolean | null;
   /** Whether it runs as an agent of the user's choosing (Claude Code's `agent` setting), even once that's no longer set. */
   asAgent: boolean | null;
 }
@@ -37,8 +38,9 @@ const guardsRead = ({ event, matcher, disabled, runsInBackground }: Hook) =>
   event === "PreToolUse" && !disabled && !runsInBackground && mayCover(matcher, ["Read"]);
 
 /** Whether a plugin has hooks written as code, which can stop any tool and which the hooks listing leaves out. Claude Code's own don't count. */
-function hasHooksModule({ path }: { path: string }): boolean {
+export function hasHooksModule({ path }: { path: string }): boolean {
   if (path === "builtin") return false;
+  if (!existsSync(path)) return true;
   const text = (file: string) => (existsSync(join(path, file)) ? readFileSync(join(path, file), "utf8") : "");
   try {
     const manifest = text(".claude-plugin/plugin.json");
@@ -63,7 +65,7 @@ function readLimits({ state }: SDKControlListPermissionRulesResponse): { whole: 
 /** The start of the file as base64, up to `maxBytes`, or null. `whole` starts a helper in a folder (see wholeDisk). */
 export async function readAsClaude(q: Query, said: Readonly<SaidOfItself>, path: string, maxBytes: number, whole: (cwd: string) => Query): Promise<string | null> {
   const session = q as unknown as Session;
-  if (!said.plugins || said.plugins.some(hasHooksModule)) return null;
+  if (said.codedHooks !== false) return null;
   // Such an agent can have hooks and tools of its own, which the lists leave out.
   if (said.asAgent !== false) return null;
   const [{ hooks, policy }, listed] = await Promise.all([session.getHooksListing(), session.listPermissionRules()]);

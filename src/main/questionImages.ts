@@ -150,7 +150,7 @@ export class QuestionImages {
           const existing = this.files?.path(threadId, file);
           if (!existing) created.push(file);
           // One the thread already had from elsewhere stays its own.
-          if (from?.length && !(existing && !this.files!.origin(threadId, file).length)) this.files?.saveOrigin(threadId, file, from);
+          if (from?.length && (!existing || this.files!.origin(threadId, file).length)) this.files?.saveOrigin(threadId, file, from);
           if (from && !from.length) own.push(file);
           if (this.files?.save(threadId, data.mediaType, data.data) !== file) throw new Error("Could not save the dashboard image. Retry or omit it.");
         }
@@ -165,8 +165,8 @@ export class QuestionImages {
   }
 
   /** Whether linked computers must not see an image, as it was copied from a hidden thread's files. */
-  withheld(threadId: string | null, file: string): boolean {
-    return !!threadId && !!this.files?.origin(threadId, file).some((owner) => this.backend.desktopView.hidesOwner(owner));
+  withheld(threadId: string, file: string): boolean {
+    return !!this.files?.origin(threadId, file).some((owner) => this.backend.desktopView.hidesOwner(owner));
   }
 
   /** The other threads whose files an image Nimis keeps was copied from, by its real path. */
@@ -245,7 +245,7 @@ export class QuestionImages {
   /** What a fork keeps of its source's attachments, which outlasts that one. */
   private copies({ id, forkedFrom, createdAt }: Thread): Found[] {
     return (forkedFrom?.files ?? []).filter((path) => canPreviewLocalImage(path)).map((path) =>
-      ({ at: createdAt, name: path.split("/").at(-1)!, from: "attachment", path: () => this.files?.attachedFile(id, path) ?? null }));
+      ({ at: createdAt, name: basename(path), from: "attachment", path: () => this.files?.attachedFile(id, path) ?? null }));
   }
 
   private inEvent(threadId: string, { at, event: stored }: StoredEvent, calls: Map<string, { name: string; path: unknown }>): Found[] {
@@ -263,7 +263,7 @@ export class QuestionImages {
     return event.results.flatMap((r): Found[] => {
       const call = calls.get(r.toolId);
       const read = call?.name === "Read" && typeof call.path === "string" ? call.path : null;
-      const name = read?.split("/").at(-1) || (call ? toolLabel(call.name) : "Tool result");
+      const name = (read && basename(read)) || (call ? toolLabel(call.name) : "Tool result");
       const saved = (r.images ?? []).map(({ mediaType, file, data }): Found => ({ at, name, from: "tool",
         // Events from before Nimis kept images in files hold the image itself.
         path: () => { const kept = file ?? (data ? this.files?.save(threadId, mediaType, data) : null); return kept ? this.files?.path(threadId, kept) ?? null : null; } }));

@@ -391,12 +391,16 @@ it("keeps a question's images when its assistant is reset", async () => {
   const [{ file }] = t.store.dashboard.get(itemId)!.images!;
   const files = new ImageFiles(join(t.dir, "images"));
   files.saveOrigin(assistant.id, file, ["other"]);
+  const closed = (await caller(t, assistant.id)("share_outcome", { ...result, image: { path: t.file("b"), alt: "B" } })).itemId;
+  t.backend.dashboard.dismiss(closed, t.store.dashboard.get(closed)!.revision);
   await t.backend.manageAssistant(assistant.id, "disable");
   await t.backend.manageAssistant(assistant.id, "reset");
   const next = t.store.getAssistantThread()!.id;
   expect(t.store.dashboard.get(itemId)!.threadId).toBe(next);
   expect(files.origin(next, file)).toEqual(["other"]);
   expect(t.shown(itemId)).toEqual({ question: url("a") });
+  // One that's over too.
+  expect(t.shown(closed)).toEqual({ question: url("b") });
 });
 
 it("keeps a question's images when another thread has it from then on, noting whose they were", async () => {
@@ -492,6 +496,13 @@ it("shows linked computers a question's images, except one from a hidden thread'
     await x.poll();
     expect(x.state().directory!.dashboard!.snapshot.closed.find((i) => i.id === shared.itemId)?.images, String(n)).toEqual([withheld(null)]);
   }
+  // Nor one from a worktree no thread has any more, which can have been a hidden one's.
+  const left = join(b.backend.getSettings().worktreesDir, "gone");
+  mkdirSync(left, { recursive: true });
+  writeFileSync(join(left, "left.png"), png("left"));
+  const unowned = await call("share_outcome", { ...result, title: "Left", image: { path: join(left, "left.png"), alt: "Left" } });
+  expect(await linked(unowned.itemId)).toEqual([withheld(null)]);
+  await expect(opened(b.store.dashboard.get(unowned.itemId)!.images![0].file)).rejects.toThrow("isn't shared with linked computers");
   // Until that thread is shown again.
   b.store.updateThread(other, { hideFromComputers: false });
   await x.poll();

@@ -4,13 +4,13 @@ import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { expect, it, onTestFinished, vi } from "vitest";
-import { readAsClaude, wholeDisk } from "./fileAccess";
+import { hasHooksModule, readAsClaude, wholeDisk } from "./fileAccess";
 
 const hook = (matcher: string, more = {}) => ({ event: "PreToolUse", matcher, ...more });
 const file = (contents: string) => ({ contents, absPath: "/x", encoding: "base64" });
 
 /** A session that answers as Claude Code did when asked: about files in its folders, and what the helper then says. */
-function setup({ inside = null as unknown, outside = file("outside") as unknown, hooks = [] as object[], blocked = false as boolean | undefined, rules = [] as object[], known = undefined as object[] | undefined, state = {}, policy = {} as object | undefined, mode = "bypassPermissions" as string | null, plugins = [{ path: "builtin" }] as { path: string }[] | null, asAgent = false as boolean | null } = {}) {
+function setup({ inside = null as unknown, outside = file("outside") as unknown, hooks = [] as object[], blocked = false as boolean | undefined, rules = [] as object[], known = undefined as object[] | undefined, state = {}, policy = {} as object | undefined, mode = "bypassPermissions" as string | null, codedHooks = false as boolean | null, asAgent = false as boolean | null } = {}) {
   const live = {
     readFile: vi.fn(async () => inside), getHooksListing: vi.fn(async () => ({ hooks, policy })),
     listPermissionRules: vi.fn(async () => ({ state: { rules, originalCwd: "/repo/worktree", ...state } })),
@@ -18,7 +18,7 @@ function setup({ inside = null as unknown, outside = file("outside") as unknown,
   };
   const helper = { readFile: vi.fn(async () => outside), listPermissionRules: vi.fn(async () => ({ state: { rules: known ?? rules } })), close: vi.fn() };
   const whole = vi.fn((_cwd: string) => helper as unknown as Query);
-  const said = { mode, plugins, asAgent };
+  const said = { mode, codedHooks, asAgent };
   return { live, helper, whole, said, read: () => readAsClaude(live as unknown as Query, said, "/out/a.png", 9, whole) };
 }
 const rule = (text: string, behavior = "deny", source = "userSettings", more = {}) => ({ behavior, source, rule: text, ...more });
@@ -85,7 +85,11 @@ it("asks a helper only in the folder the session's rules go by, with all of them
   }
 });
 
-it("can't tell with a plugin whose hooks are code, which the listing leaves out", async () => {
+it("can't tell with a plugin whose hooks are code, or before the session has named its plugins", async () => {
+  for (const codedHooks of [true, null]) expect(await setup({ inside: file("inside"), codedHooks }).read(), String(codedHooks)).toBeNull();
+});
+
+it("finds a plugin's hooks written as code, which the listing leaves out", () => {
   const dir = mkdtempSync(join(tmpdir(), "nimis-plugins-"));
   onTestFinished(() => rmSync(dir, { recursive: true, force: true }));
   const plugin = (name: string, files: Record<string, string>) => {
@@ -95,16 +99,15 @@ it("can't tell with a plugin whose hooks are code, which the listing leaves out"
     }
     return { path: join(dir, name) };
   };
-  const read = (plugins: { path: string }[] | null) => setup({ inside: file("inside"), plugins }).read();
   const manifest = ".claude-plugin/plugin.json";
   const modules = '{"modules":["./mod.ts"]}';
   for (const p of [
     plugin("usual", { "hooks/hooks.json": modules }), plugin("inline", { [manifest]: `{"hooks":${modules}}` }),
     plugin("elsewhere", { [manifest]: '{"hooks":["./other.json"]}', "other.json": modules }), plugin("broken", { [manifest]: "{" }),
-  ]) expect(await read([{ path: "builtin" }, p]), p.path).toBeNull();
-  expect(await read([plugin("plain", { "hooks/hooks.json": '{"hooks":{"PostToolUse":[]}}', [manifest]: '{"name":"a"}' }), plugin("bare", { "README.md": "" })])).toBe("inside");
-  // Not said yet.
-  expect(await read(null)).toBeNull();
+    // Gone, so it can't be told.
+    { path: join(dir, "gone") },
+  ]) expect(hasHooksModule(p), p.path).toBe(true);
+  for (const p of [{ path: "builtin" }, plugin("plain", { "hooks/hooks.json": '{"hooks":{"PostToolUse":[]}}', [manifest]: '{"name":"a"}' }), plugin("bare", { "README.md": "" })]) expect(hasHooksModule(p), p.path).toBe(false);
 });
 
 it("can't tell for a session that runs as an agent of its own, or hasn't said", async () => {
@@ -143,7 +146,7 @@ it("fails rather than guess when Claude Code lacks a question, and refuses text"
   // The SDK's types leave these out, so an update could drop them unseen.
   const sdk = readFileSync(createRequire(import.meta.url).resolve("@anthropic-ai/claude-agent-sdk"), "utf8");
   for (const method of ["getHooksListing", "listPermissionRules", "getSettings", "readFile"]) expect(sdk, method).toMatch(new RegExp(`\\b${method}\\(`));
-  await expect(readAsClaude({ readFile: t.live.readFile } as unknown as Query, { mode: null, plugins: [], asAgent: false }, "/a", 9, t.whole)).rejects.toThrow();
+  await expect(readAsClaude({ readFile: t.live.readFile } as unknown as Query, { mode: null, codedHooks: false, asAgent: false }, "/a", 9, t.whole)).rejects.toThrow();
 });
 
 it("doesn't leave a project's own rules out of the helper, as Nimis's other helpers do", () => {

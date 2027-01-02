@@ -29,7 +29,7 @@ import { settingsChangeRequest } from "../settingsTool";
 import { accountEnv } from "../accounts";
 import { accountSettings, confirmClaudeAccount } from "./account";
 import { liveClaudeEvents } from "./events";
-import { readAsClaude, type SaidOfItself, wholeDisk } from "./fileAccess";
+import { hasHooksModule, readAsClaude, type SaidOfItself, wholeDisk } from "./fileAccess";
 import { homeSessions } from "./homeSessions";
 import { LOOKUP_AGENT, lookupAgent } from "../assistant";
 
@@ -269,7 +269,7 @@ export class ClaudeRunner implements AgentRunner {
   /** Set by a turn's end, when Claude Code says no background work or scheduled wakeup is left. */
   canClose = false;
   private exited: Promise<void>;
-  private readonly said: SaidOfItself = { mode: null, plugins: null, asAgent: null };
+  private readonly said: SaidOfItself = { mode: null, codedHooks: null, asAgent: null };
   private wholeDisk: (cwd: string) => Query;
   /** The end of what Claude Code wrote to stderr, for the error if it exits with one. */
   private stderr: StderrTail = { tail: "" };
@@ -401,7 +401,7 @@ export class ClaudeRunner implements AgentRunner {
           for (const event of claudeEvents(message)) hooks.onEvent(event);
           this.noteTaken(message);
           if (message.type === "system" && "permissionMode" in message && message.permissionMode) this.said.mode = message.permissionMode;
-          if (message.type === "system" && message.subtype === "init") this.said.plugins = message.plugins;
+          if (message.type === "system" && message.subtype === "init") this.said.codedHooks ||= message.plugins.some(hasHooksModule);
         }
         const error = refused && (await withStderr(refused, this.stderr));
         hooks.onExit(this.stopped ? null : error);

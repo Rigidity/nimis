@@ -1134,7 +1134,7 @@ if (!bypass && this.approvals.hasAssistantProposal()) throw new Error("Another a
 [`src/main/backend.ts`](src/main/backend.ts)
 
 ~~~~ts
-const instead = "Pass the image's path instead. current_thread with images lists the ones this thread has. One it doesn't list has to be saved to a file first. If its path was refused, don't use the image and say why.";
+const instead = "Pass the image's path instead. current_thread with images lists the ones this thread has. One it doesn't list has to be saved to a file first. If the path it lists is refused too, don't use the image and say why.";
 const images = this.previewImages(threadId);
 if (!images) throw new Error(`Image numbers need an active turn started by a message. ${instead}`);
 const files = images[source];
@@ -1992,8 +1992,8 @@ export function omittedAssignments(entries: StoredEvent[]): string {
 [`src/main/runner.ts`](src/main/runner.ts)
 
 ~~~~ts
-/** What to do instead, when a call that a helper or a late one can't make counts the current turn's images. */
-export const helperImages = (name: string) => (name === "ask_user" || name === "share_outcome" ? " Give images by path instead. If a path was refused, don't use the image and say why." : "");
+/** Added when a helper's call, or a late one, is refused for giving images by number: what to do instead. */
+export const helperImages = (name: string) => (name === "ask_user" || name === "share_outcome" ? " Give images by path instead. current_thread with images lists the copies of ones you opened. If that path is refused too, don't use the image and say why." : "");
 ~~~~
 
 ### Changed follow-up binding
