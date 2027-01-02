@@ -454,8 +454,12 @@ export function App() {
   const goBack = () => (back.to === "dashboard" ? openDashboard() : setView({ kind: back.to === "sidebar" ? "empty" : back.to }));
   useSwipeBack(main, narrow && back.swipe, goBack);
 
-  /** What waits on linked computers, which the dashboard only counts. */
-  const linkedCount = linkedNeeds(macs, pair.limited, (trustId, id) => focused && view.kind === "peer" && view.trustId === trustId && !view.create && view.id === id);
+  const seenThere = (trustId: string, id: string) => focused && view.kind === "peer" && view.trustId === trustId && !view.create && view.id === id;
+  const linkedCount = linkedNeeds(macs, pair.limited, seenThere);
+  // The full dashboard already counts its own approvals.
+  const legacyCount = board.legacy.length
+    ? linkedNeeds(macs.filter(m => m.remote && board.legacy.includes(m.remote)), pair.limited, seenThere)
+    : null;
   const activitySummary = <ActivitySummary threads={threads} projects={allProjects} tasks={tasks} onOpen={(threadId) => setView({ kind: "thread", threadId })} />;
   const topStrip = (
     <>
@@ -645,7 +649,7 @@ export function App() {
         {view.kind === "build-slots" && <BuildSlotsPage />}
         {onDashboard && (
           <DashboardPage extra={board.connected ? board.live : undefined} questions={questions} projects={[...allProjects,...board.projects]} threads={dashboardThreads} waiting={waiting} saved={saved} tasks={{...tasks,...board.tasks}} settings={settings} loadRemoteImages={loadRemoteImages}
-            loaded={loaded} failure={listsFailure} visit={view.kind === "dashboard" ? view.visit : undefined} linked={board.legacy.length ? linkedCount : null}
+            loaded={loaded} failure={listsFailure} visit={view.kind === "dashboard" ? view.visit : undefined} linked={legacyCount}
             peers={board.legacy} peerError={!!pair.error} onPeer={(trustId, id) => setView({ kind: "peer", id, trustId, from: "dashboard" })} onOpen={openFromDashboard} />
         )}
         {atDashboard && reopen && listsFailure && <div className="m-auto p-5 text-sm">{listsFailure}</div>}

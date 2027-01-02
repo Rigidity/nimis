@@ -7,7 +7,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useSyncExtern
 import { toast } from "sonner";
 import { type DashboardItem, type DashboardResult, type DashboardSnapshot, isQuestion, type QuestionItem } from "@shared/dashboard";
 import { answerTitle, beingChanged, type CardItem, currentCard, closedUnanswered, dropSent, isBeingChanged, type Started, startedBefore, toCard, type Viewer } from "./cardAnswer";
-import { isReply, sendAnswer, startItem, submissions, reconciled, subscribe as onSubmission } from "./dashboard/submissions";
+import { submissionOwner, isReply, sendAnswer, startItem, submissions, reconciled, subscribe as onSubmission } from "./dashboard/submissions";
 import { outcomes, suggestions } from "./dashboard/notes";
 import { drafts, itemDraftKey } from "./drafts";
 import { errorText, showError } from "./errors";
@@ -102,7 +102,7 @@ export class DashboardItems {
       this.ended = id;
       if (!this.state.snapshot) this.loaded(snapshot);
       this.set({ snapshot, failed: null, retrying: false });
-      reconciled(before);
+      reconciled(before.filter(a => !submissionOwner(a)));
       if (checkNew && this.request === id) void this.load();
     } catch (error) {
       if (id !== this.request) return;

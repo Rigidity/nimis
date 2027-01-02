@@ -6,7 +6,7 @@ import { toast } from "sonner";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { askedIn, cardActions, cardsNeeded, dashboardCards, DashboardItems, dashboardItems, leftInPlace, nothingOpen, useAsked, useDashboardItems } from "./dashboardItems";
 import { readCardDraft, saveCardDraft, startedBefore, toCard } from "./cardAnswer";
-import { isReply, reconciled, submit, submissions } from "./dashboard/submissions";
+import { reconcilePeers, isReply, reconciled, submit, submissions } from "./dashboard/submissions";
 import { DraftStore, itemDraftKey } from "./drafts";
 
 const errors = vi.hoisted(() => vi.fn());
@@ -35,6 +35,25 @@ function store() {
   return { items, loaded, reads, emit: (e: BackendEvent) => send!(e), changed: (type: "dashboard-changed" | "queue-updated" | "resync" = "dashboard-changed") => send!({ type } as BackendEvent), listening: () => !!send };
 }
 const settle = () => new Promise((r) => setTimeout(r));
+
+it("retains a linked receipt through local reads until its own directory catches up", async () => {
+  const { items, reads } = store();
+  const stop = items.subscribe(() => {});
+  vi.stubGlobal("window", { nimis: { dashboardReply: async () => "queued" } });
+  const threadId = "paired/desk/t";
+  await submit(threadId, { target: { threadId, ref: "acme/web#1", revision: "one" }, text: "Ship it" });
+  const before = submissions();
+  reads.at(-1)!.done(snapshot());
+  await settle();
+  expect(submissions()).toBe(before);
+  const directory = (directoryKey: string) => ({ peers: [{ online: true, trustId: "desk", directoryKey,
+    directory: { dashboard: { snapshot: snapshot() } } }] }) as unknown as import("@shared/desktop").DesktopState;
+  reconcilePeers(before, directory("same"), directory("same"));
+  expect(submissions()).toBe(before);
+  reconcilePeers(before, directory("same"), directory("fresh"));
+  expect(submissions()).toEqual([]);
+  stop();
+});
 
 it("keeps an acknowledged reply over stale reads until a newer snapshot sees it", async () => {
   const { items, reads, changed } = store();

@@ -83,7 +83,7 @@ export function Ready({ actions, questions = [], reviews, paired = false, onPeer
         if (prs.length === 1) return member(prs[0]);
         const open = reading === id || prs.some(p => p.id === reading);
         const title = stackTitle(prs.map(p => p.kind === "pr" ? p.note : p.row.note && { body: p.row.note }));
-        const computers = new Set(prs.map(p => p.kind === "pr" ? "This computer" : desktopName(p.peer)));
+        const computers = new Set(prs.map(p => p.kind === "pr" ? machineOf(p.thread.id) ?? "This computer" : desktopName(p.peer)));
         const issues = prs.filter(p => p.kind === "pr" && p.blocker).length;
         return <Fold key={id} id={id} icon={<Layers className="text-info" />} title={title ?? "Stack"} count={`${title ? "stack " : ""}of ${prs.length}`}
           open={open} onToggle={() => setReading(open ? null : id)}

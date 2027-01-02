@@ -1,4 +1,6 @@
 import { dashboardAction, type DashboardAction, type ReplyInput } from "@shared/dashboardReview";
+import type { DesktopState } from "@shared/desktop";
+import { pairedRef } from "../pairedId";
 import type { Suggestion } from "./notes";
 import type { CardItem } from "../cardAnswer";
 import { errorText, UNREACHABLE } from "../errors";
@@ -17,6 +19,26 @@ export function subscribe(refresh: () => void) {
 function show(next: Submission[]) {
   local = next;
   changes.dispatchEvent(new Event("change"));
+}
+
+export const submissionOwner = (a: Submission) =>
+  pairedRef(isReply(a) ? a.threadId : "card" in a ? a.card.id : a.start);
+
+/** A local dashboard read cannot confirm a delivery on another computer. */
+export function reconcilePeers(before: Submission[], previous?: DesktopState, current?: DesktopState) {
+  reconciled(before.filter(a => {
+    const owner = submissionOwner(a);
+    if (!owner) return false;
+    const peer = current?.peers?.find(p => p.trustId === owner.trustId);
+    if (!peer) return !!current;
+    if (!peer.online || !peer.directory?.dashboard) return false;
+    const old = previous?.peers?.find(p => p.trustId === owner.trustId);
+    if (old?.directoryKey !== peer.directoryKey) return true;
+    const snapshot = peer.directory.dashboard.snapshot;
+    if (isReply(a)) return snapshot.actions?.some(r => r.threadId === owner.id && r.ship === a.ship &&
+      r.reviews.length === a.reviews.length && r.reviews.every((p, i) => p.ref === a.reviews[i].ref && p.revision === a.reviews[i].revision));
+    return !snapshot.items.some(i => i.id === owner.part);
+  }));
 }
 
 export function reconciled(before: Submission[]) {
