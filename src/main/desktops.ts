@@ -2590,13 +2590,18 @@ export class Desktops {
   }
   /** Sends `request` to `p`. A request that changes something and may have arrived is never retried blindly. */
   private async ask(sender: ReturnType<Desktops["sender"]>, p: Peer, request: (AgentCall & { id: string }) | CreateCall | AddProjectCall | ScheduleCall, readOnly = false): Promise<AgentReply> {
+    // Read first, as the directory can change meanwhile.
+    const toAssistant = request.kind === "send" && p.directory?.threads.find(t => t.id === request.id)?.assistant;
     try {
       return await this.send(p, "human", { op: "agent", device: p.device, boot: this.boot, request: { ...request, sender } });
     } catch (error) {
       // A lost reply can follow delivery. Never invite a blind repeat.
-      const toAssistant = request.kind === "send" && p.directory?.threads.find(t => t.id === request.id)?.assistant;
+      // A connection already open can lose its route too, after delivering.
+      const syscall = error instanceof Error ? ((error.cause ?? error) as NodeJS.ErrnoException).syscall : undefined;
+      if (toAssistant && beforeDelivery(error) && syscall !== "read" && syscall !== "write")
+        throw new Error("Not sent. " + message(error).replace(/\.?$/, ".") + " You can send it again.");
       const cannotLand = (request.kind === "answer" && (request.lengthError || request.circle || beforeDelivery(error)))
-        || ((request.kind === "interrupt" || toAssistant) && beforeDelivery(error));
+        || (request.kind === "interrupt" && beforeDelivery(error));
       if (!readOnly && !READ_KINDS.includes(request.kind) && !(error instanceof PeerRefusal) && !cannotLand) {
         if (request.kind === "addProject") throw new UnknownOutcome(message(error) + " The outcome is unknown. Call add_project again: it never adds or clones a project twice.");
         // An assistant's messages don't show here, so there's nothing to check.

@@ -1495,10 +1495,17 @@ for (const path of ["server", "direct"] as const)
     };
     expect(await loseReply("lost steer")).toEqual([1, 0]);
     // One that never left can be sent again.
-    const offline = vi.spyOn(desktops, "send").mockRejectedValueOnce(Object.assign(new Error("Connection refused."), { code: "ECONNREFUSED" }));
-    expect(await send("never left")).toEqual({ error: true, receipt: "Connection refused." });
-    offline.mockRestore();
+    const offline = vi.spyOn(desktops, "send");
+    const refused = Object.assign(new TypeError("fetch failed"), { cause: Object.assign(new Error("connect ECONNREFUSED"), { code: "ECONNREFUSED", syscall: "connect" }) });
+    offline.mockRejectedValueOnce(refused);
+    expect(await send("never left")).toMatchObject({ error: true, receipt: "Not sent. fetch failed. You can send it again." });
     expect([...sent("never left"), ...queued("never left")]).toEqual([]);
+    // Losing the route on an open connection may follow delivery.
+    offline.mockRejectedValueOnce(Object.assign(new Error("read EHOSTUNREACH"), { code: "EHOSTUNREACH", syscall: "read" }));
+    expect(await send("may have left")).toMatchObject({ error: true, receipt: expect.stringMatching(/outcome is unknown.*Don't send it again/) });
+    offline.mockRestore();
+    expect(await send("never left")).toMatchObject({ error: false, receipt: { status: "Steering requested" } });
+    expect(sent("never left")).toHaveLength(1);
 
     // An older owner refuses the steer, so it isn't asked.
     const p = a.backend.desktops.pairedTarget(threadId)!.p;
