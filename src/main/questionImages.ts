@@ -13,7 +13,7 @@ import { importedMessage, type StoredEvent, type Thread } from "@shared/types";
 import { agentTime } from "./agentTime";
 import type { Backend } from "./backend";
 import type { Store } from "./db";
-import { fileOwners, PRIVATE_OWNER } from "./fileOwners";
+import { fileOwners } from "./fileOwners";
 import { imageName, type ImageFiles } from "./images";
 import { MAX_PREVIEW_IMAGE, readImageFile } from "./localLink";
 
@@ -27,7 +27,7 @@ export const dashboardImage = z.strictObject({
 // @endprompt
 export type ImageInput = z.infer<typeof dashboardImage>;
 
-/** An image an agent chose: the name it's saved under, and its data while that's still to be done. */
+/** An image an agent chose: the name it's saved under, and its data while that's still to be done. By path, also whose it is. */
 interface Picked {
   file: string;
   from?: string[];
@@ -45,23 +45,31 @@ interface Found {
 }
 
 export class QuestionImages {
+  private readonly reading = new Map<string, Promise<PickedImages>>();
+
   constructor(private readonly backend: Backend, private readonly store: Store, private readonly files: ImageFiles | null) {}
 
   /**
    * Finds the images a call names, before anything else it does: reading a file takes a moment, in which the turn
    * can move on, so numbers are looked up first. Never throws. An image that can't be had is an Error for `chosen`.
    */
-  async pick(threadId: string, inputs: ImageInput[]): Promise<PickedImages> {
+  pick(threadId: string, inputs: ImageInput[]): Promise<PickedImages> {
     const picked: PickedImages = new Map();
-    await Promise.all(inputs.map(async (input) => {
+    const reads = inputs.map(async (input) => {
       if (!input) return;
       try {
         picked.set(input, await this.find(threadId, input));
       } catch (err) {
         picked.set(input, err instanceof Error ? err : new Error(String(err)));
       }
-    }));
-    return picked;
+    });
+    // A thread's calls go on in the order it made them, however long each one's files take.
+    const next = Promise.all([this.reading.get(threadId), ...reads]).then(() => {
+      if (this.reading.get(threadId) === next) this.reading.delete(threadId);
+      return picked;
+    });
+    this.reading.set(threadId, next);
+    return next;
   }
 
   private find(threadId: string, { path, source, number }: NonNullable<ImageInput>): Picked | Promise<Picked> {
@@ -82,10 +90,7 @@ export class QuestionImages {
     // @endprompt
     const real = await realpath(path);
     const data = await readImageFile(real);
-    // One of Nimis's own copies also belongs to whoever it was copied from.
-    const owners = [...fileOwners(this.backend, this.store, real, threadId), ...(this.files?.origin(real) ?? [])].filter((id) => id !== threadId);
-    const from = [...new Set(owners.map((id) => (this.store.isLocalOnly(id) ? PRIVATE_OWNER : id)))];
-    return { file: imageName(data.mediaType, data.data)!, data, ...(from.length && { from }) };
+    return { file: imageName(data.mediaType, data.data)!, data, from: fileOwners(this.backend, this.store, real, threadId).filter((id) => id !== threadId) };
   }
 
   /** Where a file an agent named is, or null if it's gone. */
@@ -98,7 +103,7 @@ export class QuestionImages {
     const found = picked.get(input);
     if (!found) throw new Error("The image wasn't read. Try again.");
     if (found instanceof Error) throw new Error(`${option ? `Image for "${option}"` : "Image"}: ${found.message} Nothing was changed.`);
-    return { file: found.file, alt, option, ...(found.from && { from: found.from }) };
+    return { file: found.file, alt, option };
   }
 
   /**
@@ -115,17 +120,27 @@ export class QuestionImages {
           if (image instanceof Error || !image.data) continue;
           const { file, data, from } = image;
           const existing = this.files?.path(threadId, file);
-          if (!this.files || this.files.save(threadId, data.mediaType, data.data) !== file)
-            throw new Error("Could not save the dashboard image. Retry or omit it.");
           if (!existing) created.push(file);
-          if (from) this.files.saveOrigin(threadId, file, from);
+          // One the thread already had from elsewhere stays its own.
+          if (from && !(existing && !this.files!.origin(threadId, file).length)) this.files?.saveOrigin(threadId, file, from);
+          if (this.files?.save(threadId, data.mediaType, data.data) !== file) throw new Error("Could not save the dashboard image. Retry or omit it.");
         }
         return item;
       });
     } catch (error) {
-      for (const file of created) this.files!.remove(threadId, file);
+      for (const file of created) this.files?.remove(threadId, file);
       throw error;
     }
+  }
+
+  /** Whether linked computers must not see an image, as it was copied from a hidden thread's files. */
+  withheld(threadId: string | null, image: QuestionImage): boolean {
+    return !!threadId && !!this.files?.origin(threadId, image.file).some((owner) => this.backend.desktopView.hidesOwner(owner));
+  }
+
+  /** The other threads whose files an image Nimis keeps was copied from, by its real path. */
+  originOf(path: string): string[] {
+    return this.files?.originOf(path) ?? [];
   }
 
   status(threadId: string | null, image: QuestionImage | undefined): "none" | "saved" | "unavailable" {
@@ -166,14 +181,10 @@ export class QuestionImages {
       }
     }
     // @prompt Images of a fork whose source is gone
-    const note = this.sourceGone(threadId) && { note: "This thread's source was deleted, and its images with it. Only files attached to its messages are left." };
+    const thread = this.store.getThread(threadId);
+    const note = !!thread && this.backend.forkSourceMissing(thread) && { note: "The thread this one was forked from was deleted. Of its images, only files attached to its messages can be left." };
     // @endprompt
     return { images, ...(missing && { missing }), ...note };
-  }
-
-  private sourceGone(threadId: string): boolean {
-    const source = this.store.getThread(threadId)?.forkedFrom?.threadId;
-    return !!source && (!this.store.getThread(source) || this.sourceGone(source));
   }
 
   private collect(threadId: string, through = Infinity): Found[] {
@@ -184,8 +195,10 @@ export class QuestionImages {
     const found = source ? this.collect(source.id, fork.seq) : this.copies(thread);
     const calls = new Map<string, { name: string; path: unknown }>();
     for (const stored of this.store.listEvents(threadId)) if (stored.seq <= through) found.push(...this.inEvent(threadId, stored, calls));
-    if (through < Infinity) return found;
+    // An item changed since the fork may show what came after it.
+    const until = through < Infinity ? this.store.getEvent(threadId, through)?.at ?? 0 : Infinity;
     for (const item of this.itemsOf(threadId)) {
+      if (item.updatedAt > until) continue;
       for (const { file, alt } of item.images ?? []) found.push({ at: item.updatedAt, name: alt, from: "dashboard", path: () => this.files?.path(threadId, file) ?? null });
     }
     return found;
@@ -230,21 +243,4 @@ export function pathsFor(given: string, cwd?: string): string[] {
   if (!full.startsWith("/") || full.includes("\0")) return [];
   const decoded = given.includes("%") ? localLinkPath("file://" + full) : null;
   return [full, ...(decoded && decoded !== full ? [decoded] : [])];
-}
-
-/**
- * The images an updated question shows: those the call gives, and otherwise the ones it had. A choice keeps the image of
- * the one with its label, or the label it says it had. `dropped` are the labels of choices that took an image with them.
- */
-export function keptImages(before: readonly QuestionImage[], asked: { label: string; was?: string; image: QuestionImage | null | undefined }[], same: (a: string, b: string) => boolean) {
-  const old = asked.map(({ label, was }) => {
-    // A label another choice had goes with that one.
-    if (was === undefined && asked.some((o) => o.was !== undefined && same(o.was, label))) return undefined;
-    return before.find((i) => i.option !== null && same(i.option, was ?? label));
-  });
-  const images = asked.flatMap(({ label, image }, i): QuestionImage[] => {
-    const kept = old[i];
-    return image ? [image] : image === null || !kept ? [] : [{ ...kept, option: label }];
-  });
-  return { images, dropped: before.filter((i) => i.option !== null && !old.includes(i)) };
 }

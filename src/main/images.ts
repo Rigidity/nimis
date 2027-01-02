@@ -4,7 +4,8 @@
 
 import { createHash, randomUUID } from "node:crypto";
 import { appendFileSync, existsSync, linkSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
-import { basename, dirname, join, relative, sep } from "node:path";
+import { basename, dirname, join, sep } from "node:path";
+import { UNKNOWN_OWNER } from "./fileOwners";
 import { IMAGE_EXTENSIONS, isShownImageType, MAX_ATTACHMENT_BYTES, UPLOAD_CHUNK_BYTES } from "@shared/types";
 
 /** Each shown image format by its file extension. */
@@ -101,28 +102,41 @@ export class ImageFiles {
     return file && existsSync(file) ? file : null;
   }
 
-  /** Notes beside a saved image which other threads' files it was copied from, so that using the copy again can't lose it. */
+  /**
+   * Notes beside an image, before it's saved, which other threads' files it's copied from: the only record of it, so
+   * using the copy again can't lose it. None means the thread has it from somewhere of its own.
+   */
   saveOrigin(threadId: string, name: string, from: string[]): void {
-    const file = this.path(threadId, name);
-    if (!file) throw new Error("There's no such image.");
-    writeFileSync(file + ORIGIN, JSON.stringify([...new Set([...this.origin(file), ...from])]));
+    if (!THREAD_ID.test(threadId) || !NAME.test(name)) return;
+    const note = join(this.dir, threadId, name + ORIGIN);
+    if (!from.length) return rmSync(note, { force: true });
+    mkdirSync(dirname(note), { recursive: true });
+    writeFileSync(note + ".partial", JSON.stringify([...new Set([...this.origin(threadId, name), ...from])]));
+    renameSync(note + ".partial", note);
   }
 
-  /** What saveOrigin noted about the image at a real path, if it's one of these. */
-  origin(path: string): string[] {
+  /** What saveOrigin noted about an image. */
+  origin(threadId: string, name: string): string[] {
+    if (!THREAD_ID.test(threadId) || !NAME.test(name)) return [];
     try {
-      const [thread, name, ...rest] = relative(realpathSync.native(this.dir), path).split(sep);
-      return !rest.length && THREAD_ID.test(thread) && NAME.test(name ?? "") ? JSON.parse(readFileSync(path + ORIGIN, "utf8")) as string[] : [];
-    } catch {
-      return [];
+      return JSON.parse(readFileSync(join(this.dir, threadId, name + ORIGIN), "utf8")) as string[];
+    } catch (err) {
+      return (err as NodeJS.ErrnoException).code === "ENOENT" ? [] : [UNKNOWN_OWNER];
     }
+  }
+
+  /** The same for a real path, if it's one of these. */
+  originOf(path: string): string[] {
+    const [name, thread] = path.split(sep).reverse();
+    const own = thread ? this.path(thread, name) : null;
+    return own && realpathSync.native(own) === path ? this.origin(thread, name) : [];
   }
 
   /** Deletes one saved image. Never throws. */
   remove(threadId: string, name: string): void {
-    const file = this.path(threadId, name);
+    if (!THREAD_ID.test(threadId) || !NAME.test(name)) return;
     try {
-      if (file) for (const path of [file, file + ORIGIN]) rmSync(path, { force: true });
+      for (const path of [name, name + ORIGIN]) rmSync(join(this.dir, threadId, path), { force: true });
     } catch { /* Never return a local path in tool feedback. */ }
   }
 
@@ -192,9 +206,8 @@ export class ImageFiles {
       if (!source || this.path(threadId, name)) continue;
       try {
         mkdirSync(join(this.dir, threadId), { recursive: true });
+        this.saveOrigin(threadId, name, this.origin(fromThreadId, name));
         linkSync(source, join(this.dir, threadId, name));
-        const from = this.origin(realpathSync.native(source));
-        if (from.length) this.saveOrigin(threadId, name, from);
       } catch (err) {
         console.warn(`[nimis] Couldn't share an image with thread ${threadId}: ${err instanceof Error ? err.message : String(err)}`);
       }

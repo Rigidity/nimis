@@ -12,7 +12,7 @@ import type { PrAssignment } from "@shared/workDecision";
 import type { WatchDisplay } from "@shared/watchUpdate";
 import { withoutHiddenRefs } from "@shared/messageRefs";
 import { FOLLOW_UP_FOR, FORKED_FROM, parseSenderNote, WATCHER_ANSWER, WATCHER_DENIAL } from "@shared/threadRefs";
-import { PRIVATE_OWNER, UNKNOWN_OWNER } from "./fileOwners";
+import { ID, UNKNOWN_OWNER } from "./fileOwners";
 import { promptStart, type Store } from "./db";
 import { BRIEFING_CONTEXT_START } from "./resume";
 import { frameWatchNote, isNimisNote, watchNoteLines } from "@shared/watchNote";
@@ -21,7 +21,6 @@ import { DASHBOARD_TOOL_NAMES, isDashboardNote, quotesDashboard, WAITS_ON_DASHBO
 type DesktopStore = Pick<Store, "isHiddenFromComputers" | "isPrivateHome" | "hasHiddenThreads" | "getThread" | "getSchedule" | "getValue" | "toolCallInput" | "toolCallResult" | "turnMessage" | "getEvent">;
 type EventContent = Pick<StoredEvent, "threadId" | "seq" | "event">;
 
-const ID = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/gi;
 /** Stands for a hidden thread wherever something must be said. */
 export const HIDDEN_NOTE = "About a thread hidden from this computer.";
 const HIDDEN_QUOTE = "[Quoted a message from a thread hidden from this computer]";
@@ -89,7 +88,7 @@ export class DesktopView {
 
   /** Whether a file with this owner must not be seen elsewhere (see fileOwners.ts). */
   hidesOwner(owner: string): boolean {
-    return owner === PRIVATE_OWNER || (this.store.hasHiddenThreads() && (owner === UNKNOWN_OWNER || this.hidden(owner)));
+    return this.store.hasHiddenThreads() && (owner === UNKNOWN_OWNER || this.hidden(owner));
   }
 
   /** Whether `value` names a hidden thread anywhere in it. */

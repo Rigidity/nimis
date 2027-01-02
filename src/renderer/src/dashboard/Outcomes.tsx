@@ -64,7 +64,7 @@ export function OutcomeDetails({ item, thread, context, preview = false }: Outco
   return (
     <div className="flex flex-col gap-3 px-3.5 py-3">
       {/* Things to try shows it on the row. */}
-      {!preview && image && <ImagePreview key={image.file} image={image} threadId={thread?.id ?? null} />}
+      {image && <ImagePreview key={image.file} image={image} threadId={thread?.id ?? null} shown={preview} />}
       <ReportText text={item.body.text} at={item.updatedAt} projectId={item.projectId} threadId={thread?.id ?? null} links={thread?.links} context={context} />
       {!thread && <p className="text-sm text-muted-foreground">The original thread is gone.</p>}
       {thread && <div className="space-y-2 wrap-anywhere">

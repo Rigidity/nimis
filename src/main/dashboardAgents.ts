@@ -19,7 +19,7 @@ import { CARRY_ON, flat, saidShortly } from "./dashboardText";
 import type { Store } from "./db";
 import { openWork } from "./links";
 import type { DefineTool } from "./mcp";
-import { dashboardImage, type ImageInput, keptImages, type PickedImages } from "./questionImages";
+import { dashboardImage, type ImageInput, type PickedImages } from "./questionImages";
 
 /** Most questions a thread can have waiting at once, and again as many choices made for now. */
 export const MAX_ASKED = 3;
@@ -37,10 +37,10 @@ const reliedOn = z.strictObject({
 const askShape = {
   image: dashboardImage,
   question: line(MAX.question).describe('One plain question about what the user will notice, ending in "?". Like "Should guests still see a booking after they cancel it?"'),
-  context: z.string().trim().min(1).max(MAX.context).describe("Why it came up, for someone who hasn't seen this conversation. No jargon, ids or commit hashes."),
+  context: z.string().trim().min(1).max(MAX.context).describe("Why it came up, for someone who hasn't seen this conversation. No jargon, ids or commit hashes. The question's image shows after it."),
   options: z.array(z.strictObject({
     label: line(MAX.label),
-    renamedFrom: line(MAX.label).optional().describe("With itemId: the label this choice had before, if you're changing it. Its image stays with it."),
+    renamedFrom: line(MAX.label).optional().describe("With itemId: the label this choice had before, if this call changes it. Its image stays with it. Leave it out of later calls."),
     image: dashboardImage,
     consequence: line(MAX.consequence).describe("What picking it means for the user, not how it's built."),
   })).min(2).max(4).describe('The choices that really differ. Not "Other": the user can always write their own.'),
@@ -177,7 +177,8 @@ export class DashboardAgents {
       return this.result(this.backend.questionImages.save(self, picked, () => dashboard.reword(before.id, stored, this.now(), pr)), warning);
     }
     const twin = this.twin(self, body, pr, images);
-    if (twin) return { ...this.repeated(twin), images: this.imageStatus(twin) };
+    // The same images, which may have been lost since.
+    if (twin) return { ...this.repeated(this.backend.questionImages.save(self, picked, () => twin) as QuestionItem), images: this.imageStatus(twin) };
     const limit = this.limit(caller, body);
     if (limit) throw new Error(limit);
     const item = this.backend.questionImages.save(self, picked, () =>
@@ -192,8 +193,9 @@ export class DashboardAgents {
     const old = before?.images ?? [];
     const same = (a: string, b: string) => normal(a) === normal(b);
     const has = (label: string) => !!before?.body.options.some((o) => same(o.label, label));
-    // A repeat of an update that went through finds the choice under its new label.
-    const options = args.options.map((o) => ({ label: flat(o.label), was: o.renamedFrom !== undefined && !has(o.renamedFrom) && has(o.label) ? undefined : o.renamedFrom, image: o.image }));
+    // An update that went through already, sent again: every choice is there under its new label.
+    const repeated = args.options.every((o) => has(o.label)) && args.options.some((o) => o.renamedFrom !== undefined && !has(o.renamedFrom));
+    const options = args.options.map((o) => ({ label: flat(o.label), was: repeated ? undefined : o.renamedFrom, image: o.image }));
     const was = options.flatMap((o) => (o.was === undefined ? [] : [o.was]));
     for (const [i, label] of was.entries()) {
       if (!before) throw new Error("renamedFrom goes with the itemId of the question you're updating.");
@@ -201,8 +203,15 @@ export class DashboardAgents {
       if (was.findIndex((other) => same(other, label)) !== i) throw new Error("renamedFrom: two choices name the same one.");
     }
     const shared = give(args.image, null) ?? (args.image === null ? undefined : old.find((i) => i.option === null));
-    const { images, dropped } = keptImages(old, options.map((o) => ({ ...o, image: give(o.image, o.label) })), same);
+    // A choice keeps the image of the one with its label, or the label it says it had. A label another one had went with that one.
+    const kept = options.map(({ label, was: from }) => from === undefined && was.some((other) => same(other, label)) ? undefined
+      : old.find((i) => i.option !== null && same(i.option, from ?? label)));
+    const images = options.flatMap(({ label, image }, n): QuestionImage[] => {
+      const given = give(image, label);
+      return given ? [given] : image === null || !kept[n] ? [] : [{ ...kept[n], option: label }];
+    });
     const all = [...(shared ? [shared] : []), ...images];
+    const dropped = old.filter((i) => i.option !== null && !kept.includes(i) && !all.some(({ file }) => file === i.file));
     // @prompt Images that went with a choice
     const warning = dropped.length ? `These images went with choices that aren't there now: ${dropped.map((i) => `"${i.option}" (${questionImages.path(before!.threadId, i) ?? "its file is gone"})`).join(", ")}. If you only renamed one and its image should have stayed, give it again by that path.` : null;
     // @endprompt

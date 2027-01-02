@@ -1906,7 +1906,8 @@ if (!path) throw new Error("The file is missing or can't be read. If it was temp
 [`src/main/questionImages.ts`](src/main/questionImages.ts)
 
 ~~~~ts
-const note = this.sourceGone(threadId) && { note: "This thread's source was deleted, and its images with it. Only files attached to its messages are left." };
+const thread = this.store.getThread(threadId);
+const note = !!thread && this.backend.forkSourceMissing(thread) && { note: "The thread this one was forked from was deleted. Of its images, only files attached to its messages can be left." };
 ~~~~
 
 ### Edited queue history
@@ -2119,8 +2120,8 @@ Ask the user something on their dashboard without stopping, or with decidedForNo
 - `image.anyOf.0.number` — With source: which image, from 1 in conversation order. Use path if you aren't sure.
 - `image.anyOf.0.alt` — Describe the relevant visual difference for someone who can't see it. Leave out secrets.
 - `question` — One plain question about what the user will notice, ending in "?". Like "Should guests still see a booking after they cancel it?"
-- `context` — Why it came up, for someone who hasn't seen this conversation. No jargon, ids or commit hashes.
-- `options.items.renamedFrom` — With itemId: the label this choice had before, if you're changing it. Its image stays with it.
+- `context` — Why it came up, for someone who hasn't seen this conversation. No jargon, ids or commit hashes. The question's image shows after it.
+- `options.items.renamedFrom` — With itemId: the label this choice had before, if this call changes it. Its image stays with it. Leave it out of later calls.
 - `options.items.image` — An image to show, given by path. Use only images safe for the dashboard. Keep the text understandable alone. On update, omit to keep the current one, or pass null to remove it.
 - `options.items.image.anyOf.0.path` — A PNG, JPEG, GIF or WebP file on this computer, up to 8 MB, by its absolute path. Works in any turn, and you don't need to open it first. Nimis keeps a copy. For an image from earlier in this thread without a file you know, current_thread with images lists paths.
 - `options.items.image.anyOf.0.source` — Instead of path, with number. Only for the main agent, in a turn started by a message: images attached to that message, or returned by your completed tools since.
@@ -2634,7 +2635,7 @@ Archive finished work, on this or a paired desktop. Self-settlement waits for tu
 
 ### share_outcome
 
-Share a result only when the user can act on it here. Give concrete choices they can send back to you in one tap. Leave reports with no next step in chat. Nimis already lists merged PRs and a finished thread's final reply, so don't repeat those. The same title replaces yours.
+Share a result only when the user can act on it here. Give concrete choices they can send back to you in one tap. Leave reports with no next step in chat. Nimis already lists merged PRs and a finished thread's final reply, so don't repeat those. The same title updates yours, and its image stays unless you pass another or null.
 
 - `experience` — Put a hands-on result in Things to try. Say how to try it in text. Omit for ordinary results.
 - `experience.kind` — What the user can try. Previewing the instructions starts nothing.

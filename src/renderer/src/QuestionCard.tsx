@@ -215,8 +215,8 @@ function preview({ images, threadId }: CardItem, option: string | null) {
   return image && <ImagePreview key={`${threadId}/${image.file}`} image={image} threadId={threadId} />;
 }
 
-/** An image on a dashboard item, which enlarges. */
-export function ImagePreview({ image: { file, alt, option }, threadId }: { image: QuestionImage; threadId: string | null }) {
+/** An image on a dashboard item, which enlarges. With `shown`, it is elsewhere, so this only says if there's a problem with it. */
+export function ImagePreview({ image: { file, alt, option }, threadId, shown = false }: { image: QuestionImage; threadId: string | null; shown?: boolean }) {
   const url = useImageUrl({ kind: "file", threadId: threadId ?? "", name: file });
   const [broken, setBroken] = useState(false);
   const [actual, setActual] = useState(false);
@@ -226,6 +226,7 @@ export function ImagePreview({ image: { file, alt, option }, threadId }: { image
   if (!threadId || url === null || broken) return (
     <span className={cn(size, "text-xs text-muted-foreground")}>Image unavailable. {alt}</span>
   );
+  if (shown) return null;
   if (!url) return <span role="status" className={cn(size, "h-14 rounded-md bg-muted")}><span className="sr-only">Loading image. {alt}</span></span>;
   return (
     <Dialog onOpenChange={open => { if (!open) setActual(false); }}>

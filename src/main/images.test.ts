@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -87,6 +87,21 @@ describe("ImageFiles", () => {
     outside.removeThread(".");
     expect(existsSync(join(dir, name))).toBe(true);
     expect(existsSync(inside)).toBe(true);
+  });
+
+  it("keeps whose files an image came from beside it, until either goes", () => {
+    const { dir, images } = files();
+    const name = images.save("thread-1", "image/png", PNG)!;
+    images.saveOrigin("thread-1", name, ["a"]);
+    images.saveOrigin("thread-1", name, ["b", "a"]);
+    expect(images.origin("thread-1", name)).toEqual(["a", "b"]);
+    images.shareImages("thread-1", "thread-2", [name, "0".repeat(64) + ".png"]);
+    expect(images.originOf(realpathSync(images.path("thread-2", name)!))).toEqual(["a", "b"]);
+    expect(images.originOf(join(dir, name))).toEqual([]);
+    images.saveOrigin("thread-2", name, []);
+    expect(images.origin("thread-2", name)).toEqual([]);
+    images.remove("thread-1", name);
+    expect(readdirSync(join(dir, "thread-1"))).toEqual([]);
   });
 
   it("deletes a thread's images and leaves the others", () => {

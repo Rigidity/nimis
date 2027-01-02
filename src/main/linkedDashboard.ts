@@ -18,7 +18,7 @@ export function linkedDashboard(b: Backend, threads: Thread[], hidden: boolean):
   const live = b.dashboardLive(false, 0);
   const filter = (items: DashboardItem[]) =>
     items.flatMap<DashboardItem>((i) => {
-      if (i.images) i = { ...i, images: sharedImages(i.images) };
+      if (i.images) i = { ...i, images: sharedImages(i.threadId, i.images) };
       if (!i.threadId || !visible.has(i.threadId) || (isQuestion(i) && i.threadId === i.leadId)) return [];
       if (i.leadId && !visible.has(i.leadId)) i = { ...i, leadId: null };
       if (i.body.kind === "question" && i.body.decided) {
@@ -50,9 +50,9 @@ export function linkedDashboard(b: Backend, threads: Thread[], hidden: boolean):
       }
       return [i];
     });
-  // Whose files they were is this computer's business. One of a hidden thread's shows as unavailable, with this for its description.
-  const sharedImages = (images: QuestionImage[]) => images.map(({ from, ...image }) =>
-    from?.some((id) => view.hidesOwner(id)) ? { file: "not-shared", alt: "It isn't shared with linked computers.", option: image.option } : image);
+  // One copied from a hidden thread's files shows as unavailable, with this for its description.
+  const sharedImages = (threadId: string | null, images: QuestionImage[]) => images.map((image) =>
+    b.questionImages.withheld(threadId, image) ? { ...image, file: "not-shared", alt: "It isn't shared with linked computers." } : image);
   const known = <T>(values: Record<string, T>) => Object.fromEntries(Object.entries(values).filter(([key]) => refs.has(key)));
   return {
     snapshot: {

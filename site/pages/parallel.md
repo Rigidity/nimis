@@ -35,9 +35,9 @@ Pins for local and linked threads stay on the computer or browser where you set 
 
 Press ⌘D on Mac or Ctrl+D on Linux for **Dashboard**. Open **Waiting for you** to answer local questions. For work started on a [linked computer](devices.md), check **Questions from** that computer. Expand permission requests and check the actual command, files and project. Deny anything unexpected. A reply can start another agent turn.
 
-Open a question to see its images. On phones, previews span the card below the question or choice. Select an image to enlarge it without choosing an answer. Images show on the computer running the thread, its paired phones and [linked computers that share their dashboard](devices.md). An image from a hidden thread’s files stays on the computer running the thread. A path typed into a question’s text stays plain text.
+Open a question to see its images. On phones, previews span the card below the question or choice. Select an image to enlarge it without choosing an answer. Images show on the computer running the thread, its paired phones and [linked computers that share their dashboard](devices.md). An image from a hidden thread’s files isn’t shown on linked computers. A path typed into a question’s text stays plain text.
 
-An agent can show any PNG, JPEG, GIF or WebP file up to 8 MB that Nimis can read, at any time, including after you resume or fork a session. Nimis keeps a copy with the thread, even when automatic gallery saving is off. If a question arrives without the image you wanted, ask the agent to add it.
+An agent can show any PNG, JPEG, GIF or WebP file up to 8 MB that Nimis can read, at any time, including after you resume or fork a session. Nimis keeps a copy with the thread, even when automatic gallery saving is off.
 
 Open each thread’s **Changes** to inspect the diff. If the agent started a local server, use **Browser** to try it. Ask for the tests it ran and what it skipped. Then [review the pull requests](review.md). To hand both tasks to one coordinator next time, [set up an assistant](assistant.md).
 

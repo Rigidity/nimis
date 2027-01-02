@@ -1,6 +1,6 @@
 // Images on the dashboard by file path: any turn, earlier ones again, and what an update keeps.
 import { mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { expect, it, vi } from "vitest";
 import { forkPoints } from "@shared/forks";
@@ -9,7 +9,8 @@ import { holdNextTurn, makeBackend, makeProject, waitFor } from "../test/helpers
 import { setup as linkedPair } from "../test/pairedDesktops";
 import { feedSdk } from "../test/sdkEvents";
 import { createHandlers } from "./api";
-import { PRIVATE_OWNER, UNKNOWN_OWNER } from "./fileOwners";
+import { UNKNOWN_OWNER } from "./fileOwners";
+import { ImageFiles } from "./images";
 import { MAX_PREVIEW_IMAGE } from "./localLink";
 import { nimisMcp, type NimisToolName } from "./mcp";
 import { pathsFor } from "./questionImages";
@@ -117,6 +118,13 @@ it("keeps, replaces and removes images on an update, each with its own choice", 
   expect(t.shown(itemId)).toEqual({ question: all.question, Navy: all.Blue, Green: all.Green });
   await update({ recommended: "Navy", options: [{ ...blue, label: "Green", renamedFrom: "Navy" }, { ...green, label: "Navy", renamedFrom: "Green" }] });
   expect(t.shown(itemId)).toEqual({ question: all.question, Green: all.Blue, Navy: all.Green });
+  // Each taking the next one's label, again twice over.
+  const [one, two] = [{ ...blue, label: "Navy", renamedFrom: "Green" }, { ...green, label: "Teal", renamedFrom: "Navy" }];
+  for (let i = 0; i < 2; i++) expect(await update({ recommended: "Navy", options: [one, two] })).not.toHaveProperty("warning");
+  expect(t.shown(itemId)).toEqual({ question: all.question, Navy: all.Blue, Teal: all.Green });
+  // Renamed without saying so, but with its image given again: nothing was lost.
+  expect(await update({ recommended: "Navy", options: [{ ...blue, label: "Navy" }, { ...green, label: "Moss", image: image("green") }] })).not.toHaveProperty("warning");
+  await update({ recommended: "Navy", options: [{ ...blue, label: "Green", renamedFrom: "Navy" }, { ...green, label: "Navy", renamedFrom: "Moss" }] });
   // One replaced, one removed, and the question's kept.
   await update({ recommended: "Navy", options: [{ ...blue, label: "Green", image: image("new") }, { ...green, label: "Navy", image: null }] });
   expect(t.shown(itemId)).toEqual({ question: all.question, Green: url("new") });
@@ -161,6 +169,10 @@ it("goes by how things stand once files are read", async () => {
   const reading = t.backend.questionImages.pick(t.id, [image, { source: "tool", number: 1, alt: "B" }]).then(() => order.push("read"));
   expect(order).toEqual(["number"]);
   await reading;
+  // A later update with no files to read doesn't overtake one that has them.
+  const made = await t.call("share_outcome", { ...result, image });
+  await Promise.all([t.call("share_outcome", { ...result, text: "First.", image: { path: t.file("slow.png", Buffer.concat([PNG, Buffer.alloc(4 * 1024 ** 2)])), alt: "A" } }), t.call("share_outcome", { ...result, text: "Second." })]);
+  expect(t.store.dashboard.get(made.itemId)!.body).toMatchObject({ text: "Second." });
   expect((await t.call("share_outcome", { ...result, image: { ...image, alt: "See ghp_abcdefghij0123456789" } })).error).toMatch(/secret|token|password|credential/i);
 });
 
@@ -169,7 +181,11 @@ it("keeps a question's image through an update after its file is lost, and says 
   const { itemId } = await t.call("ask_user", { ...ask, image: { path: t.file("a"), alt: "A" } });
   rmSync(join(t.dir, "images", t.id), { recursive: true });
   expect((await t.call("ask_user", { ...ask, itemId, why: "It reads best." })).images).toEqual({ question: "unavailable", options: ["none", "none"] });
-  expect((await t.call("ask_user", { ...ask, itemId, image: { path: join(t.dir, "a"), alt: "A" } })).images.question).toBe("saved");
+  // Asking the same again, or updating it, saves it anew.
+  const again = { ...ask, image: { path: join(t.dir, "a"), alt: "A" } };
+  expect(await t.call("ask_user", again)).toMatchObject({ itemId, images: { question: "saved" } });
+  rmSync(join(t.dir, "images", t.id), { recursive: true });
+  expect((await t.call("ask_user", { ...again, itemId })).images.question).toBe("saved");
 });
 
 it("lists a thread's earlier images to use again, leaving out those that are gone", async () => {
@@ -219,27 +235,39 @@ it("lets a fork use the images of the conversation it continues, and outlive its
   const large = Buffer.concat([png("large"), Buffer.alloc(6 * 1024 ** 2)]);
   const parent = await t.start({ workspace: "worktree", attachments: [["first.png", png("first")], ["large.png", large]].map(([name, data]) => ({ kind: "upload" as const, name: name as string, mediaType: "image/png", data: (data as Buffer).toString("base64") })) });
   await waitFor(() => forkPoints(t.backend.getEvents(parent)).every((p) => t.store.turnCommit(parent, p.resultSeq) !== null), "the turn's commit");
-  const [{ seq }] = forkPoints(t.backend.getEvents(parent));
+  const shown = await caller(t, parent)("share_outcome", { ...result, image: { path: t.file("shown"), alt: "Shown" } });
+  t.store.appendEvent(parent, { kind: "tool-results", results: [{ toolId: "early", text: "", isError: false, images: [{ mediaType: "image/png", data: png("early").toString("base64") }] }] });
+  t.backend.sendUserMessage(parent, "again");
+  await waitFor(() => forkPoints(t.backend.getEvents(parent)).length === 2 && t.statusOf(parent) === "idle", "another turn");
+  await waitFor(() => forkPoints(t.backend.getEvents(parent)).every((p) => t.store.turnCommit(parent, p.resultSeq) !== null), "its commit");
+  const { seq } = forkPoints(t.backend.getEvents(parent)).at(-1)!;
   t.store.appendEvent(parent, { kind: "tool-results", results: [{ toolId: "later", text: "", isError: false, images: [{ mediaType: "image/png", data: png("later").toString("base64") }] }] });
   const fork = await t.start({ workspace: "worktree", fork: { threadId: parent, seq } });
   const call = caller(t, fork);
-  const { images, note } = await call("current_thread", { images: 20 });
   // Nothing from after the fork.
-  expect(images).toMatchObject([{ name: "large.png", from: "attachment" }, { name: "first.png", from: "attachment" }]);
+  await caller(t, parent)("share_outcome", { ...result, title: "Later", image: { path: t.file("after"), alt: "After" } });
+  const { images, note } = await call("current_thread", { images: 20 });
+  expect(images).toMatchObject([{ name: "Tool result", from: "tool" }, { name: "Shown", from: "dashboard" }, { name: "large.png", from: "attachment" }, { name: "first.png", from: "attachment" }]);
   expect(note).toBeUndefined();
-  const { itemId } = await call("ask_user", { ...ask, image: { path: images[1].path, alt: "First" } });
+  expect(shown.image).toBe("saved");
+  const { itemId } = await call("ask_user", { ...ask, image: { path: images[3].path, alt: "First" } });
   await t.backend.deleteThread(parent, true);
   expect(t.shown(itemId)).toEqual({ question: url("first") });
-  expect(await call("current_thread", { images: 20 })).toMatchObject({ images: [{ name: "First", from: "dashboard" }, { name: "large.png", from: "attachment" }], note: expect.stringContaining("source was deleted") });
+  expect(await call("current_thread", { images: 20 })).toMatchObject({ images: [{ name: "First", from: "dashboard" }, { name: "large.png", from: "attachment" }], note: expect.stringContaining("was deleted") });
 });
 
 it("keeps a question's images when its assistant is reset", async () => {
   const t = await setup();
   const assistant = await t.backend.createAssistant({ permissionMode: "auto" });
   const { itemId } = await caller(t, assistant.id)("ask_user", { ...ask, image: { path: t.file("a"), alt: "A" } });
+  const [{ file }] = t.store.dashboard.get(itemId)!.images!;
+  const files = new ImageFiles(join(t.dir, "images"));
+  files.saveOrigin(assistant.id, file, ["other"]);
   await t.backend.manageAssistant(assistant.id, "disable");
   await t.backend.manageAssistant(assistant.id, "reset");
-  expect(t.store.dashboard.get(itemId)!.threadId).toBe(t.store.getAssistantThread()!.id);
+  const next = t.store.getAssistantThread()!.id;
+  expect(t.store.dashboard.get(itemId)!.threadId).toBe(next);
+  expect(files.origin(next, file)).toEqual(["other"]);
   expect(t.shown(itemId)).toEqual({ question: url("a") });
 });
 
@@ -264,8 +292,6 @@ it("shows linked computers a question's images, except one from a hidden thread'
   };
   const images = await linked();
   expect(images.map((i) => i.alt)).toEqual(["Open", "Plan"]);
-  // Where they were copied from stays here.
-  expect(JSON.stringify(images)).not.toContain("from");
   const { device, trustId, directory } = x.state();
   const { value } = await x.ui({ op: "thread", device: device!, trustId: trustId!, grant: directory!.grant, request: { kind: "fetch", id, call: "toolImage", args: [images[1].file] } });
   expect(value).toBe(url("secret"));
@@ -291,21 +317,28 @@ it("shows linked computers a question's images, except one from a hidden thread'
     const shared = await caller(b, from)("share_outcome", { ...result, title: `Result ${n}`, image: { path, alt: "Plan" } });
     expect(await linked(shared.itemId), String(n)).toEqual([withheld(null)]);
   }
+  // Nor does writing the copy in a reply, or counting it among what a tool returned.
+  const preview = (path: string) => x.ui({ op: "thread", device: device!, trustId: trustId!, grant: x.state().directory!.grant, request: { kind: "fetch", id, call: "previewLocalImage", args: [path] } });
+  for (const path of [secret, copy]) await expect(preview(path), path).rejects.toThrow("isn't shared with linked computers");
+  expect(await preview(open)).toMatchObject({ value: url("open") });
+  vi.spyOn(b.backend, "numberedImage").mockReturnValue({ file: basename(copy), data: undefined });
+  const numbered = await call("share_outcome", { ...result, title: "Numbered", image: { source: "tool", number: 1, alt: "Plan" } });
+  expect(await linked(numbered.itemId)).toEqual([withheld(null)]);
+  // One the thread has from a file of its own isn't anyone else's.
+  writeFileSync(secret, png("open"));
+  const own = await call("share_outcome", { ...result, title: "Own", image: { path: secret, alt: "Plan" } });
+  expect((await linked(own.itemId)).map((i) => i.alt)).toEqual(["Plan"]);
 });
 
-it("never shows linked computers an image from a worktree nobody has, or a private thread's once it's gone", async () => {
+it("treats a worktree nobody has, or a note that can't be read, as a hidden thread's while there is one", async () => {
   const { b } = await linkedPair();
-  const view = b.backend.desktopView;
-  const { id: gone } = await b.backend.createThread({ projectId: NO_PROJECT, workspace: "local", prompt: "hello" });
   const { id } = await b.backend.createThread({ projectId: b.project.id, workspace: "local", prompt: "hello" });
-  await waitFor(() => b.statusOf(id) === "idle" && b.statusOf(gone) === "idle", "idle");
-  const path = join(b.backend.getThread(gone)!.cwd, "plan.png");
-  writeFileSync(path, PNG);
-  const local = vi.spyOn(b.store, "isLocalOnly").mockImplementation((thread) => thread === gone);
-  const shared = await caller(b, id)("share_outcome", { ...result, image: { path, alt: "Plan" } });
-  local.mockRestore();
-  expect(b.store.dashboard.get(shared.itemId)!.images).toMatchObject([{ from: [PRIVATE_OWNER] }]);
-  expect([view.hidesOwner(UNKNOWN_OWNER), view.hidesOwner(PRIVATE_OWNER)]).toEqual([false, true]);
-  b.store.updateThread((await b.backend.createThread({ projectId: b.project.id, workspace: "local", prompt: "hello" })).id, { hideFromComputers: true });
-  expect(view.hidesOwner(UNKNOWN_OWNER)).toBe(true);
+  await waitFor(() => b.statusOf(id) === "idle", "idle");
+  const image = { file: `${"a".repeat(64)}.png`, alt: "A", option: null };
+  mkdirSync(join(b.dir, "images", id), { recursive: true });
+  writeFileSync(join(b.dir, "images", id, `${image.file}.from`), "[");
+  const view = () => [b.backend.desktopView.hidesOwner(UNKNOWN_OWNER), b.backend.questionImages.withheld(id, image)];
+  expect(view()).toEqual([false, false]);
+  b.store.updateThread(id, { hideFromComputers: true });
+  expect(view()).toEqual([true, true]);
 });

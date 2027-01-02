@@ -3,16 +3,14 @@ import type { Backend } from "./backend";
 import type { Store } from "./db";
 import { withinFolder } from "./insideFolder";
 
-const ID = /[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}/gi;
+/** A thread's id, wherever it's named. */
+export const ID = /[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}/gi;
 
 /** A worktree no thread has now, which may have been a hidden one's. */
 export const UNKNOWN_OWNER = "unknown";
-/** A withheld private thread. Kept in place of its id, which nothing remembers once it's deleted. */
-export const PRIVATE_OWNER = "private";
-
 /**
- * The threads a file belongs to: those with a folder around it that only they work in, and any its path names, as
- * what Nimis keeps for a thread does. UNKNOWN_OWNER stands for a worktree no thread has now, which may have been a
+ * The threads a file belongs to: those with a folder around it that only they work in, any its path names, as what Nimis
+ * keeps for a thread does, and those an image it keeps was copied from. UNKNOWN_OWNER stands for a worktree no thread has now, which may have been a
  * deleted one's. `asking` is the thread it's read for, whose folder others can share. Takes any spelling of a path.
  */
 export function fileOwners(backend: Backend, store: Store, path: string, asking: string): string[] {
@@ -33,5 +31,5 @@ export function fileOwners(backend: Backend, store: Store, path: string, asking:
     return !!folder && (!!t.worktreePath || !shared.includes(real(folder))) && withinFolder(file, real(folder));
   });
   const left = !around.some((t) => t.worktreePath) && withinFolder(file, real(backend.getSettings().worktreesDir));
-  return [...new Set([...around.map((t) => t.id), ...(file.match(ID) ?? []).map((id) => id.toLowerCase()), ...(left ? [UNKNOWN_OWNER] : [])])];
+  return [...new Set([...around.map((t) => t.id), ...(file.match(ID) ?? []).map((id) => id.toLowerCase()), ...backend.questionImages.originOf(file), ...(left ? [UNKNOWN_OWNER] : [])])];
 }

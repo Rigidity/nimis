@@ -18,6 +18,7 @@ it("shows a result's image in its details, except where Things to try has it on 
     expect(draw({ item: { ...item, images: undefined } })).not.toContain("<img");
     url.mockReturnValue(null);
     expect(draw()).toContain("Image unavailable. The blue toolbar");
+    expect(draw({ preview: true })).toContain("Image unavailable. The blue toolbar");
   } finally {
     url.mockRestore();
   }

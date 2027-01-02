@@ -7446,7 +7446,7 @@ export class Backend {
   }
 
   /** Whether a thread this one descends from by forking was deleted, so handoffHistory can't quote it. */
-  private forkSourceMissing(thread: Thread): boolean {
+  forkSourceMissing(thread: Thread): boolean {
     for (let fork = thread.forkedFrom; fork;) {
       const source = this.store.getThread(fork.threadId);
       if (!source) return true;

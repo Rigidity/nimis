@@ -204,8 +204,6 @@ export interface QuestionImage {
   file: string;
   alt: string;
   option: string | null;
-  /** Whose files it was copied from, besides its own thread's (see fileOwners.ts). Linked computers are never sent this. */
-  from?: string[];
 }
 
 export interface DashboardItem<B extends DashboardBody = DashboardBody> {
