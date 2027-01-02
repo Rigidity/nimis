@@ -78,7 +78,12 @@ export class DashboardReviews {
       if (!linked || pr.threadId!=="external") return this.line(pr,threadId,prs,items);
       identity(pr.ref);
       const [,head]=JSON.parse(pr.revision);
-      return pr.ref + (oid.test(head) ? " at "+head.slice(0,12) : ", commit unknown, so don't merge it") + " · worked on another computer";
+      return [
+        pr.ref + (oid.test(head) ? " at " + head.slice(0, 12) : ", commit unknown, so don't merge it"),
+        "worked on another computer",
+        pr.notReady && "not marked ready or blocked",
+        pr.question && "a question about it is still open on their dashboard",
+      ].filter(Boolean).join(" · ");
     });
     const open = "stack" in target && prs.find(p => p.ref === prIdentity(viewing ?? ""));
     // @prompt What a reply about a PR quotes

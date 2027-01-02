@@ -108,8 +108,8 @@ it("sends a reply at once, and asks once more only if the PR changed while it wa
   await vi.waitFor(() => expect(field({ target: target("two") })).toContain("It may not have been sent."));
   expect(api.dashboardReply.mock.calls).toEqual([
     ["t1", { target: target("one"), text: "Why this way?" }],
-    ["t1", { target: target("two"), text: "Ship it" }],
-    ["t1", { target: target("two"), text: "Ship it" }],
+    ["t1", { target: target("two"), text: "Ship it", written: true }],
+    ["t1", { target: target("two"), text: "Ship it", written: true }],
   ]);
 });
 

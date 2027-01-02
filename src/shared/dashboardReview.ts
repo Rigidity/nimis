@@ -9,6 +9,10 @@ export interface ReviewTarget {
   revision: string;
   afterEdit?: string;
   mark?: number;
+  markId?: string;
+  /** Sanitized warnings about members handled on a different computer. */
+  notReady?: boolean;
+  question?: boolean;
 }
 
 export function reviewTarget(threadId: string, link: ThreadLink, afterEdit?: string): ReviewTarget {
@@ -22,6 +26,8 @@ export function reviewTarget(threadId: string, link: ThreadLink, afterEdit?: str
 export type ReplyTarget = ReviewTarget | { stack: ReviewTarget[] } | { outcome: string; revision: number } | { suggestion: string; revision: number } | { version: string; report?: number; conflict?: ReviewTarget };
 
 export interface ReplyInput {
+  /** A written instruction can address a blocker. It is quoted for the worker. */
+  written?: true;
   target: ReplyTarget;
   /** The user's words. Empty with `choice`. */
   text: string;

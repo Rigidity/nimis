@@ -870,3 +870,47 @@ it("checks the upper revision on a relayed phone request and sends once to the l
   expect(b.backend.getDashboard().actions).toMatchObject([{ threadId: first.id, ship: true }]);
   expect(a.backend.getDashboard().actions).toEqual([]);
 });
+
+it("quotes external blockers without copying private explanations to the receiving thread", async () => {
+  const { a, b, x, y, hold } = await setup();
+  hold.a = false;
+  createHandlers(b.backend, { openPath: async () => {}, launch: async () => {} } as never);
+  const first = await worker(b, 12, null, "a".repeat(40));
+  const top = await worker(a, 13, 12, "b".repeat(40));
+  await top.mark("private review explanation");
+  a.store.dashboard.add({ ...a.backend.dashboard.about(a.thread(top.id)!), pr: "acme/app#13",
+    body: { kind: "question", question: "Private question?", decided: null } as never }, Date.now());
+  await y.poll();
+  await x.poll();
+  const id = "paired/" + x.state().trustId + "/" + first.id;
+  const stack = [reviewTarget(id, b.thread(first.id)!.links[0]), reviewTarget(top.id, a.thread(top.id)!.links[0])];
+  await x.ui({ op: "review", id, input: { target: { stack }, text: "Ship both once CI passes" } });
+  const event = JSON.stringify(b.backend.getEvents(first.id).findLast(e => e.event.kind === "user"));
+  expect(event).toContain("not marked ready or blocked");
+  expect(event).toContain("a question about it is still open");
+  expect(event).not.toMatch(/private review explanation|Private question|\bundefined\b/);
+});
+
+it("refuses a replaced mark even when its revision and the reviewed commit match", async () => {
+  const { b, x } = await setup();
+  const first = await worker(b, 12, null, "a".repeat(40));
+  await x.poll();
+  const id = "paired/" + x.state().trustId + "/" + first.id;
+  const target = { ...reviewTarget(id, b.thread(first.id)!.links[0]), mark: first.item.revision, markId: first.item.id };
+  b.backend.dashboard.dismiss(first.item.id);
+  const replacement = await first.mark();
+  expect(replacement.id).not.toBe(first.item.id);
+  expect(replacement.revision).toBe(first.item.revision);
+  await expect(x.ui({ op: "review", id, input: { target, text: "Ship it" } })).rejects.toThrow(/changed/);
+  expect(b.backend.getDashboard().actions).toEqual([]);
+});
+
+it("preserves a written local instruction with an unknown head while another dashboard is connected", async () => {
+  const { a, x, hold } = await setup();
+  hold.a = false;
+  const first = await worker(a);
+  await x.poll();
+  const target = reviewTarget(first.id, a.thread(first.id)!.links[0]);
+  expect(await x.dashboardReply(first.id, { target, text: "Ship it", written: true })).toBe("sent");
+  expect(JSON.stringify(a.backend.getEvents(first.id).findLast(e => e.event.kind === "user"))).toContain("commit unknown");
+});

@@ -1,7 +1,7 @@
 import { useState, useSyncExternalStore } from "react";
 import { toast } from "sonner";
 import { DASHBOARD_LIMITS } from "@shared/dashboard";
-import type { ReplyInput, ReplyTarget } from "@shared/dashboardReview";
+import { dashboardAction, type ReplyInput, type ReplyTarget } from "@shared/dashboardReview";
 import type { Thread } from "@shared/types";
 import { Button } from "@/components/ui/button";
 import { AlreadyShown, errorText, UNREACHABLE } from "../errors";
@@ -87,7 +87,9 @@ export function Reply({ thread, target, choices, viewing, placeholder, paired, m
     setBusy(true);
     setStatus(undefined);
     try {
-      const result = paired ? await paired.send(words.text) : await submit(thread.id, { target, ...words, ...(viewing && { viewing }) });
+      const input = { target, ...words, ...(viewing && { viewing }) };
+      const result = paired ? await paired.send(words.text) : await submit(thread.id,
+        dashboardAction(thread.id, input).ship ? { ...input, written: true } : input);
       if (!result) return;
       const sent = result === "sent" ? "Sent" : result === "queued" ? "Added to the agent’s queue" : "Added to the agent’s queue, which is paused until you resume it in the thread";
       toast.success(`${sent}.`);

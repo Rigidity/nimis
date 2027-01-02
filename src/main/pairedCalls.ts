@@ -42,8 +42,9 @@ const kept = z.union([
 ]);
 
 /** Each call's arguments, without the thread it's about. */
-const review = z.strictObject({ threadId: word, ref: word, revision: text, afterEdit: word.optional(), mark: count.optional() });
+const review = z.strictObject({ threadId: word, ref: word, revision: text, afterEdit: word.optional(), mark: count.optional(), markId: word.optional(), notReady: z.boolean().optional(), question: z.boolean().optional() });
 const reply = z.strictObject({
+  written: z.literal(true).optional(),
   text,
   choice: text.optional(),
   viewing: word.optional(),
@@ -242,7 +243,7 @@ export class PairedCalls {
           "stack" in target ? target.stack : [target],
           view.threads(this.b.pollThreads()),
           this.b.getDashboard(),
-          dashboardAction(id, input).ship,
+          !input.written && dashboardAction(id, input).ship,
         );
         return this.b.dashboardReply(id, input, true);
       }

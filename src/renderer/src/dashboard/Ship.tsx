@@ -1,3 +1,4 @@
+import { pairedRef } from "../pairedId";
 import { machineOf } from "../pairedApi";
 import { useId, useState } from "react";
 import { toast } from "sonner";
@@ -32,7 +33,10 @@ export function shipAction(prs: ReviewPr[], questions: readonly QuestionItem[], 
   const linked = prs.some(p => machineOf(p.thread.id));
   if (linked && prs.some((p,i)=>i && p.basedOn!==prIdentity(prs[i-1].link.ref)))
     return <span className="mr-2 text-xs text-warning">Check stack order</span>;
-  const targets = prs.map(p => ({...reviewTarget(p.thread.id, p.link, p.afterEdit),...(linked && p.note && {mark:p.note.revision})}));
+  const targets = prs.map(p => ({
+    ...reviewTarget(p.thread.id, p.link, p.afterEdit),
+    ...(linked && p.note && { mark: p.note.revision, markId: pairedRef(p.note.id)?.part ?? p.note.id }),
+  }));
   const target = prs.length === 1 ? targets[0] : { stack: targets };
   return <Ship conflicts={conflicts} prs={prs} target={target} viewing={prs.length > 1 ? viewing : undefined} />;
 }

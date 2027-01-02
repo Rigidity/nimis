@@ -8,7 +8,7 @@ import { isOrdinary } from "@shared/privacy";
 import { prIdentity, STALE_DECISION } from "@shared/workDecision";
 import { createHash, randomBytes, randomUUID, createHmac, timingSafeEqual } from "node:crypto";
 import { parseWatchLine } from "@shared/watchUpdate";
-import { prBlocker } from "@shared/dashboard";
+import { prBlocker, isQuestion, notesByPr, marksReady } from "@shared/dashboard";
 import { readyStack } from "./linkedReady";
 import { desktopName, LINKED_ANSWER_UNCONFIRMED, PAIRED_TEXT_MAX, PAIRED_TURN_NEWS, type DesktopDirectory, type ThreadAccess } from "@shared/desktop";
 import { changedQuestion, linkedAnswer, linkedQuestions, LINKED_CLIENT } from "./linkedQuestions";
@@ -982,7 +982,7 @@ export class Desktops {
   }
   /** The phone's directory can lag behind this host, especially across a reconnect. */
   dashboardReply(id: string, input: ReplyInput) {
-    if (dashboardAction(id, input).ship && [...this.peers.values()].some(p => p.online && p.directory?.control && p.directory.dashboard))
+    if (!input.written && dashboardAction(id, input).ship && [...this.peers.values()].some(p => p.online && p.directory?.control && p.directory.dashboard))
       return this.review(id, input).then(result => {
         if (!result.sent) throw Error("Check the receiving thread before trying again.");
         return result.sent;
@@ -1007,7 +1007,7 @@ export class Desktops {
       return p;
     });
     const received = Date.now();
-    const ship = dashboardAction(id, input).ship;
+    const ship = !input.written && dashboardAction(id, input).ship;
     await Promise.all(
       peers.map(async (p) => {
         if (p.refreshing) await p.refreshing;
@@ -1088,7 +1088,18 @@ export class Desktops {
       await applyInstructions();
       validate();
     }
-    const scoped = forOwner(p);
+    const scoped = forOwner(p).map((member, index) => {
+      if (member.threadId !== "external" || ship) return member;
+      const owner = owners[index];
+      const id = owner ? prs[index].threadId.split("/")[2] : prs[index].threadId;
+      const directory = owner?.directory;
+      const items = directory?.dashboard?.snapshot.items ?? this.backend.getDashboard().items;
+      const mark = notesByPr(items).get(member.ref);
+      const workers = openReviews(directory?.threads ?? this.backend.pollThreads()).get(member.ref);
+      const notReady = !workers || !mark || mark.threadId !== id || !marksReady(mark.body, latestLink(workers));
+      const question = items.some(i => isQuestion(i) && !i.body.decided && (i.pr ? prIdentity(i.pr) === member.ref : i.threadId === id));
+      return { ...member, notReady, question };
+    });
     const message = { ...input, target: "stack" in target ? { stack: scoped } : scoped[0] };
     const delivered = async (sent: ReplySent): Promise<DesktopResponse> => {
       if (instruction === "resume") {

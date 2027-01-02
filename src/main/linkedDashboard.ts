@@ -110,6 +110,7 @@ export function validateReview(prs: ReviewTarget[], threads: Thread[], snapshot:
       ship &&
       (!mark ||
         (p.mark !== undefined && p.mark !== mark.revision) ||
+        (p.markId !== undefined && p.markId !== mark.id) ||
         mark.threadId !== p.threadId ||
         !marksReady(mark.body, link) ||
         link.pr?.below === undefined ||
