@@ -48,7 +48,9 @@ async function setup() {
   const shown = (itemId: string) => Object.fromEntries((t.store.dashboard.get(itemId)!.images ?? []).map(({ file: name, option }) =>
     [option ?? "question", t.backend.toolImage(t.store.dashboard.get(itemId)!.threadId!, name)]));
   const id = await start();
-  return { ...t, id, start, file, shown, call: caller(t, id) };
+  // Without what else can change meanwhile, such as the thread's title.
+  const cards = () => t.store.dashboard.open().map(({ id, revision, body, images }) => ({ id, revision, body, images }));
+  return { ...t, id, start, file, shown, cards, call: caller(t, id) };
 }
 
 const toolResult = (data: Buffer, toolId = "shot", agent: string | null = null) => ({ type: "user", parent_tool_use_id: agent, message: { role: "user", content: [
@@ -90,7 +92,7 @@ it("reads a path however it's written, and says why one can't be used without ch
   for (const same of [path.replaceAll(" ", "%20"), pathToFileURL(path).href, join(t.dir, "x", "..").concat("/./a b.png")]) expect(await given({ path: same }), same).toMatchObject({ itemId });
   writeFileSync(join(t.backend.getThread(t.id)!.cwd, "here.png"), png("here"));
   expect(t.shown((await t.call("ask_user", { ...ask, question: "Here?", image: { path: "here.png", alt: "A" } })).itemId)).toEqual({ question: url("here") });
-  const before = t.store.dashboard.open();
+  const before = t.cards();
   const big = t.file("big.png", Buffer.concat([PNG, Buffer.alloc(MAX_PREVIEW_IMAGE)]));
   mkdirSync(join(t.dir, "folder.png"));
   for (const [input, why] of [
@@ -100,15 +102,15 @@ it("reads a path however it's written, and says why one can't be used without ch
   ] as const) expect((await given(input)).error, JSON.stringify(input)).toMatch(why);
   const option = await t.call("ask_user", { ...ask, options: [ask.options[0], { ...ask.options[1], image: { path: join(t.dir, "gone.png"), alt: "A" } }] });
   expect(option.error).toMatch(/^Image for "Green": .*Nothing was changed\.$/);
-  expect(t.store.dashboard.open()).toEqual(before);
+  expect(t.cards()).toEqual(before);
   expect(pathsFor("~/a.png")[0]).toMatch(/^\/.*\/a\.png$/);
   expect(pathsFor("a\0.png", "/tmp")).toEqual([]);
   // One file whoever follows it, a link or not.
   expect(pathsFor("/a/link/../b%20c.png")).toEqual(["/a/b%20c.png", "/a/b c.png"]);
   // Stopped while it read: nothing shows for a turn that's over.
-  const stop = new AbortController();
-  vi.spyOn(t.runners[0], "readFile").mockImplementation(async () => (stop.abort(), png("a").toString("base64")));
   for (const [name, input] of [["ask_user", { ...ask, question: "Late?" }], ["share_outcome", result]] as const) {
+    const stop = new AbortController();
+    vi.spyOn(t.runners[0], "readFile").mockImplementation(async () => (stop.abort(), png("a").toString("base64")));
     const late = await nimisMcp(t.backend, t.id).call(name, { ...input, image: { path, alt: "A" } }, { signal: stop.signal });
     expect(late.isError, name).toBe(true);
   }
@@ -128,7 +130,7 @@ it("takes a file only if the agent's session says it may read it, but always wha
   const attached = t.file("attached.png", Buffer.concat([png("attached"), Buffer.alloc(6 * 1024 ** 2)]));
   t.backend.sendUserMessage(t.id, "Look", ["small", "large"].map((name) => ({ kind: "upload", name: `${name}.png`, mediaType: "image/png", data: (name === "small" ? png(name) : readFileSync(attached)).toString("base64") })));
   await waitFor(() => t.statusOf(t.id) === "idle", "the turn");
-  const before = t.store.dashboard.open();
+  const before = t.cards();
 
   const runner = t.runners[0];
   const read = vi.spyOn(runner, "readFile").mockResolvedValue(null);
@@ -140,7 +142,7 @@ it("takes a file only if the agent's session says it may read it, but always wha
   expect((await give(join(t.dir, "gone.png"), { itemId })).error).toMatch(/missing/);
   read.mockRejectedValue(new Error("The session ended"));
   expect((await give(path, { itemId })).error).toMatch(/can't confirm/);
-  expect(t.store.dashboard.open()).toEqual(before);
+  expect(t.cards()).toEqual(before);
 
   read.mockClear();
   const { images } = await t.call("current_thread", { images: 9 });
@@ -287,6 +289,11 @@ it("keeps a question's image through an update after its file is lost, and says 
   expect(await t.call("ask_user", again)).toMatchObject({ itemId, images: { question: "saved" } });
   rmSync(join(t.dir, "images", t.id), { recursive: true });
   expect((await t.call("ask_user", { ...again, itemId })).images.question).toBe("saved");
+  // A result says the same of its own.
+  await t.call("share_outcome", { ...result, image: again.image });
+  rmSync(join(t.dir, "images", t.id), { recursive: true });
+  expect((await t.call("share_outcome", { ...result, text: "Blue." })).image).toBe("unavailable");
+  expect((await t.call("list_dashboard", {})).items.find((i: { title?: string }) => i.title === result.title).image).toBe("unavailable");
 });
 
 it("lists a thread's earlier images to use again, leaving out those that are gone", async () => {
@@ -308,6 +315,9 @@ it("lists a thread's earlier images to use again, leaving out those that are gon
   const viewed = t.file("viewed.png");
   t.store.appendEvent(t.id, { kind: "reply", blocks: [{ type: "tool", id: "view", name: "Read", input: { file_path: viewed } }, { type: "tool", id: "view2", name: "Read", input: { file_path: join(t.dir, "deleted.png") } }] });
   t.store.appendEvent(t.id, { kind: "tool-results", results: ["view", "view2"].map((toolId) => ({ toolId, text: "Viewed the image.", isError: false })) });
+  // One it couldn't open, and one it read as text.
+  t.store.appendEvent(t.id, { kind: "reply", blocks: ["failed", "text"].map((id) => ({ type: "tool", id, name: "Read", input: { file_path: viewed } })) });
+  t.store.appendEvent(t.id, { kind: "tool-results", results: [{ toolId: "failed", text: "Viewed the image.", isError: true }, { toolId: "text", text: "1 note", isError: false }] });
 
   // A conversation brought in from elsewhere.
   const imported = new ImageFiles(join(t.dir, "images")).save(t.id, "image/png", png("imported").toString("base64"))!;
@@ -324,6 +334,10 @@ it("lists a thread's earlier images to use again, leaving out those that are gon
   expect(latest.missing).toBe(1);
   expect((await t.call("current_thread", { images: 1 })).images).toHaveLength(1);
   expect(await t.call("current_thread", {})).not.toHaveProperty("images");
+  // Nimis has no copy of the one Codex looked at, so it's checked again.
+  const refused = vi.spyOn(t.runners[0], "readFile").mockResolvedValue(null);
+  expect((await t.call("ask_user", { ...ask, image: { path: viewed, alt: "Viewed" } })).error).toMatch(/can't confirm/);
+  refused.mockRestore();
   const chart = images.find((i: { name: string }) => i.name === "chart.png");
   const { itemId } = await t.call("ask_user", { ...ask, image: { path: chart.path, alt: "The chart" } });
   expect(t.shown(itemId)).toEqual({ question: url("chart") });

@@ -1,7 +1,9 @@
 // Reads a file for a Claude Code session only if its agent could read it now. Claude Code itself decides, by the same
 // rules as its Read tool. What it can't tell counts as no.
 
-import type { Options, Query } from "@anthropic-ai/claude-agent-sdk";
+import { existsSync, readFileSync } from "node:fs";
+import { join } from "node:path";
+import type { Options, Query, SDKControlListPermissionRulesResponse } from "@anthropic-ai/claude-agent-sdk";
 import { mayCover } from "../mayCover";
 
 interface Hook {
@@ -12,51 +14,75 @@ interface Hook {
   runsInBackground?: boolean;
 }
 
-interface Rule {
-  behavior: string;
-  source: string;
-  /** Such as "Read" for the whole tool, or "Read(./a/**)". */
-  rule: string;
+/** What a session last said of itself. Null is what it hasn't said yet. */
+export interface SaidOfItself {
+  mode: string | null;
+  plugins: { path: string }[] | null;
 }
 
 /** What the SDK's Query has but its type leaves out. */
 interface Session extends Pick<Query, "readFile"> {
   getHooksListing(): Promise<{ hooks: Hook[] }>;
-  listPermissionRules(): Promise<{ state: { rules: Rule[] } }>;
+  listPermissionRules(): Promise<SDKControlListPermissionRulesResponse>;
   getSettings(): Promise<{ applied?: { outsideFileToolReadsBlocked?: boolean } }>;
 }
 
-/** Less than the backend waits, so a helper that hangs doesn't outlast the question. */
+/** How long a helper gets to start and answer. */
 const HELPER_MS = 12_000;
 
 /** Whether a hook could stop a Read. Only running it would tell, so any that can counts. */
 const guardsRead = ({ event, matcher, disabled, runsInBackground }: Hook) =>
   event === "PreToolUse" && !disabled && !runsInBackground && mayCover(matcher, ["Read"]);
 
-/** Whether a rule limits Read in a way readFile leaves out: it goes only by rules about paths, and a helper only by those in settings. */
-function limitsRead({ behavior, source, rule }: Rule): boolean {
-  const [, tool, about] = /^([^(]*)(\(.*)?$/s.exec(rule)!;
-  const named = new RegExp(`^${tool!.split("*").map((part) => part.replace(/[^\w]/g, "\\$&")).join(".*")}$`).test("Read");
-  return behavior !== "allow" && named && (!about || !source.endsWith("Settings"));
+/** Whether a plugin has hooks written as code, which can stop any tool and which the hooks listing leaves out. Claude Code's own don't count. */
+function hasHooksModule({ path }: { path: string }): boolean {
+  if (path === "builtin") return false;
+  const text = (file: string) => (existsSync(join(path, file)) ? readFileSync(join(path, file), "utf8") : "");
+  try {
+    const manifest = text(".claude-plugin/plugin.json");
+    const { hooks } = JSON.parse(manifest || "{}") as { hooks?: unknown };
+    const files = ["hooks/hooks.json", ...[hooks].flat().filter((file) => typeof file === "string")];
+    return [manifest, ...files.map(text)].some((found) => found.includes('"modules"'));
+  } catch {
+    return true;
+  }
 }
 
-/** The start of the file as base64, up to `maxBytes`, or null. `mode` is what the session last said it's in, and `whole` starts a helper (see wholeDisk). */
-export async function readAsClaude(q: Query, mode: () => string | null, path: string, maxBytes: number, whole: () => Query): Promise<string | null> {
+/** The rules that deny Read or ask first, each as one string. One about the whole tool has no path. */
+function readLimits({ state }: SDKControlListPermissionRulesResponse): { whole: boolean; rules: string[] } {
+  const limits = state.rules.flatMap(({ behavior, source, rule, notInEffect }) => {
+    const [, tool, about] = /^([^(]*)(\(.*)?$/s.exec(rule)!;
+    const named = new RegExp(`^${tool!.split("*").map((part) => part.replace(/[^\w]/g, "\\$&")).join(".*")}$`).test("Read");
+    return behavior !== "allow" && named && !notInEffect ? [{ whole: !about, text: `${behavior} ${source} ${rule}` }] : [];
+  });
+  return { whole: limits.some((l) => l.whole), rules: limits.map((l) => l.text) };
+}
+
+/** The start of the file as base64, up to `maxBytes`, or null. `whole` starts a helper in a folder (see wholeDisk). */
+export async function readAsClaude(q: Query, said: () => SaidOfItself, path: string, maxBytes: number, whole: (cwd: string) => Query): Promise<string | null> {
   const session = q as unknown as Session;
-  const [{ hooks }, { state }] = await Promise.all([session.getHooksListing(), session.listPermissionRules()]);
-  if (hooks.some(guardsRead) || state.rules.some(limitsRead)) return null;
+  const { plugins } = said();
+  if (!plugins || plugins.some(hasHooksModule)) return null;
+  const [{ hooks }, listed] = await Promise.all([session.getHooksListing(), session.listPermissionRules()]);
+  // readFile goes only by rules about paths.
+  const limits = readLimits(listed);
+  if (hooks.some(guardsRead) || limits.whole || listed.state.withheld) return null;
   const read = async (from: Pick<Query, "readFile">) => {
     const file = await from.readFile(path, { encoding: "base64", maxBytes });
     return file?.encoding === "base64" ? file.contents : null;
   };
   const data = await read(session);
+  const bypass = () => said().mode === "bypassPermissions";
   // Outside the session's folders it says no even in bypass, where Read goes anywhere that no rule or setting forbids.
-  if (data !== null || mode() !== "bypassPermissions" || (await session.getSettings()).applied?.outsideFileToolReadsBlocked !== false) return data;
-  const helper = whole();
+  if (data !== null || !bypass() || (await session.getSettings()).applied?.outsideFileToolReadsBlocked !== false) return data;
+  // The folder the session's rules go by, which its agent can change by entering a worktree.
+  const helper = whole(listed.state.originalCwd);
   const late = setTimeout(() => helper.close(), HELPER_MS);
   try {
+    const known = readLimits(await (helper as unknown as Session).listPermissionRules()).rules;
+    if (!limits.rules.every((rule) => known.includes(rule))) return null;
     const outside = await read(helper);
-    return mode() === "bypassPermissions" ? outside : null;
+    return bypass() ? outside : null;
   } finally {
     clearTimeout(late);
     helper.close();

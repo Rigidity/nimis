@@ -1907,7 +1907,7 @@ if (!path) throw new Error("The file is missing or can't be read. If it was temp
 [`src/main/questionImages.ts`](src/main/questionImages.ts)
 
 ~~~~ts
-if (data === null) throw new Error("Nimis can't confirm that you may read this file. Your permission rules, mode, sandbox or hooks may not allow it. If a rule forbids it, don't use it. Otherwise open it with your own tools first, then give the path of the copy current_thread with images lists, or source with number. If it lists this same path, Nimis has no copy, so don't use the image and say why.");
+if (data === null) throw new Error("Nimis can't confirm that you may read this file. Your permission rules, mode, sandbox or hooks may not allow it. If a rule forbids it, don't use it. Otherwise open it with your own tools first, then give the path of the copy current_thread with images lists, or source with number. If it lists this same path, Nimis saved no copy, so only source with number can work, in this turn. If that's refused too, don't use the image and say why.");
 ~~~~
 
 ### Images of a fork whose source is gone

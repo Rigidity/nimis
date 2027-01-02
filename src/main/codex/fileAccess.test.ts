@@ -73,7 +73,9 @@ it("keeps to what the turn's profile hides, by any name, where the most specific
 });
 
 it("goes by the mode of the turn that's running", async () => {
+  let turnsStarted = 0;
   const server = new FakeCodexServer({
+    "turn/start": () => ({ turn: { id: `turn-${++turnsStarted}`, status: "inProgress" } }),
     "configRequirements/read": () => ({ requirements: null }), "hooks/list": () => ({ data: [{ hooks: [], errors: [] }] }),
     "command/exec": (p) => run(p.command as string[]),
   });
@@ -95,6 +97,14 @@ it("goes by the mode of the turn that's running", async () => {
   await t.backend.setPermissionMode(auto.id, "plan");
   await t.backend.readAsAgent(auto.id, path, 9);
   expect(server.last("command/exec")!.sandboxPolicy).toMatchObject({ type: "workspaceWrite" });
+  // Once it's over, the mode chosen since counts.
+  const at = { threadId: "codex-thread", turnId: `turn-${turnsStarted}` };
+  server.notify("turn/started", { ...at, turn: { id: at.turnId } });
+  server.notify("item/started", { ...at, item: { type: "userMessage", id: "m", clientId: server.last("turn/start")!.clientUserMessageId } });
+  server.notify("turn/completed", { threadId: "codex-thread", turn: { id: at.turnId, status: "completed" } });
+  await waitFor(() => t.statusOf(auto.id) === "idle", "the end of the turn");
+  await t.backend.readAsAgent(auto.id, path, 9);
+  expect(server.last("command/exec")!.sandboxPolicy).toMatchObject({ type: "readOnly" });
   const plan = await policy("plan");
   expect(plan.type).toBe("readOnly");
   // Its profile hides every added account, which the plain sandbox wouldn't.

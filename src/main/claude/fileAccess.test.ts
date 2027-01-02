@@ -1,24 +1,27 @@
 import type { Query } from "@anthropic-ai/claude-agent-sdk";
-import { readFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
-import { expect, it, vi } from "vitest";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { expect, it, onTestFinished, vi } from "vitest";
 import { readAsClaude, wholeDisk } from "./fileAccess";
 
 const hook = (matcher: string, more = {}) => ({ event: "PreToolUse", matcher, ...more });
 const file = (contents: string) => ({ contents, absPath: "/x", encoding: "base64" });
 
 /** A session that answers as Claude Code did when asked: about files in its folders, and what the helper then says. */
-function setup({ inside = null as unknown, outside = file("outside") as unknown, hooks = [] as object[], blocked = false as boolean | undefined, rules = [] as object[], mode = "bypassPermissions" as string | null } = {}) {
+function setup({ inside = null as unknown, outside = file("outside") as unknown, hooks = [] as object[], blocked = false as boolean | undefined, rules = [] as object[], known = undefined as object[] | undefined, state = {}, mode = "bypassPermissions" as string | null, plugins = [{ path: "builtin" }] as { path: string }[] | null } = {}) {
   const live = {
     readFile: vi.fn(async () => inside), getHooksListing: vi.fn(async () => ({ hooks })),
-    listPermissionRules: vi.fn(async () => ({ state: { rules } })),
+    listPermissionRules: vi.fn(async () => ({ state: { rules, originalCwd: "/repo/worktree", ...state } })),
     getSettings: vi.fn(async () => ({ applied: { outsideFileToolReadsBlocked: blocked } })),
   };
-  const helper = { readFile: vi.fn(async () => outside), close: vi.fn() };
-  const whole = vi.fn(() => helper as unknown as Query);
-  const state = { mode };
-  return { live, helper, whole, state, read: () => readAsClaude(live as unknown as Query, () => state.mode, "/out/a.png", 9, whole) };
+  const helper = { readFile: vi.fn(async () => outside), listPermissionRules: vi.fn(async () => ({ state: { rules: known ?? rules } })), close: vi.fn() };
+  const whole = vi.fn((_cwd: string) => helper as unknown as Query);
+  const said = { mode, plugins };
+  return { live, helper, whole, said, read: () => readAsClaude(live as unknown as Query, () => said, "/out/a.png", 9, whole) };
 }
+const rule = (text: string, behavior = "deny", source = "userSettings", more = {}) => ({ behavior, source, rule: text, ...more });
 
 it("takes the session's own answer, in any mode", async () => {
   for (const mode of ["auto", "plan", "bypassPermissions", null]) {
@@ -45,7 +48,7 @@ it("looks outside the session's folders only in bypass, by the user's rules", as
 
 it("drops what the helper read if the session left bypass meanwhile, and closes it if it fails", async () => {
   const t = setup();
-  t.helper.readFile.mockImplementation(async () => (t.state.mode = "auto", file("outside")));
+  t.helper.readFile.mockImplementation(async () => (t.said.mode = "auto", file("outside")));
   expect(await t.read()).toBeNull();
   const failing = setup();
   failing.helper.readFile.mockRejectedValue(new Error("gone"));
@@ -62,11 +65,46 @@ it("can't tell when a hook could stop a Read", async () => {
 });
 
 it("goes by rules about the whole tool, which Claude Code's answer leaves out", async () => {
-  const rule = (text: string, behavior = "deny", source = "userSettings") => ({ behavior, source, rule: text });
-  const read = (rules: object[]) => setup({ inside: file("inside"), rules }).read();
-  // A rule from no settings file, such as one a skill set, is one a helper doesn't have.
-  for (const r of [rule("Read"), rule("Read", "ask"), rule("*"), rule("R*"), rule("*d", "ask"), rule("Read(./a/**)", "deny", "session")]) expect(await read([r]), JSON.stringify(r)).toBeNull();
-  expect(await read([rule("Read", "allow"), rule("Read(./a/**)"), rule("Bash"), rule("Bash(Read *)"), rule("mcp__x__*"), rule("ReadMcpResource"), rule("Rea.")])).toBe("inside");
+  const read = (rules: object[], state = {}) => setup({ inside: file("inside"), rules, state }).read();
+  for (const r of [rule("Read"), rule("Read", "ask"), rule("*"), rule("R*"), rule("*d", "ask", "session")]) expect(await read([r]), JSON.stringify(r)).toBeNull();
+  expect(await read([rule("Read", "allow"), rule("Read", "deny", "userSettings", { notInEffect: true }), rule("Read(./a/**)"), rule("Read(./a/**)", "deny", "session"), rule("Bash"), rule("Bash(Read *)"), rule("mcp__x__*"), rule("ReadMcpResource"), rule("Rea.")])).toBe("inside");
+  // Some were left out of the list.
+  expect(await read([], { withheld: true })).toBeNull();
+});
+
+it("asks a helper only in the folder the session's rules go by, with all of them", async () => {
+  const rules = [rule("Read(/secret/**)", "deny", "projectSettings"), rule("Read(//b/**)", "ask")];
+  const t = setup({ rules, known: [...rules, rule("Bash")] });
+  expect(await t.read()).toBe("outside");
+  expect(t.whole).toHaveBeenCalledWith("/repo/worktree");
+  for (const known of [[], rules.slice(1), [{ ...rules[0], source: "session" }, rules[1]]]) {
+    const other = setup({ rules, known });
+    expect(await other.read(), JSON.stringify(known)).toBeNull();
+    expect(other.helper.readFile).not.toHaveBeenCalled();
+    expect(other.helper.close).toHaveBeenCalled();
+  }
+});
+
+it("can't tell with a plugin whose hooks are code, which the listing leaves out", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "nimis-plugins-"));
+  onTestFinished(() => rmSync(dir, { recursive: true, force: true }));
+  const plugin = (name: string, files: Record<string, string>) => {
+    for (const [file, text] of Object.entries(files)) {
+      mkdirSync(dirname(join(dir, name, file)), { recursive: true });
+      writeFileSync(join(dir, name, file), text);
+    }
+    return { path: join(dir, name) };
+  };
+  const read = (plugins: { path: string }[] | null) => setup({ inside: file("inside"), plugins }).read();
+  const manifest = ".claude-plugin/plugin.json";
+  const modules = '{"modules":["./mod.ts"]}';
+  for (const p of [
+    plugin("usual", { "hooks/hooks.json": modules }), plugin("inline", { [manifest]: `{"hooks":${modules}}` }),
+    plugin("elsewhere", { [manifest]: '{"hooks":["./other.json"]}', "other.json": modules }), plugin("broken", { [manifest]: "{" }),
+  ]) expect(await read([{ path: "builtin" }, p]), p.path).toBeNull();
+  expect(await read([plugin("plain", { "hooks/hooks.json": '{"hooks":{"PostToolUse":[]}}', [manifest]: '{"name":"a"}' }), plugin("bare", { "README.md": "" })])).toBe("inside");
+  // Not said yet.
+  expect(await read(null)).toBeNull();
 });
 
 it("closes a helper that doesn't answer", async () => {
@@ -88,7 +126,11 @@ it("fails rather than guess when Claude Code lacks a question, and refuses text"
   // The SDK's types leave these out, so an update could drop them unseen.
   const sdk = readFileSync(createRequire(import.meta.url).resolve("@anthropic-ai/claude-agent-sdk"), "utf8");
   for (const method of ["getHooksListing", "listPermissionRules", "getSettings", "readFile"]) expect(sdk, method).toMatch(new RegExp(`\\b${method}\\(`));
-  await expect(readAsClaude({ readFile: t.live.readFile } as unknown as Query, () => null, "/a", 9, t.whole)).rejects.toThrow();
+  await expect(readAsClaude({ readFile: t.live.readFile } as unknown as Query, () => ({ mode: null, plugins: [] }), "/a", 9, t.whole)).rejects.toThrow();
+});
+
+it("doesn't leave a project's own rules out of the helper, as Nimis's other helpers do", () => {
+  expect(wholeDisk({})).not.toHaveProperty("settingSources");
 });
 
 it("starts a helper that can only answer, keeping an added account's settings", () => {

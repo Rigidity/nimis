@@ -54,7 +54,7 @@ vi.mock("@anthropic-ai/claude-agent-sdk", async (importOriginal) => ({
       backgroundTasks: session.backgroundTasks,
       accountInfo: session.accountInfo,
       getHooksListing: async () => ({ hooks: [] }),
-      listPermissionRules: async () => ({ state: { rules: [] } }),
+      listPermissionRules: async () => ({ state: { rules: [], originalCwd: "/repo/worktree" } }),
       getSettings: async () => ({ applied: { outsideFileToolReadsBlocked: false } }),
       readFile: async () => (options.permissionMode === "dontAsk" ? { contents: "outside", encoding: "base64" } : null),
       close,
@@ -137,7 +137,7 @@ it("reads files outside its folders only while the session says it's in bypass",
   session.output = (async function* () {
     for (let mode; mode !== "over"; ) {
       mode = await new Promise<string>((resolve) => (say = resolve));
-      yield { type: "system", subtype: "init", permissionMode: mode };
+      yield { type: "system", subtype: "init", permissionMode: mode, plugins: [] };
     }
   })();
   onTestFinished(() => void (session.output = undefined));
@@ -151,7 +151,7 @@ it("reads files outside its folders only while the session says it's in bypass",
   await vi.waitFor(() => expect(say).toBeTypeOf("function"));
   say("bypassPermissions");
   await vi.waitFor(async () => expect(await read()).toBe("outside"));
-  expect(session.options).toMatchObject({ cwd: thread.cwd, additionalDirectories: ["/"], permissionMode: "dontAsk", settings: accountSettings(account), spawnClaudeCodeProcess: expect.any(Function) });
+  expect(session.options).toMatchObject({ cwd: "/repo/worktree", additionalDirectories: ["/"], permissionMode: "dontAsk", settings: accountSettings(account), spawnClaudeCodeProcess: expect.any(Function) });
   // Not while a change is on its way, nor after one it didn't confirm or that left bypass.
   session.options = live;
   let answer!: (set: { mode: string } | undefined) => void;
@@ -167,6 +167,9 @@ it("reads files outside its folders only while the session says it's in bypass",
   session.setPermissionMode.mockResolvedValueOnce({ mode: "bypassPermissions" });
   await runner.setPermissionMode("bypassPermissions");
   expect(await read()).toBe("outside");
+  // Nor once the session says it left by itself.
+  say("plan");
+  await vi.waitFor(async () => expect(await read()).toBeNull());
   say("over");
   await runner.stop();
 });

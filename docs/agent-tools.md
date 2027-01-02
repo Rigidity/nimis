@@ -280,7 +280,7 @@ To use an image from earlier without a file the agent knows, `current_thread` wi
 
 #### Which files an agent can use
 
-A path works only if the agent could read the file itself at that moment. Nimis asks the agent's own session, because being readable by Nimis isn't enough. If the session says no or can't tell, nothing changes on the dashboard and the agent is told what it can do instead.
+A path works only if the agent could read the file itself at that moment. Nimis asks the agent's own session, because being readable by Nimis isn't enough. The answer is the same for its subagents, even one you gave fewer tools. If the session says no or can't tell, nothing changes on the dashboard and the agent is told what it can do instead.
 
 | Agent | Paths that work without opening the file first |
 | --- | --- |
@@ -291,14 +291,17 @@ A path works only if the agent could read the file itself at that moment. Nimis 
 Nimis can't confirm a path if:
 
 - a `PreToolUse` hook of yours could stop the agent from reading it, so it covers Claude Code's Read, or Codex's commands or `view_image`. Nimis doesn't run hooks to find out
-- the file is outside the thread's folders in Auto or Plan, and only a rule that allows Read covers it. To let Claude Code use a folder directly, add it to `additionalDirectories` in its settings
+- the file is outside the thread's folders in Auto or Plan, and only a rule that allows Read covers it. To let Claude Code use a folder directly, add it to `additionalDirectories` in your user settings
+- a Claude Code plugin you installed has hooks written as code, which can block any tool
 - Claude Code is set to refuse reading outside the thread's folders, and the file is outside them
 - an administrator manages Codex's settings on this computer
 - the session doesn't answer within 15 seconds
 
-For a file the agent may read but Nimis can't confirm, the agent opens it with its own tools first, which goes through your usual rules and approvals. It then uses the copy Nimis kept of what it saw. Images the thread already has always work by the paths `current_thread` lists, including attachments, images its tools returned and the ones it put on the dashboard, even if the original file is now off limits. Codex gives Nimis no copy of an image it opens with `view_image`, so that original file is checked again, and can't be used if Nimis still can't confirm it. [Saving Codex views](conversations.md#finding-images-in-a-thread) keeps copies of later ones.
+For a file the agent may read but Nimis can't confirm, the agent opens it with its own tools first, which goes through your usual rules and approvals. It then uses the copy Nimis kept of what it saw. Images the thread already has always work by the paths `current_thread` lists, including attachments, images its tools returned and the ones it put on the dashboard, even if the original file is now off limits. Codex gives Nimis no copy of an image it opens with `view_image`, so that original file is checked again. If Nimis still can't confirm it, the main agent can use the image by number in the turn that opened it, as [described below](#the-older-form-by-number), if Codex returned it. [Saving Codex views](conversations.md#finding-images-in-a-thread) keeps copies of later ones.
 
 **Updating keeps images.** With `itemId`, an image left out stays as it is. Another one replaces it, and `null` removes it. A choice keeps its image if its label stays the same, wherever it is in the list. If the label changes, `renamedFrom` with the old one keeps the image with it. When an image goes with a removed choice, the agent is told where the saved copy is. Sharing a result again under the same title updates it, and its image stays the same way, even if you replied to it or dismissed it since.
+
+#### The older form, by number
 
 The older form, `{"source":"attachment","number":1,"alt":"…"}`, still works for the main agent in a turn started by a message. It counts from 1 in order, either images attached to that message (`attachment`) or returned by the agent's own completed tools since (`tool`). In other turns, and when the count is uncertain, Nimis refuses it and points to the path instead of risking the wrong image. Codex doesn't always return the data of images it views or creates inside `functions.exec`. Nimis holds the ones it does for that turn only (up to 8 MB each, 20 MB of encoded images per turn). An image without a file that was never saved can't be listed later, so save it to a file to use it again.
 

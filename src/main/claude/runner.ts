@@ -29,7 +29,7 @@ import { settingsChangeRequest } from "../settingsTool";
 import { accountEnv } from "../accounts";
 import { accountSettings, confirmClaudeAccount } from "./account";
 import { liveClaudeEvents } from "./events";
-import { readAsClaude, wholeDisk } from "./fileAccess";
+import { readAsClaude, type SaidOfItself, wholeDisk } from "./fileAccess";
 import { homeSessions } from "./homeSessions";
 import { LOOKUP_AGENT, lookupAgent } from "../assistant";
 
@@ -269,9 +269,8 @@ export class ClaudeRunner implements AgentRunner {
   /** Set by a turn's end, when Claude Code says no background work or scheduled wakeup is left. */
   canClose = false;
   private exited: Promise<void>;
-  /** The mode Claude Code last said it's in. */
-  private mode: string | null = null;
-  private wholeDisk: () => Query;
+  private said: SaidOfItself = { mode: null, plugins: null };
+  private wholeDisk: (cwd: string) => Query;
   /** The end of what Claude Code wrote to stderr, for the error if it exits with one. */
   private stderr: StderrTail = { tail: "" };
   /** The messages sent, by uuid: whether Claude Code has taken it, and how it was interrupted before that. */
@@ -304,7 +303,7 @@ export class ClaudeRunner implements AgentRunner {
     // what it runs are stopped with nimis (see sessionProcesses.ts).
     const spawn = (stderr: StderrTail) => (options: SpawnOptions) =>
       spawnClaudeCode({ ...options, env: { ...options.env, ...hooks.env, ...accountEnv(account) } }, stderr, hooks.track);
-    this.wholeDisk = () => query({ prompt: silent(), options: wholeDisk({ cwd: thread.cwd, settings: accountSettings(account), spawnClaudeCodeProcess: spawn({ tail: "" }) }) });
+    this.wholeDisk = (cwd) => query({ prompt: silent(), options: wholeDisk({ cwd, settings: accountSettings(account), spawnClaudeCodeProcess: spawn({ tail: "" }) }) });
     const q = query({
       prompt: account ? confirmedOnly() : this.queue,
       options: {
@@ -394,7 +393,8 @@ export class ClaudeRunner implements AgentRunner {
         for await (const message of q) {
           for (const event of claudeEvents(message)) hooks.onEvent(event);
           this.noteTaken(message);
-          if (message.type === "system" && "permissionMode" in message && message.permissionMode) this.mode = message.permissionMode;
+          if (message.type === "system" && "permissionMode" in message && message.permissionMode) this.said.mode = message.permissionMode;
+          if (message.type === "system" && message.subtype === "init") this.said.plugins = message.plugins;
         }
         const error = refused && (await withStderr(refused, this.stderr));
         hooks.onExit(this.stopped ? null : error);
@@ -454,12 +454,12 @@ export class ClaudeRunner implements AgentRunner {
   async setPermissionMode(mode: PermissionMode) {
     // The SDK also returns undefined for an unrecognized mode. Never infer success from it.
     // Neither mode can be counted on until it answers.
-    this.mode = null;
-    return (this.mode = (await this.q.setPermissionMode(mode))?.mode ?? null);
+    this.said.mode = null;
+    return (this.said.mode = (await this.q.setPermissionMode(mode))?.mode ?? null);
   }
 
   async readFile(path: string, maxBytes: number): Promise<string | null> {
-    return readAsClaude(this.q, () => this.mode, path, maxBytes, this.wholeDisk);
+    return readAsClaude(this.q, () => this.said, path, maxBytes, this.wholeDisk);
   }
 
   async setEffort(effort: EffortLevel): Promise<void> {
