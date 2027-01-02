@@ -175,14 +175,7 @@ it("allows only a fresh control grant to dismiss, and tolerates a directory with
   expect(x.state().readyPrs).toHaveLength(1);
 });
 
-it("shares the same ready list and thread directory with a phone while keeping routing work private", async () => {
-  const { a, b, x } = await setup();
-  const { backend, store } = a;
-  createHandlers(b.backend,{openPath:async()=>{},launch:async()=>{}} as never);
-  const { item } = await worker(b,12,null,"c".repeat(40));
-  const quiet = await worker(b, 16);
-  b.backend.snoozeThread(quiet.id, 10);
-  await x.poll();
+async function dashboardPhone({ backend, store }: Awaited<ReturnType<typeof setup>>["a"]) {
   const handlers = createHandlers(backend, { pickDirectory: async () => null, openPath: async () => {}, launch: async () => {}, speech: new FakeSpeech(() => {}) });
   const remote = new RemoteAccess({
     store, serveApp: (_req, res) => res.end(), onChange: () => {}, proposal: id => backend.remoteProposal(id), approvalThread: id => backend.approvalThread(id),
@@ -193,6 +186,18 @@ it("shares the same ready list and thread directory with a phone while keeping r
   await remote.update({ enabled: true, port });
   const phone = { base: `http://127.0.0.1:${port}` };
   const cookie = (await pair(phone, remote.startPairing().pairing!.code)).headers.get("set-cookie")!.split(";")[0];
+  return { phone, cookie };
+}
+
+it("shares the same ready list and thread directory with a phone while keeping routing work private", async () => {
+  const { a, b, x } = await setup();
+  const { backend, store } = a;
+  createHandlers(b.backend,{openPath:async()=>{},launch:async()=>{}} as never);
+  const { item } = await worker(b,12,null,"c".repeat(40));
+  const quiet = await worker(b, 16);
+  b.backend.snoozeThread(quiet.id, 10);
+  await x.poll();
+  const { phone, cookie } = await dashboardPhone(a);
   const state = (await (await call(phone, "desktop", [{ op: "state" }], cookie)).json() as import("@shared/desktop").DesktopResponse).state!;
   const { readyPrs, device, trustId } = x.state();
   expect(state.readyPrs).toEqual(readyPrs);
@@ -786,5 +791,50 @@ it("does not forward an upper PR hidden while the bottom worker refreshes", asyn
   };
   await expect(x.ui({ op: "review", id, input: { target: { stack }, text: "Ship the stack" } })).rejects.toThrow(/unavailable/);
   expect(changed).toBe(true);
+  expect(b.backend.getDashboard().actions).toEqual([]);
+});
+
+it("keeps the lower Ship incomplete across disconnect until the upper worker refreshes", async () => {
+  const { a, b, x, hold } = await setup();
+  hold.a = false;
+  const base = await worker(a, 12, null, "a".repeat(40));
+  await worker(b, 13, 12, "b".repeat(40));
+  await x.poll();
+  const wire = x.transport;
+  x.transport = async () => { throw Error("offline"); };
+  await x.poll();
+  expect(x.state().missingStackBases).toEqual([ref]);
+  const { phone, cookie } = await dashboardPhone(a);
+  const state = await call(phone, "desktop", [{ op: "state" }], cookie);
+  expect(await state.json()).toMatchObject({ state: { peers: [{ missingStackBases: [ref] }] } });
+  const input = { target: reviewTarget(base.id, a.thread(base.id)!.links[0]), text: "Ship it" };
+  expect(() => a.backend.dashboardReply(base.id, input)).toThrow(/Reconnect/);
+  expect((await call(phone, "dashboardReply", [base.id, input], cookie)).ok).toBe(false);
+  expect((await call(phone, "desktop", [{ op: "review", id: base.id, input }], cookie)).ok).toBe(false);
+  await expect(x.ui({ op: "review", id: base.id, input })).rejects.toThrow(/Reconnect/);
+  x.transport = wire;
+  await x.poll();
+  expect(x.state().missingStackBases).toBeUndefined();
+  await expect(x.ui({ op: "review", id: base.id, input })).rejects.toThrow(/changed/);
+  expect(a.backend.getDashboard().actions).toEqual([]);
+});
+
+it("rechecks newer failing checks held by a duplicate implementer after preview", async () => {
+  const { a, b, x, y, hold } = await setup();
+  hold.a = false;
+  const head = "a".repeat(40);
+  const left = await worker(a, 12, null, head);
+  const right = await worker(b, 12, null, head);
+  await y.poll();
+  await x.poll();
+  const remote = x.state().electedReviews?.includes(ref);
+  const id = remote ? "paired/" + x.state().trustId + "/" + right.id : left.id;
+  const target = reviewTarget(id, a.thread(left.id)!.links[0]);
+  const duplicate = remote ? a : b;
+  duplicate.github.put("acme/app", { kind: "github-pr", number: 12, title: "Receipts 12", state: "open",
+    status: { head, checks: "failing", failed: [{ name: "test", url: null, summary: null }], running: 0, review: null, unresolved: 0, conflicts: false, below: null } });
+  await duplicate.backend.refreshLinks(remote ? left.id : right.id);
+  await expect(x.ui({ op: "review", id, input: { target, text: "Ship it" } })).rejects.toThrow(/changed/);
+  expect(a.backend.getDashboard().actions).toEqual([]);
   expect(b.backend.getDashboard().actions).toEqual([]);
 });

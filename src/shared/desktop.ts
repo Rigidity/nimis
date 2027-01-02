@@ -50,6 +50,8 @@ export interface DesktopState {
   readyElsewhere?: string[];
   /** All marks and dismissals this peer owns, including blocked ones. */
   electedReviews?: string[];
+  /** Known lower PRs awaiting a fresh stack listing after contact was lost. */
+  missingStackBases?: string[];
   readyBases?: string[];
   /** Per-device views. The top-level peer fields support the original two-Mac API. */
   peers?: DesktopState[];

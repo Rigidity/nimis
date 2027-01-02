@@ -51,6 +51,7 @@ export type ReadyItem =
       /** The open PR this one is stacked on, which is ready too. */
       basedOn?: string;
       snoozedAbove?: string;
+      missingAbove?: string;
       /** The agent's note that marked it ready. */
       note: ReadyNote;
     }
@@ -151,6 +152,7 @@ export interface DashboardModel {
 
 export interface DashboardInput {
   connected?: boolean;
+  offlineBases?: Map<string, string>;
   /** Decisions owned by linked workers, including blockers and dismissals. */
   linked?: LinkedPr[];
   elsewhere?: ReadonlyMap<string, boolean>;
@@ -176,6 +178,7 @@ export interface DashboardInput {
 }
 
 interface OpenPr {
+  missingAbove?: string;
   snoozedAbove?: string;
   key: string;
   thread: Thread;
@@ -328,7 +331,7 @@ export function remainingWaiting(waiting: readonly WaitingItem[], actions: reado
       : action.reviews.some(p => p.ref === prIdentity(w.link.ref))));
 }
 
-export function dashboard({ connected, projects, threads, waiting, tasks, live, asking, notes, reading, elsewhere, linked = [], actions = [], edits, stale, answers = [], itemTitles }: DashboardInput): DashboardModel {
+export function dashboard({ offlineBases, connected, projects, threads, waiting, tasks, live, asking, notes, reading, elsewhere, linked = [], actions = [], edits, stale, answers = [], itemTitles }: DashboardInput): DashboardModel {
   const byId = new Map(threads.map((t) => [t.id, t]));
   /** The threads that tell the user what this one found, unless that's no longer so. Two that watch each other report to nobody. */
   const leadsOf = (id: string) => {
@@ -351,6 +354,7 @@ export function dashboard({ connected, projects, threads, waiting, tasks, live, 
   const all = openPrs({ threads, tasks, live, notes, elsewhere, stale }, pending, onIt, handling);
   const listed = all.filter(pr => isListed(pr.thread));
   // A snoozed member still belongs to the stack when its owner checks the request.
+  if (offlineBases?.size) for (const pr of listed) pr.missingAbove = offlineBases.get(pr.key);
   if (connected) {
     const visible = new Map(listed.map(p => [p.key, p]));
     for (const p of all) {
@@ -610,7 +614,7 @@ function reviewGroups(local: readonly OpenPr[], linked: readonly LinkedPr[], edi
   type Member = ReviewPr | LinkedPr;
   const prs: Member[] = [...local.map((p): ReviewPr => ({
     kind: "pr", id: "pr:" + p.key, thread: p.thread, link: p.link, since: p.link.createdAt,
-    holdsUp: 0, afterEdit: edits?.[p.key], basedOn: p.below, snoozedAbove: p.snoozedAbove, note: p.note, blocker: reasons(p.blocker, p.note?.body.notReady && `not ready: ${p.note.body.notReady}`), stuck: p.stuck, needsWork: p.needsWork, ...(p.blocker && p.doing && { doing: p.doing }),
+    holdsUp: 0, afterEdit: edits?.[p.key], basedOn: p.below, snoozedAbove: p.snoozedAbove, missingAbove: p.missingAbove, note: p.note, blocker: reasons(p.blocker, p.note?.body.notReady && `not ready: ${p.note.body.notReady}`), stuck: p.stuck, needsWork: p.needsWork, ...(p.blocker && p.doing && { doing: p.doing }),
   })), ...linked];
   const ids = new Set(prs.map(p => p.id));
   const groups = new Map<string, Member[]>();

@@ -76,7 +76,7 @@ export function linkedDashboard(b: Backend, threads: Thread[], hidden: boolean):
 }
 
 /** Check the complete order, then this computer's portion against its current dashboard. */
-export function validateReview(prs: ReviewTarget[], threads: Thread[], snapshot: DashboardSnapshot, ship: boolean) {
+export function validateReview(prs: ReviewTarget[], threads: Thread[], snapshot: DashboardSnapshot, ship: boolean, current?: ReturnType<typeof openReviews>) {
   const changed = () => Error("The review changed. Check the whole stack, commits and open questions again.");
   const links = openReviews(threads);
   const notes = notesByPr(snapshot.items);
@@ -91,11 +91,16 @@ export function validateReview(prs: ReviewTarget[], threads: Thread[], snapshot:
         (index === 0 ? below !== null : !below || p.ref.replace(/\d+$/, String(below)) !== prs[index - 1].ref))
     )
       throw changed();
+    if (ship && snapshot.stale?.includes(key)) throw changed();
     if (p.threadId === "external") continue;
     const workers = links.get(key);
     if (!workers?.some((w) => w.thread.id === p.threadId && w.thread.snoozedUntil === null)) throw changed();
     const link = latestLink(workers);
     if (mergeRevision(link) !== p.revision) throw changed();
+    // A second implementer may have seen a newer head, failed check or merge
+    // since the preview, even while the elected worker still reports passing.
+    const latest = (current ?? links).get(key);
+    const visible = latest && latestLink(latest);
     const mark = notes.get(key);
     if (
       ship &&
@@ -103,7 +108,9 @@ export function validateReview(prs: ReviewTarget[], threads: Thread[], snapshot:
         (p.mark !== undefined && p.mark !== mark.revision) ||
         mark.threadId !== p.threadId ||
         !marksReady(mark.body, link) ||
-        snapshot.stale?.includes(key) ||
+        link.pr?.below === undefined ||
+        !visible || visible.pr?.below === undefined ||
+        mergeRevision(visible) !== p.revision || !marksReady(mark.body, visible) ||
         snapshot.edits?.[key] !== p.afterEdit)
     )
       throw changed();

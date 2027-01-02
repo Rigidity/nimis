@@ -379,6 +379,7 @@ it("gives adjacent full-control and local reviews their own native Ship, with no
         loaded: true,
         linked: null,
         extra: all.live,
+        peers: all.legacy,
         onOpen,
       }),
     );
@@ -396,6 +397,12 @@ it("gives adjacent full-control and local reviews their own native Ship, with no
   expect(render().match(/>Ship</g)).toHaveLength(1);
   peer.online = false;
   expect(render()).not.toContain("Tax 2");
+  peer.missingStackBases = ["acme/web#1"];
+  expect(render()).toContain("Reconnect Studio");
+  expect(render()).not.toContain(">Ship<");
+  peer.online = true;
+  delete peer.missingStackBases;
+  expect(render().match(/>Ship</g)).toHaveLength(1);
 });
 
 it("uses the elected review owner in either directory order and projects live work before notes load", async ()=>{

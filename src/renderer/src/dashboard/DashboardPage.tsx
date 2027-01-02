@@ -1,3 +1,4 @@
+import { desktopName } from "@shared/desktop";
 import { prIdentity } from "@shared/workDecision";
 import type { DesktopState } from "@shared/desktop";
 import { linkedPrs } from "./LinkedPrs";
@@ -91,7 +92,8 @@ export function DashboardPage({ extra, questions: linkedQuestions, projects, thr
     for (const peer of peers) for (const ref of peer.readyElsewhere ?? []) elsewhere.set(ref, false);
     for (const ref of bases) elsewhere.set(ref, true);
     for (const { row } of rows) elsewhere.set(prIdentity(row.ref)!, true);
-    return { missing, model: dashboard({ connected: !!extra, linked: rows, elsewhere, projects, threads, waiting, tasks, live, asking, notes, reading, actions: requests, edits: snapshot?.edits, stale: snapshot?.stale, answers, itemTitles }) };
+    const offlineBases = new Map(peers.flatMap(p => (p.missingStackBases ?? []).map(ref => [ref, desktopName(p)] as const)));
+    return { missing, model: dashboard({ offlineBases, connected: !!extra, linked: rows, elsewhere, projects, threads, waiting, tasks, live, asking, notes, reading, actions: requests, edits: snapshot?.edits, stale: snapshot?.stale, answers, itemTitles }) };
   }, [extra, projects, threads, waiting, tasks, live, questions, notes, reading, requests, snapshot, peers, peerError, answers, itemTitles, now]);
   const moved = new Set(answers.map(card => card.id));
   const holding = useRef(new Set<string>());

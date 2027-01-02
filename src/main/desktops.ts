@@ -132,6 +132,7 @@ type Peer = Pair & {
   /** When the current directory was requested, by Desktops.ticks. */
   directoryAt?: number;
   directoryCheckedAt?: number;
+  missingStackBases?: string[];
   /** The owner's stamp for the current directory, so it can answer that it's unchanged. Older desktops give none. */
   directoryStamp?: string;
   timer?: NodeJS.Timeout;
@@ -634,6 +635,12 @@ export class Desktops {
     // A post-answer read may still be in flight when a poll fails or the owner restarts.
     delete p.refreshing;
     if (!p.directory?.questions && !p.directory?.dashboard) return;
+    if (p.directory.dashboard) {
+      p.missingStackBases = [...openReviews(p.directory.threads)].flatMap(([key, links]) => {
+        const below = latestLink(links).pr?.below;
+        return below ? [key.replace(/\d+$/, String(below))] : [];
+      });
+    }
     p.directory = { ...p.directory, questions: undefined, dashboard: undefined };
     p.directoryKey = randomUUID();
   }
@@ -717,6 +724,7 @@ export class Desktops {
     const hide = next?.hidePreviews && !p.directory?.hidePreviews;
     if (next !== p.directory) p.directoryKey = next && randomUUID();
     p.directory = next;
+    delete p.missingStackBases;
     if (!next) this.clearReady(p);
     this.rememberTitles(p.device, next);
     const alerts = new Map<string, string>();
@@ -811,6 +819,7 @@ export class Desktops {
       return {
         ...(!owner && directory?.control && { questions: directory.questions }),
         ...(hosts && this.readyState(p, hosts, online)),
+        ...(!owner && p.missingStackBases?.length && { missingStackBases: p.missingStackBases }),
         ...(!owner && { sharing: p.sharing ?? "legacy", peerSharing: p.peerSharing,
           directory, directoryKey: online ? p.directoryKey : undefined, path: p.path, trustId: this.trustId(p),
           ...(!online && this.data.knownThreads?.[p.device] && { known: this.data.knownThreads[p.device] }) }),
@@ -1012,11 +1021,16 @@ export class Desktops {
       );
       const { homes } = this.readyHomes([...this.peers.values()].filter((p) => p.online));
       if (ship) prs.forEach((pr, i) => requireThat(homes.get(pr.ref) === owners[i], changed));
-      validateReview(forOwner(), this.backend.pollThreads(), this.backend.getDashboard(), ship);
+      const here = this.backend.pollThreads();
+      const current = ship ? openReviews([...here, ...peers.flatMap(p => p.directory?.threads ?? [])]) : undefined;
+      if (ship && [...this.peers.values()].some(p => prs.some(pr => p.missingStackBases?.includes(pr.ref))))
+        throw Error("Reconnect the computer with the rest of this stack before sending.");
+      validateReview(forOwner(), here, this.backend.getDashboard(), ship, current);
       peers.forEach((p, i) => {
         const d = this.check(p).directory;
         requireThat(p.online && d?.control && d.grant === preflight[i] && d.dashboard, changed);
-        validateReview(forOwner(p), d.threads, d.dashboard.snapshot, ship);
+        validateReview(forOwner(p), d.threads, d.dashboard.snapshot, ship, current);
+        if (ship && prs.some(pr => pr.ref in d.dashboard!.live.merged)) throw Error(changed);
       });
     };
     validate();
