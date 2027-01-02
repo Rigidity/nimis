@@ -84,6 +84,13 @@ it("uses the current linked grant through Remote access, including for an alread
   const peer = first.peers![0];
   const target = { op: "thread", device: peer.device, trustId: peer.trustId, grant: peer.directory!.grant };
   const read = { ...target, request: { kind: "read", id, after: 0 } };
+  const capacity = { action: "capacity", limit: 2 };
+  expect((await call(phone, "controlBuild", [capacity], cookie)).ok).toBe(true);
+  expect(await (await call(phone, "buildQueue", [], cookie)).json()).toMatchObject({ limit: 2 });
+  const build = { ...target, request: { kind: "call", id: "slots", operation: operationId(), call: "controlBuild", args: [{ ...capacity, limit: 3 }] } };
+  expect((await result(build)).outcome?.state).toBe("done");
+  expect(b.backend.buildQueue().limit).toBe(3);
+  expect(a.backend.buildQueue().limit).toBe(2);
   expect((await call(phone, "desktop", [read])).ok).toBe(false);
   const next = await state(heldDirectories(first));
   expect(next.peers![0].directory).toBeUndefined();
@@ -99,6 +106,8 @@ it("uses the current linked grant through Remote access, including for an alread
   expect((await ask(read)).ok).toBe(false);
   const view = (await state()).peers![0].directory!;
   expect(view.control).toBe(false);
+  await expect(ask({ ...build, grant: view.grant, request: { ...build.request, operation: operationId() } })).resolves.toMatchObject({ ok: false });
+  expect((await ask({ ...build, request: { ...build.request, operation: operationId() } })).ok).toBe(false);
   expect((await ask({ ...read, grant: view.grant })).ok).toBe(true);
   expect((await ask({ ...send, grant: view.grant, request: { ...send.request, operation: operationId() } })).ok).toBe(false);
   await share("off");
@@ -299,7 +308,7 @@ it("lets a view-only computer read what the conversation shows and nothing else"
   await share("view");
   // Written out, so that opening one more to view is a decision made here too.
   expect(Object.keys(PAIRED_CALLS).filter((call) => pairedRule(call).access === "view").sort()).toEqual([
-    "getChanges", "getFileDiff", "previewAttachment", "readAttachment", "reviewCommits", "reviewFile", "reviewList", "toolImage", "viewedPaths",
+    "buildQueue", "getChanges", "getFileDiff", "previewAttachment", "readAttachment", "reviewCommits", "reviewFile", "reviewList", "toolImage", "viewedPaths",
   ]);
   // Checked there as well, whatever the asking computer believes.
   const owner = new PairedThreads(b.backend, b.store, false);
@@ -313,6 +322,7 @@ it("lets a view-only computer read what the conversation shows and nothing else"
     if (access === "read") await expect(fetch(id, call as PairedFetch), call).rejects.toThrow(/view only/i);
   }
   expect(await fetch(id, "getChanges")).toBeTruthy();
+  expect(await fetch("slots", "buildQueue")).toMatchObject({ held: [], waiting: [] });
   vi.spyOn(b.backend.sideChats, "get").mockReturnValue([{ question: "q", answer: "a" }] as never);
   vi.spyOn(b.backend, "getBrowser").mockReturnValue({ url: "http://localhost" } as never);
   vi.spyOn(b.backend, "getUsage").mockReturnValue({ claude: { windows: [] } } as never);
@@ -628,6 +638,7 @@ it("does a call once, and finds out how it went when the answer was lost", async
   // The same request can arrive again by another route. A read is answered again, and nothing else is done again.
   x.transport = async (...args) => (await wire(...args), wire(...args));
   expect(await fetch(id, "getChanges")).toBeTruthy();
+  expect(await fetch("slots", "buildQueue")).toMatchObject({ held: [], waiting: [] });
   await send(id, "renameThread", ["Thrice"]);
   expect(add.mock.calls.map(([, title]) => title)).toEqual(["Once", "Thrice"]);
   // How it went is only told about the thread it was for.
@@ -740,11 +751,54 @@ it("asks and closes the side chat there", async () => {
 type Count<T extends unknown[]> = Required<T>["length"];
 type Rest<T extends unknown[]> = Required<T> extends [unknown, ...infer R] ? R : [];
 /** What travels: all but the thread it's about. */
-type Sent<K extends keyof typeof ARGS> = (typeof PAIRED_CALLS)[K] extends `${string} part` ? Parameters<NimisApi[K]> : Rest<Parameters<NimisApi[K]>>;
+type Sent<K extends keyof typeof ARGS> = (typeof PAIRED_CALLS)[K] extends `${string} part` | "act none" ? Parameters<NimisApi[K]> : Rest<Parameters<NimisApi[K]>>;
 type Uneven = { [K in keyof typeof ARGS]: Count<z.output<(typeof ARGS)[K]>> extends Count<Sent<K>> ? never : K }[keyof typeof ARGS];
 
 it("takes as much as each call does, or a parameter added later would be refused there", () => {
   // Checked by the compiler. A new thread's project comes in its input, and what else a new session takes is for assistants' own pages.
   const uneven: Record<Uneven, true> = { createThread: true, startNewSession: true };
   expect(uneven).toBeTruthy();
+});
+
+it("keeps build actions on the destination and out of hidden requests", async () => {
+  const { b, fetch, act, send, start } = await linked();
+  const hidden = await start({ hideFromComputers: true });
+  const id = await start();
+  const other = await start();
+  const change = (action: unknown) => act("slots", "controlBuild", action);
+  await change({ action: "capacity", limit: 1 });
+  const { slotId: secret } = await b.backend.requestSlot(hidden, "private build", "port");
+  const privateId = await start({ hideFromComputers: true });
+  const privateRequest = b.backend.requestSlot(privateId, "private request", null).catch(() => null);
+  const first = b.backend.requestSlot(id, "first", "port");
+  const second = b.backend.requestSlot(other, "second", null).catch(() => null);
+  const [privateSlot, one, two] = b.backend.buildQueue().waiting.map(r => r.slotId);
+  const shown = await fetch("slots", "buildQueue");
+  expect(shown).toMatchObject({ held: [], waiting: [{ position: 1, reason: '"port" is in use' }, { position: 2, reason: "waiting for capacity" }] });
+  for (const value of [secret, hidden, "private build"]) expect(JSON.stringify(shown)).not.toContain(value);
+  await expect(send("slots", "controlBuild", [{ action: "release", slotId: secret }])).rejects.toThrow(/changed/);
+  await expect(send("slots", "controlBuild", [{ action: "capacity", limit: 0 }])).rejects.toThrow();
+  await change({ action: "move", slotId: two, target: one });
+  expect(b.backend.buildQueue().waiting[0].slotId).toBe(two);
+  expect(b.backend.buildQueue().waiting.find(w => w.slotId === privateSlot)?.priority).toBe("Interactive");
+  b.backend.slots.withdrawWaiting(privateId);
+  await privateRequest;
+  await change({ action: "next", slotId: one });
+  await change({ action: "pause", slotId: one, enabled: true });
+  await change({ action: "boost", slotId: one, enabled: true });
+  expect(b.backend.buildQueue().waiting[0]).toMatchObject({ slotId: one, paused: true, boostedUntil: expect.any(Number) });
+  await change({ action: "withdraw", slotId: two });
+  expect(await second).toBeNull();
+  await change({ action: "drain", enabled: true });
+  await b.backend.controlBuild({ action: "release", slotId: secret });
+  await change({ action: "pause", slotId: one, enabled: false });
+  expect(b.backend.buildQueue().held).toHaveLength(0);
+  await change({ action: "drain", enabled: false });
+  expect((await first).granted).toBe(true);
+  await expect(change({ action: "withdraw", slotId: one })).rejects.toThrow(/changed/);
+  const quote = replyBlock({ threadId: hidden, seq: 1, title: "Secret", author: "Claude", sent: "Today", text: "x".repeat(2600) + "hidden tail" }, true);
+  vi.spyOn(b.backend["slotRuns"], "commands").mockReturnValue([{ toolId: "tool", command: "test", output: quote }]);
+  expect(b.backend.buildQueue().held[0].commands?.[0].output).toContain("hidden tail");
+  expect(JSON.stringify(await fetch("slots", "buildQueue"))).not.toContain("hidden tail");
+  await change({ action: "release", slotId: one });
 });

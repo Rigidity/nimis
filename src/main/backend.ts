@@ -246,6 +246,8 @@ import { ResumePace, stoppedAgain } from "./resumePace";
 import { hasSavedJobs, IdleSessions } from "./idleSessions";
 import { DevServerWatch, lsofPorts, type PortLister } from "./devServers";
 import { commandOf, coveredInputs, LEFTOVER_NOTE, type RelaunchRecord, relaunchedNote, inOwnTurn, lostTaskResumesInARow, lostTasksNote, lastResultAt, onlyGoneWork, GONE_WORK, planResume, RESUME_NUDGE, type Transcript, type ResumePlan, type Unanswered, unansweredMessages, userMessageCount } from "./resume";
+import { buildAction } from "./buildAction";
+import type { BuildQueue, BuildRow } from "@shared/buildQueue";
 import { type SlotAnswer, SlotQueue, SLOTS_RESUME_NOTE } from "./slots";
 import { SlotRuns } from "./slotRuns";
 import { CONTINUE_NOTE, type Left, slotYieldNote, Steps, TurnYields } from "./turnYields";
@@ -1372,7 +1374,7 @@ export class Backend {
   readonly attention: DesktopAttention;
   private readonly phoneDigest: PhoneDigest;
   /** Build and test slots threads take turns with (see slots.ts), while Settings.buildSlots is set. */
-  readonly slots = new SlotQueue(() => this.getSettings().buildSlots, () => this.now(), (holders) => this.machine.room(holders));
+  readonly slots = new SlotQueue(() => this.getSettings().buildSlots, () => this.now(), (holders) => this.machine.room(holders), id => this.store.getThread(id)?.projectId ?? "");
   /** The run each slot is for, whose end frees it. */
   private slotRuns = new SlotRuns(() => this.now(), (threadId) => this.tasksOf(threadId), (threadId, slotId) => this.slots.release(threadId, slotId));
   /** Asks agents to end their turns for messages that wait in the queue (see turnYields.ts). */
@@ -7818,6 +7820,97 @@ export class Backend {
     else this.slots.withdrawWaiting(threadId);
     if (this.slotRuns.goesOn(threadId)) return;
     this.slots.releaseHeld(threadId);
+  }
+
+  private buildVisible(id: string, linked: boolean) {
+    return !this.isLocalOnly(id) && !(linked && this.desktopView.hidden(id));
+  }
+
+  private buildTask(threadId: string, toolId: string) {
+    return [...this.tasksOf(threadId)].find(([, task]) =>
+      task.toolUseId === toolId && task.type === "command" && task.parent === null)?.[0];
+  }
+
+  buildQueue(linked = false): BuildQueue {
+    const visible = (id: string) => this.buildVisible(id, linked);
+    const state = this.slots.state(id => visible(id) ? " by " + (this.store.getThread(id)?.title ?? "another task") : "", false);
+    const clean = (text: string) => linked ? this.desktopView.problem(this.desktopView.quotes(text)) : text;
+    const rows = (entries: (typeof state.held[number] | typeof state.waiting[number])[]) => {
+      const result: BuildRow[] = [];
+      for (const e of entries) {
+        if (!visible(e.threadId)) continue;
+        const thread = this.store.getThread(e.threadId);
+        if (!thread) continue;
+        const project = this.store.getProject(thread.projectId);
+        const common = {
+          slotId: e.slotId, threadId: e.threadId, title: clean(thread.title), label: clean(e.label),
+          project: clean(project?.name ?? "General"), resource: e.resource && clean(e.resource),
+          boostedUntil: this.slots.boostUntil(thread.projectId),
+        };
+        if ("position" in e) {
+          result.push({ ...common, position: result.length + 1, since: e.waitingSince,
+            reason: clean(e.reason), priority: e.priority, paused: e.paused });
+        } else {
+          const commands = this.slotRuns.commands(e.threadId, e.slotId).map(({ toolId, command, output }) => ({
+            toolId, command: clean(command).slice(0, 8000), output: output && clean(output).slice(-2000),
+            taskId: this.buildTask(e.threadId, toolId),
+          }));
+          result.push({ ...common, since: e.heldSince, commands });
+        }
+      }
+      return result;
+    };
+    return { limit: state.limit, draining: this.slots.draining, held: rows(state.held), waiting: rows(state.waiting) };
+  }
+
+  async controlBuild(input: unknown, linked = false, recheck = () => {}): Promise<void> {
+    const change = buildAction.parse(input);
+    const stale = () => new Error("Build queue changed. Check the task and try again.");
+    if (change.action === "capacity") {
+      await this.updateSettings({ buildSlots: change.limit });
+      return;
+    }
+    if (change.action === "drain") {
+      if (!this.getSettings().buildSlots) throw stale();
+      this.slots.draining = change.enabled;
+      this.slots.pump();
+      return;
+    }
+    const queue = this.slots.state();
+    const held = queue.held.find(e => e.slotId === change.slotId);
+    const waiting = queue.waiting.find(e => e.slotId === change.slotId);
+    const row = held ?? waiting;
+    if (!row || !this.buildVisible(row.threadId, linked)) throw stale();
+    const { threadId, slotId } = row;
+    switch (change.action) {
+      case "boost":
+        this.slots.boost(this.mustThread(threadId).projectId, change.enabled);
+        break;
+      case "release":
+      case "withdraw":
+        if (change.action === "release" ? !held : !waiting) throw stale();
+        this.slots.release(threadId, slotId);
+        break;
+      case "next":
+        if (!this.slots.prioritize(slotId)) throw stale();
+        break;
+      case "pause":
+        this.slots.pause(slotId, change.enabled);
+        break;
+      case "move":
+        this.slots.move(slotId, change.target, id => this.buildVisible(id, linked));
+        break;
+      case "stop": {
+        const check = () => {
+          recheck();
+          if (!this.buildVisible(threadId, linked) || !this.slots.state().held.some(e => e.slotId === slotId && e.threadId === threadId)
+            || !this.slotRuns.commands(threadId, slotId).some(c => c.toolId === change.toolId)
+            || this.buildTask(threadId, change.toolId) !== change.taskId) throw stale();
+        };
+        check();
+        await this.stopTask(threadId, change.taskId, check);
+      }
+    }
   }
 
   private tasksOf(threadId: string): ReadonlyMap<string, Task> {

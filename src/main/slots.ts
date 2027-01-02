@@ -18,7 +18,7 @@ import { randomUUID } from "node:crypto";
 export const SLOTS_RESUME_NOTE =
   "Build slots don't survive a restart, so any slot you held was freed. Request one again with request_slot before rerunning a heavy build or test.";
 
-/** How long a request from a background thread waits before it ranks with interactive ones. */
+/** How long a request waits before it outranks all automatic boosts. */
 export const SLOT_AGING_MS = 10 * 60_000;
 
 /** How long a call that shouldn't hold its thread up waits for a slot (see Waiter.brief). */
@@ -54,8 +54,9 @@ interface Held extends Entry {
 }
 
 interface Waiter extends Entry {
+  paused?: boolean;
   requestedAt: number;
-  /** When it was moved to the front (see prioritize), or null. */
+  /** Sequence number when moved to the front (see prioritize), or null. */
   prioritizedAt: number | null;
   /** Whether it goes ahead of the line, following on from the thread's last run (see mayReturn). */
   returning: boolean;
@@ -90,6 +91,8 @@ export interface WaitingSlot {
   resource?: string;
   interactive: boolean;
   prioritized?: true;
+  paused?: boolean;
+  priority?: string;
   waitingSince: string;
   /** Its place among the waiting, from 1. */
   position: number;
@@ -103,7 +106,43 @@ export interface SlotState {
   waiting: WaitingSlot[];
 }
 
+const ranks = { "Manual order": 0, "Waited 10 min": 1, "Project boost": 2, "One-time return": 3, Interactive: 4, "Arrival order": 5 };
+
 export class SlotQueue {
+  draining = false;
+  private sequence = 0;
+  private boosts = new Map<string, number>();
+
+  boostUntil(project: string): number | undefined {
+    const until = this.boosts.get(project);
+    if (until && until > this.now()) return until;
+    this.boosts.delete(project);
+  }
+
+  boost(project: string, enabled: boolean) {
+    if (enabled) this.boosts.set(project, this.now() + 15 * 60_000);
+    else this.boosts.delete(project);
+    this.pump();
+  }
+
+  pause(id: string, paused: boolean) {
+    const waiter = this.waiting.find(w => w.id === id);
+    if (!waiter) throw new Error("Request no longer waiting.");
+    waiter.paused = paused;
+    this.pump();
+  }
+
+  /** Fix the prefix the user arranged. Leave later requests free to age normally. */
+  move(id: string, target: string, visible: (threadId: string) => boolean = () => true) {
+    const order = this.ordered().map(({ w }) => w).filter(w => visible(w.threadId));
+    const from = order.findIndex(w => w.id === id);
+    const to = order.findIndex(w => w.id === target);
+    if (from < 0 || to < 0) throw new Error("Queue changed. Try again.");
+    order.splice(to, 0, ...order.splice(from, 1));
+    for (let i = Math.max(from, to); i >= 0; i--) order[i].prioritizedAt = ++this.sequence;
+    this.pump();
+  }
+
   private held = new Map<string, Held>();
   private waiting: Waiter[] = [];
   /** Each thread's last slot given back, and until when it may ask again to go ahead of the line. */
@@ -118,6 +157,7 @@ export class SlotQueue {
     private readonly limit: () => number | null,
     private readonly now: () => number = Date.now,
     private readonly room: (holders: { threadId: string; grantedAt: number }[]) => boolean = () => true,
+    private readonly projectOf: (thread: string) => string = () => "",
   ) {}
 
   /**
@@ -181,7 +221,7 @@ export class SlotQueue {
    * for each slot it gets in its ordinary turn, so threads can't pass slots between them ahead of the rest.
    */
   private mayReturn(threadId: string): boolean {
-    return this.now() <= (this.freed.get(threadId)?.returnBy ?? 0);
+    return this.now() <= (this.freed.get(threadId)?.returnBy ?? -1);
   }
 
   /** Frees everything the thread holds or waits for: its session ended. */
@@ -214,7 +254,7 @@ export class SlotQueue {
   prioritize(slotId: string): boolean {
     const waiter = this.waiting.find((w) => w.id === slotId);
     if (!waiter) return false;
-    waiter.prioritizedAt = this.now();
+    waiter.prioritizedAt = ++this.sequence;
     this.pump();
     return true;
   }
@@ -222,6 +262,8 @@ export class SlotQueue {
   /** Grants what the new limit allows, after the user changes it. */
   limitChanged(): void {
     if (this.limit() === null) {
+      this.draining = false;
+      this.boosts.clear();
       for (const w of [...this.waiting]) this.drop(w.id, new Error("Build slots were turned off. Run the command without one."));
       return;
     }
@@ -229,7 +271,7 @@ export class SlotQueue {
   }
 
   /** Who holds slots and who waits, in the order they'll be granted, with why each waits. */
-  state(): SlotState {
+  state(describeHolder: (id: string) => string = id => " by thread " + id, showCounts = true): SlotState {
     const limit = this.limit();
     const busy = this.resourceHolders();
     const short = limit !== null && this.held.size < limit && !this.hasRoom();
@@ -243,12 +285,14 @@ export class SlotQueue {
         interactive: e.interactive,
         heldSince: new Date(e.grantedAt).toISOString(),
       })),
-      waiting: this.ordered().map((w, i) => {
+      waiting: this.ordered().map(({ w, priority }, i) => {
         const holder = w.resource ? busy.get(w.resource) : undefined;
         const why = holder !== undefined
-          ? `"${w.resource}" is in use by thread ${holder}`
+          ? `"${w.resource}" is in use${describeHolder(holder)}`
           : short
             ? "waiting for memory"
+            : limit === null || this.held.size < limit ? ""
+            : !showCounts ? "waiting for capacity"
             : `${this.held.size} of ${limit} slot${limit === 1 ? "" : "s"} in use`;
         return {
           slotId: w.id,
@@ -257,23 +301,28 @@ export class SlotQueue {
           ...(w.resource ? { resource: w.resource } : {}),
           interactive: w.interactive,
           ...(w.prioritizedAt !== null ? { prioritized: true as const } : {}),
+          ...(w.paused && { paused: true }),
+          priority,
           waitingSince: new Date(w.requestedAt).toISOString(),
           position: i + 1,
-          reason: w.answer ? why : `${why}; skipped until the thread asks again`,
+          reason: [w.paused && "Paused", this.draining && "Draining", why, !w.answer && "skipped until the thread asks again"].filter(Boolean).join("; "),
         };
       }),
     };
   }
 
-  /**
-   * The waiting requests in the order they're granted: those moved to the front first (latest
-   * moved first), then those returning, then interactive ones and any that have waited SLOT_AGING_MS,
-   * then the rest; oldest first within each. One whose thread isn't asking keeps its place but isn't granted.
-   */
-  private ordered(): Waiter[] {
-    const now = this.now();
-    const rank = (w: Waiter) => (w.prioritizedAt !== null ? 0 : w.returning ? 1 : w.interactive || now - w.requestedAt >= SLOT_AGING_MS ? 2 : 3);
-    return [...this.waiting].sort((a, b) => rank(a) - rank(b) || (b.prioritizedAt ?? 0) - (a.prioritizedAt ?? 0) || a.requestedAt - b.requestedAt);
+  private priority(w: Waiter): keyof typeof ranks {
+    if (w.prioritizedAt !== null) return "Manual order";
+    if (this.now() - w.requestedAt >= SLOT_AGING_MS) return "Waited 10 min";
+    if (this.boosts.size && this.boostUntil(this.projectOf(w.threadId))) return "Project boost";
+    if (w.returning) return "One-time return";
+    if (w.interactive) return "Interactive";
+    return "Arrival order";
+  }
+
+  private ordered() {
+    return this.waiting.map(w => ({ w, priority: this.priority(w) }))
+      .sort((a, b) => ranks[a.priority] - ranks[b.priority] || (b.w.prioritizedAt ?? 0) - (a.w.prioritizedAt ?? 0) || a.w.requestedAt - b.w.requestedAt);
   }
 
   private hasRoom(): boolean {
@@ -283,11 +332,11 @@ export class SlotQueue {
   /** Grants slots in order while there's room. One waiting on a busy resource lets the next go. */
   pump(): void {
     const limit = this.limit();
-    if (limit === null) return;
+    if (limit === null || this.draining) return;
     const busy = this.resourceHolders();
-    for (const w of this.ordered()) {
+    for (const { w } of this.ordered()) {
       if (this.held.size >= limit) return;
-      if (!w.answer || (w.resource && busy.has(w.resource))) continue;
+      if (w.paused || !w.answer || (w.resource && busy.has(w.resource))) continue;
       if (!this.hasRoom()) return;
       this.waiting.splice(this.waiting.indexOf(w), 1);
       const { answer, brief: _brief, requestedAt: _requested, prioritizedAt: _prioritized, returning, ...entry } = w;

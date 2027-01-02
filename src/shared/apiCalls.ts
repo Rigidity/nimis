@@ -140,6 +140,8 @@ const methods = {
   closeBrowser: true,
   placeBrowser: true,
   setBrowserViewport: true,
+  buildQueue: true,
+  controlBuild: true,
   getUsage: true,
   getUsageHistory: true,
   getCodexHistory: true,

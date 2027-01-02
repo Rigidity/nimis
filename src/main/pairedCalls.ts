@@ -2,6 +2,7 @@
 // handlers as this computer's own window, once this has checked who asks, what about and with what. Nothing
 // about a thread hidden from other computers is answered or changed, and answers go through desktopView.
 
+import { buildAction } from "./buildAction";
 import { realpathSync } from "node:fs";
 import { homedir } from "node:os";
 import { z } from "zod";
@@ -95,6 +96,8 @@ export const ARGS = {
   openThreadIn: z.tuple([z.enum(["editor", "terminal", "finder"])]),
   listTemplates: none,
   getSettings: none,
+  buildQueue: none,
+  controlBuild: z.tuple([buildAction]),
   getUsage: none,
   getChanges: none,
   getFileDiff: z.tuple([z.enum(["committed", "uncommitted"]), word, z.boolean()]),
@@ -189,6 +192,8 @@ export class PairedCalls {
         throw new Error("Part of this message isn't shown on linked computers. Edit it on the thread's own computer.");
       return this.attaching(patch.attachments, (attachments) => run(message, { ...patch, ...(attachments && { attachments }) }));
     }
+    if (call === "buildQueue") return this.b.buildQueue(true);
+    if (call === "controlBuild") return this.b.controlBuild(args[0], true, recheck);
     if (call === "getUsage") return this.b.usageForLinked();
     if (pairedRule(call).where === "none") return call === "providerStatus" ? run(true) : run();
     switch (call) {

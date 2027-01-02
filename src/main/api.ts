@@ -325,6 +325,8 @@ export function createHandlers(backend: Backend, host: HostServices): Handlers {
     placeBrowser: (threadId: string, rect: BrowserRect | null) => backend.placeBrowser(threadId, rect),
     setBrowserViewport: (threadId: string, viewport: BrowserViewport) => backend.setBrowserViewport(threadId, viewport),
 
+    buildQueue: () => backend.buildQueue(),
+    controlBuild: (action) => backend.controlBuild(action),
     getUsage: () => backend.getUsage(),
     getUsageHistory: (since: number) => backend.getUsageHistory(since),
     getCodexHistory: (since: number) => backend.getCodexHistory(since),

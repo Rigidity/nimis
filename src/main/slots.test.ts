@@ -3,7 +3,7 @@ import { SLOT_AGING_MS, SLOT_RETURN_MS, SLOT_WAIT_MS, type SlotAsk, SlotQueue } 
 
 function setUp(limit: number | null = 1) {
   const clock = { now: 1_000_000, limit, /** How many runs memory has room for. */ fits: Infinity };
-  const queue = new SlotQueue(() => clock.limit, () => clock.now, (holders) => holders.length < clock.fits);
+  const queue = new SlotQueue(() => clock.limit, () => clock.now, (holders) => holders.length < clock.fits, id => id);
   const granted: string[] = [];
   const refused: string[] = [];
   /** Threads whose call came back without a slot. */
@@ -385,20 +385,23 @@ describe("a thread whose run ended", () => {
     expect(t.order()).toEqual(["c"]);
   });
 
-  it("goes ahead of the line if it asks again within ten minutes, behind requests moved to the front", async () => {
+  it("keeps manual moves and aged requests ahead of a returning thread", async () => {
     const t = await ended();
     void t.ask("d", { interactive: true });
     t.queue.prioritize(t.idOf("d"));
     t.clock.now += SLOT_RETURN_MS;
     void t.ask("a");
-    expect(t.order()).toEqual(["d", "a", "c"]);
+    expect(t.order()).toEqual(["d", "c", "a"]);
+    expect(t.queue.state().waiting[1].priority).toBe("Waited 10 min");
+    expect(t.queue.state().waiting[2].priority).toBe("One-time return");
     // It may give up its place and ask again, but not later than that.
     t.queue.withdrawWaiting("a");
     void t.ask("a");
-    expect(t.order()).toEqual(["d", "a", "c"]);
+    expect(t.order()).toEqual(["d", "c", "a"]);
     t.queue.withdrawWaiting("a");
     t.clock.now += 1;
     void t.ask("a");
+    expect(t.queue.state().waiting.at(-1)?.priority).toBe("Arrival order");
     expect(t.order()).toEqual(["d", "c", "a"]);
   });
 
@@ -450,4 +453,44 @@ describe("a thread whose run ended", () => {
     // a and b each go ahead of c once, then wait behind it.
     expect(t.granted.slice(0, 6)).toEqual(["a", "b", "a", "b", "c", "a"]);
   });
+});
+
+it("ages past project boosts, expires boosts and respects a manual prefix", () => {
+  const t = setUp();
+  void t.ask("holder");
+  void t.ask("old");
+  t.clock.now += 60_000;
+  void t.ask("new");
+  t.queue.boost("new", true);
+  expect(t.order()).toEqual(["new", "old"]);
+  t.clock.now += SLOT_AGING_MS - 60_000;
+  expect(t.order()).toEqual(["old", "new"]);
+  t.queue.move(t.idOf("new"), t.idOf("old"));
+  t.clock.now += SLOT_AGING_MS;
+  expect(t.queue.boostUntil("new")).toBeUndefined();
+  expect(t.order()).toEqual(["new", "old"]);
+  t.queue.prioritize(t.idOf("old"));
+  expect(t.order()).toEqual(["old", "new"]);
+});
+
+it("drains and skips paused and resource-blocked jobs even after moving them first", async () => {
+  const t = setUp(2);
+  t.queue.draining = true;
+  void t.ask("hold", { resource: "port" });
+  void t.ask("blocked", { resource: "port" });
+  void t.ask("free");
+  void t.ask("paused");
+  t.queue.move(t.idOf("paused"), t.idOf("hold"));
+  t.queue.pause(t.idOf("paused"), true);
+  expect(t.queue.state().waiting.map(w => w.reason)).toEqual(["Paused; Draining", "Draining", "Draining", "Draining"]);
+  expect(t.queue.state().held).toHaveLength(0);
+  t.queue.draining = false;
+  t.queue.pump();
+  await t.settle();
+  expect(t.granted).toEqual(["hold", "free"]);
+  expect(t.order()).toEqual(["paused", "blocked"]);
+  t.queue.pause(t.idOf("paused"), false);
+  t.queue.release("free", t.idOf("free"));
+  await t.settle();
+  expect(t.granted.at(-1)).toBe("paused");
 });

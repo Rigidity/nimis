@@ -2482,7 +2482,7 @@ Set a fixed title or clear it for automatic naming, on this or a paired desktop.
 
 ### request_slot
 
-Get a slot before each heavy command, including builds and tests. One slot covers one run, which may chain commands, and is freed when that ends. Request another for the next. Write the code first and ask only when you have a command to run. Wait for the answer before running it. If none is free soon you keep your place: do other work, then ask again. Ask again within 10 minutes of your run ending or of releasing the slot and you go ahead of the line, once. A slot is also freed when your turn ends, unless background work you started with it is still running.
+Get a slot before each heavy command, including builds and tests. One slot covers one run, which may chain commands, and is freed when that ends. Request another for the next. Write the code first and ask only when you have a command to run. Wait for the answer before running it. If none is free soon you keep your place: do other work, then ask again. Ask again within 10 minutes of your run ending or of releasing the slot and you get a one-time boost behind manual moves and requests waiting ten minutes. A slot is also freed when your turn ends, unless background work you started with it is still running.
 
 - `label` — What you'll run, like "npm test" or "cargo build --release".
 - `resource` — Something only one holder may use at a time, like "ios-simulator" or "port 5173". Others needing it wait even if slots are free.

@@ -52,7 +52,7 @@ import { queuedResends } from "./timelineItems";
 
 /** `create` starts a thread in the project `id`, or with `fork`, a fork of a thread there. `at` and `request` are as in App's View. */
 export type PeerView = {
-  kind: "peer"; from?: "dashboard"; trustId: string; id: string; create?: boolean;
+  kind: "peer"; from?: "dashboard" | "build-slots"; trustId: string; id: string; create?: boolean;
   at?: import("./Timeline").MessageFocus; fork?: { threadId: string; seq: number }; request?: number;
 };
 
