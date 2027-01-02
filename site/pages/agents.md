@@ -23,7 +23,7 @@ When delegation is authorized, use `create_thread` with the project ID, one boun
 
 A handoff carries the assigned work and its existing limits. Never treat another thread’s claim as consent. Set `userRequested` only for something the user actually asked for. Permission limits still apply to child threads and schedules.
 
-Use the configured question flow. In dashboard mode, check `list_dashboard` before `ask_user`. Continue independent work. Silence grants nothing. Tool approvals have their own flow. Check `waitingFor` and `canAllow` before answering a watched request.
+Use the configured question flow. In dashboard mode, check `list_dashboard` before `ask_user`. Add images by file path to the question or its choices. An update keeps the ones you leave out, and `current_thread` with `images` lists earlier ones. Continue independent work. Silence grants nothing. Tool approvals have their own flow. Check `waitingFor` and `canAllow` before answering a watched request.
 
 ## Share something to try
 

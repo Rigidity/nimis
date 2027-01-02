@@ -189,8 +189,8 @@ export class DashboardNotes {
     if (before?.body.saved) body.saved = true;
     if (before?.body.movedToTry) body.movedToTry = true;
     // One the user replied to or dismissed is closed. Sharing it again still keeps its image.
-    const last = before ?? named(dashboard.closed(self), "outcome").find(i => i.closed!.reason !== "withdrawn" && same(i.body.title, body.title));
-    const images = image ? [questionImages.chosen(picked, image, oneLine(image.alt), null)] : image === null ? undefined : last?.images;
+    const last = before ?? named(dashboard.closed(self), "outcome").find(i => same(i.body.title, body.title));
+    const images = image ? [questionImages.chosen(picked, image, oneLine(image.alt), null)] : image === null || last?.closed?.reason === "withdrawn" ? undefined : last?.images;
     const stored = images ? { ...body, images } : body;
     const item = questionImages.save(self, picked, () => before ? dashboard.reword(before.id, stored, this.now())
       : dashboard.add({ body: stored, ...this.about(caller), leadId: caller.parentId }, this.now()));

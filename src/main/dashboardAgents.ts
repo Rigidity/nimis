@@ -199,9 +199,10 @@ export class DashboardAgents {
     const has = (label: string) => stored(label) !== undefined;
     // An update that went through already, sent again: every choice is there under its new label. If they traded labels,
     // the old ones are there too, but then each already has its own consequence.
-    const repeated = args.options.every((o) => has(o.label)) && (args.options.some((o) => o.renamedFrom !== undefined && !has(o.renamedFrom))
-      || args.options.every(({ label, consequence, renamedFrom: from }) => same(stored(label)!, consequence) && (from === undefined || !same(stored(from)!, consequence))));
-    const options = args.options.map((o) => ({ label: flat(o.label), was: repeated ? undefined : o.renamedFrom, image: o.image }));
+    const given = args.options.map((o) => ({ ...o, renamedFrom: o.renamedFrom !== undefined && same(o.renamedFrom, o.label) ? undefined : o.renamedFrom }));
+    const repeated = given.every((o) => has(o.label)) && (given.some((o) => o.renamedFrom !== undefined && !has(o.renamedFrom))
+      || given.every(({ label, consequence, renamedFrom: from }) => same(stored(label)!, consequence) && (from === undefined || !same(stored(from)!, consequence))));
+    const options = given.map((o) => ({ label: flat(o.label), was: repeated ? undefined : o.renamedFrom, image: o.image }));
     const was = options.flatMap((o) => (o.was === undefined ? [] : [o.was]));
     for (const [i, label] of was.entries()) {
       if (!before) throw new Error("renamedFrom goes with the itemId of the question you're updating.");

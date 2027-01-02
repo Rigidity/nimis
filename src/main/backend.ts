@@ -841,7 +841,7 @@ type PendingMessage = Pick<Unanswered, "uuid" | "userMessages"> & {
   images?: {
     attachment: string[] | null;
     tool: string[] | null;
-    /** Codex output bytes live only until selected or the turn ends. */
+    /** Codex output bytes live only until the turn ends. */
     previews?: Map<string, { mediaType: string; data: string }>;
   };
   /** Original message IDs represented by a recovery turn. */

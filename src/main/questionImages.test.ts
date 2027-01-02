@@ -120,7 +120,8 @@ it("keeps, replaces and removes images on an update, each with its own choice", 
   // Renamed, twice over in case the first answer was lost, and with the two trading labels.
   for (let i = 0; i < 2; i++) await update({ recommended: "Navy", options: [{ ...blue, label: "Navy", renamedFrom: "blue" }, green] });
   expect(t.shown(itemId)).toEqual({ question: all.question, Navy: all.Blue, Green: all.Green });
-  const trade = { recommended: "Navy", options: [{ ...blue, label: "Green", renamedFrom: "Navy" }, { ...green, label: "Navy", renamedFrom: "Green" }] };
+  const trade = { recommended: "Navy", options: [{ ...blue, label: "Green", renamedFrom: "Navy" }, { ...green, label: "Navy", renamedFrom: "Green" }, { label: "Grey", consequence: "Plain.", renamedFrom: "grey" }] };
+  await update({ recommended: "Navy", options: [{ ...blue, label: "Navy" }, green, { label: "Grey", consequence: "Plain." }] });
   for (let i = 0; i < 2; i++) {
     expect(await update(trade)).not.toHaveProperty("warning");
     expect(t.shown(itemId), String(i)).toEqual({ question: all.question, Green: all.Blue, Navy: all.Green });
@@ -168,9 +169,10 @@ it("keeps, replaces and removes images on an update, each with its own choice", 
   last = await t.call("share_outcome", { ...result, image: null });
   expect(last.image).toBe("none");
   t.backend.dashboard.dismiss(last.itemId);
+  last = await t.call("share_outcome", { ...result, image: image("both") });
+  t.backend.dashboard.dismiss(last.itemId);
   last = await t.call("share_outcome", result);
-  expect(last.image).toBe("none");
-  await t.call("share_outcome", { ...result, image: image("both") });
+  expect(last.image).toBe("saved");
   await t.call("close_item", { itemId: last.itemId, as: "withdrawn", note: "Wrong" });
   expect((await t.call("share_outcome", result)).image).toBe("none");
 });
@@ -315,6 +317,26 @@ it("keeps a question's images when another thread has it from then on, noting wh
   expect(t.store.dashboard.get(itemId)!.threadId).toBe(lead);
   expect(t.shown(itemId)).toEqual({ question: url("a") });
   expect(new ImageFiles(join(t.dir, "images")).origin(lead, file)).toEqual([t.id]);
+});
+
+it("keeps the note of whose an image was when a call that would clear it fails", async () => {
+  const t = await setup();
+  const other = await t.start({ projectId: NO_PROJECT });
+  const theirs = join(t.backend.getThread(other)!.cwd, "plan.png");
+  writeFileSync(theirs, png("plan"));
+  const { itemId } = await t.call("ask_user", { ...ask, image: { path: theirs, alt: "Plan" } });
+  const files = new ImageFiles(join(t.dir, "images"));
+  const from = () => files.origin(t.id, t.store.dashboard.get(itemId)!.images![0].file);
+  expect(from()).toEqual([other]);
+  const change = { ...ask, itemId, image: { path: t.file("plan"), alt: "Plan" }, options: [{ ...ask.options[0], image: { path: t.file("blue"), alt: "Blue" } }, ask.options[1]] };
+  const original = ImageFiles.prototype.save;
+  const save = vi.spyOn(ImageFiles.prototype, "save").mockImplementationOnce(function (this: ImageFiles, ...args) { return original.apply(this, args); }).mockReturnValueOnce(null);
+  expect((await t.call("ask_user", change)).error).toMatch(/Could not save/);
+  save.mockRestore();
+  expect(from()).toEqual([other]);
+  expect(t.shown(itemId)).toEqual({ question: url("plan") });
+  await t.call("ask_user", change);
+  expect(from()).toEqual([]);
 });
 
 it("shows linked computers a question's images, except one from a hidden thread's files", async () => {
