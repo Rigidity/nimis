@@ -37,7 +37,7 @@ const reliedOn = z.strictObject({
 const askShape = {
   image: dashboardImage,
   question: line(MAX.question).describe('One plain question about what the user will notice, ending in "?". Like "Should guests still see a booking after they cancel it?"'),
-  context: z.string().trim().min(1).max(MAX.context).describe("Why it came up, for someone who hasn't seen this conversation. No jargon, ids or commit hashes. The question's image shows after it."),
+  context: z.string().trim().min(1).max(MAX.context).describe("Why it came up, for someone who hasn't seen this conversation. No jargon, ids or commit hashes. The question's image shows below this text."),
   options: z.array(z.strictObject({
     label: line(MAX.label),
     renamedFrom: line(MAX.label).optional().describe("With itemId: the label this choice had before, if this call changes it. Its image stays with it. Leave it out of later calls."),
