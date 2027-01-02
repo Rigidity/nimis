@@ -156,7 +156,7 @@ describe("a session that ends while nothing can be saved", () => {
         hooks = given;
         return {
           // As ClaudeRunner does: what the backend throws ends the session.
-          send: () => {}, interrupt: async () => {}, setPermissionMode: async (mode) => mode, setEffort: async () => {}, setModel: async () => {},
+          send: () => {}, interrupt: async () => {}, setPermissionMode: async (mode) => mode, readFile: async () => null, setEffort: async () => {}, setModel: async () => {},
           stopTask: async () => {}, backgroundTask: async () => false, stop: async () => given.onExit(null),
         };
       },

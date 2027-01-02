@@ -9,17 +9,18 @@ import { z } from "zod";
 import { DASHBOARD_LIMITS, type DashboardItem, type QuestionImage } from "@shared/dashboard";
 import { canPreviewLocalImage, isViewedImage, localLinkPath } from "@shared/localLink";
 import { toolLabel } from "@shared/tools";
-import { importedMessage, type StoredEvent, type Thread } from "@shared/types";
+import { base64Bytes, importedMessage, type StoredEvent, type Thread } from "@shared/types";
 import { agentTime } from "./agentTime";
+import { sniffImageType } from "./attachments";
 import type { Backend } from "./backend";
 import type { Store } from "./db";
 import { fileOwners } from "./fileOwners";
 import { imageName, type ImageFiles } from "./images";
-import { MAX_PREVIEW_IMAGE, readImageFile } from "./localLink";
+import { MAX_PREVIEW_IMAGE, NOT_IMAGE, readImageFile, TOO_LARGE } from "./localLink";
 
 // @prompt Dashboard image arguments
 export const dashboardImage = z.strictObject({
-  path: z.string().min(1).optional().describe(`A PNG, JPEG, GIF or WebP file on this computer, up to ${MAX_PREVIEW_IMAGE / 1024 ** 2} MB, by its absolute path. Works in any turn, and you don't need to open it first. Nimis keeps a copy. For an image from earlier in this thread without a file you know, current_thread with images lists paths.`),
+  path: z.string().min(1).optional().describe(`A PNG, JPEG, GIF or WebP file on this computer, up to ${MAX_PREVIEW_IMAGE / 1024 ** 2} MB, by its absolute path. Works in any turn. You don't need to open it first if your permission rules and mode plainly let you read it. Nimis keeps a copy. For an image from earlier in this thread without a file you know, current_thread with images lists paths.`),
   source: z.enum(["attachment", "tool"]).optional().describe("Instead of path, with number. Only for the main agent, in a turn started by a message: images attached to that message, or returned by your completed tools since."),
   number: z.number().int().positive().optional().describe("With source: which image, from 1 in conversation order. Use path if you aren't sure."),
   alt: z.string().trim().min(1).max(DASHBOARD_LIMITS.alt).describe("Describe the relevant visual difference for someone who can't see it. Leave out secrets."),
@@ -89,8 +90,30 @@ export class QuestionImages {
     if (!path) throw new Error("The file is missing or can't be read. If it was temporary, it may have been deleted. current_thread with images lists the ones this thread still has.");
     // @endprompt
     const real = await realpath(path);
-    const data = await readImageFile(real);
+    const data = this.isKept(threadId, real) ? await readImageFile(real) : await this.readAsAgent(threadId, path);
+    // Whose it is goes by where it is, so that has to be where it was.
+    if ((await realpath(path).catch(() => null)) !== real) throw new Error("The file changed while Nimis read it. Try again.");
     return { file: imageName(data.mediaType, data.data)!, data, from: fileOwners(this.backend, this.store, real, threadId).filter((id) => id !== threadId) };
+  }
+
+  /** Whether it's one the thread has had already, which Nimis keeps: its own, or one from the conversation it was forked from. */
+  private isKept(threadId: string, real: string): boolean {
+    const kept = this.files?.kept(real);
+    return !!kept && (kept.threadId === threadId || this.collect(threadId).some((found) => found.path() === kept.path));
+  }
+
+  /** An image from a file the thread's agent could read itself, going by what its session says. Nimis being able to read it doesn't count. */
+  private async readAsAgent(threadId: string, path: string) {
+    // Only a file, as anything else might never end.
+    if (!statSync(path).isFile()) throw new Error(NOT_IMAGE);
+    const data = await this.backend.readAsAgent(threadId, path, MAX_PREVIEW_IMAGE + 1);
+    // @prompt Dashboard image the agent may not read
+    if (data === null) throw new Error("Nimis can't confirm that you may read this file. Your permission rules, mode, sandbox or hooks may not allow it. If a rule forbids it, leave it out. Otherwise open it with your own tools first, then give the path current_thread with images lists for it, or source with number.");
+    // @endprompt
+    if (base64Bytes(data) > MAX_PREVIEW_IMAGE) throw new Error(TOO_LARGE);
+    const mediaType = sniffImageType(data);
+    if (!mediaType) throw new Error(NOT_IMAGE);
+    return { mediaType, data };
   }
 
   /** Where a file an agent named is, or null if it's gone. */
@@ -138,8 +161,8 @@ export class QuestionImages {
   }
 
   /** Whether linked computers must not see an image, as it was copied from a hidden thread's files. */
-  withheld(threadId: string | null, image: QuestionImage): boolean {
-    return !!threadId && !!this.files?.origin(threadId, image.file).some((owner) => this.backend.desktopView.hidesOwner(owner));
+  withheld(threadId: string | null, file: string): boolean {
+    return !!threadId && !!this.files?.origin(threadId, file).some((owner) => this.backend.desktopView.hidesOwner(owner));
   }
 
   /** The other threads whose files an image Nimis keeps was copied from, by its real path. */

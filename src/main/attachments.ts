@@ -88,6 +88,8 @@ export function saveAttachments(images: ImageFiles | null, threadId: string, inp
     if (mediaType && input.data.length <= MAX_IMAGE_BASE64 && input.data.length <= imageBudget) {
       const file = images.save(threadId, mediaType, input.data);
       if (!file) throw new Error(`Couldn't save ${name}.`);
+      // Given by the user, whoever's files the same image came from before.
+      images.saveOrigin(threadId, file, []);
       imageBudget -= input.data.length;
       return { kind: "image", name, mediaType, file };
     }

@@ -21,6 +21,8 @@ import { fileOwners } from "./fileOwners";
 
 type Call = PairedFetch | PairedCall;
 
+const NOT_SHARED = "That file isn't shared with linked computers.";
+
 const word = z.string().min(1).max(4096);
 const text = z.string().max(200_000);
 const count = z.number().int().nonnegative();
@@ -323,6 +325,10 @@ export class PairedCalls {
       case "removeDiskWorktree":
         if (args[0] !== this.b.getThread(id)?.worktreePath) throw new Error("That isn't this thread's worktree.");
         return run(...args);
+      case "toolImage":
+        // A copy of a hidden thread's image is no more shared by its name than on the dashboard.
+        if (this.b.questionImages.withheld(id, args[0] as string)) throw new Error(NOT_SHARED);
+        return run(id, ...args);
       case "previewLocalImage": {
         const [src] = args as Parameters<Handlers["previewLocalImage"]>;
         const at = localImageSource(typeof src === "string" ? src : src.linked);
@@ -358,7 +364,7 @@ export class PairedCalls {
    */
   private checkPath(id: string, path: string | undefined): void {
     if (!path || !this.store.hasHiddenThreads()) return;
-    if (fileOwners(this.b, this.store, path, id).some((owner) => this.b.desktopView.hidesOwner(owner))) throw new Error("That file isn't shared with linked computers.");
+    if (fileOwners(this.b, this.store, path, id).some((owner) => this.b.desktopView.hidesOwner(owner))) throw new Error(NOT_SHARED);
   }
 
   /**

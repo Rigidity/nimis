@@ -446,7 +446,7 @@ async function codexSetup() {
   const turns = new Map<string, { hooks: RunnerHooks; uuid: string }>();
   const t = await makeBackend(dir, { runner: (thread, hooks) => ({
     send: (_, uuid) => { turns.set(thread.id, { hooks, uuid }); },
-    stop: async () => {}, interrupt: async () => {}, setModel: async () => {}, setPermissionMode: async mode => mode,
+    stop: async () => {}, interrupt: async () => {}, setModel: async () => {}, setPermissionMode: async mode => mode, readFile: async () => null,
     setEffort: async () => {}, stopTask: async () => {}, backgroundTask: async () => false,
   }) });
   onTestFinished(() => t.backend.shutdown());

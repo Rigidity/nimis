@@ -407,7 +407,7 @@ it("treats an unknown owner, or a note that can't be read, as a hidden thread's 
   const image = { file: `${"a".repeat(64)}.png`, alt: "A", option: null };
   mkdirSync(join(b.dir, "images", id), { recursive: true });
   writeFileSync(join(b.dir, "images", id, `${image.file}.from`), "[");
-  const view = () => [b.backend.desktopView.hidesOwner(UNKNOWN_OWNER), b.backend.questionImages.withheld(id, image)];
+  const view = () => [b.backend.desktopView.hidesOwner(UNKNOWN_OWNER), b.backend.questionImages.withheld(id, image.file)];
   expect(view()).toEqual([false, false]);
   b.store.updateThread(id, { hideFromComputers: true });
   expect(view()).toEqual([true, true]);

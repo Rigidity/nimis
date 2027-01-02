@@ -4,7 +4,7 @@
 
 import { createHash, randomUUID } from "node:crypto";
 import { appendFileSync, existsSync, linkSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
-import { basename, dirname, join, sep } from "node:path";
+import { basename, dirname, join, relative, sep } from "node:path";
 import { UNKNOWN_OWNER } from "./fileOwners";
 import { IMAGE_EXTENSIONS, isShownImageType, MAX_ATTACHMENT_BYTES, UPLOAD_CHUNK_BYTES } from "@shared/types";
 
@@ -130,6 +130,17 @@ export class ImageFiles {
     const [name, thread] = path.split(sep).reverse();
     const own = thread ? this.path(thread, name) : null;
     return own && realpathSync.native(own) === path ? this.origin(thread, name) : [];
+  }
+
+  /** A real path as one of a thread's images or attached files: which thread's, and the path `path` and `attachedFile` give. */
+  kept(real: string): { threadId: string; path: string } | null {
+    try {
+      const [threadId, ...rest] = relative(realpathSync.native(this.dir), real).split(sep);
+      const path = threadId && rest.length === 1 ? this.path(threadId, rest[0]!) : threadId ? this.attachedFile(threadId, real) : null;
+      return path ? { threadId: threadId!, path } : null;
+    } catch {
+      return null;
+    }
   }
 
   /** Deletes one saved image. Never throws. */

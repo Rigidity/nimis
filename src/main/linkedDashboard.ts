@@ -52,7 +52,7 @@ export function linkedDashboard(b: Backend, threads: Thread[], hidden: boolean):
     });
   // One copied from a hidden thread's files shows as unavailable, with this for its description.
   const sharedImages = (threadId: string | null, images: QuestionImage[]) => images.map((image) =>
-    b.questionImages.withheld(threadId, image) ? { ...image, file: "not-shared", alt: "It isn't shared with linked computers." } : image);
+    b.questionImages.withheld(threadId, image.file) ? { ...image, file: "not-shared", alt: "It isn't shared with linked computers." } : image);
   const known = <T>(values: Record<string, T>) => Object.fromEntries(Object.entries(values).filter(([key]) => refs.has(key)));
   return {
     snapshot: {

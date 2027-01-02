@@ -529,7 +529,7 @@ describe("turns", () => {
       session = { hooks, sent: [] };
       return {
         send: (_input, uuid) => void session.sent.push(uuid),
-        interrupt: async () => {}, setPermissionMode: async (mode) => mode, setEffort: async () => {}, setModel: async () => {},
+        interrupt: async () => {}, setPermissionMode: async (mode) => mode, readFile: async () => null, setEffort: async () => {}, setModel: async () => {},
         stopTask: async () => {}, backgroundTask: async () => false, stop: async () => hooks.onExit(null),
       };
     } });

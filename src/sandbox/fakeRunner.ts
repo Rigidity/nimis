@@ -228,6 +228,11 @@ export class FakeRunner implements AgentRunner {
     return mode;
   }
 
+  /** It has no rules, so it may read what nimis can. */
+  async readFile(path: string, maxBytes: number): Promise<string | null> {
+    return readFile(path).then((data) => data.subarray(0, maxBytes).toString("base64"), () => null);
+  }
+
   async setEffort(effort: EffortLevel): Promise<void> {
     this.effort = effort;
   }

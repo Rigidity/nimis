@@ -142,7 +142,8 @@ export async function readThemeImage(path: string, places: Places): Promise<Buff
 }
 
 export const MAX_PREVIEW_IMAGE = 8 * 1024 * 1024;
-const NOT_IMAGE = "It isn't a PNG, JPEG, GIF or WebP image.";
+export const TOO_LARGE = `It's larger than ${MAX_PREVIEW_IMAGE / 1024 ** 2} MB.`;
+export const NOT_IMAGE = "It isn't a PNG, JPEG, GIF or WebP image.";
 
 // Automatic reads from a linked HTML document also obey the stricter file preview policy.
 async function imagePath(src: unknown, home: string | Places, cwd?: string) {
@@ -178,7 +179,7 @@ async function readImage(locate: () => ReturnType<typeof imagePath>) {
     const bytes = await readPreview(real, ({ size }) => size, (info) => {
       check?.(info);
       if (info.isFile() && info.size <= MAX_PREVIEW_IMAGE) return;
-      problem = info.isFile() ? `It's larger than ${MAX_PREVIEW_IMAGE / 1024 ** 2} MB.` : NOT_IMAGE;
+      problem = info.isFile() ? TOO_LARGE : NOT_IMAGE;
       throw new Error(problem);
     });
     const type = sniffImageType(bytes);

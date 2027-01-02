@@ -268,6 +268,8 @@ function calibrationKey(account: AccountKey): string {
 }
 /** The agent processes sessions run in, so a start can stop what an earlier nimis left running (see sessionProcesses.ts). */
 const SESSION_PROCESSES_KEY = "sessionProcesses";
+/** How long a session gets to say whether its agent may read a file. */
+const AGENT_READ_TIMEOUT_MS = 15_000;
 /** How long quitting lets sessions stop by themselves before their processes are signalled. */
 const SESSION_STOP_GRACE_MS = 1_500;
 /** Queue pauses survive both a clean quit and a backend crash. */
@@ -4048,6 +4050,18 @@ export class Backend {
     if (!file) throw new Error(`No saved image at that position in this turn. ${files.length} available from ${source}. ${instead}`);
     // @endprompt
     return { file, data: images.previews?.get(file) };
+  }
+
+  /** A file as base64, only if the thread's agent could read it itself now (see AgentRunner.readFile). Null if not, or if its session can't tell. */
+  async readAsAgent(threadId: string, path: string, maxBytes: number): Promise<string | null> {
+    const asked = this.runners.get(threadId)?.readFile(path, maxBytes).catch((err: unknown) => {
+      console.warn(`[nimis] Couldn't check whether thread ${threadId} may read a file: ${errorMessage(err)}`);
+      return null;
+    });
+    if (!asked) return null;
+    let timer: NodeJS.Timeout | undefined;
+    const late = new Promise<null>((resolve) => { timer = setTimeout(resolve, AGENT_READ_TIMEOUT_MS, null); });
+    return Promise.race([asked, late]).finally(() => clearTimeout(timer));
   }
 
   /** An image saved from one of a thread's tool results, as a data: URL; null if there's none. */

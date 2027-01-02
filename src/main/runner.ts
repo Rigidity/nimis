@@ -258,6 +258,11 @@ export interface AgentRunner {
   setModel(model: string): Promise<void>;
   /** Stops one task (a sub-agent, say) without ending the turn. */
   stopTask(taskId: string, recheck?: () => void): Promise<void>;
+  /**
+   * The start of a file as base64, up to `maxBytes`, read only if the session's agent could read it itself
+   * right now: by its rules, sandbox and mode. Null if it couldn't, or if that can't be told.
+   */
+  readFile(path: string, maxBytes: number): Promise<string | null>;
   /** Offers the agent RunnerHooks.note now, for a session that can add to a turn while a tool runs. Others wait for its result. */
   checkNotes?(): void;
   /** Moves the foreground task the tool call started to the background; false if there was none. */
@@ -303,6 +308,7 @@ export function deferredRunner(ready: Promise<unknown>, make: () => AgentRunner,
     setEffort: (effort) => later((r) => r.setEffort(effort)),
     setModel: (model) => later((r) => r.setModel(model)),
     checkNotes: () => active?.checkNotes?.(),
+    readFile: (path, maxBytes) => real.then((r) => r?.readFile(path, maxBytes) ?? null),
     stopTask: (taskId, recheck) => later((r) => r.stopTask(taskId, recheck)),
     backgroundTask: (toolUseId) => real.then((r) => r?.backgroundTask(toolUseId) ?? false),
     stop() {

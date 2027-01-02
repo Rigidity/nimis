@@ -23,6 +23,7 @@ import { type AgentEvent, type AgentInput, type AgentRunner, type AgentToolResul
 import { type AccountLogin, accountEnv } from "../accounts";
 import { confirmCodexAccount } from "./account";
 import { CodexEvents, codexItemKey, codexInput, codexText, isObj, type Json, mcpName, initialLimitReport, shellCommand, toolBlock } from "./events";
+import { readAsCodex } from "./fileAccess";
 import { CodexConnection, CodexRpcError, processTransport, supportsProfile, type TransportFactory } from "./rpc";
 
 const PLAN_UNAVAILABLE = "Codex couldn't confirm read-only Plan mode. Update Codex and try again.";
@@ -528,6 +529,17 @@ export class CodexRunner implements AgentRunner {
       if (err instanceof CodexRpcError && err.code === -32601) return;
       throw err;
     }
+  }
+
+  async readFile(path: string, maxBytes: number): Promise<string | null> {
+    if (!this.conn || !this.threadId) return null;
+    // A running turn keeps the mode it started in.
+    const policy = codexPolicy((this.turnId && this.turnMode) || this.mode, this.writableRoots, this.planProfile ?? null);
+    const { account, accountsRoot } = this.hooks;
+    return readAsCodex(this.conn, {
+      threadId: this.threadId, cwd: this.thread.cwd,
+      ...(policy.sandboxPolicy ? { sandboxPolicy: policy.sandboxPolicy, hidden: {} } : { sandboxPolicy: { type: "readOnly", networkAccess: false }, hidden: hiddenSignIns(accountsRoot, account) }),
+    }, path, maxBytes);
   }
 
   async setEffort(effort: EffortLevel): Promise<void> {
