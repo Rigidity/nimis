@@ -1231,14 +1231,6 @@ const note = above && "On the user's request, this went to a worker with higher 
 source: `Immediate idleOnly delivery from ${self}.${pr ? ` Target PR: ${pr}.` : ""}` });
 ~~~~
 
-### Steering
-
-[`src/main/backend.ts`](src/main/backend.ts)
-
-~~~~ts
-fromThread: self, delegated: true, unsnooze: false, steer: true, source: `Steering from thread ${self}.`,
-~~~~
-
 ### Steering receipt
 
 [`src/main/backend.ts`](src/main/backend.ts)
@@ -1248,6 +1240,30 @@ return { status: "Steering requested",
   ...(held && { waiting: "Probably not read yet. A command or sub-agent is running, and the agent reads this only once it ends or moves to the background. interrupt_thread stops it but discards unread steers from agents, yours too. The user's go first in the queue. Send yours again without delivery after that." }),
   fallback: "Delivery may be next. Verify with get_thread and get_queue before retrying unsent work.",
   ...(note && { note }) };
+~~~~
+
+### Steering
+
+[`src/main/backend.ts`](src/main/backend.ts)
+
+~~~~ts
+fromThread: self, delegated: true, unsnooze: false, steer: true, source: `Steering from thread ${self}.`,
+~~~~
+
+### Assistant steering receipt
+
+[`src/main/backend.ts`](src/main/backend.ts)
+
+~~~~ts
+return { status: "Steering requested", fallback: "The assistant reads it between steps, or in its next turn if this one ends first. If its turn is stopped, it may go unread. Don't send it again unless get_thread marks it notRead." };
+~~~~
+
+### Assistant steering fallback
+
+[`src/main/backend.ts`](src/main/backend.ts)
+
+~~~~ts
+return sent && typeof sent === "object" ? { ...sent, reason: "Not steered. It's waiting as an ordinary message instead. Don't send it again." } : sent;
 ~~~~
 
 ### Queued delivery
@@ -2537,7 +2553,7 @@ Send as yourself, to a thread on this or a paired desktop. Reopens settled threa
 - `overrideUsageStop` — When the user asked for this. Only for an explicit request to start one turn despite the usage stop. Omit delivery and pr.
 - `pr` — For idleOnly on a shared worker, specify the single assigned owner/repo#number to scope the message.
 - `userRequested` — When the user asked for this. With delivery, steers or delivers even to a thread with higher permissions than yours. Queues it if the thread is snoozed, stopped, paused or resuming.
-- `delivery` — Main agent outside plan mode to equal or lower permissions across local projects. steer is for a running task's corrections, follow-ups, answers and results it needs. It may queue, or start a paid turn if idle. It never interrupts or resumes a paused queue. Avoid duplicate sends. For urgent halts use interrupt_thread with pauseQueue true. idleOnly requires idle and both queues empty. Omit for new or unrelated work, or if unsure.
+- `delivery` — Main agent outside plan mode to equal or lower permissions across local projects. steer is for a running task's corrections, follow-ups, answers and results it needs. It may queue, or start a paid turn if idle. It never interrupts or resumes a paused queue. Avoid duplicate sends. For urgent halts use interrupt_thread with pauseQueue true. An assistant that can't be steered now gets an ordinary message instead. idleOnly never reaches an assistant. It requires idle and both queues empty. Omit for new or unrelated work, or if unsure.
 
 ### set_link_role
 

@@ -125,6 +125,8 @@ export type AddProjectCall = Omit<z.infer<typeof addProjectRequest>, "sender">;
 
 export const LEAD_FEATURE = "agent-lead/1";
 export const TURN_ONLY_FEATURE = "stop-turn/1";
+/** send_message's steer to an assistant. Earlier owners refuse it. */
+export const STEER_ASSISTANT_FEATURE = "steer-assistant/1";
 export const AGENT_FEATURE = "agents/1";
 /** Watch paths on reads and refusal markers on answers. */
 export const WATCH_PATHS_FEATURE = "agent-watch-paths/1";

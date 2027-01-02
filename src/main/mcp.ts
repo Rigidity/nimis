@@ -470,7 +470,7 @@ const TOOLS = {
       overrideUsageStop: userAsked("Only for an explicit request to start one turn despite the usage stop. Omit delivery and pr."),
       pr: z.string().optional().describe("For idleOnly on a shared worker, specify the single assigned owner/repo#number to scope the message."),
       userRequested: userAsked("With delivery, steers or delivers even to a thread with higher permissions than yours. Queues it if the thread is snoozed, stopped, paused or resuming."),
-      delivery: z.enum(["steer", "idleOnly"]).optional().describe("Main agent outside plan mode to equal or lower permissions across local projects. steer is for a running task's corrections, follow-ups, answers and results it needs. It may queue, or start a paid turn if idle. It never interrupts or resumes a paused queue. Avoid duplicate sends. For urgent halts use interrupt_thread with pauseQueue true. idleOnly requires idle and both queues empty. Omit for new or unrelated work, or if unsure."),
+      delivery: z.enum(["steer", "idleOnly"]).optional().describe("Main agent outside plan mode to equal or lower permissions across local projects. steer is for a running task's corrections, follow-ups, answers and results it needs. It may queue, or start a paid turn if idle. It never interrupts or resumes a paused queue. Avoid duplicate sends. For urgent halts use interrupt_thread with pauseQueue true. An assistant that can't be steered now gets an ordinary message instead. idleOnly never reaches an assistant. It requires idle and both queues empty. Omit for new or unrelated work, or if unsure."),
     },
     run: async ({ backend, self, call }, args) => {
       if (args.threadId === self) throw new Error("A thread can't send a message to itself.");
@@ -483,8 +483,11 @@ const TOOLS = {
         if (args.pr !== undefined) throw new Error("PR scope is not available across desktops.");
         if (!args.text.trim()) throw new Error("The message is empty.");
         checkPairedText(args.text.trim());
-        if (args.delivery !== undefined) backend.checkPairedSender(self, args.threadId, args.delivery);
+        // An assistant that can't be steered gets an ordinary message, as locally (see Backend.steerAssistant).
+        const ordinary = args.delivery === "steer" && paired.thread.assistant && !backend.desktops.canSteerAssistant(self, paired);
+        if (args.delivery !== undefined && !ordinary) backend.checkPairedSender(self, args.threadId, args.delivery);
         call.signal?.throwIfAborted();
+        if (ordinary) return backend.notSteered((await backend.desktops.agent(self, paired, { kind: "send", text: args.text })).result);
         const { result } = await backend.desktops.agent(self, paired, {
           kind: "send", text: args.text, overrideUsageStop: args.overrideUsageStop, delivery: args.delivery, userRequested: args.userRequested });
         return result;

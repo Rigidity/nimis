@@ -2085,7 +2085,7 @@ it("refuses private targets, spoofed senders and over-ceiling senders on the hos
   const read = await handleAgentRequest(b.backend, { kind: "read", id: assistant.id, sender }) as { thread: { recentMessages: unknown[] } };
   expect(read.thread.recentMessages).toEqual([]);
   expect(JSON.stringify(read)).not.toContain("private words");
-  await expect(handleAgentRequest(b.backend, { kind: "send", id: assistant.id, sender, text: "go", delivery: "steer" })).rejects.toThrow(/other threads can't control the assistant/);
+  await expect(handleAgentRequest(b.backend, { kind: "send", id: assistant.id, sender, text: "go", delivery: "idleOnly" })).rejects.toThrow(/other threads can't control the assistant/);
   // Its messages are readable only by threads on its own desktop.
   const [said] = b.backend.getEvents(assistant.id).filter(e => e.event.kind === "reply");
   for (const [tool, args] of [["get_events", {}], ["get_events", { afterSeq: 0 }], ["search_thread", { query: "words" }], ["read_message", replyCursor(assistant.id, said.seq, 0)], ["get_queue", {}], ["list_tasks", {}]] as const)

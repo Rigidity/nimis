@@ -6139,7 +6139,8 @@ export class Backend {
     const local = paired === undefined;
     if (self === threadId) throw new Error("Delivery requires an active sender and another worker.");
     if (local) this.checkActiveSender(self);
-    const target = this.controlTarget(self, threadId, delivery === "steer", { anyPermission: userRequested }, paired);
+    const steer = delivery === "steer";
+    const target = this.controlTarget(self, threadId, steer, { anyPermission: userRequested, assistantTarget: steer }, paired);
     if (local && delivery === "idleOnly") this.checkIdleSender(self, threadId);
     if (!this.activeWatcher(target)) throw new Error("Not sent. The worker is about to settle.");
     const held = target.snoozedUntil !== null ? "The worker is snoozed." : this.forcing.has(threadId) ? "The worker is switching to a queued message."
@@ -6170,6 +6171,10 @@ export class Backend {
       if (!this.prAssignments(self).some(w => w.threadIds.includes(threadId) && prIdentity(w.pr) === pr))
         throw new Error("Not sent. Check the current assignment for this PR.");
     }
+    if (delivery === "steer" && self !== threadId && this.mustThread(threadId).assistant) {
+      signal?.throwIfAborted();
+      return this.steerAssistant(threadId, text, self, userRequested, paired);
+    }
     const ready = this.deliveryTarget(threadId, self, delivery, userRequested, paired);
     signal?.throwIfAborted();
     // Only the user's request gets past deliveryTarget to a worker above the sender's permissions.
@@ -6197,14 +6202,8 @@ export class Backend {
       return sent;
     }
     const canSteer = this.canSteerTurn(target);
-    if (canSteer && !queue.paused
-      && queue.items.every(item => item.editor === null && this.ownsQueuedMessage(self, item)
-        && !holdsPrWork(item.text) && !this.queuedAuthor(item.id)?.correction)) {
-      this.deliverMessage(threadId, text, {
-        // @prompt Steering
-        fromThread: self, delegated: true, unsnooze: false, steer: true, source: `Steering from thread ${self}.`,
-        // @endprompt
-      });
+    if (canSteer && this.queueLetsSteer(self, queue)) {
+      this.steerMessage(threadId, text, self);
       // Codex's are all in the background as far as Nimis knows, and Claude Code reports one a few seconds in.
       const held = [...(this.tasks.get(threadId)?.values() ?? [])].some((task) => !task.backgrounded && task.parent === null);
       // @prompt Steering receipt
@@ -6224,20 +6223,61 @@ export class Backend {
     return { ...queued, reason: `Not steered. ${reason} Check get_queue before retrying. For urgent halts use interrupt_thread with pauseQueue true.`, ...(note && { note }) };
   }
 
+  /** Whether nothing waiting in the queue has to go before a steer from `self`. */
+  private queueLetsSteer(self: string, queue: ThreadQueue): boolean {
+    return !queue.paused && queue.items.every(item => item.editor === null && this.ownsQueuedMessage(self, item)
+      && !holdsPrWork(item.text) && !this.queuedAuthor(item.id)?.correction);
+  }
+
+  private steerMessage(threadId: string, text: string, self: string): void {
+    this.deliverMessage(threadId, text, {
+      // @prompt Steering
+      fromThread: self, delegated: true, unsnooze: false, steer: true, source: `Steering from thread ${self}.`,
+      // @endprompt
+    });
+  }
+
+  /**
+   * Steers an assistant's running turn, or sends an ordinary message if anything rules that out. The receipts
+   * say nothing about its queue, tasks or approvals, which other threads can't see.
+   */
+  private steerAssistant(threadId: string, text: string, self: string, userRequested: boolean, paired?: PermissionMode) {
+    let steer: string | undefined;
+    try {
+      const ready = this.deliveryTarget(threadId, self, "steer", userRequested, paired);
+      if (typeof ready !== "string" && this.canSteerTurn(ready.target) && this.queueLetsSteer(self, ready.queue)) steer = checkedCorrection(text);
+    } catch {
+      // Only checks run above, so nothing was sent. The ordinary message has its own.
+    }
+    if (steer === undefined) return this.notSteered(this.sendAgentMessage(threadId, text, self));
+    this.steerMessage(threadId, steer, self);
+    // @prompt Assistant steering receipt
+    return { status: "Steering requested", fallback: "The assistant reads it between steps, or in its next turn if this one ends first. If its turn is stopped, it may go unread. Don't send it again unless get_thread marks it notRead." };
+    // @endprompt
+  }
+
+  /** The receipt for a message to an assistant that went as an ordinary one instead of a steer. */
+  notSteered<T>(sent: T) {
+    // @prompt Assistant steering fallback
+    return sent && typeof sent === "object" ? { ...sent, reason: "Not steered. It's waiting as an ordinary message instead. Don't send it again." } : sent;
+    // @endprompt
+  }
+
   /**
    * The thread `self`'s agent may control, or an error giving the reason it can't. `anyPermission`
    * skips the permission ceiling for actions that grant the target nothing (snoozing), and
-   * `settledTarget` accepts a settled target for actions that take it back (resuming its queue).
+   * `settledTarget` accepts a settled target for actions that take it back (resuming its queue), and
+   * `assistantTarget` accepts an assistant, which other threads may only steer.
    * `paired` is the permission mode of a sender on a paired desktop, which checks its own side
    * (see checkPairedSender): this Mac checks only the target.
    */
   private controlTarget(self: string, threadId: string, allowTargetApproval = false,
-    { anyPermission = false, settledTarget = false } = {}, paired?: PermissionMode): Thread {
+    { anyPermission = false, settledTarget = false, assistantTarget = false } = {}, paired?: PermissionMode): Thread {
     const ceiling = paired ?? this.controlCaller(self).permissionMode;
     const target = this.mustThread(threadId);
     const unavailable = (why: string) => new Error(`Thread unavailable for agent control: ${why}`);
     if (ceiling === "plan") throw unavailable("your thread is in plan mode. The user can switch it out of plan mode.");
-    if (target.assistant && self !== threadId) throw unavailable("other threads can't control the assistant.");
+    if (target.assistant && !assistantTarget && self !== threadId) throw unavailable("other threads can't control the assistant.");
     if (!anyPermission && !permissionWithin(target.permissionMode, ceiling)) throw unavailable("it has higher permissions than your thread.");
     if (target.settledAt !== null && !settledTarget) throw unavailable("it's settled.");
     if (!allowTargetApproval && this.hasPendingApproval(threadId)) throw unavailable("it has an approval or question waiting.");

@@ -16,7 +16,7 @@ import { type CallOutcome, PAIRED_CALLS_FEATURE } from "@shared/pairedCalls";
 import { PairedThreads } from "./pairedThreads";
 import { INSPECTION_UNAVAILABLE, type PAIRED_INSPECTIONS } from "./mcpInspection";
 import { wakeTimes } from "./agentTime";
-import { type AddProjectCall, PROJECT_FEATURE, LEAD_FEATURE, SCHEDULE_FEATURE, type ScheduleCall, AGENT_FEATURE, TURN_ONLY_FEATURE, WATCH_PATHS_FEATURE, ANSWER_FEATURE, ANSWER_LENGTH_ERRORS, CREATE_FEATURE, INSPECT_FEATURE, ORGANIZE_FEATURE, OUTCOME_CHECKS, PR_EVENTS, PR_FEATURE, PR_NEWS_MAX, QUEUE_FEATURE, READ_KINDS, handleAgentRequest, isPrEvent, reportsTurn, requestIds, WORKER_MODEL_FEATURE, PROVIDER_FEATURE, ROLLBACK_FEATURE, IMPORT_FEATURE, type AgentCall, type AgentReply, type CreateCall, type OrganizeCall, type PrEvent, type QueueCall } from "./pairedAgents";
+import { type AddProjectCall, PROJECT_FEATURE, LEAD_FEATURE, SCHEDULE_FEATURE, type ScheduleCall, AGENT_FEATURE, TURN_ONLY_FEATURE, STEER_ASSISTANT_FEATURE, WATCH_PATHS_FEATURE, ANSWER_FEATURE, ANSWER_LENGTH_ERRORS, CREATE_FEATURE, INSPECT_FEATURE, ORGANIZE_FEATURE, OUTCOME_CHECKS, PR_EVENTS, PR_FEATURE, PR_NEWS_MAX, QUEUE_FEATURE, READ_KINDS, handleAgentRequest, isPrEvent, reportsTurn, requestIds, WORKER_MODEL_FEATURE, PROVIDER_FEATURE, ROLLBACK_FEATURE, IMPORT_FEATURE, type AgentCall, type AgentReply, type CreateCall, type OrganizeCall, type PrEvent, type QueueCall } from "./pairedAgents";
 import type { addProject } from "./mcp";
 import { WATCH_EVENTS, ASSISTANT_UNWATCHED, WATCH_CIRCLE, newsEvent, watchesReview, type WatchNews } from "./watches";
 import { PERMISSION_VALUES, isBusy, type TaskCounts, type Thread } from "@shared/types";
@@ -281,7 +281,7 @@ function forOlder(response: DesktopResponse, features: string[]): DesktopRespons
   }) };
 }
 
-const capabilities = ["work/1", "decisions/1", "management/1", "threads/1", PAIRED_CALLS_FEATURE, AGENT_FEATURE, TURN_ONLY_FEATURE, WATCH_PATHS_FEATURE, ANSWER_FEATURE, INSPECT_FEATURE, ORGANIZE_FEATURE, QUEUE_FEATURE, PR_FEATURE, CREATE_FEATURE, SCHEDULE_FEATURE, LEAD_FEATURE, WORKER_MODEL_FEATURE, PROVIDER_FEATURE, PROJECT_FEATURE, ROLLBACK_FEATURE, IMPORT_FEATURE];
+const capabilities = ["work/1", "decisions/1", "management/1", "threads/1", PAIRED_CALLS_FEATURE, AGENT_FEATURE, TURN_ONLY_FEATURE, STEER_ASSISTANT_FEATURE, WATCH_PATHS_FEATURE, ANSWER_FEATURE, INSPECT_FEATURE, ORGANIZE_FEATURE, QUEUE_FEATURE, PR_FEATURE, CREATE_FEATURE, SCHEDULE_FEATURE, LEAD_FEATURE, WORKER_MODEL_FEATURE, PROVIDER_FEATURE, PROJECT_FEATURE, ROLLBACK_FEATURE, IMPORT_FEATURE];
 const token = (secret: string, channel: string, to: string) =>
   createHmac("sha256", secret)
     .update(channel + "/" + to)
@@ -2533,6 +2533,16 @@ export class Desktops {
     if (this.store.hasThread(id)) return undefined;
     const p = [...this.peers.values()].find(p => p.directory?.threads.some(t => t.id === id && isOrdinary(t)));
     return p && desktopName(p);
+  }
+  /** Whether `self` can ask to steer a paired desktop's assistant. Older owners refuse it. */
+  canSteerAssistant(self: string, { p, thread }: PairedTarget): boolean {
+    if (!p.features.includes(STEER_ASSISTANT_FEATURE)) return false;
+    try {
+      this.backend.checkPairedSender(self, thread.id, "steer");
+      return true;
+    } catch {
+      return false;
+    }
   }
   /** Sends an agent's request to the paired desktop holding the target. */
   async agent(self: string, target: PairedTarget, request: AgentCall): Promise<AgentReply> {
