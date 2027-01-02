@@ -1,4 +1,5 @@
 import { describe, expect, it, onTestFinished, vi } from "vitest";
+import { prReady } from "@shared/dashboard";
 import { FakeRunner } from "../sandbox/fakeRunner";
 import { FakeGitHub } from "../sandbox/fakeGitHub";
 import { holdNextTurn, makeBackend, makeClone, sh, tempDir, waitFor } from "../test/helpers";
@@ -115,6 +116,44 @@ describe("watching a branch's checks", () => {
     update("COMPLETED", "FAILURE", [{ __typename: "CheckRun", name: "CI", status: "COMPLETED", conclusion: "FAILURE" }]);
     await s.looks(2);
     await s.reported(/Checks failed .*"CI"/);
+  });
+
+  it("agrees with PR readiness when a new run replaces a failed aggregate and cancelled matrix jobs", async () => {
+    const s = await setUp();
+    const q = { repo: "acme/app", numbers: [1], heads: [], commits: [MAIN] };
+    const job = (suite: number, id: number, name: string, conclusion: string) => ({
+      __typename: "CheckRun", databaseId: id, name, status: "COMPLETED", conclusion,
+      checkSuite: { databaseId: suite, conclusion: suite === 1 ? "CANCELLED" : "SUCCESS",
+        app: { slug: "github-actions" }, workflowRun: { workflow: { databaseId: 42 }, event: "pull_request", runNumber: suite } },
+    });
+    // The target template and a more specific sibling each have their own two replacements.
+    const jobs = [
+      job(1, 1, "Required checks", "FAILURE"),
+      job(1, 2, "Test ${{ matrix.settings.target }} - node@${{ matrix.node }}", "CANCELLED"),
+      job(1, 3, "Test linux-x64 - node@${{ matrix.node }}", "CANCELLED"),
+      job(2, 4, "Test linux-x64 - node@22", "SUCCESS"),
+      job(2, 5, "Test linux-x64 - node@24", "SUCCESS"),
+      job(2, 6, "Test windows-x64 - node@22", "SUCCESS"),
+      job(2, 7, "Test windows-x64 - node@24", "SUCCESS"),
+      job(2, 8, "Required checks", "SUCCESS"),
+    ];
+    const read = (state: string) => {
+      const other = { __typename: "StatusContext", context: "external", state };
+      const c0 = { oid: A, statusCheckRollup: { state: "FAILURE", contexts: { nodes: [...jobs, other] } } };
+      const n1 = { __typename: "PullRequest", number: 1, title: "Retry", state: "OPEN", headRefOid: A, mergeable: "MERGEABLE",
+        commits: { nodes: [{ commit: c0 }] } };
+      const answer = parseAnswer(q, JSON.stringify({ data: { repository: { c0, n1 } } }));
+      expect(prReady({ kind: "github-pr", state: "open", pr: answer.items[1].pr! })).toBe(state === "SUCCESS");
+      return answer.commits![MAIN]!;
+    };
+    expect(read("FAILURE")).toMatchObject({ checks: "failing", failed: ["external"], cancelled: [] });
+    s.checks(MAIN, read("PENDING"));
+    await s.call("watch_thread", { checks: "main" });
+    await s.looks(2);
+    expect(s.watching()).toHaveLength(1);
+    s.checks(MAIN, read("SUCCESS"));
+    await s.looks(2);
+    await s.reported(`Checks passed on acme/app@main at ${A}.`);
   });
 
   it("waits out a gap between jobs", async () => {
