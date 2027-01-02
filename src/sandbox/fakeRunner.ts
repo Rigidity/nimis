@@ -1,6 +1,7 @@
 import { git, headCommit } from "../main/git";
 import { randomUUID } from "node:crypto";
 import { appendFileSync, existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
+import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { BROWSER_TOOL_PREFIX, type EffortLevel, type ForkOrigin, type PermissionMode, type PrStatus, type Thread } from "@shared/types";

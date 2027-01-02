@@ -1883,7 +1883,7 @@ ${memory.trim() ? `Standing instructions the user saved for this conversation (q
 
 ~~~~ts
 export const dashboardImage = z.strictObject({
-  path: z.string().min(1).optional().describe(`A PNG, JPEG, GIF or WebP file on this computer, up to ${MAX_PREVIEW_IMAGE / 1024 ** 2} MB, by its absolute path. Works in any turn, and you don't need to open it first. Nimis keeps a copy. For an image from earlier in this thread without a file you know, current_thread with images lists paths.`),
+  path: z.string().min(1).optional().describe(`A PNG, JPEG, GIF or WebP file on this computer, up to ${MAX_PREVIEW_IMAGE / 1024 ** 2} MB, by its absolute path. Works in any turn, without opening it first, if Nimis can confirm you may read it. If it can't, the error says what to do. Nimis keeps a copy. For an image from earlier in this thread without a file you know, current_thread with images lists paths.`),
   source: z.enum(["attachment", "tool"]).optional().describe("Instead of path, with number. Only for the main agent, in a turn started by a message: images attached to that message, or returned by your completed tools since."),
   number: z.number().int().positive().optional().describe("With source: which image, from 1 in conversation order. Use path if you aren't sure."),
   alt: z.string().trim().min(1).max(DASHBOARD_LIMITS.alt).describe("Describe the relevant visual difference for someone who can't see it. Leave out secrets."),
@@ -1899,6 +1899,14 @@ if (/^(?:https?|data|blob):/i.test(given)) throw new Error("Give a file on this 
 if (!pathsFor(given, this.store.getThread(threadId)?.cwd).length) throw new Error("Give the file's absolute path.");
 const path = this.localFile(threadId, given);
 if (!path) throw new Error("The file is missing or can't be read. If it was temporary, it may have been deleted. current_thread with images lists the ones this thread still has.");
+~~~~
+
+### Dashboard image the agent may not read
+
+[`src/main/questionImages.ts`](src/main/questionImages.ts)
+
+~~~~ts
+if (data === null) throw new Error("Nimis can't confirm that you may read this file. Your permission rules, mode, sandbox or hooks may not allow it. If a rule forbids it, leave it out. Otherwise open it with your own tools first, then give the path current_thread with images lists for it, or source with number.");
 ~~~~
 
 ### Images of a fork whose source is gone
@@ -2115,7 +2123,7 @@ Answer all questions from a needs-input watch, on this or a paired desktop, usin
 Ask the user something on their dashboard without stopping, or with decidedForNow, record a choice you made for now. Returns at once, and their answer arrives as a message. Only for what they'd care about: decide names, code style and other details yourself. Hold only the work that depends on it. Unanswered is never a yes, and an answer can't approve a tool or permission request.
 
 - `image` — An image to show, given by path. Use only images safe for the dashboard. Keep the text understandable alone. On update, omit to keep the current one, or pass null to remove it.
-- `image.anyOf.0.path` — A PNG, JPEG, GIF or WebP file on this computer, up to 8 MB, by its absolute path. Works in any turn, and you don't need to open it first. Nimis keeps a copy. For an image from earlier in this thread without a file you know, current_thread with images lists paths.
+- `image.anyOf.0.path` — A PNG, JPEG, GIF or WebP file on this computer, up to 8 MB, by its absolute path. Works in any turn, without opening it first, if Nimis can confirm you may read it. If it can't, the error says what to do. Nimis keeps a copy. For an image from earlier in this thread without a file you know, current_thread with images lists paths.
 - `image.anyOf.0.source` — Instead of path, with number. Only for the main agent, in a turn started by a message: images attached to that message, or returned by your completed tools since.
 - `image.anyOf.0.number` — With source: which image, from 1 in conversation order. Use path if you aren't sure.
 - `image.anyOf.0.alt` — Describe the relevant visual difference for someone who can't see it. Leave out secrets.
@@ -2123,7 +2131,7 @@ Ask the user something on their dashboard without stopping, or with decidedForNo
 - `context` — Why it came up, for someone who hasn't seen this conversation. No jargon, ids or commit hashes. The question's image shows below this text.
 - `options.items.renamedFrom` — With itemId: the label this choice had before, if this call changes it. Its image stays with it. Leave it out of later calls.
 - `options.items.image` — An image to show, given by path. Use only images safe for the dashboard. Keep the text understandable alone. On update, omit to keep the current one, or pass null to remove it.
-- `options.items.image.anyOf.0.path` — A PNG, JPEG, GIF or WebP file on this computer, up to 8 MB, by its absolute path. Works in any turn, and you don't need to open it first. Nimis keeps a copy. For an image from earlier in this thread without a file you know, current_thread with images lists paths.
+- `options.items.image.anyOf.0.path` — A PNG, JPEG, GIF or WebP file on this computer, up to 8 MB, by its absolute path. Works in any turn, without opening it first, if Nimis can confirm you may read it. If it can't, the error says what to do. Nimis keeps a copy. For an image from earlier in this thread without a file you know, current_thread with images lists paths.
 - `options.items.image.anyOf.0.source` — Instead of path, with number. Only for the main agent, in a turn started by a message: images attached to that message, or returned by your completed tools since.
 - `options.items.image.anyOf.0.number` — With source: which image, from 1 in conversation order. Use path if you aren't sure.
 - `options.items.image.anyOf.0.alt` — Describe the relevant visual difference for someone who can't see it. Leave out secrets.
@@ -2643,7 +2651,7 @@ Share a result only when the user can act on it here. Give concrete choices they
 - `experience.group` — Short shared name for related options in this project. Use the same name on each.
 - `experience.combined` — True only for a session covering multiple options in this group. Keep individual options available.
 - `image` — An image to show, given by path. Use only images safe for the dashboard. Keep the text understandable alone. On update, omit to keep the current one, or pass null to remove it.
-- `image.anyOf.0.path` — A PNG, JPEG, GIF or WebP file on this computer, up to 8 MB, by its absolute path. Works in any turn, and you don't need to open it first. Nimis keeps a copy. For an image from earlier in this thread without a file you know, current_thread with images lists paths.
+- `image.anyOf.0.path` — A PNG, JPEG, GIF or WebP file on this computer, up to 8 MB, by its absolute path. Works in any turn, without opening it first, if Nimis can confirm you may read it. If it can't, the error says what to do. Nimis keeps a copy. For an image from earlier in this thread without a file you know, current_thread with images lists paths.
 - `image.anyOf.0.source` — Instead of path, with number. Only for the main agent, in a turn started by a message: images attached to that message, or returned by your completed tools since.
 - `image.anyOf.0.number` — With source: which image, from 1 in conversation order. Use path if you aren't sure.
 - `image.anyOf.0.alt` — Describe the relevant visual difference for someone who can't see it. Leave out secrets.

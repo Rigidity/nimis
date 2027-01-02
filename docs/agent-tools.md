@@ -274,9 +274,28 @@ Agents manage dashboard questions on the computer running their thread. For work
 
 An agent can illustrate the question, each choice and a shared result with one image. On phones, previews span the card below the question or choice. Tap or click a preview to enlarge it without choosing an answer. For a large screenshot, choose Actual size to scroll through the details, then Fit to see the whole image. Close it with Close or Escape. In Things to try, select the thumbnail to enlarge it, and select it again to close. Images appear on the computer running the thread, its paired phones and [linked computers that share their dashboard](dashboard.md#linked-computers). A linked computer that gets only the questions of work it started, without the rest of the dashboard, sees no images. If an image given by path came from a hidden thread's files, the linked card says it isn't shared instead of showing it, unless the thread already had a saved copy of its own, such as from a tool result. A question that moves to the thread coordinating the work keeps its images, and so does one of an assistant you reset. Deleting the thread that asked deletes its images. If an image's file is lost, the card shows its description.
 
-Pass `image` on the question, an option or a result with the file's absolute path, for example `{"path":"/tmp/toolbar.png","alt":"The blue button says Ship"}`. Any PNG, JPEG, GIF or WebP file up to 8 MB that Nimis can read works, as it does for images in replies. The agent doesn't have to open the file first. It works in every turn, including ones started by a background task, in resumed and forked threads, and for subagents that can call these tools. Nimis keeps its own copy, so the card still shows the image after the file changes or goes away. The agent can open that copy, so an image in a folder you've told an agent not to read isn't protected from it this way. Only use images safe to share on the dashboard, and keep the question and choices understandable without them. Markdown in question fields is plain text.
+Pass `image` on the question, an option or a result with the file's absolute path, for example `{"path":"/tmp/toolbar.png","alt":"The blue button says Ship"}`. It can be any PNG, JPEG, GIF or WebP file up to 8 MB that [the agent itself may read](#which-files-an-agent-can-use). If Nimis can confirm that, the agent doesn't have to open the file first. It works in every turn, including ones started by a background task, in resumed and forked threads, and for subagents that can call these tools. Nimis keeps its own copy, so the card still shows the image after the file changes or goes away. Only use images safe to share on the dashboard, and keep the question and choices understandable without them. Markdown in question fields is plain text.
 
 To use an image from earlier without a file the agent knows, `current_thread` with `images` (how many) lists the thread's latest ones with their paths: attachments, images its tools or its subagents' returned, and images it put on the dashboard. An agent that isn't sure which is which can open one first. A fork also gets those from before it was forked, for as long as its source exists. Once that's deleted, only files attached to its messages can be left. `missing` counts the ones Nimis no longer has, never had or that are over 8 MB.
+
+#### Which files an agent can use
+
+A path works only if the agent could read the file itself at that moment. Nimis asks the agent's own session, because being readable by Nimis isn't enough. If the session says no or can't tell, nothing changes on the dashboard and the agent is told what it can do instead.
+
+| Agent | Paths that work without opening the file first |
+| --- | --- |
+| Claude Code, Bypass | Any file its permission rules allow, in any folder |
+| Claude Code, Auto or Plan | Files in the thread's folder and any other folders its settings add, unless a rule denies them or asks first |
+| Codex | Any file the sandbox of its current turn lets it read. In Plan, sign-in files stay hidden |
+
+Nimis can't confirm a path if:
+
+- a hook of yours could stop the agent from reading it. That's a `PreToolUse` hook that covers Claude Code's Read, or any enabled and trusted one in Codex. Nimis doesn't run hooks to find out
+- Claude Code is set to refuse reading outside the thread's folders, and the file is outside them
+- an administrator manages Codex's settings on this computer
+- the session doesn't answer within 15 seconds
+
+For a file the agent may read but Nimis can't confirm, the agent opens it with its own tools first, which goes through your usual rules and approvals. It then uses the copy Nimis kept of what it saw. Images the thread already has always work by the paths `current_thread` lists, including attachments, images its tools returned and the ones it put on the dashboard, even if the original file is now off limits. Codex gives Nimis no copy of an image it opens with `view_image`, so that original file is checked again.
 
 **Updating keeps images.** With `itemId`, an image left out stays as it is. Another one replaces it, and `null` removes it. A choice keeps its image if its label stays the same, wherever it is in the list. If the label changes, `renamedFrom` with the old one keeps the image with it. When an image goes with a removed choice, the agent is told where the saved copy is. Sharing a result again under the same title updates it, and its image stays the same way, even if you replied to it or dismissed it since.
 

@@ -191,7 +191,7 @@ It can't do that for everything:
 
 - What you or an agent wrote isn't changed. A shared dashboard question, reply, title, branch, commit or PR can still mention the thread.
 - An approval about something else shows its call in full.
-- An image from the hidden thread's own folder isn't shown when another thread puts it on the dashboard by its path, unless that thread already had a saved copy of its own, such as from a tool result. A computer that has the saved copy's file name, for example because it showed the image before you hid the thread, can still open it.
+- An image from the hidden thread's own folder isn't shown when another thread puts it on the dashboard by its path, unless that thread already had a saved copy of its own, such as from a tool result. That also holds for a computer that asks for the saved copy by its file name, for example because it showed the image before you hid the thread. What it already has on screen or in memory isn't taken back. Show the thread again and the image is back too.
 - A file its agent wrote outside the thread's own folder, such as in the project's, can still be opened. So can one in a worktree kept after its hidden thread was deleted, if you've changed where Nimis keeps worktrees since.
 - **Versions and updates** shows the branch and commit of a Nimis build, even one a hidden thread made.
 - When a hidden thread's agent messages, watches, starts or schedules a thread on another computer, its ID shows there.

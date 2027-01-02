@@ -105,6 +105,67 @@ it("reads a path however it's written, and says why one can't be used without ch
   expect(pathsFor("a\0.png", "/tmp")).toEqual([]);
 });
 
+it("takes a file only if the agent's session says it may read it, but always what the thread has already", async () => {
+  const t = await setup();
+  const path = t.file("private.png");
+  const link = join(t.dir, "link.png");
+  symlinkSync(path, link);
+  const give = (given: string, more = {}) => t.call("ask_user", { ...ask, image: { path: given, alt: "A" }, ...more });
+  const { itemId } = await give(path);
+  const other = await t.start();
+  const theirs = (await caller(t, other)("share_outcome", { ...result, image: { path: t.file("theirs"), alt: "Theirs" } })).itemId;
+  const kept = (id: string, item: string) => join(t.dir, "images", id, t.store.dashboard.get(item)!.images![0].file);
+  const attached = t.file("attached.png", Buffer.concat([png("attached"), Buffer.alloc(6 * 1024 ** 2)]));
+  t.backend.sendUserMessage(t.id, "Look", ["small", "large"].map((name) => ({ kind: "upload", name: `${name}.png`, mediaType: "image/png", data: (name === "small" ? png(name) : readFileSync(attached)).toString("base64") })));
+  await waitFor(() => t.statusOf(t.id) === "idle", "the turn");
+  const before = t.store.dashboard.open();
+
+  const runner = t.runners[0];
+  const read = vi.spyOn(runner, "readFile").mockResolvedValue(null);
+  // Nimis can read all of these. Who it asks for, and by which name, is what a rule on it goes by.
+  for (const no of [path, link, kept(other, theirs)]) {
+    expect((await give(no, { itemId })).error, no).toMatch(/can't confirm that you may read this file.*current_thread.*Nothing was changed/);
+    expect(read).toHaveBeenLastCalledWith(no, MAX_PREVIEW_IMAGE + 1);
+  }
+  expect((await give(join(t.dir, "gone.png"), { itemId })).error).toMatch(/missing/);
+  read.mockRejectedValue(new Error("The session ended"));
+  expect((await give(path, { itemId })).error).toMatch(/can't confirm/);
+  expect(t.store.dashboard.open()).toEqual(before);
+
+  read.mockClear();
+  const { images } = await t.call("current_thread", { images: 9 });
+  expect(images.map((i: { name: string }) => i.name).sort()).toEqual(["A", "large.png", "small.png"]);
+  for (const image of images) expect(await give(image.path, { itemId }), image.name).toMatchObject({ itemId });
+  expect(read).not.toHaveBeenCalled();
+
+  // What the session read is what's used, and its own limit and format checks still hold.
+  read.mockResolvedValue(png("as read").toString("base64"));
+  await give(path, { itemId });
+  expect(t.shown(itemId)).toEqual({ question: url("as read") });
+  read.mockResolvedValue(Buffer.from("text").toString("base64"));
+  expect((await give(path, { itemId })).error).toMatch(/isn't a PNG/);
+  read.mockResolvedValue(Buffer.concat([PNG, Buffer.alloc(MAX_PREVIEW_IMAGE)]).toString("base64"));
+  expect((await give(path, { itemId })).error).toMatch(/larger than 8 MB/);
+  // Swapped for another while it was read.
+  read.mockImplementation(async () => { rmSync(link); symlinkSync(attached, link); return png("private.png").toString("base64"); });
+  expect((await give(link, { itemId })).error).toMatch(/changed while/);
+  expect(t.shown(itemId)).toEqual({ question: url("as read") });
+});
+
+it("gives up on a session that doesn't answer", async () => {
+  const t = await setup();
+  const path = t.file("a");
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  try {
+    vi.spyOn(t.runners[0], "readFile").mockReturnValue(new Promise(() => {}));
+    const asked = t.backend.readAsAgent(t.id, path, 9);
+    await vi.advanceTimersByTimeAsync(15_000);
+    expect(await asked).toBeNull();
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
 it("keeps, replaces and removes images on an update, each with its own choice", async () => {
   const t = await setup();
   const image = (name: string) => ({ path: t.file(name), alt: name });
@@ -294,6 +355,8 @@ it("lets a fork use the images of the conversation it continues, and outlive its
 it("keeps a question's images when its assistant is reset", async () => {
   const t = await setup();
   const assistant = await t.backend.createAssistant({ permissionMode: "auto" });
+  t.backend.sendUserMessage(assistant.id, "hello");
+  await waitFor(() => t.statusOf(assistant.id) === "idle" && t.runners.length === 2, "its turn");
   const { itemId } = await caller(t, assistant.id)("ask_user", { ...ask, image: { path: t.file("a"), alt: "A" } });
   const [{ file }] = t.store.dashboard.get(itemId)!.images!;
   const files = new ImageFiles(join(t.dir, "images"));
@@ -361,12 +424,19 @@ it("shows linked computers a question's images, except one from a hidden thread'
   const images = await linked();
   expect(images.map((i) => i.alt)).toEqual(["Open", "Plan"]);
   const { device, trustId, directory } = x.state();
-  const { value } = await x.ui({ op: "thread", device: device!, trustId: trustId!, grant: directory!.grant, request: { kind: "fetch", id, call: "toolImage", args: [images[1].file] } });
-  expect(value).toBe(url("secret"));
+  // By its file name, as a computer that saw it earlier still knows it.
+  const opened = async (file: string, from = id) =>
+    (await x.ui({ op: "thread", device: device!, trustId: trustId!, grant: x.state().directory!.grant, request: { kind: "fetch", id: from, call: "toolImage", args: [file] } })).value;
+  expect(directory!.grant).toBeTruthy();
+  const [openFile, secretFile] = images.map((i) => i.file);
+  expect(await opened(secretFile)).toBe(url("secret"));
   b.store.updateThread(other, { hideFromComputers: true });
   const withheld = (option: string | null) => ({ file: "not-shared", alt: "It isn't shared with linked computers.", option });
   expect(await linked()).toEqual([images[0], withheld("Blue")]);
+  await expect(opened(secretFile)).rejects.toThrow("isn't shared with linked computers");
+  expect(await opened(openFile)).toBe(url("open"));
   // Here it's all still there.
+  expect(b.backend.toolImage(id, secretFile)).toBe(url("secret"));
   expect(b.backend.getDashboard().items.find((i) => i.id === itemId)!.images).toHaveLength(2);
 
   // An update that keeps it, and using Nimis's copy again, in any thread, don't make it anyone else's.
@@ -386,7 +456,15 @@ it("shows linked computers a question's images, except one from a hidden thread'
   for (const [n, from, path] of [[1, id, listed], [2, await start(), copy], [3, id, link]] as const) {
     const shared = await caller(b, from)("share_outcome", { ...result, title: `Result ${n}`, image: { path, alt: "Plan" } });
     expect(await linked(shared.itemId), String(n)).toEqual([withheld(null)]);
+    await expect(opened(secretFile, from), String(n)).rejects.toThrow("isn't shared with linked computers");
   }
+  // Until that thread is shown again.
+  b.store.updateThread(other, { hideFromComputers: false });
+  await x.poll();
+  expect(await opened(secretFile)).toBe(url("secret"));
+  b.store.updateThread(other, { hideFromComputers: true });
+  await x.poll();
+  await expect(opened(secretFile)).rejects.toThrow("isn't shared with linked computers");
   // Nor does writing the copy in a reply, or counting it among what a tool returned.
   const preview = (path: string) => x.ui({ op: "thread", device: device!, trustId: trustId!, grant: x.state().directory!.grant, request: { kind: "fetch", id, call: "previewLocalImage", args: [path] } });
   for (const path of [secret, copy]) await expect(preview(path), path).rejects.toThrow("isn't shared with linked computers");
@@ -398,6 +476,14 @@ it("shows linked computers a question's images, except one from a hidden thread'
   writeFileSync(secret, png("open"));
   const own = await call("share_outcome", { ...result, title: "Own", image: { path: secret, alt: "Plan" } });
   expect((await linked(own.itemId)).map((i) => i.alt)).toEqual(["Plan"]);
+  // Nor is one its conversation showed before it was on the dashboard, or one the user attaches after.
+  const seen = b.backend["images"]!.save(id, "image/png", png("seen").toString("base64"))!;
+  writeFileSync(secret, png("seen"));
+  await call("share_outcome", { ...result, title: "Seen", image: { path: secret, alt: "Plan" } });
+  expect(await opened(seen)).toBe(url("seen"));
+  b.backend.sendUserMessage(id, "This one", [{ kind: "upload", name: "plan.png", mediaType: "image/png", data: png("secret").toString("base64") }]);
+  await waitFor(() => b.statusOf(id) === "idle", "the message");
+  expect(await opened(secretFile)).toBe(url("secret"));
 });
 
 it("treats an unknown owner, or a note that can't be read, as a hidden thread's while there is one", async () => {

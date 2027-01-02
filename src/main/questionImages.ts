@@ -20,7 +20,7 @@ import { MAX_PREVIEW_IMAGE, NOT_IMAGE, readImageFile, TOO_LARGE } from "./localL
 
 // @prompt Dashboard image arguments
 export const dashboardImage = z.strictObject({
-  path: z.string().min(1).optional().describe(`A PNG, JPEG, GIF or WebP file on this computer, up to ${MAX_PREVIEW_IMAGE / 1024 ** 2} MB, by its absolute path. Works in any turn. You don't need to open it first if your permission rules and mode plainly let you read it. Nimis keeps a copy. For an image from earlier in this thread without a file you know, current_thread with images lists paths.`),
+  path: z.string().min(1).optional().describe(`A PNG, JPEG, GIF or WebP file on this computer, up to ${MAX_PREVIEW_IMAGE / 1024 ** 2} MB, by its absolute path. Works in any turn, without opening it first, if Nimis can confirm you may read it. If it can't, the error says what to do. Nimis keeps a copy. For an image from earlier in this thread without a file you know, current_thread with images lists paths.`),
   source: z.enum(["attachment", "tool"]).optional().describe("Instead of path, with number. Only for the main agent, in a turn started by a message: images attached to that message, or returned by your completed tools since."),
   number: z.number().int().positive().optional().describe("With source: which image, from 1 in conversation order. Use path if you aren't sure."),
   alt: z.string().trim().min(1).max(DASHBOARD_LIMITS.alt).describe("Describe the relevant visual difference for someone who can't see it. Leave out secrets."),
