@@ -30,7 +30,11 @@ export function combined(peers: readonly DesktopState[], local: DashboardSnapsho
   const legacy = peers.filter((p) => !full.includes(p));
   const live: Pick<DashboardLive, "open" | "merged"> = { open: {}, merged: {} };
   const threads = full.flatMap((p) =>
-    p.directory!.threads.map((t) => ({ ...pairedThread(p.trustId!, t), projectId: pairedId(p.trustId!, t.projectId) })),
+    p.directory!.threads.map((t) => ({
+      ...pairedThread(p.trustId!, t),
+      parentId: t.parentId && pairedId(p.trustId!, t.parentId),
+      projectId: pairedId(p.trustId!, t.projectId),
+    })),
   );
   const projects = full.flatMap((p) =>
     p.directory!.projects.map((project) => ({
@@ -44,7 +48,7 @@ export function combined(peers: readonly DesktopState[], local: DashboardSnapsho
   for (const p of full) {
     const id = (v: string) => pairedId(p.trustId!, v);
     const l = p.directory!.dashboard!.live;
-    Object.assign(live.merged, l.merged);
+    for (const [ref, at] of Object.entries(l.merged)) live.merged[ref] = Math.max(live.merged[ref] ?? 0, at);
     for (const [key, o] of Object.entries(l.open))
       live.open[id(key)] = {
         ...o,

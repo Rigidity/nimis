@@ -516,3 +516,42 @@ it("syncs an owner-started question, its first answer and a correction through a
   await x.poll();
   expect(JSON.stringify(x.state().directory?.dashboard)).not.toContain(item.id);
 });
+
+it("keeps both copies of a hidden coordinator's chat answer off the shared dashboard", async () => {
+  const { b, x, thread, row } = await work();
+  const lead = await b.backend.createThread({ projectId: b.project.id, workspace: "local", prompt: "Private" });
+  await waitFor(() => b.statusOf(lead.id) === "idle", "coordinator");
+  const { id } = b.store.dashboard.add({ ...b.backend.dashboard.about(thread), leadId: lead.id,
+    body: { ...row.body, question: "Which booking?" } }, Date.now());
+  const note = "The private booking on Friday.";
+  b.store.dashboard.answer(id, 1, { kind: "chat", choice: null, note, device: null, client: null }, Date.now());
+  b.backend.setHideFromComputers(lead.id, true);
+  await x.poll();
+  expect(b.store.dashboard.get(id)).toMatchObject({ answer: { note }, closed: { note } });
+  const snapshot = x.state().directory!.dashboard!.snapshot;
+  expect(snapshot.closed.find(i => i.id === id)).toMatchObject({ answer: { note: "" }, closed: { note: null } });
+  expect(JSON.stringify(snapshot)).not.toContain(note);
+});
+
+it("organizes results and starts suggested work once on the linked owner", async () => {
+  const { b, x, thread } = await work();
+  createHandlers(b.backend, { openPath: async () => {}, launch: async () => {} } as never);
+  const about = b.backend.dashboard.about(thread);
+  const result = b.store.dashboard.add({ ...about, body: { kind: "outcome", title: "Formats", text: "Use CSV." } }, Date.now());
+  const idea = b.store.dashboard.add({ ...about, body: { kind: "suggestion", title: "Sort", why: "Out of order", prompt: "Sort rows" } }, Date.now());
+  await x.poll();
+  const { device, trustId, directory } = x.state();
+  const send = (call: "organizeOutcome" | "startDashboardItem", args: unknown[]) => x.ui({
+    op: "thread", device: device!, trustId: trustId!, grant: directory!.grant,
+    request: { kind: "call", call, id: thread.id, operation: randomUUID(), args },
+  });
+  await send("organizeOutcome", [result.id, 1, "save"]);
+  await x.poll();
+  expect(x.state().directory!.dashboard!.snapshot.items.find(i => i.id === result.id)?.body).toMatchObject({ saved: true });
+  const started = await send("startDashboardItem", [idea.id, 1]);
+  expect(started.outcome).toMatchObject({ state: "done", value: { title: "Sort" } });
+  await expect(send("startDashboardItem", [idea.id, 1])).rejects.toThrow();
+  await x.poll();
+  expect(x.state().directory!.dashboard!.snapshot.closed.find(i => i.id === idea.id)?.closed?.reason).toBe("started");
+  expect(b.backend.listThreads().filter(t => t.title === "Sort")).toHaveLength(1);
+});

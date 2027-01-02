@@ -14,7 +14,8 @@ export function linkedDashboard(b: Backend, threads: Thread[], hidden: boolean):
   const visible = new Set(threads.map((t) => t.id));
   const refs = new Set(threads.flatMap((t) => t.links.map((l) => prIdentity(l.ref))));
   const snapshot = b.getDashboard();
-  const live = b.dashboardLive(false);
+  // Only the viewer knows when their previous visit ended.
+  const live = b.dashboardLive(false, 0);
   const filter = (items: DashboardItem[]) =>
     items.flatMap<DashboardItem>((i) => {
       if (!i.threadId || !visible.has(i.threadId) || (isQuestion(i) && i.threadId === i.leadId)) return [];
@@ -34,6 +35,7 @@ export function linkedDashboard(b: Backend, threads: Thread[], hidden: boolean):
       }
       // The withdrawal reason may be written by a coordinator who is now hidden.
       if (hidden && i.closed?.note) i = { ...i, closed: { ...i.closed, note: null } };
+      if (hidden && i.answer?.kind === "chat") i = { ...i, answer: { ...i.answer, note: "" } };
       if (view.mentions(i)) return [];
       if (i.body.kind === "ready" && hidden) {
         const { kind, reviewedHead, noCi, notReady } = i.body;

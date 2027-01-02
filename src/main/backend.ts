@@ -11174,8 +11174,7 @@ export class Backend {
   }
 
   /** See NimisApi.dashboardLive. */
-  dashboardLive(looking: boolean): DashboardLive {
-    const since = lastLook(this.store, looking, this.now());
+  dashboardLive(looking: boolean, since = lastLook(this.store, looking, this.now())): DashboardLive {
     const open: DashboardLive["open"] = {};
     // Withheld threads aren't among these.
     const threads = this.store.pollThreads();

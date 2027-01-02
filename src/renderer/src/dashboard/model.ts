@@ -669,7 +669,7 @@ function doneItems(threads: readonly Thread[], live: DashboardLive): DoneItem[] 
     let own = false;
     for (const link of thread.links) {
       const key = link.kind === "github-pr" && link.role === "implementing" && prIdentity(link.ref);
-      if (!key || live.merged[key] === undefined) continue;
+      if (!key || live.merged[key] === undefined || live.merged[key] < live.since) continue;
       own = true;
       if (!merged.has(key) || merged.get(key)!.thread.assistant) merged.set(key, { kind: "merged", id: `merged:${key}`, thread, at: live.merged[key], link });
     }
