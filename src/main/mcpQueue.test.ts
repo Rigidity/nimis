@@ -1511,6 +1511,11 @@ it.each<[string, (t: Awaited<ReturnType<typeof assistantFixture>>) => void]>([
   ["the sender is in plan mode", t => t.store.updateThread(t.self, { permissionMode: "plan" })],
   ["its queue is paused", t => t.backend["pauseQueue"](t.assistant, USER_PAUSE)],
   ["the turn can't take input", t => void t.backend["compacting"].add(t.assistant)],
+  ["it has an approval waiting", t => {
+    const pending = t.backend["hasPendingApproval"].bind(t.backend);
+    vi.spyOn(t.backend as unknown as { hasPendingApproval: typeof pending }, "hasPendingApproval").mockImplementation(id => id === t.assistant || pending(id));
+  }],
+  ["it's snoozed", t => t.store.updateThread(t.assistant, { snoozedUntil: Date.now() + 60_000 })],
   ["it's stopping", t => void t.backend["interrupted"].add(t.assistant)],
 ])("sends an ordinary message when %s", async (_, block) => {
   const t = await assistantFixture();
@@ -1523,6 +1528,14 @@ it.each<[string, (t: Awaited<ReturnType<typeof assistantFixture>>) => void]>([
   // Queued as an ordinary message, behind what waited already.
   expect(t.waiting().at(-1)?.text).toBe(withSenderNote("for later", t.self));
   expect(t.backend["queuedAuthor"](t.waiting().at(-1)!.id)).toMatchObject({ sender: t.self, correction: true, agentMessage: true });
+  t.backend.shutdown();
+});
+
+it.each(["/compact now", "pause conflict resolution"])("sends an ordinary message when the words can't be steered: %s", async text => {
+  const t = await assistantFixture();
+  expect(await t.steer(text)).toMatchObject(WAITS);
+  expect(t.dispatch).not.toHaveBeenCalled();
+  expect(t.waiting().map(m => m.text)).toEqual([withSenderNote(text, t.self)]);
   t.backend.shutdown();
 });
 
@@ -1551,7 +1564,11 @@ it("keeps an ordinary message's own refusals, and never sends again after a canc
   const t = await assistantFixture();
   await expect(t.backend.sendAgentMessageWithDelivery(t.assistant, "cancelled", t.self, "steer", AbortSignal.abort())).rejects.toThrow();
   const blocked = vi.spyOn(t.backend as unknown as { checkUsageStop: () => void }, "checkUsageStop").mockImplementation(() => { throw new Error("Usage stop."); });
-  expect(await t.call("send_message", { text: "over the limit", delivery: "steer" })).toMatchObject({ isError: true, content: [{ text: expect.stringContaining("Usage stop.") }] });
+  const refused = { isError: true, content: [{ text: expect.stringContaining("Usage stop.") }] };
+  expect(await t.call("send_message", { text: "over the limit", delivery: "steer" })).toMatchObject(refused);
+  t.backend["compacting"].add(t.assistant);
+  expect(await t.call("send_message", { text: "over the limit", delivery: "steer" })).toMatchObject(refused);
+  t.backend["compacting"].delete(t.assistant);
   blocked.mockRestore();
   // A failure after dispatch may have been delivered, so it's never sent again as an ordinary message.
   const ordinary = vi.spyOn(t.backend, "sendAgentMessage");

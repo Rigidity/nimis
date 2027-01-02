@@ -132,7 +132,7 @@ An agent can use a linked computer's threads much like local ones. `list_threads
 
 Apart from `list_threads`, tools that aren't in this table or in the next section, such as `link`, `change_settings` and `wake_user`, work only on this computer.
 
-- **Nothing falls back to this computer.** If the other one is offline or on a version without the feature, the call fails and says so. The exceptions are [an assignment](#handing-over-work), which waits for that computer, and steering an assistant on an older version, which sends it an ordinary message.
+- **Nothing falls back to this computer.** If the other one is offline or on a version without the feature, the call fails and says so. There are two exceptions. [An assignment](#handing-over-work) waits for that computer, and a steer to an assistant on an older version goes as an ordinary message.
 - **If the connection drops during a change** that may have arrived, Nimis doesn't try again. It tells the agent the outcome is unknown and what to check first.
 - **Text is limited** to 32,000 characters per message, prompt or answer.
 

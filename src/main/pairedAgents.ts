@@ -50,7 +50,7 @@ const agentRequest = z.discriminatedUnion("kind", [
   z.strictObject({
     kind: z.literal("send"), id, sender,
     text: z.string().trim().min(1).max(PAIRED_TEXT_MAX),
-    delivery: z.enum(["steer", "idleOnly"]).optional(),
+    delivery: z.enum(["steer", "idleOnly"]).optional(), correction: z.literal(true).optional(),
     userRequested: z.boolean().optional(), overrideUsageStop: z.boolean().optional(),
   }),
   z.strictObject({ kind: z.literal("changes"), id, sender, ...changeQuery.shape }),
@@ -95,7 +95,7 @@ export type AgentCall =
   | { kind: "confirm"; token: string; turn: string; userRequested?: boolean }
   | { kind: "finish"; token: string; report: number }
   | { kind: "inspect"; tool: PairedInspection; args: Record<string, unknown> }
-  | { kind: "send"; text: string; delivery?: "steer" | "idleOnly"; userRequested?: boolean; overrideUsageStop?: boolean }
+  | { kind: "send"; text: string; delivery?: "steer" | "idleOnly"; correction?: true; userRequested?: boolean; overrideUsageStop?: boolean }
   | ({ kind: "changes" } & ChangeQuery)
   | { kind: "manage"; change: z.infer<typeof threadChange>; userRequested: boolean }
   | { kind: "interrupt"; turnOnly?: true }
@@ -125,7 +125,7 @@ export type AddProjectCall = Omit<z.infer<typeof addProjectRequest>, "sender">;
 
 export const LEAD_FEATURE = "agent-lead/1";
 export const TURN_ONLY_FEATURE = "stop-turn/1";
-/** send_message's steer to an assistant. Earlier owners refuse it. */
+/** send_message's steer to an assistant, or `correction` for one its sender couldn't steer. Earlier owners refuse both. */
 export const STEER_ASSISTANT_FEATURE = "steer-assistant/1";
 export const AGENT_FEATURE = "agents/1";
 /** Watch paths on reads and refusal markers on answers. */
@@ -264,7 +264,7 @@ export async function handleAgentRequest(b: Backend, input: unknown, trust?: str
       if (a.overrideUsageStop && !a.delivery) return { result: b.sendDespiteStop(thread.id, text, a.sender.thread, a.sender.permissionMode) };
       const result = a.delivery
         ? await b.sendAgentMessageWithDelivery(thread.id, text, a.sender.thread, a.delivery, undefined, undefined, !!a.userRequested, a.sender.permissionMode)
-        : b.sendAgentMessage(thread.id, text, a.sender.thread);
+        : b.sendAgentMessage(thread.id, text, a.sender.thread, { correction: a.correction });
       return { result: result ?? "Sent." };
     }
     case "interrupt": {

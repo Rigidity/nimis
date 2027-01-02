@@ -2534,15 +2534,9 @@ export class Desktops {
     const p = [...this.peers.values()].find(p => p.directory?.threads.some(t => t.id === id && isOrdinary(t)));
     return p && desktopName(p);
   }
-  /** Whether `self` can ask to steer a paired desktop's assistant. Older owners refuse it. */
-  canSteerAssistant(self: string, { p, thread }: PairedTarget): boolean {
-    if (!p.features.includes(STEER_ASSISTANT_FEATURE)) return false;
-    try {
-      this.backend.checkPairedSender(self, thread.id, "steer");
-      return true;
-    } catch {
-      return false;
-    }
+  /** Whether the paired desktop lets threads steer its assistants. Older ones refuse it. */
+  steersAssistants(target: PairedTarget): boolean {
+    return target.p.features.includes(STEER_ASSISTANT_FEATURE);
   }
   /** Sends an agent's request to the paired desktop holding the target. */
   async agent(self: string, target: PairedTarget, request: AgentCall): Promise<AgentReply> {

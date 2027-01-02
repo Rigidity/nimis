@@ -1483,23 +1483,34 @@ for (const path of ["server", "direct"] as const)
     expect(await send("steered")).toMatchObject({ error: false, receipt: { status: "Steering requested" } });
     expect(sent("steered").map(e => e.event)).toMatchObject([{ delegatedBy: lead }]);
 
+    // A lost reply follows delivery, so nothing is sent again.
+    const desktops = a.backend.desktops as unknown as { send: (...args: unknown[]) => Promise<unknown> };
+    const deliver = desktops.send.bind(desktops);
+    const loseReply = async (text: string) => {
+      const wire = vi.spyOn(desktops, "send").mockImplementationOnce(async (...args) => { await deliver(...args); throw new Error("Connection reset."); });
+      expect(await send(text)).toMatchObject({ error: true, receipt: expect.stringContaining("outcome is unknown") });
+      expect(wire).toHaveBeenCalledOnce();
+      wire.mockRestore();
+      return [sent(text).length, queued(text).length];
+    };
+    expect(await loseReply("lost steer")).toEqual([1, 0]);
+
     // An older owner refuses the steer, so it isn't asked.
     const p = a.backend.desktops.pairedTarget(threadId)!.p;
     const { features } = p;
     p.features = features.filter(f => f !== "steer-assistant/1");
     expect(await send("older")).toMatchObject(waits);
-    p.features = features;
     expect([sent("older").length, queued("older").length]).toEqual([0, 1]);
+    expect(await loseReply("lost message")).toEqual([0, 1]);
+    p.features = features;
 
-    // The user's own waiting message goes first.
-    b.backend.sendUserMessage(threadId, "mine first");
-    expect(await send("behind the user")).toMatchObject(waits);
-    expect([sent("behind the user").length, queued("behind the user").length]).toEqual([0, 1]);
-
+    // One the sender's own state kept from steering stays ahead of its later steers.
     a.store.updateThread(lead, { permissionMode: "plan" });
-    expect(await send("planning")).toMatchObject(waits);
+    expect(await send("use X")).toMatchObject(waits);
     a.store.updateThread(lead, { permissionMode: "auto" });
-    expect(queued("planning")).toHaveLength(1);
+    expect(await send("scratch that, use Y")).toMatchObject(waits);
+    expect(sent("use ")).toEqual([]);
+    expect(queued("use ").map(m => m.text)).toEqual([expect.stringContaining("use X"), expect.stringContaining("use Y")]);
 
     expect(await send("idle only", "idleOnly")).toMatchObject({ error: true, receipt: expect.stringContaining("other threads can't control the assistant") });
     expect([...sent("idle only"), ...queued("idle only")]).toEqual([]);
@@ -1514,17 +1525,9 @@ for (const path of ["server", "direct"] as const)
     expect(await steerAbove({ text: "unasked" })).toMatchObject(waits.receipt);
     expect(b.store.listQueue(above).map(m => m.text)).toEqual([expect.stringContaining("unasked")]);
 
-    const desktops = a.backend.desktops as unknown as { send: (...args: unknown[]) => Promise<unknown> };
-    const deliver = desktops.send.bind(desktops);
-    for (const [text, older] of [["lost reply", false], ["lost older reply", true]] as const) {
-      // A lost reply follows delivery, so nothing is sent again.
-      if (older) p.features = features.filter(f => f !== "steer-assistant/1");
-      const wire = vi.spyOn(desktops, "send").mockImplementationOnce(async (...args) => { await deliver(...args); throw new Error("Connection reset."); });
-      expect(await send(text)).toMatchObject({ error: true, receipt: expect.stringContaining("outcome is unknown") });
-      expect(wire).toHaveBeenCalledOnce();
-      wire.mockRestore();
-      expect(sent(text).length + queued(text).length).toBe(1);
-    }
+    // The user's own waiting message goes first.
+    b.backend.sendUserMessage(above, "mine first");
+    expect(await steerAbove({ text: "behind the user", userRequested: true })).toMatchObject(waits.receipt);
   });
 
 it("starts a paired assistant's idle turn with a steer, once", async () => {
