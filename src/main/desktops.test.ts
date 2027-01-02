@@ -1936,6 +1936,7 @@ describe("news after a watcher stops a paired thread", () => {
     ["refused", true, Object.assign(new Error("connect ECONNREFUSED"), { code: "ECONNREFUSED", syscall: "connect" })],
     ["no route to connect", true, new TypeError("fetch failed", { cause: Object.assign(new Error("connect EHOSTUNREACH"), { code: "EHOSTUNREACH", syscall: "connect" }) })],
     ["timed out", false, new Error("timed out")],
+    ["hung up", false, Object.assign(new Error("socket hang up"), { code: "ECONNRESET" })],
     ["connection reset", false, Object.assign(new Error("read ECONNRESET"), { code: "ECONNRESET", syscall: "read" })],
     ["route lost while reading", false, new TypeError("fetch failed", { cause: Object.assign(new Error("read EHOSTUNREACH"), { code: "EHOSTUNREACH", syscall: "read" }) })],
     ["route lost while writing", false, Object.assign(new Error("write ENETUNREACH"), { code: "ENETUNREACH", syscall: "write" })],
