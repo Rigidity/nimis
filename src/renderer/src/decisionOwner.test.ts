@@ -69,3 +69,26 @@ it("decides here for this computer's own threads", async () => {
   expect(nimis.resolveApproval).toHaveBeenCalledWith("a1", "deny");
   expect(nimis.desktop).not.toHaveBeenCalled();
 });
+
+it("routes proposal previews, edits and cancellation to the decision owner", async () => {
+  const there = under(studio);
+  const draft = { kind: "role", name: "Reviewer" } as const;
+  await there.reviewAssistantSettings("a");
+  await there.approveAssistantSettings("a", "edited", "Desk");
+  await there.cancelAssistantSettings("b");
+  await there.reviewWorkerRole!("c");
+  await there.approveWorkerRole("c", draft as never);
+  await there.resolveApproval("d", false);
+  expect(nimis.desktop.mock.calls).toEqual([
+    ["reviewAssistantSettings", "a"], ["approveAssistantSettings", "a", "edited", "Desk"],
+    ["cancelAssistantSettings", "b"], ["reviewWorkerRole", "c"], ["approveWorkerRole", "c", draft], ["resolveApproval", "d", false],
+  ].map(([method, ...args]) => [{ op: "human", ...studio, method, args }]));
+  await expect(under({ ...studio, disabled: true }).reviewAssistantSettings("a")).rejects.toThrow();
+  expect(nimis.desktop).toHaveBeenCalledTimes(6);
+});
+
+it("explains how to review on an older owner without falling back locally", async () => {
+  nimis.desktop.mockRejectedValueOnce(new Error("Unsupported decision."));
+  await expect(under(studio).reviewAssistantSettings("a")).rejects.toThrow(/Update the linked computer/);
+  expect(nimis.desktop).toHaveBeenCalledTimes(1);
+});

@@ -67,14 +67,24 @@ export class DashboardReviews {
   }
 
   /** The PR or stack a reply to `threadId` is about, to quote. Throws if it isn't what the user saw any more. */
-  quote(threadId: string, target: ReviewTarget | { stack: ReviewTarget[] }, viewing: ReplyInput["viewing"], now: number): MessageRef {
+  quote(threadId: string, target: ReviewTarget | { stack: ReviewTarget[] }, viewing: ReplyInput["viewing"], now: number, linked=false): MessageRef {
     const { title, status, error } = this.thread(threadId);
     const prs = "stack" in target ? target.stack : [target];
     if (!Array.isArray(prs) || !prs.length || prs.length > 50 || prs[0].threadId !== threadId || new Set(prs.map(p => p.ref)).size !== prs.length) throw stale();
     if (!this.store.isHiddenFromComputers(threadId) && prs.some(p => this.store.isHiddenFromComputers(p.threadId)))
       throw Error("This stack has a pull request from a thread hidden from linked computers. Open their threads to reply.");
     const items = this.store.dashboard.open();
-    const lines = prs.map(pr => this.line(pr, threadId, prs, items));
+    const lines = prs.map(pr => {
+      if (!linked || pr.threadId!=="external") return this.line(pr,threadId,prs,items);
+      identity(pr.ref);
+      const [,head]=JSON.parse(pr.revision);
+      return [
+        pr.ref + (oid.test(head) ? " at " + head.slice(0, 12) : ", commit unknown, so don't merge it"),
+        "worked on another computer",
+        pr.notReady && "not marked ready or blocked",
+        pr.question && "a question about it is still open on their dashboard",
+      ].filter(Boolean).join(" · ");
+    });
     const open = "stack" in target && prs.find(p => p.ref === prIdentity(viewing ?? ""));
     // @prompt What a reply about a PR quotes
     const text = [

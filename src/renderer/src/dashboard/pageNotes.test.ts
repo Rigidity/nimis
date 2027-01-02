@@ -341,3 +341,82 @@ it("keeps an unread report out of Ready while the phone sends its last answer", 
     await sending;
   }
 });
+
+it("gives adjacent full-control and local reviews their own native Ship, with no shortcut for a blocked top", async () => {
+  const { combined } = await import("./combined");
+  const head = "a".repeat(40);
+  const worker = (n: number, below: number | null) => ({
+    ...threads[0],
+    links: [{ ...threads[0].links[0], title: "Tax " + n, ref: "acme/web#" + n, pr: { ...threads[0].links[0].pr!, head, below } }],
+  });
+  const peer = {
+    name: "Studio",
+    device: "studio01",
+    trustId: "remote",
+    online: true,
+    directory: {
+      control: true,
+      projects,
+      approvals: [],
+      tasks: {},
+      threads: [worker(2, null)],
+      dashboard: { snapshot: { items: [{ ...note({ reviewedHead: head }), pr: "acme/web#2" }], closed: [] }, live },
+    },
+  } as unknown as DesktopState;
+  const local = { items: [note({ reviewedHead: head })], closed: [] };
+  const here = [worker(1, null)];
+  const render = () => {
+    const all = combined([peer], local);
+    return renderToStaticMarkup(
+      createElement(DashboardPage, {
+        projects: [...projects, ...all.projects],
+        threads: [...here, ...all.threads],
+        saved: { snapshot: all.snapshot, cards: null, failed: "test" },
+        waiting: [],
+        tasks: {},
+        settings: null,
+        loadRemoteImages: false,
+        loaded: true,
+        linked: null,
+        extra: all.live,
+        peers: all.legacy,
+        onOpen,
+      }),
+    );
+  };
+  const html = render();
+  expect(html.match(/>Ship</g)).toHaveLength(2);
+  expect(html).toContain("Studio · studio01 · web acme/web#2");
+  for (const [owner, below] of [[here, 2], [peer.directory!.threads, 1]] as const) {
+    owner.push({ ...worker(3, below), id: "asleep", snoozedUntil: Date.now() + 60000 });
+    expect(render()).toContain("Wake acme/web#3 to ship the stack");
+    expect(render().match(/>Ship</g)).toHaveLength(1);
+    owner.pop();
+  }
+  here.push({ ...worker(3, 2), id: "dismissed" });
+  Object.assign(local, { dismissed: ["acme/web#3"] });
+  expect(render()).toContain("Check the missing review for acme/web#3");
+  expect(render().match(/>Ship</g)).toHaveLength(1);
+  here.pop();
+  Object.assign(local, { dismissed: [] });
+  peer.directory!.threads[0].links.push({ ...worker(3, 2).links[0], state: "draft" });
+  expect(render().match(/>Ship</g)).toHaveLength(1);
+  peer.online = false;
+  expect(render()).not.toContain("Tax 2");
+  peer.missingStackBases = ["acme/web#1"];
+  expect(render()).toContain("Reconnect Studio");
+  expect(render()).not.toContain(">Ship<");
+  peer.online = true;
+  delete peer.missingStackBases;
+  expect(render().match(/>Ship</g)).toHaveLength(1);
+});
+
+it("uses the elected review owner in either directory order and projects live work before notes load", async ()=>{
+  const {combined}=await import("./combined");
+  const peer=(trustId:string,electedReviews:string[])=>({online:true,trustId,electedReviews,directory:{threads,projects,approvals:[],control:true,tasks:{},dashboard:{live,snapshot:{items:[note({})],closed:[]}}}} as unknown as DesktopState);
+  const winner=peer("one",["acme/web#1"]), loser=peer("two",[]);
+  for(const peers of [[winner,loser],[loser,winner]]){
+    expect(combined(peers,null).live.open["paired/one/t"]).toEqual(live.open.t);
+    expect(combined(peers,{items:[],closed:[]}).snapshot?.items.map(i=>i.threadId)).toEqual(["paired/one/t"]);
+  }
+});

@@ -368,6 +368,8 @@ it("gives and changes nothing of a hidden thread by any call", async () => {
   const kept = JSON.stringify(b.backend.getThread(secret));
   const unthreaded = new Set(["createThread", "startUpload", "uploadChunk", "cancelUpload"]);
   const ARGS: Record<string, unknown[]> = {
+    dashboardReply:[{target:{version:"x"},text:"hi"}], dashboardDescription:[{threadId:secret,ref:"a/b#1",revision:"x"}],
+    answerDashboardItem:["i",{choice:"a",revision:1}],resendDashboardAnswer:["a"],dismissDashboardItem:["i"],organizeOutcome:["i",1,"save"],reopenDashboardItem:["i"],startDashboardItem:["i",1],
     sendMessage: ["hi"], resendMessage: ["u"], toolImage: ["f"], readAttachment: ["p"], previewAttachment: ["p"], previewLocalImage: ["a.png"], previewLocalFile: ["file:///a.md"],
     updateQueuedMessage: ["m", { editor: "e" }], removeQueuedMessage: ["m"], reorderQueue: [[]], sendQueuedMessage: ["m", "now"], interruptThread: [false], stopTask: ["t"], backgroundTask: ["t"],
     setPermissionMode: ["plan"], setEffort: ["low"], setModel: ["m"], previewProviderSwitch: ["codex"], switchProvider: [{ provider: "codex" }], previewRollback: [1], rollBack: [1, "x"],
@@ -756,7 +758,7 @@ type Uneven = { [K in keyof typeof ARGS]: Count<z.output<(typeof ARGS)[K]>> exte
 
 it("takes as much as each call does, or a parameter added later would be refused there", () => {
   // Checked by the compiler. A new thread's project comes in its input, and what else a new session takes is for assistants' own pages.
-  const uneven: Record<Uneven, true> = { createThread: true, startNewSession: true };
+  const uneven: Record<Uneven, true> = { createThread: true, startNewSession: true, dashboardDescription: true };
   expect(uneven).toBeTruthy();
 });
 
@@ -801,4 +803,91 @@ it("keeps build actions on the destination and out of hidden requests", async ()
   expect(b.backend.buildQueue().held[0].commands?.[0].output).toContain("hidden tail");
   expect(JSON.stringify(await fetch("slots", "buildQueue"))).not.toContain("hidden tail");
   await change({ action: "release", slotId: one });
+});
+
+it.each(["desktop", "phone"])("reviews only visible pending proposals on their owner via linked %s", async client => {
+  const { a, b, x, start, hold, remote, target } = await linked();
+  hold.b = true;
+  const id = await start();
+  await waitFor(() => remote.has(id), "owner session");
+  const assistant = await b.backend.createAssistant({ permissionMode: "auto" });
+  await x.poll();
+  const address = target();
+  type Human = Extract<import("@shared/desktop").DesktopAction, { op: "human" }>;
+  let send = (action: Human) => x.ui(action);
+  if (client === "phone") {
+    const host = new RemoteAccess({
+      store: a.store, serveApp: (_req, res) => res.end(), onChange: () => {},
+      proposal: key => a.backend.remoteProposal(key), approvalThread: key => a.backend.approvalThread(key),
+    });
+    onTestFinished(() => host.stop());
+    await host.start(createHandlers(a.backend, {} as never) as unknown as CallTable);
+    const port = await freePort();
+    await host.update({ enabled: true, port });
+    const phone = { base: `http://127.0.0.1:${port}` };
+    const cookie = (await pair(phone, host.startPairing().pairing!.code)).headers.get("set-cookie")!.split(";")[0];
+    send = async action => {
+      const response = await call(phone, "desktop", [action], cookie);
+      const body = await response.json() as DesktopResponse & { error?: string };
+      if (!response.ok) throw new Error(body.error);
+      return body;
+    };
+  }
+  const decide = (method: Human["method"], ...args: unknown[]) => send({ op: "human", ...address, method, args });
+  const ask = remote.get(id)!.nimis;
+  const pending = ask.call("propose_assistant_settings", { primaryId: assistant.id, change: { action: "add", text: "Proposed" } });
+  const key = b.backend.pendingApprovals()[0].id;
+  await expect(decide("approveAssistantSettings", key, "early")).rejects.toThrow();
+  await expect(decide("reviewAssistantSettings", key)).resolves.toMatchObject({ assistantReview: { draft: "Proposed" } });
+  await decide("approveAssistantSettings", key, "Edited");
+  expect((await pending).isError).toBeFalsy();
+  expect(b.backend.getAssistantPreferences(assistant.projectId).items).toEqual(["Edited"]);
+  await expect(decide("approveAssistantSettings", key, "duplicate")).rejects.toThrow();
+
+  const browser = ask.call("propose_assistant_settings", { primaryId: assistant.id, change: { action: "profile", field: "browserProfile", value: "off" } });
+  const profile = b.backend.pendingApprovals()[0].id;
+  await expect(decide("reviewAssistantSettings", profile)).rejects.toThrow(/browser profile/);
+  b.backend.reviewAssistantSettings(profile);
+  await expect(decide("approveAssistantSettings", profile, "off")).rejects.toThrow(/browser profile/);
+  await decide("cancelAssistantSettings", profile);
+  expect((await browser).isError).toBe(true);
+
+  const role = { projectId: b.project.id, name: "Audit", text: "Proposed" };
+  const creation = ask.call("propose_worker_role", { role });
+  const card = b.backend.pendingApprovals()[0];
+  const data = (await decide("reviewWorkerRole", card.id)).roleReview!;
+  expect(data.projects.map(p => p.id)).toEqual([b.project.id]);
+  expect(data.providers).toEqual(b.backend.getSettings().providers);
+  await decide("approveWorkerRole", card.id, { ...card.roleProposal!.draft, text: "Edited" });
+  expect((await creation).isError).toBeFalsy();
+  expect(a.backend.listTemplates()).toHaveLength(0);
+  const [saved] = b.backend.listTemplates();
+  expect(saved.text).toBe("Edited");
+  const replace = ask.call("propose_worker_role", { role: { ...role, replaceRoleId: saved.id } });
+  const next = b.backend.pendingApprovals()[0];
+  expect((await decide("reviewWorkerRole", next.id)).roleReview?.previous).toEqual(saved);
+  b.backend.updateTemplate(saved.id, { text: "Changed" });
+  await expect(decide("approveWorkerRole", next.id, next.roleProposal!.draft)).rejects.toThrow(/changed/);
+  await decide("resolveApproval", next.id, false);
+  expect((await replace).isError).toBe(true);
+
+  const secret = await start({ hideFromComputers: true });
+  await waitFor(() => remote.has(secret), "hidden session");
+  const hidden = remote.get(secret)!.nimis.call("propose_worker_role", { role });
+  const privateCard = b.backend.pendingApprovals()[0];
+  await expect(decide("reviewWorkerRole", privateCard.id)).rejects.toThrow();
+  await expect(decide("approveWorkerRole", privateCard.id, privateCard.roleProposal!.draft)).rejects.toThrow();
+  b.backend.resolveApproval(privateCard.id, false);
+  await hidden;
+
+  const follow = ask.call("propose_assistant_settings", { primaryId: assistant.id, change: {
+    action: "followUp", delivery: "thread", threadId: secret, projectId: b.project.id, workspace: "local", condition: "ready",
+    name: "Check", prompt: "Review", when: { kind: "idle" },
+  } });
+  const watch = b.backend.pendingApprovals()[0].id;
+  await expect(decide("reviewAssistantSettings", watch)).rejects.toThrow(/owning computer.*cancel/);
+  expect(b.backend.reviewAssistantSettings(watch)).toMatchObject({ action: "followUp" });
+  await expect(decide("approveAssistantSettings", watch, "{}")).rejects.toThrow(/owning computer/);
+  await decide("cancelAssistantSettings", watch);
+  expect((await follow).isError).toBe(true);
 });

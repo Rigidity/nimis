@@ -849,7 +849,7 @@ export class RemoteAccess {
       if (call[1] === "desktop") return serveCall(req, res, async (action) => {
         checkPairing();
         const { op } = action as { op: string };
-        if (!["state", "thread", "human", "view", "cancel", "answerLinked", "dismissReady"].includes(op)) throw new Error("Use the desktop app for linked computer settings.");
+        if (!["state", "thread", "human", "view", "cancel", "answerLinked", "dismissReady", "review"].includes(op)) throw new Error("Use the desktop app for linked computer settings.");
         const result = await fn(action) as import("@shared/desktop").DesktopResponse;
         if (result.state) {
           const clean = (s: import("@shared/desktop").DesktopState) => {

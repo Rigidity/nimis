@@ -48,6 +48,8 @@ export interface AssistantProposal {
   profile?: boolean;
   /** A browser profile switch, which paired devices can cancel but not review or apply. */
   browserProfile?: boolean;
+  /** A follow-up may watch a thread hidden from other computers. */
+  watchedThread?: string | null;
   reviewed: boolean;
 }
 

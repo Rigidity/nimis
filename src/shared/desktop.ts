@@ -48,6 +48,12 @@ export interface DesktopState {
   readyPrs?: LinkedReady[];
   /** A worker here owns these decisions, including any blocked or dismissed PRs. */
   readyElsewhere?: string[];
+  /** All marks and dismissals this peer owns, including blocked ones. */
+  electedReviews?: string[];
+  /** Known lower PRs awaiting a fresh stack listing after contact was lost. */
+  missingStackBases?: string[];
+  /** While checking a receipt, distinguish a fresh unchanged directory from a cached one. */
+  dashboardRead?: number;
   readyBases?: string[];
   /** Per-device views. The top-level peer fields support the original two-Mac API. */
   peers?: DesktopState[];
@@ -104,7 +110,15 @@ export interface DesktopUpdate {
   expected?: string;
   failed?: string;
 }
+export interface RoleReviewData {
+  projects: Project[];
+  previous?: import("./templates").PromptTemplate;
+  providers: Readonly<Settings["providers"]>;
+}
+
 export interface DesktopResponse {
+  assistantReview?: import("./assistantPreferences").AssistantSettingsPreview;
+  roleReview?: RoleReviewData;
   answerDelivery?: import("./dashboard").AnswerDelivery;
   sent?: import("./dashboardReview").ReplySent;
   missingThread?: true;
@@ -129,13 +143,14 @@ export interface DesktopResponse {
   update?: DesktopUpdate;
 }
 export type DesktopAction =
+  | {op:"review";id:string;input:import("./dashboardReview").ReplyInput}
   | { op: "approve"; fingerprint: string }
   | { op: "reconnect"; trustId: string; manual?: string }
   | { op: "sharing"; trustId: string; access: ThreadAccess }
   | { op: "thread"; device: string; trustId: string; grant: string; request: DesktopRequest }
   | { op: "revoke"; trustId: string }
   /** `have` lists the directoryKeys of the directories the asker holds, which come back without the directory. */
-  | { op: "state"; have?: string[] }
+  | { op: "state"; have?: string[]; checkingReceipts?: boolean }
   | { op: "view"; device: string; trustId: string }
   | { op: "answerLinked"; device: string; trustId: string; answer: {
       receipt: string; response: { choice: string | null; note: string };
@@ -151,7 +166,8 @@ export type DesktopAction =
       grant?: string;
       trustId: string;
       device: string;
-      method: "resolveApproval" | "answerQuestion" | "respondDecision" | "getEvents";
+      method: "resolveApproval" | "answerQuestion" | "respondDecision" | "getEvents"
+        | "reviewAssistantSettings" | "cancelAssistantSettings" | "approveAssistantSettings" | "reviewWorkerRole" | "approveWorkerRole";
       args: unknown[];
     }
   | {
@@ -175,6 +191,7 @@ export type SidebarAction =
   | { action: "unsnooze" | "settle" | "unsettle" | "regenerate" };
 
 export interface DesktopDirectory extends Omit<DesktopView, "work"> {
+  dashboard?: {snapshot: import("./dashboard").DashboardSnapshot; live: import("./dashboardPage").DashboardLive};
   questions?: LinkedQuestion[];
   /** Older hosts omit sidebar. View-only hosts omit mutation revisions. */
   sidebar?: {

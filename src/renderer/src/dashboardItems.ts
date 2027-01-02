@@ -1,3 +1,5 @@
+import { combined } from "./dashboard/combined";
+import { pairedRef } from "./pairedId";
 import type { TaskCounts, Thread } from "@shared/types";
 import { prIdentity } from "@shared/workDecision";
 import { nanoid } from "nanoid";
@@ -5,7 +7,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useSyncExtern
 import { toast } from "sonner";
 import { type DashboardItem, type DashboardResult, type DashboardSnapshot, isQuestion, type QuestionItem } from "@shared/dashboard";
 import { answerTitle, beingChanged, type CardItem, currentCard, closedUnanswered, dropSent, isBeingChanged, type Started, startedBefore, toCard, type Viewer } from "./cardAnswer";
-import { isReply, sendAnswer, startItem, submissions, reconciled, subscribe as onSubmission } from "./dashboard/submissions";
+import { submissionOwner, isReply, sendAnswer, startItem, submissions, reconciled, subscribe as onSubmission } from "./dashboard/submissions";
 import { outcomes, suggestions } from "./dashboard/notes";
 import { drafts, itemDraftKey } from "./drafts";
 import { errorText, showError } from "./errors";
@@ -100,7 +102,7 @@ export class DashboardItems {
       this.ended = id;
       if (!this.state.snapshot) this.loaded(snapshot);
       this.set({ snapshot, failed: null, retrying: false });
-      reconciled(before);
+      reconciled(before.filter(a => !submissionOwner(a)));
       if (checkNew && this.request === id) void this.load();
     } catch (error) {
       if (id !== this.request) return;
@@ -119,6 +121,7 @@ export class DashboardItems {
   async applyResponse<T extends DashboardResult | DashboardItem>(response: Promise<T>) {
     const before = this.state.snapshot;
     const result = await response;
+    if (pairedRef(("item" in result ? result.item : result as DashboardItem).id)) return result;
     if (before !== this.state.snapshot) await this.load();
     else this.apply("item" in result ? result.item : result);
     return result;
@@ -229,9 +232,11 @@ export const cardsNeeded = ({ waiting, decided }: Pick<DashboardCards, "waiting"
 /** The dashboard's saved items, with the questions among them as cards. `cards` is null until they've loaded. */
 export type SavedCards = Omit<State, "retrying"> & { cards: DashboardCards | null; retry?: () => void };
 
-export function useDashboardItems(): SavedCards {
+export function useDashboardItems(peers: readonly import("@shared/desktop").DesktopState[] = []): SavedCards & { board: ReturnType<typeof combined> } {
   const state = useSyncExternalStore(dashboardItems.subscribe, dashboardItems.get, dashboardItems.get);
-  const { snapshot, failed, retrying } = state;
+  const { failed, retrying } = state;
+  const board = useMemo(() => combined(peers, state.snapshot), [peers, state.snapshot]);
+  const { snapshot } = board;
   const local = useSyncExternalStore(onSubmission, submissions, submissions);
   const shown = useMemo(() => {
     if (!snapshot || !local.length) return snapshot;
@@ -252,11 +257,15 @@ export function useDashboardItems(): SavedCards {
       || (part === "decided" && overtaken(card, me, startedBefore))));
   }, [shown, drafted, changing]);
   useLayoutEffect(() => {
+    if (snapshot) for (const p of peers) {
+      if (p.online && p.trustId && p.directory?.control && p.directory.dashboard)
+        drafts.pruneItems([...snapshot.items,...snapshot.closed].map(i=>i.id),p.trustId);
+    }
     if (snapshot) dropSent([...snapshot.items, ...snapshot.closed].filter(isQuestion));
-  }, [snapshot]);
+  }, [snapshot,peers]);
   // The original open questions still block Ship until the answer is confirmed.
   const current = useMemo(() => snapshot && shown !== snapshot ? { ...snapshot, actions: shown?.actions } : snapshot, [snapshot, shown]);
-  return { snapshot: current, failed, cards, retry: retrying ? undefined : dashboardItems.retry };
+  return { board, snapshot: current, failed, cards, retry: retrying ? undefined : dashboardItems.retry };
 }
 
 /** Says once why saved items never loaded, unless the dashboard is there to say it. */

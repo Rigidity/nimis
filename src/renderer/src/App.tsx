@@ -354,14 +354,19 @@ export function App() {
     setView({ kind: "new-thread", projectId, request: ++newThreadRequests.current, templateId });
   const visits = useRef(0);
   const openDashboard = useCallback(() => setView({ kind: "dashboard", visit: ++visits.current }), []);
-  const openFromDashboard = useCallback((threadId: string) => setView({ kind: "thread", threadId, from: "dashboard" }), []);
-  const saved = useDashboardItems();
+  const openFromDashboard = useCallback((threadId: string) => {
+    const ref=pairedRef(threadId);
+    setView(ref ? {kind:"peer",trustId:ref.trustId,id:ref.id,from:"dashboard"} : {kind:"thread",threadId,from:"dashboard"});
+  }, []);
+  const saved = useDashboardItems(pair.error ? NO_PEERS : peers);
+  const board = saved.board;
+  const dashboardThreads=useMemo(()=>[...threads,...board.threads],[threads,board]);
   const stale = saved.snapshot?.stale;
-  const waiting = useMemo(() => needsYou({ threads, approvals, stale }), [threads, approvals, stale]);
+  const waiting = useMemo(() => needsYou({ threads:dashboardThreads, approvals:[...approvals,...board.approvals], stale }), [dashboardThreads, board, approvals, stale]);
   /** The one count of what waits for the user, on the top bar's button and the sidebar's row. */
-  const questions = linkedQuestions(pair.state ? peers : undefined, !!pair.error, pair.refresh, p => bufferFor(draftsKey(p)).drafts);
+  const questions = linkedQuestions(pair.state ? board.legacy : undefined, !!pair.error, pair.refresh, p => bufferFor(draftsKey(p)).drafts);
   const needs = questions.needs + remainingWaiting(waiting, saved.snapshot?.actions ?? []).length
-    + (saved.cards ? cardsNeeded(saved.cards) - saved.cards.waiting.filter(c => movedAnswer(c, threads)).length : 0);
+    + (saved.cards ? cardsNeeded(saved.cards) - saved.cards.waiting.filter(c => movedAnswer(c, dashboardThreads)).length : 0);
   // With nothing picked, a window wide enough for both shows the dashboard beside the sidebar.
   const atDashboard = view.kind === "dashboard" || (view.kind === "empty" && !narrow);
   /** Nothing to show there yet: how to start is more use. The dashboard is what says that saved items couldn't load. */
@@ -449,8 +454,12 @@ export function App() {
   const goBack = () => (back.to === "dashboard" ? openDashboard() : setView({ kind: back.to === "sidebar" ? "empty" : back.to }));
   useSwipeBack(main, narrow && back.swipe, goBack);
 
-  /** What waits on linked computers, which the dashboard only counts. */
-  const linkedCount = linkedNeeds(macs, pair.limited, (trustId, id) => focused && view.kind === "peer" && view.trustId === trustId && !view.create && view.id === id);
+  const seenThere = (trustId: string, id: string) => focused && view.kind === "peer" && view.trustId === trustId && !view.create && view.id === id;
+  const linkedCount = linkedNeeds(macs, pair.limited, seenThere);
+  // The full dashboard already counts its own approvals.
+  const legacyCount = board.legacy.length
+    ? linkedNeeds(macs.filter(m => m.remote && board.legacy.includes(m.remote)), pair.limited, seenThere)
+    : null;
   const activitySummary = <ActivitySummary threads={threads} projects={allProjects} tasks={tasks} onOpen={(threadId) => setView({ kind: "thread", threadId })} />;
   const topStrip = (
     <>
@@ -639,9 +648,9 @@ export function App() {
         )}
         {view.kind === "build-slots" && <BuildSlotsPage />}
         {onDashboard && (
-          <DashboardPage questions={questions} projects={allProjects} threads={threads} waiting={waiting} saved={saved} tasks={tasks} settings={settings} loadRemoteImages={loadRemoteImages}
-            loaded={loaded} failure={listsFailure} visit={view.kind === "dashboard" ? view.visit : undefined} linked={peers.length ? linkedCount : null}
-            peers={peers} peerError={!!pair.error} onPeer={(trustId, id) => setView({ kind: "peer", id, trustId, from: "dashboard" })} onOpen={openFromDashboard} />
+          <DashboardPage extra={board.connected ? board.live : undefined} questions={questions} projects={[...allProjects,...board.projects]} threads={dashboardThreads} waiting={waiting} saved={saved} tasks={{...tasks,...board.tasks}} settings={settings} loadRemoteImages={loadRemoteImages}
+            loaded={loaded} failure={listsFailure} visit={view.kind === "dashboard" ? view.visit : undefined} linked={legacyCount}
+            peers={board.legacy} peerError={!!pair.error} onPeer={(trustId, id) => setView({ kind: "peer", id, trustId, from: "dashboard" })} onOpen={openFromDashboard} />
         )}
         {atDashboard && reopen && listsFailure && <div className="m-auto p-5 text-sm">{listsFailure}</div>}
         {!settings && needsSettings && (

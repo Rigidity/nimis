@@ -417,8 +417,8 @@ export class DashboardStore {
   }
 
   /** The user sent an answer again, so it's what they say now. */
-  saidAgain(id: string, at: number): void {
-    this.db.prepare("UPDATE dashboard_answers SET at = ? WHERE id = ?").run(at, id);
+  saidAgain(id: string, at: number, client: string | null): void {
+    this.db.prepare("UPDATE dashboard_answers SET at = ?, client = ? WHERE id = ?").run(at, client, id);
   }
 
   /** Notes how a PR stands for every item about it, closed ones too since they can come back. Returns whether any now shows a different stage. */

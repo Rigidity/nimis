@@ -1,3 +1,4 @@
+import { desktopName } from "@shared/desktop";
 import { prIdentity } from "@shared/workDecision";
 import type { DesktopState } from "@shared/desktop";
 import { linkedPrs } from "./LinkedPrs";
@@ -28,6 +29,7 @@ import { submissions, subscribe } from "./submissions";
 import { Waiting } from "./Waiting";
 
 export interface DashboardProps {
+  extra?: Pick<import("@shared/dashboardPage").DashboardLive,"open"|"merged">;
   questions?: ReturnType<typeof import("./LinkedQuestions").linkedQuestions>;
   /** In the sidebar's order, the assistants' homes and "no project" included. */
   projects: readonly Project[];
@@ -57,8 +59,9 @@ export interface DashboardProps {
  * The page to come back to: what waits for the user, what's ready to look at and, folded, the rest.
  * Each part is its own component, and shows nothing while it's empty.
  */
-export function DashboardPage({ questions: linkedQuestions, projects, threads, waiting, saved, tasks, settings, loadRemoteImages, loaded, failure, linked, peers = [], peerError = false, onPeer, visit, onOpen }: DashboardProps) {
-  const { live, failed, retry } = useDashboardLive(useMemo(() => liveKey(threads, tasks), [threads, tasks]), loaded);
+export function DashboardPage({ extra, questions: linkedQuestions, projects, threads, waiting, saved, tasks, settings, loadRemoteImages, loaded, failure, linked, peers = [], peerError = false, onPeer, visit, onOpen }: DashboardProps) {
+  const { live:here, failed, retry } = useDashboardLive(useMemo(() => liveKey(threads, tasks), [threads, tasks]), loaded);
+  const live=useMemo(()=>here && extra ? {...here,open:{...here.open,...extra.open},merged:{...here.merged,...extra.merged}} : here,[here,extra]);
   const [reading, setReading] = useState<string | null>(null);
   const { cards, snapshot } = saved;
   const local = useSyncExternalStore(subscribe, submissions, submissions);
@@ -89,8 +92,9 @@ export function DashboardPage({ questions: linkedQuestions, projects, threads, w
     for (const peer of peers) for (const ref of peer.readyElsewhere ?? []) elsewhere.set(ref, false);
     for (const ref of bases) elsewhere.set(ref, true);
     for (const { row } of rows) elsewhere.set(prIdentity(row.ref)!, true);
-    return { missing, model: dashboard({ linked: rows, elsewhere, projects, threads, waiting, tasks, live, asking, notes, reading, actions: requests, edits: snapshot?.edits, stale: snapshot?.stale, answers, itemTitles }) };
-  }, [projects, threads, waiting, tasks, live, questions, notes, reading, requests, snapshot, peers, peerError, answers, itemTitles, now]);
+    const offlineBases = new Map(peers.flatMap(p => (p.missingStackBases ?? []).map(ref => [ref, desktopName(p)] as const)));
+    return { missing, model: dashboard({ offlineBases, connected: !!extra, linked: rows, elsewhere, projects, threads, waiting, tasks, live, asking, notes, reading, actions: requests, edits: snapshot?.edits, stale: snapshot?.stale, answers, itemTitles }) };
+  }, [extra, projects, threads, waiting, tasks, live, questions, notes, reading, requests, snapshot, peers, peerError, answers, itemTitles, now]);
   const moved = new Set(answers.map(card => card.id));
   const holding = useRef(new Set<string>());
   const asked = useMemo(() => holdingFirst(cards?.waiting ?? [], threads, tasks, holding.current), [cards, threads, tasks]).filter(c => !moved.has(c.id));
@@ -138,7 +142,7 @@ export function DashboardPage({ questions: linkedQuestions, projects, threads, w
             </RoleReviewProviders.Provider>
             {linkedQuestions?.cards}
             {cards && <DecidedForNow items={cards.decided} actions={actions} />}
-            <Ready actions={actions} questions={questions} reviews={model.reviews} paired={peers.length > 0} onPeer={onPeer} items={model.ready} held={model.held} stuck={model.stuck} outcomes={shared.ready} threads={threads} nameOf={nameOf} reading={reading} setReading={setReading} context={context} />
+            <Ready actions={actions} questions={questions} reviews={model.reviews} paired={peers.length > 0 || !!Object.keys(extra?.open??{}).length} onPeer={onPeer} items={model.ready} held={model.held} stuck={model.stuck} outcomes={shared.ready} threads={threads} nameOf={nameOf} reading={reading} setReading={setReading} context={context} />
             <ThingsToTry items={shared.trying} later={shared.later} threads={threads} nameOf={nameOf} reading={reading} setReading={setReading} context={context} />
             <Suggestions items={suggested.filter(i => !local.some(a => "start" in a && a.start === i.id))} threads={threads} nameOf={nameOf} onOpen={onOpen} />
             {(starting.length > 0 || model.progress.length > 0 || model.done.length > 0 || answered.length > 0) && (

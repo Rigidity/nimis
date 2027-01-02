@@ -12,6 +12,7 @@ import { signsBuild } from "@shared/packageSeal";
 import { providerLabel } from "@shared/providers";
 import { Owner, useDecisionOwner } from "./decisionOwner";
 import { showError, errorText } from "./errors";
+import { reconcilePeers, submissionOwner, submissions } from "./dashboard/submissions";
 import { keepUnchanged } from "./keepUnchanged";
 import { ThreadPin } from "./ThreadPin";
 import { threadPinKey, type useLayout, awaitingDirectory, needsLimitedView, peerStatus, remoteClient } from "./sidebarLayout";
@@ -94,12 +95,15 @@ export function useDesktops(sidebar: { folded: string[]; open?: string; thread?:
     async function poll() {
       try {
         const had = latest.current;
-        const response = await window.nimis.desktop({ op: "state", have: heldDirectories(had) });
+        const before = submissions();
+        const checkingReceipts = before.some(a => a.status !== "sending" && submissionOwner(a));
+        const response = await window.nimis.desktop({ op: "state", have: heldDirectories(had), ...(checkingReceipts && { checkingReceipts }) });
         if (done) return;
         // Usually nothing changed, and then nothing needs drawing again.
         const state = keepUnchanged(had, withDirectories(had, response.state));
         latest.current = state;
         set(state);
+        reconcilePeers(before, had, state);
         setViews((old) => pruneLimited(old, state));
         failed("");
       } catch (e) {

@@ -1,3 +1,5 @@
+import { Owner } from "../decisionOwner";
+import { decisionOwner } from "../pairedApi";
 import { CircleAlert, CircleHelp, ShieldAlert } from "lucide-react";
 import { taskCount } from "../activity";
 import { agentName } from "@shared/providers";
@@ -67,7 +69,7 @@ export function StoppedRow({ item, project, onOpen, reviewing, review, working }
     >
       <JustOpened key={key}>
         {item.kind === "permission"
-          ? <PendingApproval request={item.requests[0]} who={agentName(thread.provider)} listed />
+          ? <Owner.Provider value={decisionOwner(thread.id)}><PendingApproval request={item.requests[0]} who={agentName(thread.provider)} listed /></Owner.Provider>
           : <div className="flex flex-col gap-3 px-3.5 py-3">
             {item.kind === "failed" ? thread.error && <Failure error={thread.error} /> : <p className="text-sm wrap-anywhere">{note}</p>}
             {working ? <p className="text-sm">Background work is still running. You can reply when it finishes.</p>
@@ -96,7 +98,7 @@ function QuestionRow({ item, project, open, onToggle, onOpen }: {
       onOpen={() => onOpen(thread.id)}
     >
       <JustOpened>
-        <PendingApproval request={request} who={agentName(thread.provider)} listed />
+        <Owner.Provider value={decisionOwner(thread.id)}><PendingApproval request={request} who={agentName(thread.provider)} listed /></Owner.Provider>
       </JustOpened>
     </Row>
   );

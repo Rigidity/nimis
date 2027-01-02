@@ -13,12 +13,12 @@ import { RemoteAccess, type CallTable } from "./remote";
 const ref = "acme/app#12";
 const note = { changed: "Show tax.", tested: "Receipts" };
 
-async function worker(b: Awaited<ReturnType<typeof setup>>["b"], number = 12, below: number | null = null) {
+async function worker(b: Awaited<ReturnType<typeof setup>>["b"], number = 12, below: number | null = null, head="first") {
   const { backend, project, github } = b;
   const { id } = await backend.createThread({ projectId: project.id, workspace: "local", prompt: "work", permissionMode: "auto" });
   await waitFor(() => b.statusOf(id) === "idle", "worker");
   github.put("acme/app", { kind: "github-pr", number, title: "Receipts " + number, state: "open",
-    status: { head: "first", checks: "passing", failed: [], running: 0, review: null, unresolved: 0, conflicts: false, below } });
+    status: { head, checks: "passing", failed: [], running: 0, review: null, unresolved: 0, conflicts: false, below } });
   const pr = "acme/app#" + number;
   await backend.addLink(id, pr, "implementing");
   await backend.refreshLinks(id);
@@ -132,6 +132,11 @@ it("uses the visible stack and keeps dashboard prose private while any thread is
   await x.poll();
   expect(x.state().readyPrs).toHaveLength(1);
   expect(x.state().readyPrs![0].note).toBeUndefined();
+  b.store.dashboard.close(bottom.item.id, "withdrawn", Date.now(), "private coordinator detail");
+  await x.poll();
+  const projected = x.state().directory!.dashboard!.snapshot.closed.find(i => i.id === bottom.item.id);
+  expect(projected?.closed).toMatchObject({ reason: "withdrawn", note: null });
+  expect(JSON.stringify(x.state())).not.toContain("private coordinator detail");
   b.backend.setHideFromComputers(bottom.id, true);
   b.backend.setHideFromComputers(top.id, false);
   await x.poll();
@@ -175,13 +180,7 @@ it("allows only a fresh control grant to dismiss, and tolerates a directory with
   expect(x.state().readyPrs).toHaveLength(1);
 });
 
-it("shares the same ready list and thread directory with a phone while keeping routing work private", async () => {
-  const { a, b, x } = await setup();
-  const { backend, store } = a;
-  const { item } = await worker(b);
-  const quiet = await worker(b, 16);
-  b.backend.snoozeThread(quiet.id, 10);
-  await x.poll();
+async function dashboardPhone({ backend, store }: Awaited<ReturnType<typeof setup>>["a"]) {
   const handlers = createHandlers(backend, { pickDirectory: async () => null, openPath: async () => {}, launch: async () => {}, speech: new FakeSpeech(() => {}) });
   const remote = new RemoteAccess({
     store, serveApp: (_req, res) => res.end(), onChange: () => {}, proposal: id => backend.remoteProposal(id), approvalThread: id => backend.approvalThread(id),
@@ -192,6 +191,18 @@ it("shares the same ready list and thread directory with a phone while keeping r
   await remote.update({ enabled: true, port });
   const phone = { base: `http://127.0.0.1:${port}` };
   const cookie = (await pair(phone, remote.startPairing().pairing!.code)).headers.get("set-cookie")!.split(";")[0];
+  return { phone, cookie };
+}
+
+it("shares the same ready list and thread directory with a phone while keeping routing work private", async () => {
+  const { a, b, x } = await setup();
+  const { backend, store } = a;
+  createHandlers(b.backend,{openPath:async()=>{},launch:async()=>{}} as never);
+  const { item } = await worker(b,12,null,"c".repeat(40));
+  const quiet = await worker(b, 16);
+  b.backend.snoozeThread(quiet.id, 10);
+  await x.poll();
+  const { phone, cookie } = await dashboardPhone(a);
   const state = (await (await call(phone, "desktop", [{ op: "state" }], cookie)).json() as import("@shared/desktop").DesktopResponse).state!;
   const { readyPrs, device, trustId } = x.state();
   expect(state.readyPrs).toEqual(readyPrs);
@@ -203,6 +214,28 @@ it("shares the same ready list and thread directory with a phone while keeping r
   expect(response.status).toBe(200);
   expect(b.store.dashboard.get(item.id)?.closed?.reason).toBe("dismissed");
   expect(x.state().readyPrs).toEqual([]);
+  await x.poll();
+  const d = x.state().directory!;
+  expect(d.dashboard?.snapshot.closed.some((i) => i.id === item.id)).toBe(true);
+  const undo = {
+    op: "thread",
+    device,
+    trustId,
+    grant: d.grant,
+    request: { kind: "call", id: item.threadId, operation: randomUUID(), call: "reopenDashboardItem", args: [item.id] },
+  };
+  expect((await call(phone, "desktop", [undo], cookie)).ok).toBe(true);
+  await x.poll();
+  expect(x.state().directory?.dashboard?.snapshot.items.some((i) => i.id === item.id)).toBe(true);
+  expect((await call(phone, "desktop", [undo], cookie)).ok).toBe(false);
+  const id="paired/"+trustId+"/"+item.threadId;
+  const target=reviewTarget(id,b.backend.getThread(item.threadId!)!.links[0]);
+  const request={op:"review",id,input:{target,text:"Ship it"}};
+  expect((await call(phone,"desktop",[request])).ok).toBe(false);
+  expect((await call(phone,"desktop",[request],cookie)).ok).toBe(true);
+  expect((await call(phone,"desktop",[request],cookie)).ok).toBe(false);
+  expect(b.backend.getDashboard().actions).toMatchObject([{threadId:item.threadId,ship:true}]);
+  expect(backend.getDashboard().actions).toEqual([]);
 });
 
 it("transfers the mark to the new worker, uses the latest visible status and protects a hidden replacement", async () => {
@@ -645,4 +678,239 @@ it("blocks a stale linked reply when the viewer has already queued Ship for the 
   await expect(ship(mark)).rejects.toThrow(/list changed/);
   expect(b.backend.getDashboard().actions).toEqual([]);
   expect((await ship(fresh)).sent).toBe("sent");
+});
+
+it.each(["single", "stack", "split"])("rechecks %s before delivering exactly one request to the linked bottom worker", async (kind) => {
+  const { a, b, x, y, hold } = await setup();
+  hold.a = false;
+  createHandlers(b.backend, { openPath: async () => {}, launch: async () => {} } as never);
+  const base = await worker(b, 12, null, "a".repeat(40));
+  const upper = kind === "split" ? a : b;
+  const top = kind === "single" ? undefined : await worker(upper, 13, 12, "b".repeat(40));
+  await y.poll();
+  await x.poll();
+  const paired = (id: string) => "paired/" + x.state().trustId + "/" + id;
+  const id = paired(base.id);
+  const first = reviewTarget(id, b.backend.getThread(base.id)!.links[0]);
+  const second = top && reviewTarget(upper === a ? top.id : paired(top.id), upper.backend.getThread(top.id)!.links[0]);
+  const action: DesktopAction = {
+    op: "review",
+    id,
+    input: { target: second ? { stack: [first, second] } : first, text: second ? "Ship the stack" : "Ship it" },
+  };
+  expect(x.state().directory?.dashboard?.snapshot.items.some((i) => i.threadId === base.id)).toBe(true);
+  if (top) await expect(x.ui({ ...action, input: { target: first, text: "Ship it" } })).rejects.toThrow(/changed/);
+  await expect(
+    x.ui({ ...action, input: { target: { ...first, revision: first.revision.replace(/"[0-9a-f]{40}"/, '"wrong"') }, text: "Ship it" } }),
+  ).rejects.toThrow();
+  const { id: question } = b.store.dashboard.add(
+    {
+      ...b.backend.dashboard.about(b.backend.getThread(base.id)!),
+      pr: ref,
+      body: { kind: "question", question: "Wait for review?", decided: null } as never,
+    },
+    Date.now(),
+  );
+  await expect(x.ui(action)).rejects.toThrow(/changed/);
+  b.store.dashboard.close(question, "withdrawn", Date.now());
+  const results = await Promise.allSettled([x.ui(action), x.ui(action)]);
+  expect(results.map((r) => r.status).sort()).toEqual(["fulfilled", "rejected"]);
+  expect(b.backend.getDashboard().actions).toMatchObject([
+    { threadId: base.id, ship: true, reviews: second ? [{ ref }, { ref: second.ref }] : [{ ref }] },
+  ]);
+  expect(a.backend.getDashboard().actions).toEqual([]);
+  await x.poll();
+  expect(x.state().directory?.dashboard?.snapshot.actions).toMatchObject([{ threadId: base.id, ship: true }]);
+});
+
+it("checks newly added remote members before accepting an old local preview and dispatches the full stack locally once",async()=>{
+  const {a,b,x,hold}=await setup();
+  hold.a=false;
+  const base=await worker(a,12,null,"a".repeat(40));
+  await x.poll();
+  const first=reviewTarget(base.id,a.backend.getThread(base.id)!.links[0]);
+  const top=await worker(b,13,12,"b".repeat(40));
+  await expect(x.ui({op:"review",id:base.id,input:{target:first,text:"Ship it"}})).rejects.toThrow(/changed/);
+  const second=reviewTarget("paired/"+x.state().trustId+"/"+top.id,b.backend.getThread(top.id)!.links[0]);
+  const request:DesktopAction={op:"review",id:base.id,input:{target:{stack:[first,second]},text:"Ship the stack"}};
+  await x.ui(request);
+  await expect(x.ui(request)).rejects.toThrow();
+  expect(a.backend.getDashboard().actions).toMatchObject([{threadId:base.id,ship:true,reviews:[{ref},{ref:second.ref}]}]);
+  expect(b.backend.getDashboard().actions).toEqual([]);
+});
+
+it.each([true, false])(
+  "preserves split-stack holds and lets a fresh preview replace a withdrawn request (bottom here: %s)",
+  async (here) => {
+    const { a, b, x, y, hold } = await setup();
+    hold.a = false;
+    createHandlers(b.backend, { openPath: async () => {}, launch: async () => {} } as never);
+    const bottom = here ? a : b,
+      upper = here ? b : a;
+    const base = await worker(bottom, 12, null, "a".repeat(40)),
+      top = await worker(upper, 13, 12, "b".repeat(40));
+    await y.poll();
+    await x.poll();
+    const member = (home: typeof a, id: string) =>
+      reviewTarget(home === a ? id : "paired/" + x.state().trustId + "/" + id, home.backend.getThread(id)!.links[0]);
+    const first = member(bottom, base.id),
+      second = member(upper, top.id);
+    const send = (text: string, afterEdit?: string) =>
+      x.ui({ op: "review", id: first.threadId, input: { text, target: { stack: [{ ...first, afterEdit }, second] } } });
+    bottom.backend.sendUserMessage(base.id, "question");
+    await waitFor(() => bottom.statusOf(base.id) === "awaiting-approval", "worker waiting");
+    bottom.backend.pauseForUser(base.id);
+    expect((await send("Ship the stack")).sent).toBe("paused");
+    const [message] = bottom.backend.getQueue(base.id).items;
+    bottom.backend.removeQueuedMessage(message.id);
+    await x.poll();
+    await expect(send("Ship the stack")).rejects.toThrow();
+    const edits = here ? a.backend.getDashboard().edits : x.state().directory!.dashboard!.snapshot.edits;
+    expect((await send("Ship the stack", edits![ref])).sent).toBe("paused");
+    const paused = () => [bottom.thread(base.id), upper.thread(top.id)].map((t) => !!t!.links[0].conflictResolution?.paused);
+    await send("Pause conflict resolution on acme/app#13");
+    expect(paused()).toEqual([false, true]);
+    await send("Do not push");
+    expect(paused()).toEqual([true, true]);
+    expect(upper.backend.getQueue(top.id).items).toEqual([]);
+  },
+);
+
+it("does not forward an upper PR hidden while the bottom worker refreshes", async () => {
+  const { a, b, x, hold } = await setup();
+  hold.a = false;
+  const base = await worker(b, 12, null, "a".repeat(40)),
+    top = await worker(a, 13, 12, "b".repeat(40));
+  await x.poll();
+  const id = "paired/" + x.state().trustId + "/" + base.id;
+  const stack = [reviewTarget(id, b.thread(base.id)!.links[0]), reviewTarget(top.id, a.thread(top.id)!.links[0])];
+  const wire = x.transport;
+  let changed = false;
+  x.transport = async (...args) => {
+    const result = await wire(...args);
+    if (!changed) {
+      changed = true;
+      a.backend.setHideFromComputers(top.id, true);
+    }
+    return result;
+  };
+  await expect(x.ui({ op: "review", id, input: { target: { stack }, text: "Ship the stack" } })).rejects.toThrow(/unavailable/);
+  expect(changed).toBe(true);
+  expect(b.backend.getDashboard().actions).toEqual([]);
+});
+
+it("keeps the lower Ship incomplete across disconnect until the upper worker refreshes", async () => {
+  const { a, b, x, hold } = await setup();
+  hold.a = false;
+  const base = await worker(a, 12, null, "a".repeat(40));
+  await worker(b, 13, 12, "b".repeat(40));
+  await x.poll();
+  const wire = x.transport;
+  x.transport = async () => { throw Error("offline"); };
+  await x.poll();
+  expect(x.state().missingStackBases).toEqual([ref]);
+  const { phone, cookie } = await dashboardPhone(a);
+  const state = await call(phone, "desktop", [{ op: "state" }], cookie);
+  expect(await state.json()).toMatchObject({ state: { peers: [{ missingStackBases: [ref] }] } });
+  const input = { target: reviewTarget(base.id, a.thread(base.id)!.links[0]), text: "Ship it" };
+  expect(() => a.backend.dashboardReply(base.id, input)).toThrow(/Reconnect/);
+  expect((await call(phone, "dashboardReply", [base.id, input], cookie)).ok).toBe(false);
+  expect((await call(phone, "desktop", [{ op: "review", id: base.id, input }], cookie)).ok).toBe(false);
+  await expect(x.ui({ op: "review", id: base.id, input })).rejects.toThrow(/Reconnect/);
+  x.transport = wire;
+  await x.poll();
+  expect(x.state().missingStackBases).toBeUndefined();
+  // A stale phone may still assume it can use the local-only route.
+  const stale = await call(phone, "dashboardReply", [base.id, input], cookie);
+  expect(stale.ok).toBe(false);
+  expect(await stale.text()).toContain("changed");
+  await expect(x.ui({ op: "review", id: base.id, input })).rejects.toThrow(/changed/);
+  expect(a.backend.getDashboard().actions).toEqual([]);
+});
+
+it("rechecks newer failing checks held by a duplicate implementer after preview", async () => {
+  const { a, b, x, y, hold } = await setup();
+  hold.a = false;
+  const head = "a".repeat(40);
+  const left = await worker(a, 12, null, head);
+  const right = await worker(b, 12, null, head);
+  await y.poll();
+  await x.poll();
+  const remote = x.state().electedReviews?.includes(ref);
+  const id = remote ? "paired/" + x.state().trustId + "/" + right.id : left.id;
+  const target = reviewTarget(id, a.thread(left.id)!.links[0]);
+  const duplicate = remote ? a : b;
+  duplicate.github.put("acme/app", { kind: "github-pr", number: 12, title: "Receipts 12", state: "open",
+    status: { head, checks: "failing", failed: [{ name: "test", url: null, summary: null }], running: 0, review: null, unresolved: 0, conflicts: false, below: null } });
+  await duplicate.backend.refreshLinks(remote ? left.id : right.id);
+  await expect(x.ui({ op: "review", id, input: { target, text: "Ship it" } })).rejects.toThrow(/changed/);
+  expect(a.backend.getDashboard().actions).toEqual([]);
+  expect(b.backend.getDashboard().actions).toEqual([]);
+});
+
+it("checks the upper revision on a relayed phone request and sends once to the linked bottom", async () => {
+  const { a, b, x, y, hold } = await setup();
+  hold.a = false;
+  createHandlers(b.backend, { openPath: async () => {}, launch: async () => {} } as never);
+  const first = await worker(b, 12, null, "a".repeat(40));
+  const top = await worker(a, 13, 12, "b".repeat(40));
+  await y.poll();
+  await x.poll();
+  const { phone, cookie } = await dashboardPhone(a);
+  const id = "paired/" + x.state().trustId + "/" + first.id;
+  const base = reviewTarget(id, b.thread(first.id)!.links[0]);
+  const upper = reviewTarget(top.id, a.thread(top.id)!.links[0]);
+  const send = (revision: string) => call(phone, "desktop", [{ op: "review", id, input: {
+    target: { stack: [base, { ...upper, revision }] }, text: "Ship the stack",
+  } }], cookie);
+  expect((await send(upper.revision.replace("b".repeat(40), "c".repeat(40)))).ok).toBe(false);
+  expect(b.backend.getDashboard().actions).toEqual([]);
+  expect((await send(upper.revision)).ok).toBe(true);
+  expect((await send(upper.revision)).ok).toBe(false);
+  expect(b.backend.getDashboard().actions).toMatchObject([{ threadId: first.id, ship: true }]);
+  expect(a.backend.getDashboard().actions).toEqual([]);
+});
+
+it("quotes external blockers without copying private explanations to the receiving thread", async () => {
+  const { a, b, x, y, hold } = await setup();
+  hold.a = false;
+  createHandlers(b.backend, { openPath: async () => {}, launch: async () => {} } as never);
+  const first = await worker(b, 12, null, "a".repeat(40));
+  const top = await worker(a, 13, 12, "b".repeat(40));
+  await top.mark("private review explanation");
+  a.store.dashboard.add({ ...a.backend.dashboard.about(a.thread(top.id)!), pr: "acme/app#13",
+    body: { kind: "question", question: "Private question?", decided: null } as never }, Date.now());
+  await y.poll();
+  await x.poll();
+  const id = "paired/" + x.state().trustId + "/" + first.id;
+  const stack = [reviewTarget(id, b.thread(first.id)!.links[0]), reviewTarget(top.id, a.thread(top.id)!.links[0])];
+  await x.ui({ op: "review", id, input: { target: { stack }, text: "Ship both once CI passes" } });
+  const event = JSON.stringify(b.backend.getEvents(first.id).findLast(e => e.event.kind === "user"));
+  expect(event).toContain("not marked ready or blocked");
+  expect(event).toContain("a question about it is still open");
+  expect(event).not.toMatch(/private review explanation|Private question|\bundefined\b/);
+});
+
+it("refuses a replaced mark even when its revision and the reviewed commit match", async () => {
+  const { b, x } = await setup();
+  const first = await worker(b, 12, null, "a".repeat(40));
+  await x.poll();
+  const id = "paired/" + x.state().trustId + "/" + first.id;
+  const target = { ...reviewTarget(id, b.thread(first.id)!.links[0]), mark: first.item.revision, markId: first.item.id };
+  b.backend.dashboard.dismiss(first.item.id);
+  const replacement = await first.mark();
+  expect(replacement.id).not.toBe(first.item.id);
+  expect(replacement.revision).toBe(first.item.revision);
+  await expect(x.ui({ op: "review", id, input: { target, text: "Ship it" } })).rejects.toThrow(/changed/);
+  expect(b.backend.getDashboard().actions).toEqual([]);
+});
+
+it("preserves a written local instruction with an unknown head while another dashboard is connected", async () => {
+  const { a, x, hold } = await setup();
+  hold.a = false;
+  const first = await worker(a);
+  await x.poll();
+  const target = reviewTarget(first.id, a.thread(first.id)!.links[0]);
+  expect(await x.dashboardReply(first.id, { target, text: "Ship it", written: true })).toBe("sent");
+  expect(JSON.stringify(a.backend.getEvents(first.id).findLast(e => e.event.kind === "user"))).toContain("commit unknown");
 });

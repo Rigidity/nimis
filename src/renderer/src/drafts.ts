@@ -228,6 +228,10 @@ export class DraftStore {
   /** Drops the drafts for computers that aren't linked any more. */
   pruneUnlinked(trustIds: ReadonlySet<string>): void {
     this.discard((key) => {
+      if (key.startsWith(itemDraftKey("paired/"))) {
+        const item = pairedRef(key.slice(itemDraftKey("").length));
+        return !!item && !trustIds.has(item.trustId);
+      }
       const owner = draftOwner(key);
       const ref = owner && pairedRef("thread" in owner ? owner.thread : owner.project);
       return !!ref && !trustIds.has(ref.trustId);
@@ -253,9 +257,10 @@ export class DraftStore {
   }
 
   /** Drops what was typed in the cards of dashboard items that no longer exist (see itemDraftKey). */
-  pruneItems(itemIds: readonly string[]): void {
+  pruneItems(itemIds: readonly string[], trust?: string): void {
     const kept = new Set(itemIds.map(itemDraftKey));
-    this.discard((key) => key.startsWith(itemDraftKey("")) && !kept.has(key));
+    const prefix = itemDraftKey(trust ? `paired/${trust}/` : "");
+    this.discard((key) => key.startsWith(prefix) && (!!trust || !key.startsWith(itemDraftKey("paired/"))) && !kept.has(key));
   }
 
   /** Drops the unsaved edits of schedules that no longer exist. */

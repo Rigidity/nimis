@@ -3300,10 +3300,11 @@ export class Backend {
    * What remote access needs to scope a paired device's call on this pending proposal: its thread, and
    * whether it's a browser profile switch, which stays on the Mac. Undefined once it's gone.
    */
-  remoteProposal(id: string): { threadId: string; browserProfile: boolean } | undefined {
+  remoteProposal(id: string): { threadId: string; browserProfile: boolean; watchedThread?: string | null } | undefined {
     const request = this.approvals.get(id);
     if (!request?.assistantProposal && !request?.roleProposal) return undefined;
-    return { threadId: request.threadId, browserProfile: !!this.approvals.assistantProposal(id)?.browserProfile };
+    const proposal = this.approvals.assistantProposal(id);
+    return { threadId: request.threadId, browserProfile: !!proposal?.browserProfile, watchedThread: proposal?.watchedThread };
   }
 
   private checkFollowUpWorkspace(owner: Thread, target?: Thread | null) {
@@ -3405,7 +3406,7 @@ export class Backend {
       // become managed schedules or confer control on the proposing thread.
       this.createSchedule({ ...input, ...edit.data });
     };
-    return { review, apply, release, reviewed: false };
+    return { review, apply, release, reviewed: false, watchedThread: threadId };
   }
 
   private creationProposal(self: string, change: AssistantCreation): AssistantProposal {
@@ -5623,7 +5624,7 @@ export class Backend {
    * Sends what the user wrote on the dashboard as their own message, quoting what it's about.
    * Checks and sends synchronously, so another device cannot replace a result or start a turn in between.
    */
-  dashboardReply(threadId: string, { target, text, choice, viewing }: ReplyInput): ReplySent {
+  dashboardReply(threadId: string, { target, text, choice, viewing }: ReplyInput, linked=false): ReplySent {
     if (this.isLocalOnly(threadId)) throw new Error("Thread unavailable.");
     const thread = this.mustThread(threadId);
     if (["ref", "stack", "outcome", "suggestion", "version"].filter((kind) => kind in target).length !== 1) throw new Error("Choose one item to reply to.");
@@ -5644,16 +5645,20 @@ export class Backend {
       throw new Error("Give a message or choose one next step.");
     }
     const state = (id: string) => !this.store.getQueued(id) ? "sent" : this.queuePaused.has(threadId) ? "paused" : "queued";
-    const quoted = this.dashboardQuote(thread, target, choice, viewing);
+    const quoted = this.dashboardQuote(thread, target, choice, viewing,linked);
     const action = dashboardAction(threadId, { target, text });
     const requests = this.dashboardActions();
     if (action.ship) {
       // A local preview can outlive the review it showed after reconnect.
-      if (this.desktops.state().peers?.some(peer => action.reviews.some(pr => peer.readyElsewhere?.includes(pr.ref)))) {
+      const peers = this.desktops.state().peers;
+      if (peers?.some(peer => action.reviews.some(pr => peer.missingStackBases?.includes(pr.ref)))) {
+        throw Error("Reconnect the computer with the rest of this stack before sending.");
+      }
+      if (peers?.some(peer => action.reviews.some(pr => peer.readyElsewhere?.includes(pr.ref) && !(linked && "stack" in target && target.stack.some(t=>t.ref===pr.ref && t.threadId==="external"))))) {
         throw new Error("This review moved to another computer. Check the dashboard again.");
       }
       const targets = "stack" in target ? target.stack : "ref" in target ? [target] : [];
-      if (targets.some(pr => requests.editedShips.has(pr.ref) || requests.edits[pr.ref] !== pr.afterEdit)) {
+      if (targets.some(pr => !(linked && pr.threadId === "external") && (requests.editedShips.has(pr.ref) || requests.edits[pr.ref] !== pr.afterEdit))) {
         throw new Error("The earlier Ship request was edited or removed. Review it again before sending.");
       }
       const current = requests.tracked.find(a => a.ship && a.reviews.some(pr => action.reviews.some(p => p.ref === pr.ref))
@@ -5681,14 +5686,9 @@ export class Backend {
     // Honor "do not push" on receipt, even when queued. A choice is still the agent's wording:
     // send as a note so it can't run a slash command or resume paused conflict work.
     this.prInput(threadId, said, { direct: true });
-    const others = "stack" in target ? new Set(target.stack.map((pr) => pr.threadId).filter((id) => id !== threadId)) : [];
+    const others = "stack" in target ? new Set(target.stack.map((pr) => pr.threadId).filter((id) => id !== threadId && id!=="external")) : [];
     // Only the bottom thread gets the message, but a stop, or work that lifts one, is for all of them.
-    const pausing = scopedConflictPause(said);
-    for (const other of others) {
-      if (hold || (pausing && this.store.conflictOwners(pausing.pr, true).includes(other))) this.prInput(other, said, { direct: true });
-      else if (refusesFixes(said)) this.conflicts.keepStopped(other);
-      else if (givesWork(said)) this.conflicts.resumeStopped(other, Date.now());
-    }
+    this.stackInstructions(others, said);
     const id = choice
       ? this.deliverMessage(threadId, chosenStep(choice), { note: true, chosen: true, source: chosenSource(chosenStep(choice)), unsnooze: true })
       : this.deliverMessage(threadId, joinReply(quoted ? replyBlock(quoted, onPr) : "", text), { direct: true, fromUser: true, unsnooze: true, current: onPr });
@@ -5700,10 +5700,30 @@ export class Backend {
     return state(id);
   }
 
+  /** Apply conflict instructions on the workers' computer without sending additional messages. */
+  linkedStackInstructions(workers: import("@shared/dashboardReview").ReviewTarget[], instruction: string, received = Date.now()) {
+    const ids = new Set(workers.map((w) => w.threadId));
+    if (instruction === "keep") for (const id of ids) this.conflicts.keepStopped(id);
+    else if (instruction === "resume") for (const id of ids) this.conflicts.resumeStopped(id, received);
+    else if (holdsPrWork(instruction) || workers.some((w) => w.ref === scopedConflictPause(instruction)?.pr))
+      this.stackInstructions(ids, instruction);
+    else throw Error("Check the stack instruction.");
+  }
+
+  private stackInstructions(others: Iterable<string>, said: string) {
+    const hold = holdsPrWork(said);
+    const pausing = scopedConflictPause(said);
+    for (const other of others) {
+      if (hold || (pausing && this.store.conflictOwners(pausing.pr, true).includes(other))) this.prInput(other, said, { direct: true });
+      else if (refusesFixes(said)) this.conflicts.keepStopped(other);
+      else if (givesWork(said)) this.conflicts.resumeStopped(other, Date.now());
+    }
+  }
+
   /** What a reply on the dashboard quotes. Throws if that changed since the user saw it. */
-  private dashboardQuote(thread: Thread, target: ReplyInput["target"], choice?: string, viewing?: string): MessageRef | null {
+  private dashboardQuote(thread: Thread, target: ReplyInput["target"], choice?: string, viewing?: string,linked=false): MessageRef | null {
     const { id: threadId, title } = thread;
-    if ("ref" in target || "stack" in target) return this.reviews.quote(threadId, target, viewing, this.now());
+    if ("ref" in target || "stack" in target) return this.reviews.quote(threadId, target, viewing, this.now(),linked);
     if ("outcome" in target) {
       const item = this.store.dashboard.get(target.outcome);
       if (item?.body.kind !== "outcome" || item.state !== "open" || item.threadId !== threadId
@@ -11155,8 +11175,7 @@ export class Backend {
   }
 
   /** See NimisApi.dashboardLive. */
-  dashboardLive(looking: boolean): DashboardLive {
-    const since = lastLook(this.store, looking, this.now());
+  dashboardLive(looking: boolean, since = lastLook(this.store, looking, this.now())): DashboardLive {
     const open: DashboardLive["open"] = {};
     // Withheld threads aren't among these.
     const threads = this.store.pollThreads();

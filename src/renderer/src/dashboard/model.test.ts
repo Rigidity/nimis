@@ -207,6 +207,18 @@ describe("ready PRs", () => {
     expect(ready.map((r) => r.thread.id)).toEqual(["child"]);
   });
 
+  it("keeps a paired worker distinct from its parent and uses the viewer’s last visit", async () => {
+    const { combined } = await import("./combined");
+    const own = () => link("acme/web#1");
+    const workers = [thread("parent", { status: "running", links: [own()] }), thread("child", { parentId: "parent", links: [own()] })];
+    const peer = { online: true, trustId: "desk", directory: { threads: workers, control: true, projects: [], tasks: {}, approvals: [],
+      dashboard: { live: { ...known(), since: 0, merged: { "acme/web#1": 50 } } } } } as unknown as import("@shared/desktop").DesktopState;
+    const { threads, live } = combined([peer], null);
+    expect(show({ threads }).ready.map(r => r.thread.id)).toEqual(["paired/desk/child"]);
+    expect(show({ threads, live: { ...live, since: 51 } }).done).toEqual([]);
+    expect(show({ threads, live: { ...live, since: 49 } }).done).toHaveLength(1);
+  });
+
   it("lists a thread's unready PR though it has a ready one too", () => {
     const links = (checks: PrStatus["checks"]) => [link("acme/web#1"), link("acme/web#2", { pr: pr({ checks }) })];
     const failing = show({ threads: [thread("a", { links: links("failing") })] });

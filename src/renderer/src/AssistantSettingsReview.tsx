@@ -1,3 +1,4 @@
+import { useDecisionComputer, useDecisionOwner } from "./decisionOwner";
 import { accessDescription } from "./accessDescription";
 import { FollowUpEditor, type FollowUpDraft } from "./FollowUpEditor";
 import { ASSISTANT_INSTRUCTIONS } from "@shared/assistantPreset";
@@ -14,19 +15,21 @@ import { Textarea } from "@/components/ui/textarea";
 import { errorText, showError } from "./errors";
 
 export function AssistantSettingsReview({ id }: { id: string }) {
+  const computer = useDecisionComputer();
+  const api = useDecisionOwner();
   const [preview, setPreview] = useState<AssistantSettingsPreview>();
   const [followUp, setFollowUp] = useState<FollowUpDraft>();
   const [draft, setDraft] = useState<string>();
   const [name, setName] = useState<string>();
   const [busy, setBusy] = useState(false);
-  const cancel = () => window.nimis.cancelAssistantSettings(id).catch(showError);
+  const cancel = () => api.cancelAssistantSettings(id).catch(showError);
   const review = async () => {
-    setPreview(await window.nimis.reviewAssistantSettings(id));
+    setPreview(await api.reviewAssistantSettings(id));
   };
   const save = async (text: string, creationName?: string) => {
     setBusy(true);
     try {
-      await window.nimis.approveAssistantSettings(id, text, creationName);
+      await api.approveAssistantSettings(id, text, creationName);
     } catch (err) {
       if (preview?.action === "profile" && preview.field === "permissionMode") {
         // The provider can apply a stricter mode before rejecting the request.
@@ -44,6 +47,7 @@ export function AssistantSettingsReview({ id }: { id: string }) {
       <Button size="sm" onClick={() => review().catch(showError)}>Review and edit</Button>
       {preview && <Dialog open onOpenChange={open => { if (!open && !busy) setPreview(undefined); }}>
         <DialogContent className="max-h-[90dvh] overflow-y-auto sm:max-w-2xl">
+          {computer && <p className="text-sm break-words">On {computer}</p>}
           {preview.action === "followUp"
             ? <FollowUpEditor draft={followUp} setDraft={setFollowUp} {...{ preview, busy, save, cancel }} />
             : preview.action === "create"
@@ -230,7 +234,7 @@ export function CreationEditor({ preview, name, setName, draft, setDraft, busy, 
       </DialogHeader>
       <p className="text-sm">{preview.first
         ? "This will be your first assistant and the default for voice requests without a selected assistant."
-        : "Your default assistant stays the same."} Visible on paired devices. Other threads can send it messages. Those on this computer can also read its conversation.</p>
+        : "Your default assistant stays the same."} Visible on paired devices. Other threads can send it messages. Those on the owning computer can also read its conversation.</p>
       <p className="text-sm">{providerLabel(preview.provider)} · {preview.model} · {preview.effort} effort · {permissionModeLabel("plan")}. {permissionModeDescription("plan", preview.provider)}
         {" "}It can read registered project code and eligible messages and replies in other threads, including other assistants.
         Separate browser profile. Provider tools keep their own account access.

@@ -99,6 +99,7 @@ it("keeps question and choice images on the owner and retires the previous reply
   expect(updated).toMatchObject({ id: row.id, revision: row.revision + 1 });
   expect(updated.body).toEqual(row.body);
   expect(updated).not.toHaveProperty("images");
+  expect(x.state().directory?.dashboard?.snapshot.items[0].images).toEqual(images);
   for (const { file, alt } of images) {
     expect(JSON.stringify(updated)).not.toContain(file);
     expect(JSON.stringify(updated)).not.toContain(alt);
@@ -344,6 +345,7 @@ it("keeps a hidden worker’s question local after transfer to its visible lead 
   expect(b.backend.dashboard.reopen(id)).toMatchObject({ threadId: thread.id, state: "open" });
   await x.poll();
   expect(questions()).toMatchObject([{ id: row.id, receipt: row.receipt, body: row.body }]);
+  expect(JSON.stringify(x.state().directory?.dashboard)).not.toContain("Keep private bookings?");
 });
 
 it.each(["disconnect", "restart"])("discards a directory reply delayed across a %s", async reason => {
@@ -373,6 +375,7 @@ it.each(["disconnect", "restart"])("discards a directory reply delayed across a 
   x.transport = wire;
   const reconnect = x.ui({ op: "reconnect", trustId: answer.trustId });
   await waitFor(() => x.state().online && peer.boot === y["boot"], "reconnected");
+  expect(JSON.stringify(x.state().directory?.dashboard??{})).not.toContain(thread.id);
   release();
   await Promise.all([delayed, reconnect]);
   expect(questions()).toEqual([]);
@@ -412,7 +415,7 @@ it("shares a new scheduled thread with the computer that scheduled it", async ()
   expect(x.state().questions).toHaveLength(1);
 });
 
-it.each([false, true])("changes a visible decision without starting hidden dependencies (paused: %s)", async paused => {
+it.each([[false,false],[false,true],[true,false],[true,true]])("changes a visible decision without starting hidden dependencies (paused: %s, native: %s)", async (paused,native) => {
   const { b, x, thread, item, row, answer, answers, delivered, questions } = await work(false, "decidefornow");
   const other = await b.backend.createThread({ projectId: b.project.id, workspace: "local", prompt: "Private", hideFromComputers: !paused });
   await waitFor(() => b.statusOf(other.id) === "idle", "other thread");
@@ -421,12 +424,16 @@ it.each([false, true])("changes a visible decision without starting hidden depen
   await x.poll();
   const [decision] = questions()!;
   expect(decision.body.decided?.reliedOnBy).toEqual([{ label: "Private bookings" }]);
-  const change = { ...answer, answer: { receipt: decision.receipt, response: { choice: decision.body.options[1].label, note: "Change it" } } };
+  createHandlers(b.backend,{openPath:async()=>{},launch:async()=>{}} as never);
+  const response={ choice: decision.body.options[1].label, note: "Change it" };
+  const change:DesktopAction = native ? {op:"thread",device:answer.device,trustId:answer.trustId,grant:x.state().directory!.grant,
+    request:{kind:"call",id:thread.id,operation:randomUUID(),call:"answerDashboardItem",args:[item.id,{...response,revision:decision.revision,client:"phone"}]}}
+    : { ...answer, answer: { receipt: decision.receipt, response } };
   if (paused) {
     const stop = vi.spyOn(b.backend as unknown as { stopped: () => unknown }, "stopped").mockReturnValue({
       provider: "claude", percent: 90, window: { id: "seven_day", utilization: 0.95, resetsAt: null, status: "allowed" }, liftsAt: null,
     });
-    expect(await x.ui(change)).toEqual({ answerDelivery: "saved" });
+    expect(await x.ui(change)).toMatchObject(native ? {outcome:{value:{item:{answer:{delivery:"saved"}}}}} : { answerDelivery: "saved" });
     expect(b.backend.getQueue(thread.id).paused).toMatch(/weekly usage limit/);
     expect(delivered()).toEqual([]);
     stop.mockRestore();
@@ -467,4 +474,90 @@ it.each(["project", "thread"])("keeps the origin when reopening and forgets it o
   if (which === "project") await b.backend.removeProject(b.project.id);
   else await b.backend.deleteThread(thread.id, false);
   expect(b.store.getValue(questionSource(thread.id))).toBeNull();
+});
+
+it("syncs an owner-started question, its first answer and a correction through a controlling directory", async () => {
+  const { b, x } = await setup();
+  createHandlers(b.backend, { openPath: async () => {}, launch: async () => {} } as never);
+  await b.backend.updateSettings({ questionModes: { own: "dashboard", agents: "ask" } });
+  const { id } = await b.backend.createThread({ projectId: b.project.id, workspace: "local", prompt: "askuser" });
+  await waitFor(() => b.statusOf(id) === "idle", "owner question");
+  await x.poll();
+  const { directory, device, trustId } = x.state();
+  const item = directory!.dashboard!.snapshot.items[0];
+  if (item.body.kind !== "question") throw Error("expected question");
+  expect(x.state().questions).toEqual([]);
+  const submit = (choice: string, replaces?: string) =>
+    x.ui({
+      op: "thread",
+      device: device!,
+      trustId: trustId!,
+      grant: directory!.grant,
+      request: {
+        kind: "call",
+        call: "answerDashboardItem",
+        id,
+        operation: randomUUID(),
+        args: [item.id, { choice, revision: item.revision, replaces }],
+      },
+    });
+  const choices = item.body.options;
+  const first = await submit(choices[0].label);
+  expect(first.outcome).toMatchObject({ state: "done", value: { status: "done" } });
+  await x.poll();
+  const previous = x.state().directory!.dashboard!.snapshot.closed.find((i) => i.id === item.id)!.answer!;
+  expect(previous.choice).toEqual(choices[0].label);
+  expect((await submit(choices[1].label)).outcome).toMatchObject({ value: { status: "answered" } });
+  expect((await submit(choices[1].label, previous.id)).outcome).toMatchObject({ value: { status: "done" } });
+  await x.poll();
+  expect(x.state().directory!.dashboard!.snapshot.closed.find((i) => i.id === item.id)?.answer?.choice).toBe(choices[1].label);
+  b.backend.setHideFromComputers(id, true);
+  await expect(submit(choices[0].label)).rejects.toThrow();
+  await x.poll();
+  expect(JSON.stringify(x.state().directory?.dashboard)).not.toContain(item.id);
+});
+
+it("keeps both copies of a hidden coordinator's chat answer off the shared dashboard", async () => {
+  const { b, x, thread, row } = await work();
+  const lead = await b.backend.createThread({ projectId: b.project.id, workspace: "local", prompt: "Private" });
+  await waitFor(() => b.statusOf(lead.id) === "idle", "coordinator");
+  const { id } = b.store.dashboard.add({ ...b.backend.dashboard.about(thread), leadId: lead.id,
+    body: { ...row.body, question: "Which booking?" } }, Date.now());
+  const note = "The private booking on Friday.";
+  b.store.dashboard.answer(id, 1, { kind: "chat", choice: null, note, device: null, client: null }, Date.now());
+  b.backend.setHideFromComputers(lead.id, true);
+  await x.poll();
+  expect(b.store.dashboard.get(id)).toMatchObject({ answer: { note }, closed: { note } });
+  const snapshot = x.state().directory!.dashboard!.snapshot;
+  expect(snapshot.closed.find(i => i.id === id)).toMatchObject({ answer: { note: "" }, closed: { note: null } });
+  expect(JSON.stringify(snapshot)).not.toContain(note);
+});
+
+it.each([false, true])("organizes results and starts suggested work once on the linked owner (hidden threads: %s)", async hidden => {
+  const { b, x, thread } = await work();
+  createHandlers(b.backend, { openPath: async () => {}, launch: async () => {} } as never);
+  const about = b.backend.dashboard.about(thread);
+  const result = b.store.dashboard.add({ ...about, body: { kind: "outcome", title: "Formats", text: "Use CSV." } }, Date.now());
+  const idea = b.store.dashboard.add({ ...about, body: { kind: "suggestion", title: "Sort", why: "Out of order", prompt: "Sort rows" } }, Date.now());
+  await x.poll();
+  const { device, trustId, directory } = x.state();
+  const send = (call: "organizeOutcome" | "startDashboardItem", args: unknown[]) => x.ui({
+    op: "thread", device: device!, trustId: trustId!, grant: directory!.grant,
+    request: { kind: "call", call, id: thread.id, operation: randomUUID(), args },
+  });
+  await send("organizeOutcome", [result.id, 1, "save"]);
+  await x.poll();
+  expect(x.state().directory!.dashboard!.snapshot.items.find(i => i.id === result.id)?.body).toMatchObject({ saved: true });
+  if (hidden) {
+    await b.backend.createThread({ projectId: b.project.id, workspace: "local", prompt: "Private", hideFromComputers: true });
+    await expect(send("startDashboardItem", [idea.id, 1])).rejects.toThrow(/Started.*hidden/);
+  } else {
+    const started = await send("startDashboardItem", [idea.id, 1]);
+    expect(started.outcome).toMatchObject({ state: "done", value: { title: "Sort" } });
+  }
+  await expect(send("startDashboardItem", [idea.id, 1])).rejects.toThrow();
+  await x.poll();
+  expect(x.state().directory!.dashboard!.snapshot.closed.find(i => i.id === idea.id)?.closed?.reason).toBe("started");
+  expect(b.backend.listThreads().filter(t => t.title === "Sort")).toHaveLength(1);
+  expect(x.state().directory!.threads.some(t => t.title === "Sort")).toBe(!hidden);
 });

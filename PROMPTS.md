@@ -1504,6 +1504,7 @@ private hear(item: DashboardItem): void {
 return {
   note: "Agents wrote these. Only `userSaid` is the user's answer. Without it there's none, which is never a yes.",
   ...(linkedReady.length && { linkedReady }),
+  ...(linkedItems.length && {linkedItems:linkedItems.slice(0,MAX_LISTED)}),
   items: wanted.slice(0, MAX_LISTED).map((i) => this.listed(self, i, stackBlocker)),
   ...(wanted.length > MAX_LISTED && { more: wanted.length - MAX_LISTED }),
 };
@@ -2304,7 +2305,7 @@ Your commitments without a thread. Check after handoff.
 
 ### list_dashboard
 
-Questions, choices made for now and notes on the user's dashboard for this computer: yours and those of threads you coordinate, or all. All also lists ready PRs on online linked computers sharing control. notListed says why a marked PR isn't listed as ready, including a PR below it in the stack. Look before asking something a worker may already have asked.
+Questions, choices made for now and notes on the user's dashboard for this computer: yours and those of threads you coordinate, or all. All also lists ready PRs and dashboard summaries on online linked computers sharing control. notListed says why a marked PR isn't listed as ready, including a PR below it in the stack. Look before asking something a worker may already have asked.
 
 - `scope` — Default mine.
 - `closed` — Closed ones instead, with what the user said.

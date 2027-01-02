@@ -5,9 +5,10 @@ import { Dialog } from "@/components/ui/dialog";
 import type { FollowUpPreview } from "@shared/assistantPreferences";
 import { FollowUpEditor, type FollowUpDraft } from "./FollowUpEditor";
 
+const localZone = Intl.DateTimeFormat().resolvedOptions().timeZone;
 const preview: FollowUpPreview = {
   action: "followUp", home: "exact-home", primaryId: "primary-id", name: "Research",
-  project: "Sample", path: "/fixture/repo", setup: true, bypassAsks: "ask", browser: "alternate", timeZone: "Local zone",
+  project: "Sample", path: "/fixture/repo", setup: true, bypassAsks: "ask", browser: "alternate", timeZone: localZone,
   input: {
     name: "Morning", projectId: "repo-id", threadId: null, prompt: "Report <open> items",
     when: { kind: "cron", cron: "@daily" }, workspace: "local", model: "gpt-test", effort: "high", permissionMode: "auto",
@@ -24,7 +25,7 @@ function markup(p: FollowUpPreview, draft?: FollowUpDraft) {
 it("reviews recipient, scope, timing and unattended activity before creating a schedule", () => {
   const html = markup(preview);
   for (const text of ["Research", "exact-home", "primary-id", "repo-id", "/fixture/repo", "gpt-test", "effort · Auto · Browser",
-    "alternate", "Report &lt;open&gt; items", "assistant conversation", "unattended", "every recurrence", "Local zone", "Next check",
+    "alternate", "Report &lt;open&gt; items", "assistant conversation", "unattended", "every recurrence", localZone, "Next check",
     "Cancel proposal", "Create recurring follow-up", "@daily"]) expect(html).toContain(text);
   const { input } = preview;
   expect(markup({ ...preview, input: { ...input, permissionMode: "auto" } })).toContain("Workspace writes and network access");
@@ -51,4 +52,16 @@ it("shows the retained local edit on reopening a follow-up", () => {
   const html = markup(preview, { name: "Evening", prompt: "Edited", when: { kind: "cron", cron: "@hourly" } });
   for (const text of ["Edited", "Evening", "@hourly"]) expect(html).toContain(text);
   for (const text of ["Report", "Morning", "@daily"]) expect(html).not.toContain(text);
+});
+
+it("labels local one-time edits and avoids predicting owner cron times in another zone", () => {
+  const timeZone = localZone === "UTC" ? "America/Los_Angeles" : "UTC";
+  const remote = { ...preview, timeZone };
+  const cron = markup(remote);
+  expect(cron).toContain("five-field cron or macro · " + timeZone);
+  expect(cron).not.toContain("Next check");
+  const once = markup(remote, { name: "Check", prompt: "Report", when: { kind: "once", at: Date.now() + 3600000 } });
+  expect(once).toContain("Once · date and time · " + localZone);
+  expect(once).toContain("Next check");
+  expect(once).not.toContain(" · " + timeZone);
 });

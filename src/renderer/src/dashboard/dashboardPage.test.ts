@@ -661,6 +661,10 @@ it("counts a stack across computers once and addresses replies only to its selec
     expect(drawn).not.toContain('aria-label="Ship');
     expect([...drawn.matchAll(/>Open thread<\/span><span[^>]*>([^<]+)</g)].map(([, title]) => title)).toEqual([`Title ${worker}`]);
   }
+  for (const p of groups[0].prs) if (p.kind === "pr") p.thread.id = "paired/other/" + p.thread.id;
+  const mixed = reviewsOpen(threads, null, items, { reviews: groups, stuck, paired: true, onPeer: vi.fn() });
+  expect(mixed).toContain("the linked computer");
+  expect(mixed).not.toContain("This computer");
 });
 
 it("keeps a blocked reply in Stuck when the same worker has a ready PR in a linked stack", () => {
