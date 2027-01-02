@@ -107,9 +107,12 @@ export class QuestionImages {
   private async readAsAgent(threadId: string, path: string) {
     // Only a file, as anything else might never end.
     if (!statSync(path).isFile()) throw new Error(NOT_IMAGE);
-    const data = await this.backend.readAsAgent(threadId, path, MAX_PREVIEW_IMAGE + 1);
     // @prompt Dashboard image the agent may not read
-    if (data === null) throw new Error("Nimis can't confirm that you may read this file. Your permission rules, mode, sandbox or hooks may not allow it. If a rule forbids it, don't use it. Otherwise open it with your own tools first, then give the path of the copy current_thread with images lists, or source with number. If it lists this same path, Nimis saved no copy, so only source with number can work, for the main agent in a turn started by a message. If that's refused too, don't use the image and say why.");
+    const otherwise = "open it with your own tools first, then give the path of the copy current_thread with images lists, or source with number. If it lists this same path, Nimis saved no copy, so only source with number can work, for the main agent in a turn started by a message. If that's refused too, don't use the image and say why.";
+    const data = await this.backend.readAsAgent(threadId, path, MAX_PREVIEW_IMAGE + 1).catch(() => {
+      throw new Error(`Nimis couldn't check whether you may read this file, as your session gave no answer. Try the same call once more. If that fails too, ${otherwise}`);
+    });
+    if (data === null) throw new Error(`Nimis can't confirm that you may read this file. Your permission rules, mode, sandbox, hooks, plugins, agent or an administrator's settings may not allow it. If a rule forbids it, don't use it. Otherwise ${otherwise}`);
     // @endprompt
     if (base64Bytes(data) > MAX_PREVIEW_IMAGE) throw new Error(TOO_LARGE);
     const mediaType = sniffImageType(data);

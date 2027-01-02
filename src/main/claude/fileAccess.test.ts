@@ -10,7 +10,7 @@ const hook = (matcher: string, more = {}) => ({ event: "PreToolUse", matcher, ..
 const file = (contents: string) => ({ contents, absPath: "/x", encoding: "base64" });
 
 /** A session that answers as Claude Code did when asked: about files in its folders, and what the helper then says. */
-function setup({ inside = null as unknown, outside = file("outside") as unknown, hooks = [] as object[], blocked = false as boolean | undefined, rules = [] as object[], known = undefined as object[] | undefined, state = {}, policy = {} as object | undefined, mode = "bypassPermissions" as string | null, plugins = [{ path: "builtin" }] as { path: string }[] | null } = {}) {
+function setup({ inside = null as unknown, outside = file("outside") as unknown, hooks = [] as object[], blocked = false as boolean | undefined, rules = [] as object[], known = undefined as object[] | undefined, state = {}, policy = {} as object | undefined, mode = "bypassPermissions" as string | null, plugins = [{ path: "builtin" }] as { path: string }[] | null, asAgent = false as boolean | null } = {}) {
   const live = {
     readFile: vi.fn(async () => inside), getHooksListing: vi.fn(async () => ({ hooks, policy })),
     listPermissionRules: vi.fn(async () => ({ state: { rules, originalCwd: "/repo/worktree", ...state } })),
@@ -18,7 +18,7 @@ function setup({ inside = null as unknown, outside = file("outside") as unknown,
   };
   const helper = { readFile: vi.fn(async () => outside), listPermissionRules: vi.fn(async () => ({ state: { rules: known ?? rules } })), close: vi.fn() };
   const whole = vi.fn((_cwd: string) => helper as unknown as Query);
-  const said = { mode, plugins };
+  const said = { mode, plugins, asAgent };
   return { live, helper, whole, said, read: () => readAsClaude(live as unknown as Query, said, "/out/a.png", 9, whole) };
 }
 const rule = (text: string, behavior = "deny", source = "userSettings", more = {}) => ({ behavior, source, rule: text, ...more });
@@ -107,6 +107,14 @@ it("can't tell with a plugin whose hooks are code, which the listing leaves out"
   expect(await read(null)).toBeNull();
 });
 
+it("can't tell for a session that runs as an agent of its own, or hasn't said", async () => {
+  for (const asAgent of [true, null]) for (const mode of ["auto", "bypassPermissions"]) {
+    const t = setup({ inside: file("inside"), asAgent, mode });
+    expect(await t.read(), `${asAgent} ${mode}`).toBeNull();
+    expect(t.whole).not.toHaveBeenCalled();
+  }
+});
+
 it("closes a helper that doesn't answer", async () => {
   vi.useFakeTimers();
   try {
@@ -135,7 +143,7 @@ it("fails rather than guess when Claude Code lacks a question, and refuses text"
   // The SDK's types leave these out, so an update could drop them unseen.
   const sdk = readFileSync(createRequire(import.meta.url).resolve("@anthropic-ai/claude-agent-sdk"), "utf8");
   for (const method of ["getHooksListing", "listPermissionRules", "getSettings", "readFile"]) expect(sdk, method).toMatch(new RegExp(`\\b${method}\\(`));
-  await expect(readAsClaude({ readFile: t.live.readFile } as unknown as Query, { mode: null, plugins: [] }, "/a", 9, t.whole)).rejects.toThrow();
+  await expect(readAsClaude({ readFile: t.live.readFile } as unknown as Query, { mode: null, plugins: [], asAgent: false }, "/a", 9, t.whole)).rejects.toThrow();
 });
 
 it("doesn't leave a project's own rules out of the helper, as Nimis's other helpers do", () => {

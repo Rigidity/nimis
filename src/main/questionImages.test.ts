@@ -141,7 +141,7 @@ it("takes a file only if the agent's session says it may read it, but always wha
   }
   expect((await give(join(t.dir, "gone.png"), { itemId })).error).toMatch(/missing/);
   read.mockRejectedValue(new Error("The session ended"));
-  expect((await give(path, { itemId })).error).toMatch(/can't confirm/);
+  expect((await give(path, { itemId })).error).toMatch(/gave no answer. Try the same call once more.*open it with your own tools.*Nothing was changed/);
   expect(t.cards()).toEqual(before);
 
   read.mockClear();
@@ -170,9 +170,9 @@ it("gives up on a session that doesn't answer", async () => {
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
   try {
     vi.spyOn(t.runners[0], "readFile").mockReturnValue(new Promise(() => {}));
-    const asked = t.backend.readAsAgent(t.id, path, 9);
+    const asked = expect(t.backend.readAsAgent(t.id, path, 9)).rejects.toThrow("in time");
     await vi.advanceTimersByTimeAsync(15_000);
-    expect(await asked).toBeNull();
+    await asked;
   } finally {
     vi.useRealTimers();
   }
@@ -530,6 +530,34 @@ it("shows linked computers a question's images, except one from a hidden thread'
   b.backend.sendUserMessage(id, "This one", [{ kind: "upload", name: "plan.png", mediaType: "image/png", data: png("secret").toString("base64") }]);
   await waitFor(() => b.statusOf(id) === "idle", "the message");
   expect(await opened(secretFile)).toBe(url("secret"));
+});
+
+it("still shows linked computers a fork's own copies of what was attached before it, while its source is hidden", { timeout: 60_000 }, async () => {
+  const { b, x } = await linkedPair();
+  createHandlers(b.backend, {} as never);
+  await b.backend.updateSettings({ questionModes: { agents: "decide", own: "dashboard" } });
+  const start = async (extra = {}) => {
+    const { id } = await b.backend.createThread({ projectId: b.project.id, workspace: "local", prompt: "hello", ...extra });
+    await waitFor(() => b.statusOf(id) === "idle", "idle");
+    return id;
+  };
+  // Too big to go inline, so it's kept as a file.
+  const large = Buffer.concat([png("large"), Buffer.alloc(6 * 1024 ** 2)]);
+  const source = await start({ attachments: [{ kind: "upload", name: "large.png", mediaType: "image/png", data: large.toString("base64") }] });
+  const fork = await start({ fork: { threadId: source, seq: forkPoints(b.backend.getEvents(source)).at(-1)!.seq } });
+  b.store.updateThread(source, { hideFromComputers: true });
+  const attached = async (id: string): Promise<string> => (await caller(b, id)("current_thread", { images: 9 })).images.find((i: { from: string }) => i.from === "attachment").path;
+  const theirs = await attached(source);
+  const [copy] = b.store.getThread(fork)!.forkedFrom!.files!.map((path) => b.backend["images"]!.attachedFile(fork, path)!);
+  expect(copy).toContain(fork);
+  await x.poll();
+  const { device, trustId, directory } = x.state();
+  const preview = (path: string) => x.ui({ op: "thread", device: device!, trustId: trustId!, grant: directory!.grant, request: { kind: "fetch", id: fork, call: "previewLocalImage", args: [path] } });
+  expect(await preview(copy)).toMatchObject({ value: `data:image/png;base64,${large.toString("base64")}` });
+  await expect(preview(theirs)).rejects.toThrow("isn't shared with linked computers");
+  const { itemId } = await caller(b, fork)("share_outcome", { ...result, image: { path: copy, alt: "Large" } });
+  await x.poll();
+  expect(x.state().directory!.dashboard!.snapshot.items.find((i) => i.id === itemId)!.images).toMatchObject([{ alt: "Large" }]);
 });
 
 it("treats an unknown owner, or a note that can't be read, as a hidden thread's while there is one", async () => {

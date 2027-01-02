@@ -18,6 +18,8 @@ interface Hook {
 export interface SaidOfItself {
   mode: string | null;
   plugins: { path: string }[] | null;
+  /** Whether it runs as an agent of the user's choosing (Claude Code's `agent` setting), even once that's no longer set. */
+  asAgent: boolean | null;
 }
 
 /** What the SDK's Query has but its type leaves out. */
@@ -62,6 +64,8 @@ function readLimits({ state }: SDKControlListPermissionRulesResponse): { whole: 
 export async function readAsClaude(q: Query, said: Readonly<SaidOfItself>, path: string, maxBytes: number, whole: (cwd: string) => Query): Promise<string | null> {
   const session = q as unknown as Session;
   if (!said.plugins || said.plugins.some(hasHooksModule)) return null;
+  // Such an agent can have hooks and tools of its own, which the lists leave out.
+  if (said.asAgent !== false) return null;
   const [{ hooks, policy }, listed] = await Promise.all([session.getHooksListing(), session.listPermissionRules()]);
   // An administrator's hooks are left out of the list when only those may run.
   if (!policy || policy.managedOnly || policy.policyUnreadable) return null;

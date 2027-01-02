@@ -110,7 +110,7 @@ describe("ask_user", () => {
     ] } });
     screenshot(png.data);
     feedSdk(t.backend, id, { type: "result", subtype: "success", is_error: false, user_message_uuid: send.mock.calls[0][1] });
-    expect(() => t.backend.numberedImage(id, "tool", 1).file).toThrow(/No saved image/);
+    expect(() => t.backend.numberedImage(id, "tool", 1)).toThrow(/No saved image/);
     screenshot(png.data + "BBBB");
     expect(t.backend.toolImage(id, t.backend.numberedImage(id, "tool", 1).file)).toBe("data:image/png;base64," + png.data + "BBBB");
     expect(t.backend.toolImage(id, t.backend.numberedImage(id, "attachment", 1).file)).toBe("data:image/png;base64," + png.data + "AAAA");

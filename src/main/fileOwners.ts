@@ -25,8 +25,9 @@ export function fileOwners(backend: Backend, store: Store, path: string, asking:
   };
   // One that's gone goes by its name.
   const real = (p: string) => resolved(p) ?? p;
-  const file = real(path);
-  const unresolved = resolved(path) === null && existsSync(path);
+  const at = resolved(path);
+  const file = at ?? path;
+  const unresolved = !at && existsSync(path);
   const self = backend.getThread(asking);
   const shared = [...backend.listProjects().map((p) => p.path), self?.worktreePath ?? self?.cwd].flatMap((p) => (p ? [real(p)] : []));
   const around = store.listThreads(undefined, true).filter((t) => {

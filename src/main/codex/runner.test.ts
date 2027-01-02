@@ -2508,7 +2508,7 @@ describe("a Codex thread in the backend", () => {
     server.handle("thread/backgroundTerminals/list", () => ({ data: [], nextCursor: null }));
     release();
     await tick();
-    expect(() => backend.numberedImage(id, "attachment", 1).file).toThrow(/active turn/);
+    expect(() => backend.numberedImage(id, "attachment", 1)).toThrow(/active turn/);
     server.handle("turn/start", () => ({ turn: { id: "retry" } }));
     server.notify("turn/completed", { threadId, turn: { id: "own", status: "completed" } });
     await waitFor(() => server.count("turn/start") === 2, "retried steer");
@@ -2517,12 +2517,12 @@ describe("a Codex thread in the backend", () => {
     server.notify("turn/started", { threadId, turn: { id: "retry" } });
     expect(backend.toolImage(id, backend.numberedImage(id, "attachment", 1).file)).toBe("data:image/png;base64," + data);
     screenshot("first");
-    expect(() => backend.numberedImage(id, "tool", 1).file).toThrow(/No saved image/);
+    expect(() => backend.numberedImage(id, "tool", 1)).toThrow(/No saved image/);
     screenshot("retry");
     expect(backend.numberedImage(id, "tool", 1).file).toBe(backend.numberedImage(id, "attachment", 1).file);
     server.notify("turn/started", { threadId, turn: { id: "replacement" } });
     for (const source of ["attachment", "tool"] as const)
-      expect(() => backend.numberedImage(id, source, 1).file).toThrow(/active turn/);
+      expect(() => backend.numberedImage(id, source, 1)).toThrow(/active turn/);
     backend.shutdown();
   });
 

@@ -215,8 +215,8 @@ export class DashboardAgents {
     const kept = options.map(({ label, was: from }) => from === undefined && was.some((other) => same(other, label)) ? undefined
       : old.find((i) => i.option !== null && same(i.option, from ?? label)));
     const images = options.flatMap(({ label, image }, n): QuestionImage[] => {
-      const given = give(image, label);
-      return given ? [given] : image === null || !kept[n] ? [] : [{ ...kept[n], option: label }];
+      const fresh = give(image, label);
+      return fresh ? [fresh] : image === null || !kept[n] ? [] : [{ ...kept[n], option: label }];
     });
     const all = [...(shared ? [shared] : []), ...images];
     const dropped = old.filter((i) => i.option !== null && !kept.includes(i) && !all.some(({ file }) => file === i.file));

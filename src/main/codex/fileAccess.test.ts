@@ -6,6 +6,7 @@ import { join } from "node:path";
 import { expect, it, onTestFinished, vi } from "vitest";
 import type { PermissionMode } from "@shared/types";
 import { makeProject, waitFor } from "../../test/helpers";
+import { type AccountLogin, identityOf } from "../accounts";
 import { FakeCodexServer } from "./fakeServer";
 import { type CodexAccess, readAsCodex } from "./fileAccess";
 import { CodexRunner } from "./runner";
@@ -117,7 +118,28 @@ it("goes by the mode of the turn that's running", async () => {
   expect(server.count("command/exec")).toBe(asked);
   server.handle("hooks/list", () => { throw new Error("unknown method"); });
   const warned = vi.spyOn(console, "warn").mockImplementation(() => {});
-  expect(await t.backend.readAsAgent(plan.id, path, 9)).toBeNull();
+  await expect(t.backend.readAsAgent(plan.id, path, 9)).rejects.toThrow("unknown method");
   expect(warned).toHaveBeenCalledWith(expect.stringContaining("unknown method"));
   expect(await t.backend.readAsAgent("nobody", path, 9)).toBeNull();
+});
+
+it("leaves an added account's agent its own folder in Plan, except its sign-in", async () => {
+  const dir = folder();
+  const home = join(dir, "accounts", "mine");
+  mkdirSync(home, { recursive: true });
+  for (const f of ["a.png", "auth.json"]) writeFileSync(join(home, f), "x");
+  const server = new FakeCodexServer({
+    initialize: () => ({ userAgent: "nimis/0.180.0 (fake)", codexHome: home }),
+    "config/read": () => ({ config: { cli_auth_credentials_store: "file" } }),
+    "account/read": () => ({ account: { type: "chatgpt", email: "me@example.com" }, requiresOpenaiAuth: true, userId: "user-1", workspaceRouting: { chatgptAccountId: "space-1" } }),
+    "configRequirements/read": () => ({ requirements: null }), "hooks/list": () => ({ data: [{ hooks: [], errors: [] }] }),
+    "command/exec": (p) => run(p.command as string[]),
+  });
+  const account: AccountLogin = { key: "codex:mine", provider: "codex", label: "Mine", home, identity: identityOf("user-1", "space-1") };
+  const t = await makeProject({ backend: { findAgent: () => "/opt/codex" }, runner: (th, hooks) => new CodexRunner(th, { ...hooks, account, accountsRoot: join(dir, "accounts") }, () => server, async () => []) });
+  await t.backend.updateSettings({ providers: ["claude", "codex"] });
+  const { id } = await t.backend.createThread({ projectId: t.project.id, prompt: "go", workspace: "local", provider: "codex", permissionMode: "plan" });
+  await waitFor(() => server.count("turn/start") > 0, "a turn");
+  expect(text(await t.backend.readAsAgent(id, join(home, "a.png"), 9))).toBe("x");
+  expect(await t.backend.readAsAgent(id, join(home, "auth.json"), 9)).toBeNull();
 });

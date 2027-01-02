@@ -13,7 +13,7 @@ import { NO_PROJECT, generalTasks, importedMessage } from "@shared/types";
 import { canResend, resendsIn, type UnreadMessage } from "@shared/unreadMessages";
 import { newThreadDefaults, type NewThreadDefaults } from "@shared/projectDefaults";
 import { questionSource } from "./linkedQuestions";
-import { DASHBOARD_LIMITS, DEFAULT_QUESTION_MODES, QUESTION_MODES, type QuestionMode, chosenQuestionMode, type DashboardReply, type DashboardItem } from "@shared/dashboard";
+import { DASHBOARD_LIMITS, DEFAULT_QUESTION_MODES, QUESTION_MODES, type QuestionMode, chosenQuestionMode, type DashboardReply } from "@shared/dashboard";
 import { questionsChanged } from "@shared/questionGuidance";
 import { recapLine } from "./recapLine";
 import { Dashboard, type DashboardHost } from "./dashboard";
@@ -4054,14 +4054,18 @@ export class Backend {
 
   /** A file as base64, only if the thread's agent could read it itself now (see AgentRunner.readFile). Null if not, or if its session can't tell. */
   async readAsAgent(threadId: string, path: string, maxBytes: number): Promise<string | null> {
-    const asked = this.runners.get(threadId)?.readFile(path, maxBytes).catch((err: unknown) => {
-      console.warn(`[nimis] Couldn't check whether thread ${threadId} may read a file: ${errorMessage(err)}`);
-      return null;
-    });
+    const asked = this.runners.get(threadId)?.readFile(path, maxBytes);
     if (!asked) return null;
     let timer: NodeJS.Timeout | undefined;
-    const late = new Promise<null>((resolve) => { timer = setTimeout(resolve, AGENT_READ_TIMEOUT_MS, null); });
-    return Promise.race([asked, late]).finally(() => clearTimeout(timer));
+    const late = new Promise<never>((_, reject) => { timer = setTimeout(reject, AGENT_READ_TIMEOUT_MS, new Error("It didn't answer in time.")); });
+    try {
+      return await Promise.race([asked, late]);
+    } catch (err) {
+      console.warn(`[nimis] Couldn't check whether thread ${threadId} may read a file: ${errorMessage(err)}`);
+      throw err;
+    } finally {
+      clearTimeout(timer);
+    }
   }
 
   /** An image saved from one of a thread's tool results, as a data: URL; null if there's none. */

@@ -53,7 +53,7 @@ it("keeps live Codex views only on opt-in, across overwrites, deletion and resta
   const a = await saving;
   expect(a).toMatch(/^[a-f0-9]{64}\.png$/);
   expect(await view("again", path)).toBe(a);
-  expect(() => backend.numberedImage(id, "tool", 1).file).toThrow();
+  expect(() => backend.numberedImage(id, "tool", 1)).toThrow();
   write("two");
   const second = await previewLocalImage(viewedImageSource(name), "", repo);
   expect(second).not.toEqual(first);

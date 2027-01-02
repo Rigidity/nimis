@@ -69,7 +69,7 @@ it("attaches the first wrapped view immediately and pins only selected model out
   expect(backend.numberedImage(id, "tool", 1).file).toBe(file);
   raw(wrapped);
   raw(output);
-  expect(() => backend.numberedImage(id, "tool", 2).file).toThrow(/No saved image/);
+  expect(() => backend.numberedImage(id, "tool", 2)).toThrow(/No saved image/);
   expect(backend.toolImage(id, file)).toBeNull();
   const options = [{ ...question.options[0], image: { ...preview, number: 2 } }, question.options[1]];
   expect((await ask({ ...question, options })).error).toMatch(/No saved image/);
@@ -109,14 +109,14 @@ it("attaches the first wrapped view immediately and pins only selected model out
   completed({ type: "dynamicToolCall", id: "exec-shot", contentItems: [{ type: "inputImage", imageUrl: image(png).image_url }] });
   raw({ ...output, call_id: "shot" });
   expect(backend.numberedImage(id, "tool", 4).file).toBe(file);
-  expect(() => backend.numberedImage(id, "tool", 5).file).toThrow(/No saved image/);
+  expect(() => backend.numberedImage(id, "tool", 5)).toThrow(/No saved image/);
   expect(JSON.stringify(backend.getEvents(id))).not.toMatch(/private output|iVBOR/);
   raw({ ...wrapped, call_id: "gap" });
   raw({ ...output, call_id: "gap", output: [{ type: "input_image", file_id: "missing" }, image(png)] });
   expect((await ask(question)).error).toMatch(/numbers are uncertain/);
   server.notify("turn/completed", { ...ctx, turn: { id: turnId, status: "completed" } });
   await waitFor(() => t.statusOf(id) === "idle", "turn end");
-  expect(() => backend.numberedImage(id, "tool", 1).file).toThrow(/active turn/);
+  expect(() => backend.numberedImage(id, "tool", 1)).toThrow(/active turn/);
   // A continued turn has a fresh list even when the wrapper reuses a call id.
   server.handle("turn/start", () => ({ turn: { id: "next" } }));
   backend.sendUserMessage(id, "Another preview");
@@ -127,7 +127,7 @@ it("attaches the first wrapped view immediately and pins only selected model out
   server.notify("item/started", { ...next, item: { type: "userMessage", clientId: server.last("turn/start")!.clientUserMessageId } });
   raw(wrapped);
   raw(output);
-  expect(() => backend.numberedImage(id, "tool", 1).file).toThrow(/No saved image/);
+  expect(() => backend.numberedImage(id, "tool", 1)).toThrow(/No saved image/);
   raw(wrapped, next);
   raw(output, next);
   expect(backend.numberedImage(id, "tool", 1).file).toBe(file);

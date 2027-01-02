@@ -146,22 +146,35 @@ it("reads files outside its folders only while the session says it's in bypass",
   const nimis: NimisMcp = { server: () => ({ name: "nimis", instructions: "", tools: [] }), call: async () => ({ content: [] }) };
   const account: AccountLogin = { key: "claude:work", provider: "claude", label: "Work", home: "/accounts/claude-work", identity: identityOf("me@example.com", null) };
   session.accountInfo.mockResolvedValue({ email: "me@example.com", subscriptionType: "max", tokenSource: "claude.ai", apiProvider: "firstParty" });
-  const runner = new ClaudeRunner(thread, { onEvent: heard, onExit: () => {}, requestApproval: vi.fn(), nimis, account });
+  const tracked: number[] = [];
+  const runner = new ClaudeRunner(thread, { onEvent: heard, onExit: () => {}, requestApproval: vi.fn(), nimis, account, env: { NIMIS_TEST: "kept" }, track: (c) => tracked.push(c.pid!) });
   const live = session.options;
+  const prompted = (more = {}) => (live!.hooks as { UserPromptSubmit: { hooks: ((input: unknown) => Promise<unknown>)[] }[] }).UserPromptSubmit[0].hooks[0]({ hook_event_name: "UserPromptSubmit", ...more });
   const read = () => runner.readFile("/out/a.png", 9);
   expect(await read()).toBeNull();
   // Not even in its own folder before it has said which plugins it has.
   expect(await runner.readFile("/repo/in.png", 9)).toBeNull();
   await vi.waitFor(() => expect(say).toBeTypeOf("function"));
   say("bypassPermissions");
-  await vi.waitFor(async () => expect(await read()).toBe("outside"));
+  await vi.waitFor(() => expect(runner["said"]).toMatchObject({ mode: "bypassPermissions", plugins: [] }));
+  // Nor before it has said whether it runs as an agent of its own, or if it does.
+  expect(await read()).toBeNull();
+  await prompted({ agent_type: "guard" });
+  expect(await read()).toBeNull();
+  await prompted();
+  expect(await read()).toBe("outside");
+  // A helper it starts doesn't count.
+  await prompted({ agent_id: "helper", agent_type: "Explore" });
+  expect(await read()).toBe("outside");
   expect(session.options).toMatchObject({ cwd: "/repo/worktree", additionalDirectories: ["/"], permissionMode: "dontAsk", settings: accountSettings(account), spawnClaudeCodeProcess: expect.any(Function) });
   // The helper is signed in as the thread is.
-  const child = (session.options!.spawnClaudeCodeProcess as (o: unknown) => ChildProcess)({ command: process.execPath, args: ["-e", "console.log(process.env.CLAUDE_CONFIG_DIR)"], cwd: tmpdir(), env: { PATH: process.env.PATH, CLAUDE_CONFIG_DIR: "/existing" }, signal: new AbortController().signal });
+  const child = (session.options!.spawnClaudeCodeProcess as (o: unknown) => ChildProcess)({ command: process.execPath, args: ["-e", "console.log(process.env.CLAUDE_CONFIG_DIR, process.env.NIMIS_TEST)"], cwd: tmpdir(), env: { PATH: process.env.PATH, CLAUDE_CONFIG_DIR: "/existing" }, signal: new AbortController().signal });
   let out = "";
   child.stdout!.on("data", (chunk) => (out += chunk));
   await new Promise((exited) => child.once("close", exited));
-  expect(out.trim()).toBe("/accounts/claude-work");
+  expect(out.trim()).toBe("/accounts/claude-work kept");
+  // And stopped with Nimis, as its sessions are.
+  expect(tracked).toEqual([child.pid]);
   expect(await runner.readFile("/repo/in.png", 9)).toBe("inside");
   // Not while a change is on its way, nor after one it didn't confirm or that left bypass.
   session.options = live;

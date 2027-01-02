@@ -1907,7 +1907,11 @@ if (!path) throw new Error("The file is missing or can't be read. If it was temp
 [`src/main/questionImages.ts`](src/main/questionImages.ts)
 
 ~~~~ts
-if (data === null) throw new Error("Nimis can't confirm that you may read this file. Your permission rules, mode, sandbox or hooks may not allow it. If a rule forbids it, don't use it. Otherwise open it with your own tools first, then give the path of the copy current_thread with images lists, or source with number. If it lists this same path, Nimis saved no copy, so only source with number can work, for the main agent in a turn started by a message. If that's refused too, don't use the image and say why.");
+const otherwise = "open it with your own tools first, then give the path of the copy current_thread with images lists, or source with number. If it lists this same path, Nimis saved no copy, so only source with number can work, for the main agent in a turn started by a message. If that's refused too, don't use the image and say why.";
+const data = await this.backend.readAsAgent(threadId, path, MAX_PREVIEW_IMAGE + 1).catch(() => {
+  throw new Error(`Nimis couldn't check whether you may read this file, as your session gave no answer. Try the same call once more. If that fails too, ${otherwise}`);
+});
+if (data === null) throw new Error(`Nimis can't confirm that you may read this file. Your permission rules, mode, sandbox, hooks, plugins, agent or an administrator's settings may not allow it. If a rule forbids it, don't use it. Otherwise ${otherwise}`);
 ~~~~
 
 ### Images of a fork whose source is gone
@@ -1988,7 +1992,7 @@ export function omittedAssignments(entries: StoredEvent[]): string {
 [`src/main/runner.ts`](src/main/runner.ts)
 
 ~~~~ts
-/** What a helper can do instead, when a call it can't make counts the current turn's images. */
+/** What to do instead, when a call that a helper or a late one can't make counts the current turn's images. */
 export const helperImages = (name: string) => (name === "ask_user" || name === "share_outcome" ? " Give images by path instead. If a path was refused, don't use the image and say why." : "");
 ~~~~
 

@@ -290,12 +290,13 @@ A path works only if the agent could read the file itself at that moment. Nimis 
 
 Nimis can't confirm a path if:
 
-- a `PreToolUse` hook of yours could stop the agent from reading it, so it covers Claude Code's Read, or Codex's commands or `view_image`. Nimis doesn't run hooks to find out
-- the file is outside the thread's folders in Auto or Plan, and only a rule that allows Read covers it. To let Claude Code use a folder directly, add it to `permissions.additionalDirectories` in `~/.claude/settings.json`. That also lets it work on files there, which opening an image first doesn't
+- a `PreToolUse` hook of yours could stop the agent from reading it. That's one that covers Claude Code's Read, or Codex's commands or `view_image`. Nimis doesn't run hooks to find out
+- the file is outside the thread's folders in Auto or Plan, and only a rule that allows Read covers it. To let Claude Code use a folder directly, add it to `permissions.additionalDirectories` in `~/.claude/settings.json`, or for an account you added, in the `settings.json` of [its own folder](accounts.md). That also lets it work on files there, which opening an image first doesn't
 - a Claude Code plugin you installed has hooks written as code, which can block any tool
+- Claude Code runs the whole session as one of your agents, chosen with its `agent` setting, as that agent can have its own hooks and tools. A session keeps the agent it started with even if you change the setting
 - Claude Code is set to refuse reading outside the thread's folders, and the file is outside them
 - an administrator manages Codex's settings on this computer, or allows only their own hooks in Claude Code
-- the session doesn't answer within 15 seconds
+- the session doesn't answer within 15 seconds. The agent is told to try again
 
 Two limits of this check: in Bypass, a rule about a relative folder, such as `Read(build/**)`, also counts for folders of that name outside the thread's. And a hook that changes what Read returned, rather than stopping it, isn't considered.
 

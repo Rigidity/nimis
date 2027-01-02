@@ -269,7 +269,7 @@ export class ClaudeRunner implements AgentRunner {
   /** Set by a turn's end, when Claude Code says no background work or scheduled wakeup is left. */
   canClose = false;
   private exited: Promise<void>;
-  private readonly said: SaidOfItself = { mode: null, plugins: null };
+  private readonly said: SaidOfItself = { mode: null, plugins: null, asAgent: null };
   private wholeDisk: (cwd: string) => Query;
   /** The end of what Claude Code wrote to stderr, for the error if it exits with one. */
   private stderr: StderrTail = { tail: "" };
@@ -335,6 +335,13 @@ export class ClaudeRunner implements AgentRunner {
             hooks: [async input => {
               // Versions that don't say leave these out.
               if (input.hook_event_name === "Stop") this.canClose = input.background_tasks?.length === 0 && input.session_crons?.length === 0;
+              return {};
+            }],
+          }],
+          // Only hooks are told which agent the session itself runs as. Before each prompt is soon enough.
+          UserPromptSubmit: [{
+            hooks: [async input => {
+              if (!input.agent_id) this.said.asAgent = !!input.agent_type;
               return {};
             }],
           }],
