@@ -1504,11 +1504,27 @@ for (const path of ["server", "direct"] as const)
     expect(await send("idle only", "idleOnly")).toMatchObject({ error: true, receipt: expect.stringContaining("other threads can't control the assistant") });
     expect([...sent("idle only"), ...queued("idle only")]).toEqual([]);
 
-    // A lost reply can follow delivery, so nothing is sent again.
-    const agent = vi.spyOn(a.backend.desktops as unknown as { send: () => Promise<unknown> }, "send").mockRejectedValueOnce(new Error("Connection reset."));
-    expect(await send("lost")).toMatchObject({ error: true, receipt: expect.stringContaining("outcome is unknown") });
-    expect(agent).toHaveBeenCalledOnce();
-    agent.mockRestore();
+    // The owner holds the sender to its own permissions, unless the user asked.
+    const above = (await b.backend.createAssistant({ permissionMode: "bypassPermissions", profile: { name: "Above", instructions: "" } })).id;
+    b.backend.sendMessage(above, "hello");
+    await waitFor(() => b.statusOf(above) === "running", "second assistant running");
+    await sides[1].sync();
+    const steerAbove = async (args: object) => JSON.parse((await call("send_message", { threadId: above, delivery: "steer", ...args })).text);
+    expect(await steerAbove({ text: "requested", userRequested: true })).toMatchObject({ status: "Steering requested", note: expect.stringMatching(/higher permissions/) });
+    expect(await steerAbove({ text: "unasked" })).toMatchObject(waits.receipt);
+    expect(b.store.listQueue(above).map(m => m.text)).toEqual([expect.stringContaining("unasked")]);
+
+    const desktops = a.backend.desktops as unknown as { send: (...args: unknown[]) => Promise<unknown> };
+    const deliver = desktops.send.bind(desktops);
+    for (const [text, older] of [["lost reply", false], ["lost older reply", true]] as const) {
+      // A lost reply follows delivery, so nothing is sent again.
+      if (older) p.features = features.filter(f => f !== "steer-assistant/1");
+      const wire = vi.spyOn(desktops, "send").mockImplementationOnce(async (...args) => { await deliver(...args); throw new Error("Connection reset."); });
+      expect(await send(text)).toMatchObject({ error: true, receipt: expect.stringContaining("outcome is unknown") });
+      expect(wire).toHaveBeenCalledOnce();
+      wire.mockRestore();
+      expect(sent(text).length + queued(text).length).toBe(1);
+    }
   });
 
 it("starts a paired assistant's idle turn with a steer, once", async () => {

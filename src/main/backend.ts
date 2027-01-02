@@ -6139,8 +6139,7 @@ export class Backend {
     const local = paired === undefined;
     if (self === threadId) throw new Error("Delivery requires an active sender and another worker.");
     if (local) this.checkActiveSender(self);
-    const steer = delivery === "steer";
-    const target = this.controlTarget(self, threadId, steer, { anyPermission: userRequested, assistantTarget: steer }, paired);
+    const target = this.controlTarget(self, threadId, delivery === "steer", { anyPermission: userRequested, assistantTarget: delivery === "steer" }, paired);
     if (local && delivery === "idleOnly") this.checkIdleSender(self, threadId);
     if (!this.activeWatcher(target)) throw new Error("Not sent. The worker is about to settle.");
     const held = target.snoozedUntil !== null ? "The worker is snoozed." : this.forcing.has(threadId) ? "The worker is switching to a queued message."
@@ -6177,11 +6176,7 @@ export class Backend {
     }
     const ready = this.deliveryTarget(threadId, self, delivery, userRequested, paired);
     signal?.throwIfAborted();
-    // Only the user's request gets past deliveryTarget to a worker above the sender's permissions.
-    const above = !permissionWithin(this.mustThread(threadId).permissionMode, paired ?? this.controlCaller(self).permissionMode);
-    // @prompt Requested delivery above the sender's permissions
-    const note = above && "On the user's request, this went to a worker with higher permissions than your thread.";
-    // @endprompt
+    const note = this.aboveSender(threadId, self, paired);
     const sent = note ? `Sent. ${note}` : null;
     if (typeof ready === "string") {
       // Queue source metadata is transient. Keep the validated PR in the durable message.
@@ -6229,6 +6224,15 @@ export class Backend {
       && !holdsPrWork(item.text) && !this.queuedAuthor(item.id)?.correction);
   }
 
+  /** What to add to a receipt when only the user's request got past deliveryTarget to a thread above the sender's permissions. */
+  private aboveSender(threadId: string, self: string, paired?: PermissionMode) {
+    const target = this.mustThread(threadId);
+    const above = !permissionWithin(target.permissionMode, paired ?? this.controlCaller(self).permissionMode);
+    // @prompt Requested delivery above the sender's permissions
+    return above && `On the user's request, this went to ${target.assistant ? "an assistant" : "a worker"} with higher permissions than your thread.`;
+    // @endprompt
+  }
+
   private steerMessage(threadId: string, text: string, self: string): void {
     this.deliverMessage(threadId, text, {
       // @prompt Steering
@@ -6243,16 +6247,21 @@ export class Backend {
    */
   private steerAssistant(threadId: string, text: string, self: string, userRequested: boolean, paired?: PermissionMode) {
     let steer: string | undefined;
+    let note: string | false = false;
     try {
       const ready = this.deliveryTarget(threadId, self, "steer", userRequested, paired);
-      if (typeof ready !== "string" && this.canSteerTurn(ready.target) && this.queueLetsSteer(self, ready.queue)) steer = checkedCorrection(text);
+      if (typeof ready !== "string" && this.canSteerTurn(ready.target) && this.queueLetsSteer(self, ready.queue)) {
+        note = this.aboveSender(threadId, self, paired);
+        steer = checkedCorrection(text);
+      }
     } catch {
       // Only checks run above, so nothing was sent. The ordinary message has its own.
     }
-    if (steer === undefined) return this.notSteered(this.sendAgentMessage(threadId, text, self));
+    // Marked as a correction, so that a later steer from the same thread doesn't go ahead of it.
+    if (steer === undefined) return this.notSteered(this.sendAgentMessage(threadId, text, self, { correction: true }));
     this.steerMessage(threadId, steer, self);
     // @prompt Assistant steering receipt
-    return { status: "Steering requested", fallback: "The assistant reads it between steps, or in its next turn if this one ends first. If its turn is stopped, it may go unread. Don't send it again unless get_thread marks it notRead." };
+    return { status: "Steering requested", fallback: "The assistant reads it between steps, or in its next turn if this one ends first. If its turn is stopped, it may go unread. Don't send it again unless you learn it went unread.", ...(note && { note }) };
     // @endprompt
   }
 

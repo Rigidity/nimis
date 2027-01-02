@@ -469,8 +469,8 @@ const TOOLS = {
       text: z.string().describe("The message."),
       overrideUsageStop: userAsked("Only for an explicit request to start one turn despite the usage stop. Omit delivery and pr."),
       pr: z.string().optional().describe("For idleOnly on a shared worker, specify the single assigned owner/repo#number to scope the message."),
-      userRequested: userAsked("With delivery, steers or delivers even to a thread with higher permissions than yours. Queues it if the thread is snoozed, stopped, paused or resuming."),
-      delivery: z.enum(["steer", "idleOnly"]).optional().describe("Main agent outside plan mode to equal or lower permissions across local projects. steer is for a running task's corrections, follow-ups, answers and results it needs. It may queue, or start a paid turn if idle. It never interrupts or resumes a paused queue. Avoid duplicate sends. For urgent halts use interrupt_thread with pauseQueue true. An assistant that can't be steered now gets an ordinary message instead. idleOnly never reaches an assistant. It requires idle and both queues empty. Omit for new or unrelated work, or if unsure."),
+      userRequested: userAsked("With delivery, steers or delivers even to a thread with higher permissions than yours. Queues it if the thread is snoozed, stopped, paused or resuming. An assistant gets an ordinary message then."),
+      delivery: z.enum(["steer", "idleOnly"]).optional().describe("Main agent outside plan mode to equal or lower permissions across local projects. steer is for a running task's corrections, follow-ups, answers and results it needs. It may queue, or start a paid turn if idle. An assistant that can't be steered gets an ordinary message. It never interrupts or resumes a paused queue. Avoid duplicate sends. For urgent halts use interrupt_thread with pauseQueue true. idleOnly requires idle and both queues empty, and can't target an assistant. Omit for new or unrelated work, or if unsure."),
     },
     run: async ({ backend, self, call }, args) => {
       if (args.threadId === self) throw new Error("A thread can't send a message to itself.");
@@ -485,12 +485,12 @@ const TOOLS = {
         checkPairedText(args.text.trim());
         // An assistant that can't be steered gets an ordinary message, as locally (see Backend.steerAssistant).
         const ordinary = args.delivery === "steer" && paired.thread.assistant && !backend.desktops.canSteerAssistant(self, paired);
-        if (args.delivery !== undefined && !ordinary) backend.checkPairedSender(self, args.threadId, args.delivery);
+        const delivery = ordinary ? undefined : args.delivery;
+        if (delivery !== undefined) backend.checkPairedSender(self, args.threadId, delivery);
         call.signal?.throwIfAborted();
-        if (ordinary) return backend.notSteered((await backend.desktops.agent(self, paired, { kind: "send", text: args.text })).result);
         const { result } = await backend.desktops.agent(self, paired, {
-          kind: "send", text: args.text, overrideUsageStop: args.overrideUsageStop, delivery: args.delivery, userRequested: args.userRequested });
-        return result;
+          kind: "send", text: args.text, overrideUsageStop: args.overrideUsageStop, delivery, userRequested: args.userRequested });
+        return ordinary ? backend.notSteered(result) : result;
       }
       const target = mustThread(backend, args.threadId);
       const text = withSender(args.text, self);

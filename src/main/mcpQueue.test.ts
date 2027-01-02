@@ -1522,11 +1522,32 @@ it.each<[string, (t: Awaited<ReturnType<typeof assistantFixture>>) => void]>([
   expect(t.waiting()).toHaveLength(before + 1);
   // Queued as an ordinary message, behind what waited already.
   expect(t.waiting().at(-1)?.text).toBe(withSenderNote("for later", t.self));
-  expect(t.backend["queuedAuthor"](t.waiting().at(-1)!.id)).toMatchObject({ sender: t.self, correction: false, agentMessage: true });
+  expect(t.backend["queuedAuthor"](t.waiting().at(-1)!.id)).toMatchObject({ sender: t.self, correction: true, agentMessage: true });
   t.backend.shutdown();
 });
 
-it("keeps an ordinary message's own refusals, and sends nothing when a call is cancelled or the provider fails", async () => {
+it("keeps steers in order when an earlier one had to wait", async () => {
+  const t = await assistantFixture();
+  t.backend["compacting"].add(t.assistant);
+  expect(await t.steer("use X")).toMatchObject(WAITS);
+  t.backend["compacting"].delete(t.assistant);
+  expect(await t.steer("scratch that, use Y")).toMatchObject(WAITS);
+  expect(t.dispatch).not.toHaveBeenCalled();
+  expect(t.waiting().map(m => m.text)).toEqual(["use X", "scratch that, use Y"].map(text => withSenderNote(text, t.self)));
+  t.backend.shutdown();
+});
+
+it("steers an assistant above the sender's permissions only when the user asked", async () => {
+  const t = await assistantFixture();
+  t.store.updateThread(t.self, { permissionMode: "auto" });
+  expect(await t.steer("on request", { userRequested: true })).toMatchObject({ status: "Steering requested", note: expect.stringMatching(/an assistant with higher permissions/) });
+  expect(t.copies("on request")).toEqual([t.self]);
+  expect(await t.steer("unasked")).toMatchObject(WAITS);
+  expect(t.copies("unasked")).toEqual(["queued"]);
+  t.backend.shutdown();
+});
+
+it("keeps an ordinary message's own refusals, and never sends again after a cancelled call or a provider failure", async () => {
   const t = await assistantFixture();
   await expect(t.backend.sendAgentMessageWithDelivery(t.assistant, "cancelled", t.self, "steer", AbortSignal.abort())).rejects.toThrow();
   const blocked = vi.spyOn(t.backend as unknown as { checkUsageStop: () => void }, "checkUsageStop").mockImplementation(() => { throw new Error("Usage stop."); });
@@ -1535,23 +1556,29 @@ it("keeps an ordinary message's own refusals, and sends nothing when a call is c
   // A failure after dispatch may have been delivered, so it's never sent again as an ordinary message.
   const ordinary = vi.spyOn(t.backend, "sendAgentMessage");
   t.dispatch.mockImplementationOnce(() => { throw new Error("lost"); });
-  await t.call("send_message", { text: "uncertain", delivery: "steer" });
+  expect(await t.call("send_message", { text: "uncertain", delivery: "steer" })).toMatchObject({ isError: true });
   expect(ordinary).not.toHaveBeenCalled();
   expect(t.copies("uncertain")).toHaveLength(1);
   expect([...t.copies("cancelled"), ...t.copies("over the limit")]).toEqual([]);
   t.backend.shutdown();
 });
 
-it("still refuses other threads every other control over an assistant", async () => {
+it("still refuses other threads idle-only delivery, snoozing and queue and task access on an assistant", async () => {
   const t = await assistantFixture();
   for (const [name, args] of [
     ["send_message", { text: "x", delivery: "idleOnly" }],
     ["snooze_thread", { minutes: 5, userRequested: true }],
     ["resume_queue", { revision: "r" }],
+    ["edit_queued", { revision: "r", messageId: "m", text: "x" }],
     ["remove_queued", { revision: "r", messageId: "m" }],
+    ["move_queued", { revision: "r", messageId: "m", neighborId: "n" }],
     ["get_queue", {}],
     ["list_tasks", {}],
-  ] as const) expect((await t.call(name, args)).isError, name).toBe(true);
+  ] as const) {
+    const result = await t.call(name, args);
+    expect(result, name).toMatchObject({ isError: true });
+    expect(result.content[0].text, name).toMatch(/other threads can't control the assistant|Inspection unavailable/);
+  }
   expect(t.dispatch).not.toHaveBeenCalled();
   expect(t.waiting()).toEqual([]);
   t.backend.shutdown();
