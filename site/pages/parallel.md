@@ -43,7 +43,7 @@ Open each thread’s **Changes** to inspect the diff. If the agent started a loc
 
 ## Manage build slots
 
-In **Settings → Limits and approvals**, turn on **Take turns at heavy builds and tests**. Open **Build slots** in the sidebar or select the slot count at the top on desktop or phone. The count shows occupied slots, capacity, queued requests and the oldest wait across connected computers. Thread rows show each request’s position on its computer.
+In **Settings → Limits and approvals**, turn on **Take turns at heavy builds and tests**. When slots are enabled on this computer or a connected computer, open **Build slots** in the sidebar or select the slot count at the top on desktop or phone. The count shows occupied slots, capacity, queued requests and the oldest wait across connected computers. Thread rows show each request’s position on its computer.
 
 Expand a row for the full task, wait reason, command and any recent output. Open its **…** menu to visit the thread or manage the request. **Stop command** asks the provider to stop that task when supported. **Release slot** frees capacity and any exclusive resource while the command can keep running.
 

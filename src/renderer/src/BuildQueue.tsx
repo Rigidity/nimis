@@ -57,9 +57,13 @@ export function BuildProvider({ peers, current, onOpen, children, onVisit }: {
   </Builds.Provider>;
 }
 
+export function enabledQueues(machines: Machine[]) {
+  return machines.flatMap(m => m.queue?.limit ? [m.queue] : []);
+}
+
 export function BuildSlotsRow() {
   const context = useContext(Builds);
-  if (!context?.machines.some(m => m.queue?.limit || m.queue?.held.length || m.error) && !context?.current) return null;
+  if (!context || !enabledQueues(context.machines).length) return null;
   return <button type="button" aria-current={context.current ? "page" : undefined} onClick={context.open}
     className={cn("flex h-8 w-full items-center gap-2 rounded-md px-2 text-sm font-medium hover:bg-sidebar-accent pointer-coarse:h-10", context.current && "bg-sidebar-accent text-sidebar-accent-foreground")}>
     <Layers className="size-4" /> Build slots
@@ -73,7 +77,7 @@ export function BuildPosition({ id, computer }: { id: string; computer?: string 
 
 export function BuildIndicator() {
   const context = useContext(Builds);
-  const queues = context?.machines.flatMap(m => m.queue && (m.queue.limit || m.queue.held.length) ? [m.queue] : []) ?? [];
+  const queues = enabledQueues(context?.machines ?? []);
   if (!queues.length) return null;
   const waiting = queues.flatMap(q => q.waiting);
   const oldest = Math.min(...waiting.map(w => Date.parse(w.since)));
