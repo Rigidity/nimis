@@ -1466,6 +1466,101 @@ for (const path of ["server", "direct"] as const)
     for (const [backend, id] of held) expect(backend.getThread(id)?.settledAt).toBeNull();
   }, 60_000);
 
+for (const path of ["server", "direct"] as const)
+  it.each(["ordinary", "assistant"] as const)(`${path}: a %s steers a paired assistant, and sends an ordinary message once when it can't`, async role => {
+    const { call, lead, a, b, sides } = await pairedFixture(role, path);
+    const { id: threadId } = await b.backend.createAssistant({ permissionMode: "auto" });
+    b.backend.sendMessage(threadId, "hello");
+    await waitFor(() => b.statusOf(threadId) === "running", "assistant running");
+    await sides[1].sync();
+    const send = async (text: string, delivery = "steer") => {
+      const { error, text: receipt } = await call("send_message", { threadId, text, delivery });
+      return { error, receipt: receipt.startsWith("{") ? JSON.parse(receipt) : receipt };
+    };
+    const sent = (text: string) => b.backend.getEvents(threadId).filter(e => e.event.kind === "user" && e.event.text.includes(text));
+    const queued = (text: string) => b.store.listQueue(threadId).filter(m => m.text.includes(text));
+    const waits = { error: false, receipt: { status: "Queued", reason: expect.stringMatching(/^Not steered\./) } };
+    expect(await send("steered")).toMatchObject({ error: false, receipt: { status: "Steering requested" } });
+    expect(sent("steered").map(e => e.event)).toMatchObject([{ delegatedBy: lead }]);
+
+    // A lost reply follows delivery, so nothing is sent again.
+    const desktops = a.backend.desktops as unknown as { send: (...args: unknown[]) => Promise<unknown> };
+    const deliver = desktops.send.bind(desktops);
+    const loseReply = async (text: string) => {
+      const wire = vi.spyOn(desktops, "send").mockImplementationOnce(async (...args) => { await deliver(...args); throw new Error("Connection reset."); });
+      expect(await send(text)).toMatchObject({ error: true, receipt: expect.stringMatching(/outcome is unknown.*Don't send it again/) });
+      expect(wire).toHaveBeenCalledOnce();
+      wire.mockRestore();
+      return [sent(text).length, queued(text).length];
+    };
+    expect(await loseReply("lost steer")).toEqual([1, 0]);
+    // One that never left can be sent again.
+    const offline = vi.spyOn(desktops, "send");
+    const refused = Object.assign(new TypeError("fetch failed"), { cause: Object.assign(new Error("connect ECONNREFUSED"), { code: "ECONNREFUSED", syscall: "connect" }) });
+    offline.mockRejectedValueOnce(refused);
+    expect(await send("never left")).toMatchObject({ error: true, receipt: "Not sent. fetch failed. You can send it again." });
+    expect([...sent("never left"), ...queued("never left")]).toEqual([]);
+    // Losing the route on an open connection may follow delivery.
+    offline.mockRejectedValueOnce(Object.assign(new Error("read EHOSTUNREACH"), { code: "EHOSTUNREACH", syscall: "read" }));
+    expect(await send("may have left")).toMatchObject({ error: true, receipt: expect.stringMatching(/outcome is unknown.*Don't send it again/) });
+    offline.mockRestore();
+    expect(await send("never left")).toMatchObject({ error: false, receipt: { status: "Steering requested" } });
+    expect(sent("never left")).toHaveLength(1);
+
+    // An older owner refuses the steer, so it isn't asked.
+    const p = a.backend.desktops.pairedTarget(threadId)!.p;
+    const { features } = p;
+    p.features = features.filter(f => f !== "steer-assistant/1");
+    // Its schema refuses fields it doesn't know.
+    const requests = vi.spyOn(a.backend.desktops, "agent");
+    expect(await send("older")).toMatchObject(waits);
+    a.store.updateThread(lead, { permissionMode: "plan" });
+    expect(await send("planning for it")).toMatchObject(waits);
+    a.store.updateThread(lead, { permissionMode: "auto" });
+    expect(requests.mock.calls.map(([, , request]) => request)).toEqual(["older", "planning for it"].map(text => ({ kind: "send", text })));
+    requests.mockRestore();
+    expect([sent("older").length, queued("older").length]).toEqual([0, 1]);
+    expect(await loseReply("lost message")).toEqual([0, 1]);
+    p.features = features;
+
+    // One the sender's own state kept from steering stays ahead of its later steers.
+    a.store.updateThread(lead, { permissionMode: "plan" });
+    expect(await send("use X")).toMatchObject(waits);
+    a.store.updateThread(lead, { permissionMode: "auto" });
+    expect(await send("scratch that, use Y")).toMatchObject(waits);
+    expect(sent("use ")).toEqual([]);
+    expect(queued("use ").map(m => m.text)).toEqual([expect.stringContaining("use X"), expect.stringContaining("use Y")]);
+
+    expect(await send("idle only", "idleOnly")).toMatchObject({ error: true, receipt: expect.stringContaining("other threads can't control the assistant") });
+    expect([...sent("idle only"), ...queued("idle only")]).toEqual([]);
+
+    // The owner holds the sender to its own permissions, unless the user asked.
+    const above = (await b.backend.createAssistant({ permissionMode: "bypassPermissions", profile: { name: "Above", instructions: "" } })).id;
+    b.backend.sendMessage(above, "hello");
+    await waitFor(() => b.statusOf(above) === "running", "second assistant running");
+    await sides[1].sync();
+    const steerAbove = async (args: object) => JSON.parse((await call("send_message", { threadId: above, delivery: "steer", ...args })).text);
+    expect(await steerAbove({ text: "requested", userRequested: true })).toMatchObject({ status: "Steering requested", note: expect.stringMatching(/higher permissions/) });
+    expect(await steerAbove({ text: "unasked" })).toMatchObject(waits.receipt);
+    expect(b.store.listQueue(above).map(m => m.text)).toEqual([expect.stringContaining("unasked")]);
+
+    // The user's own waiting message goes first.
+    b.store.dequeue(b.store.listQueue(above)[0].id);
+    b.backend.sendUserMessage(above, "mine first");
+    expect(await steerAbove({ text: "behind the user", userRequested: true })).toMatchObject(waits.receipt);
+    expect(b.store.listQueue(above).map(m => m.text)).toEqual(["mine first", expect.stringContaining("behind the user")]);
+  });
+
+it("starts a paired assistant's idle turn with a steer, once", async () => {
+  const { call, lead, b, sides } = await pairedFixture("ordinary", "server");
+  const { id: threadId } = await b.backend.createAssistant({ permissionMode: "auto" });
+  await sides[1].sync();
+  expect(await call("send_message", { threadId, text: "wake up", delivery: "steer" })).toEqual({ error: false, text: "Sent." });
+  const sent = b.backend.getEvents(threadId).filter(e => e.event.kind === "user" && e.event.text.includes("wake up"));
+  expect(sent.map(e => e.event)).toMatchObject([{ delegatedBy: lead }]);
+  expect(b.store.listQueue(threadId)).toEqual([]);
+});
+
 /** Tools that take a linked desktop's threads or name one, each probed above, in desktops.test.ts or in mcpParity.test.ts. */
 const LINKED = [
   "add_project", "answer_approval", "answer_question", "complete_worker", "create_schedule", "create_thread", "delete_schedule",

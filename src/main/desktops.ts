@@ -16,7 +16,7 @@ import { type CallOutcome, PAIRED_CALLS_FEATURE } from "@shared/pairedCalls";
 import { PairedThreads } from "./pairedThreads";
 import { INSPECTION_UNAVAILABLE, type PAIRED_INSPECTIONS } from "./mcpInspection";
 import { wakeTimes } from "./agentTime";
-import { type AddProjectCall, PROJECT_FEATURE, LEAD_FEATURE, SCHEDULE_FEATURE, type ScheduleCall, AGENT_FEATURE, TURN_ONLY_FEATURE, WATCH_PATHS_FEATURE, ANSWER_FEATURE, ANSWER_LENGTH_ERRORS, CREATE_FEATURE, INSPECT_FEATURE, ORGANIZE_FEATURE, OUTCOME_CHECKS, PR_EVENTS, PR_FEATURE, PR_NEWS_MAX, QUEUE_FEATURE, READ_KINDS, handleAgentRequest, isPrEvent, reportsTurn, requestIds, WORKER_MODEL_FEATURE, PROVIDER_FEATURE, ROLLBACK_FEATURE, IMPORT_FEATURE, type AgentCall, type AgentReply, type CreateCall, type OrganizeCall, type PrEvent, type QueueCall } from "./pairedAgents";
+import { type AddProjectCall, PROJECT_FEATURE, LEAD_FEATURE, SCHEDULE_FEATURE, type ScheduleCall, AGENT_FEATURE, TURN_ONLY_FEATURE, STEER_ASSISTANT_FEATURE, WATCH_PATHS_FEATURE, ANSWER_FEATURE, ANSWER_LENGTH_ERRORS, CREATE_FEATURE, INSPECT_FEATURE, ORGANIZE_FEATURE, OUTCOME_CHECKS, PR_EVENTS, PR_FEATURE, PR_NEWS_MAX, QUEUE_FEATURE, READ_KINDS, handleAgentRequest, isPrEvent, reportsTurn, requestIds, WORKER_MODEL_FEATURE, PROVIDER_FEATURE, ROLLBACK_FEATURE, IMPORT_FEATURE, type AgentCall, type AgentReply, type CreateCall, type OrganizeCall, type PrEvent, type QueueCall } from "./pairedAgents";
 import type { addProject } from "./mcp";
 import { WATCH_EVENTS, ASSISTANT_UNWATCHED, WATCH_CIRCLE, newsEvent, watchesReview, type WatchNews } from "./watches";
 import { PERMISSION_VALUES, isBusy, type TaskCounts, type Thread } from "@shared/types";
@@ -281,7 +281,7 @@ function forOlder(response: DesktopResponse, features: string[]): DesktopRespons
   }) };
 }
 
-const capabilities = ["work/1", "decisions/1", "management/1", "threads/1", PAIRED_CALLS_FEATURE, AGENT_FEATURE, TURN_ONLY_FEATURE, WATCH_PATHS_FEATURE, ANSWER_FEATURE, INSPECT_FEATURE, ORGANIZE_FEATURE, QUEUE_FEATURE, PR_FEATURE, CREATE_FEATURE, SCHEDULE_FEATURE, LEAD_FEATURE, WORKER_MODEL_FEATURE, PROVIDER_FEATURE, PROJECT_FEATURE, ROLLBACK_FEATURE, IMPORT_FEATURE];
+const capabilities = ["work/1", "decisions/1", "management/1", "threads/1", PAIRED_CALLS_FEATURE, AGENT_FEATURE, TURN_ONLY_FEATURE, STEER_ASSISTANT_FEATURE, WATCH_PATHS_FEATURE, ANSWER_FEATURE, INSPECT_FEATURE, ORGANIZE_FEATURE, QUEUE_FEATURE, PR_FEATURE, CREATE_FEATURE, SCHEDULE_FEATURE, LEAD_FEATURE, WORKER_MODEL_FEATURE, PROVIDER_FEATURE, PROJECT_FEATURE, ROLLBACK_FEATURE, IMPORT_FEATURE];
 const token = (secret: string, channel: string, to: string) =>
   createHmac("sha256", secret)
     .update(channel + "/" + to)
@@ -2534,6 +2534,10 @@ export class Desktops {
     const p = [...this.peers.values()].find(p => p.directory?.threads.some(t => t.id === id && isOrdinary(t)));
     return p && desktopName(p);
   }
+  /** Whether the paired desktop lets threads steer its assistants. Older ones refuse it. */
+  steersAssistants(target: PairedTarget): boolean {
+    return target.p.features.includes(STEER_ASSISTANT_FEATURE);
+  }
   /** Sends an agent's request to the paired desktop holding the target. */
   async agent(self: string, target: PairedTarget, request: AgentCall): Promise<AgentReply> {
     const sender = this.sender(self, target.p);
@@ -2586,14 +2590,22 @@ export class Desktops {
   }
   /** Sends `request` to `p`. A request that changes something and may have arrived is never retried blindly. */
   private async ask(sender: ReturnType<Desktops["sender"]>, p: Peer, request: (AgentCall & { id: string }) | CreateCall | AddProjectCall | ScheduleCall, readOnly = false): Promise<AgentReply> {
+    // Read first, as the directory can change meanwhile.
+    const toAssistant = request.kind === "send" && p.directory?.threads.find(t => t.id === request.id)?.assistant;
     try {
       return await this.send(p, "human", { op: "agent", device: p.device, boot: this.boot, request: { ...request, sender } });
     } catch (error) {
       // A lost reply can follow delivery. Never invite a blind repeat.
+      // A connection already open can lose its route too, after delivering.
+      const syscall = error instanceof Error ? ((error.cause ?? error) as NodeJS.ErrnoException).syscall : undefined;
+      if (toAssistant && beforeDelivery(error) && syscall !== "read" && syscall !== "write")
+        throw new Error("Not sent. " + message(error).replace(/\.?$/, ".") + " You can send it again.");
       const cannotLand = (request.kind === "answer" && (request.lengthError || request.circle || beforeDelivery(error)))
         || (request.kind === "interrupt" && beforeDelivery(error));
       if (!readOnly && !READ_KINDS.includes(request.kind) && !(error instanceof PeerRefusal) && !cannotLand) {
         if (request.kind === "addProject") throw new UnknownOutcome(message(error) + " The outcome is unknown. Call add_project again: it never adds or clones a project twice.");
+        // An assistant's messages don't show here, so there's nothing to check.
+        if (toAssistant) throw new UnknownOutcome(message(error) + " The outcome is unknown, and get_thread can't show an assistant's messages from here. Don't send it again unless the user asks.");
         throw new UnknownOutcome(message(error) + ` The outcome is unknown: check ${OUTCOME_CHECKS[request.kind] ?? "get_thread"} before trying again.`);
       }
       throw error;
