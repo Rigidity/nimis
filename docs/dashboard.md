@@ -159,4 +159,4 @@ The computer running the thread handles each action. The first answer to the cur
 
 If two computers already have separate marks for the same PR, Nimis prefers the worker over an assistant and breaks ties by thread ID. With one-way sharing, the computer that can see both follows the other computer’s decision. Remove old duplicate links once you see the worker’s mark. A duplicate stays out of view during a disconnect while its local note is unchanged.
 
-Under the heading is how many threads on other computers need you, unread ones included. The sidebar lists them.
+The dashboard counts work from computers sharing their full dashboard together with local work. For other links, the separate count under the heading includes unread threads in the sidebar.

@@ -228,6 +228,10 @@ export class DraftStore {
   /** Drops the drafts for computers that aren't linked any more. */
   pruneUnlinked(trustIds: ReadonlySet<string>): void {
     this.discard((key) => {
+      if (key.startsWith(itemDraftKey("paired/"))) {
+        const item = pairedRef(key.slice(itemDraftKey("").length));
+        return !!item && !trustIds.has(item.trustId);
+      }
       const owner = draftOwner(key);
       const ref = owner && pairedRef("thread" in owner ? owner.thread : owner.project);
       return !!ref && !trustIds.has(ref.trustId);

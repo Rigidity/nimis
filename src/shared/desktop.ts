@@ -52,6 +52,8 @@ export interface DesktopState {
   electedReviews?: string[];
   /** Known lower PRs awaiting a fresh stack listing after contact was lost. */
   missingStackBases?: string[];
+  /** While checking a receipt, distinguish a fresh unchanged directory from a cached one. */
+  dashboardRead?: number;
   readyBases?: string[];
   /** Per-device views. The top-level peer fields support the original two-Mac API. */
   peers?: DesktopState[];
@@ -140,7 +142,7 @@ export type DesktopAction =
   | { op: "thread"; device: string; trustId: string; grant: string; request: DesktopRequest }
   | { op: "revoke"; trustId: string }
   /** `have` lists the directoryKeys of the directories the asker holds, which come back without the directory. */
-  | { op: "state"; have?: string[] }
+  | { op: "state"; have?: string[]; checkingReceipts?: boolean }
   | { op: "view"; device: string; trustId: string }
   | { op: "answerLinked"; device: string; trustId: string; answer: {
       receipt: string; response: { choice: string | null; note: string };

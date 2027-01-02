@@ -34,6 +34,8 @@ export function reconcilePeers(before: Submission[], previous?: DesktopState, cu
     if (!peer.online || !peer.directory?.dashboard) return false;
     const old = previous?.peers?.find(p => p.trustId === owner.trustId);
     if (old?.directoryKey !== peer.directoryKey) return true;
+    // Two post-delivery reads can confirm that a lost request changed nothing.
+    if (old?.dashboardRead !== undefined && peer.dashboardRead !== undefined && peer.dashboardRead > old.dashboardRead) return true;
     const snapshot = peer.directory.dashboard.snapshot;
     if (isReply(a)) return snapshot.actions?.some(r => r.threadId === owner.id && r.ship === a.ship &&
       r.reviews.length === a.reviews.length && r.reviews.every((p, i) => p.ref === a.reviews[i].ref && p.revision === a.reviews[i].revision));

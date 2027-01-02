@@ -46,11 +46,13 @@ it("retains a linked receipt through local reads until its own directory catches
   reads.at(-1)!.done(snapshot());
   await settle();
   expect(submissions()).toBe(before);
-  const directory = (directoryKey: string) => ({ peers: [{ online: true, trustId: "desk", directoryKey,
+  const directory = (directoryKey: string, dashboardRead?: number) => ({ peers: [{ dashboardRead, online: true, trustId: "desk", directoryKey,
     directory: { dashboard: { snapshot: snapshot() } } }] }) as unknown as import("@shared/desktop").DesktopState;
   reconcilePeers(before, directory("same"), directory("same"));
   expect(submissions()).toBe(before);
-  reconcilePeers(before, directory("same"), directory("fresh"));
+  reconcilePeers(before, directory("same", 12), directory("same", 12));
+  expect(submissions()).toBe(before);
+  reconcilePeers(before, directory("same", 12), directory("same", 13));
   expect(submissions()).toEqual([]);
   stop();
 });
@@ -527,6 +529,11 @@ it("keeps linked drafts on local reload and prunes only the refreshed pairing",(
   drafts.set(key,"answer");
   drafts.pruneItems([]);
   drafts.pruneItems([],"b");
+  drafts.pruneUnlinked(new Set(["a"])); // Offline, still linked.
+  expect(drafts.get(key)).toBe("answer");
+  drafts.pruneUnlinked(new Set());
+  expect(drafts.get(key)).toBe("");
+  drafts.set(key,"answer");
   expect(drafts.get(key)).toBe("answer");
   drafts.pruneItems([],"a");
   expect(drafts.get(key)).toBe("");

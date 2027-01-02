@@ -803,7 +803,7 @@ export class Desktops {
     }
   }
   /** `have`: the directories the asker already holds, by key, which are left out (see DesktopAction). */
-  state(owner?: string, have?: string[]): DesktopState {
+  state(owner?: string, have?: string[], checkingReceipts = false): DesktopState {
     this.expire();
     const lan = { enabled: !!this.data.lan, discovery: !!this.data.discovery, ...this.lan.state() };
     const jobs = this.data.jobs
@@ -819,6 +819,7 @@ export class Desktops {
       return {
         ...(!owner && directory?.control && { questions: directory.questions }),
         ...(hosts && this.readyState(p, hosts, online)),
+        ...(!owner && checkingReceipts && online && p.directory?.dashboard && { dashboardRead: p.directoryAt }),
         ...(!owner && p.missingStackBases?.length && { missingStackBases: p.missingStackBases }),
         ...(!owner && { sharing: p.sharing ?? "legacy", peerSharing: p.peerSharing,
           directory, directoryKey: online ? p.directoryKey : undefined, path: p.path, trustId: this.trustId(p),
@@ -1202,7 +1203,7 @@ export class Desktops {
         return request.kind === "read" ? unpackHistory(result) : result;
       }
       case "state":
-        return { state: this.state(undefined, a.have) };
+        return { state: this.state(undefined, a.have, a.checkingReceipts === true) };
       case "invite": {
         this.expire();
         if (!a.local && !a.remote)
