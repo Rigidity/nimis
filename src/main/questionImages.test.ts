@@ -64,6 +64,7 @@ it("takes files by path in a turn a background task started, and keeps its own c
   expect(numbered.error).toMatch(/active turn started by a message.*path instead.*current_thread/);
   const { itemId, images } = await t.call("ask_user", { ...ask, image: { path: both, alt: "Both" }, options: [{ ...ask.options[0], image: { path: blue, alt: "Blue" } }, ask.options[1]] });
   expect(images).toEqual({ question: "saved", options: ["saved", "none"] });
+  expect((await t.call("ask_user", { ...ask, itemId, context: "The image above is the one we have." })).warning).toMatch(/images show below/);
   const demo = await t.call("share_outcome", { ...result, image: { path: both, alt: "Both" } });
   expect(demo).toEqual({ itemId: expect.any(String), image: "saved" });
   rmSync(both);
