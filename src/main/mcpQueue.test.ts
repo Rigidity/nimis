@@ -1458,13 +1458,17 @@ it("leaves the user's own pause to them, unless they ask, even with nothing queu
   backend.shutdown();
 });
 
-/** An ordinary thread in a turn, and a running assistant it can message. */
-async function assistantFixture() {
+/** A thread or second assistant in a turn, and a running assistant it can message. */
+async function assistantFixture(role: "worker" | "assistant" = "worker") {
   const t = await fixture("slow", "assistant");
-  const { backend, self, senderId: assistant } = t;
+  const { backend, senderId: assistant } = t;
+  const self = role === "worker" ? t.self : (await backend.createAssistant({ profile: { name: "Second", instructions: "" } })).id;
+  if (role === "assistant") backend.sendMessage(self, "slow");
+  await waitFor(() => t.statusOf(self) === "running", "sender running");
+  const tools = nimisMcp(backend, self);
   t.store.updateThread(self, { permissionMode: "bypassPermissions" });
   await waitFor(() => t.runners.has(assistant) && t.statusOf(assistant) === "running", "assistant running");
-  const call = (name: NimisToolName, args: object) => t.tools.call(name, { threadId: assistant, ...args });
+  const call = (name: NimisToolName, args: object) => tools.call(name, { threadId: assistant, ...args });
   const steer = async (text: string, args = {}) => {
     const result = await call("send_message", { text, delivery: "steer", ...args });
     expect(result.isError, result.content[0].text).toBeFalsy();
@@ -1480,8 +1484,8 @@ async function assistantFixture() {
 }
 const WAITS = { status: "Queued", reason: expect.stringMatching(/^Not steered\. It's waiting as an ordinary message/) };
 
-it("steers a running assistant once, as the sending thread", async () => {
-  const t = await assistantFixture();
+it.each(["worker", "assistant"] as const)("steers a running assistant once, as the sending %s", async role => {
+  const t = await assistantFixture(role);
   const receipt = await t.steer("the build passed");
   expect(receipt).toMatchObject({ status: "Steering requested" });
   // Its queue and tasks stay its own.
@@ -1505,7 +1509,8 @@ it("starts an idle assistant's turn with a steer, once", async () => {
   t.backend.shutdown();
 });
 
-it.each<[string, (t: Awaited<ReturnType<typeof assistantFixture>>) => void]>([
+type AssistantFixture = Awaited<ReturnType<typeof assistantFixture>>;
+it.each(([
   ["the user's message waits", t => void t.backend.sendUserMessage(t.assistant, "mine first")],
   ["it has higher permissions", t => t.store.updateThread(t.self, { permissionMode: "auto" })],
   ["the sender is in plan mode", t => t.store.updateThread(t.self, { permissionMode: "plan" })],
@@ -1517,17 +1522,34 @@ it.each<[string, (t: Awaited<ReturnType<typeof assistantFixture>>) => void]>([
   }],
   ["it's snoozed", t => t.store.updateThread(t.assistant, { snoozedUntil: Date.now() + 60_000 })],
   ["it's stopping", t => void t.backend["interrupted"].add(t.assistant)],
-])("sends an ordinary message when %s", async (_, block) => {
+] as [string, (t: AssistantFixture) => void][]).flatMap(([why, block]) => [false, true].filter(asked => !asked || why !== "it has higher permissions").map(asked => [why, asked, block] as const)))("sends an ordinary message when %s (user asked: %s)", async (_, userRequested, block) => {
   const t = await assistantFixture();
   block(t);
   const before = t.waiting().length;
-  expect(await t.steer("for later")).toMatchObject(WAITS);
+  expect(await t.steer("for later", { userRequested })).toMatchObject(WAITS);
   expect(t.dispatch).not.toHaveBeenCalled();
   expect(t.copies("for later")).toEqual(["queued"]);
   expect(t.waiting()).toHaveLength(before + 1);
   // Queued as an ordinary message, behind what waited already.
   expect(t.waiting().at(-1)?.text).toBe(withSenderNote("for later", t.self));
   expect(t.backend["queuedAuthor"](t.waiting().at(-1)!.id)).toMatchObject({ sender: t.self, correction: true, agentMessage: true });
+  t.backend.shutdown();
+});
+
+it.each<[string, boolean, (t: AssistantFixture) => void]>([
+  ["has higher permissions", true, t => t.store.updateThread(t.self, { permissionMode: "auto" })],
+  ["is snoozed", true, t => t.store.updateThread(t.assistant, { snoozedUntil: Date.now() + 60_000 })],
+  ["was stopped last turn", true, t => void t.backend["lastTurnStopped"].add(t.assistant)],
+  ["was paused by the user", false, t => t.backend["pauseQueue"](t.assistant, USER_PAUSE)],
+])("gives an idle assistant that %s one ordinary message, as without delivery (starts a turn: %s)", async (_, starts, block) => {
+  const t = await assistantFixture();
+  t.finish();
+  block(t);
+  const receipt = await t.steer("for now");
+  if (starts) expect(receipt).toBe("Sent.");
+  else expect(receipt).toMatchObject(WAITS);
+  expect(t.dispatch).toHaveBeenCalledTimes(starts ? 1 : 0);
+  expect(t.copies("for now")).toEqual([starts ? t.self : "queued"]);
   t.backend.shutdown();
 });
 

@@ -1488,7 +1488,7 @@ for (const path of ["server", "direct"] as const)
     const deliver = desktops.send.bind(desktops);
     const loseReply = async (text: string) => {
       const wire = vi.spyOn(desktops, "send").mockImplementationOnce(async (...args) => { await deliver(...args); throw new Error("Connection reset."); });
-      expect(await send(text)).toMatchObject({ error: true, receipt: expect.stringContaining("outcome is unknown") });
+      expect(await send(text)).toMatchObject({ error: true, receipt: expect.stringMatching(/outcome is unknown.*Don't send it again/) });
       expect(wire).toHaveBeenCalledOnce();
       wire.mockRestore();
       return [sent(text).length, queued(text).length];
@@ -1499,7 +1499,14 @@ for (const path of ["server", "direct"] as const)
     const p = a.backend.desktops.pairedTarget(threadId)!.p;
     const { features } = p;
     p.features = features.filter(f => f !== "steer-assistant/1");
+    // Its schema refuses fields it doesn't know.
+    const requests = vi.spyOn(a.backend.desktops, "agent");
     expect(await send("older")).toMatchObject(waits);
+    a.store.updateThread(lead, { permissionMode: "plan" });
+    expect(await send("planning for it")).toMatchObject(waits);
+    a.store.updateThread(lead, { permissionMode: "auto" });
+    expect(requests.mock.calls.map(([, , request]) => request)).toEqual(["older", "planning for it"].map(text => ({ kind: "send", text })));
+    requests.mockRestore();
     expect([sent("older").length, queued("older").length]).toEqual([0, 1]);
     expect(await loseReply("lost message")).toEqual([0, 1]);
     p.features = features;
@@ -1526,8 +1533,10 @@ for (const path of ["server", "direct"] as const)
     expect(b.store.listQueue(above).map(m => m.text)).toEqual([expect.stringContaining("unasked")]);
 
     // The user's own waiting message goes first.
+    b.store.dequeue(b.store.listQueue(above)[0].id);
     b.backend.sendUserMessage(above, "mine first");
     expect(await steerAbove({ text: "behind the user", userRequested: true })).toMatchObject(waits.receipt);
+    expect(b.store.listQueue(above).map(m => m.text)).toEqual(["mine first", expect.stringContaining("behind the user")]);
   });
 
 it("starts a paired assistant's idle turn with a steer, once", async () => {
