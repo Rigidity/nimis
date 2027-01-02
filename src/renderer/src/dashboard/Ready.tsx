@@ -1,6 +1,7 @@
 import { type ReactNode, useLayoutEffect, useRef } from "react";
 import type { QuestionItem } from "@shared/dashboard";
 import { desktopName } from "@shared/desktop";
+import { machineOf } from "../pairedApi";
 import { LinkedRow } from "./LinkedPrs";
 import { Button } from "@/components/ui/button";
 import { reviewTarget } from "@shared/dashboardReview";
@@ -124,7 +125,7 @@ export function Ready({ actions, questions = [], reviews, paired = false, onPeer
     const report = !open && prs.map(p => p.report?.prs).find(Boolean);
     const summary = dotted(issues.length > 0 && issues.length < prs.length && <Problem>{issues.length} blocked · Ship waits for all PRs</Problem>,
       reason, report && <Problem>{report}</Problem>, ...agents,
-      `${nameOf(first.thread.projectId)} ${paired ? prs.map(p=>p.link.ref).join(", ") : prList(prs, context.repoOf)}`, ...stackDetail(prs), !held.includes(group) && prAge(prs), prs.some(p => p.report?.unread) && "not read yet");
+      `${nameOf(first.thread.projectId)} ${paired ? prs.map(p=>p.link.ref+(p.thread.projectId===first.thread.projectId ? "" : " on "+(machineOf(p.thread.id) ?? "this computer"))).join(", ") : prList(prs, context.repoOf)}`, ...stackDetail(prs), !held.includes(group) && prAge(prs), prs.some(p => p.report?.unread) && "not read yet");
     return <Fold action={action} threadTitle={first.thread.title} key={id} id={id} icon={<Layers className={isReady(prs) ? "text-info" : "text-muted-foreground"} />} title={title ?? (group.rest ? "Rest of a stack" : "Stack")} count={group.rest ? `${title ? "rest of stack, " : ""}${prs.length} PRs` : `${title ? "stack " : ""}of ${prs.length}`}
       open={open} onToggle={() => setReading(open ? null : id)} summary={summary} onOpen={() => context.onOpen(first.thread.id)}>
       {prs.map(pr => show(pr, null, prs, id))}

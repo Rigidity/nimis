@@ -345,6 +345,7 @@ it("keeps a hidden worker’s question local after transfer to its visible lead 
   expect(b.backend.dashboard.reopen(id)).toMatchObject({ threadId: thread.id, state: "open" });
   await x.poll();
   expect(questions()).toMatchObject([{ id: row.id, receipt: row.receipt, body: row.body }]);
+  expect(JSON.stringify(x.state().directory?.dashboard)).not.toContain("Keep private bookings?");
 });
 
 it.each(["disconnect", "restart"])("discards a directory reply delayed across a %s", async reason => {
@@ -374,6 +375,7 @@ it.each(["disconnect", "restart"])("discards a directory reply delayed across a 
   x.transport = wire;
   const reconnect = x.ui({ op: "reconnect", trustId: answer.trustId });
   await waitFor(() => x.state().online && peer.boot === y["boot"], "reconnected");
+  expect(JSON.stringify(x.state().directory?.dashboard??{})).not.toContain(thread.id);
   release();
   await Promise.all([delayed, reconnect]);
   expect(questions()).toEqual([]);
@@ -413,7 +415,7 @@ it("shares a new scheduled thread with the computer that scheduled it", async ()
   expect(x.state().questions).toHaveLength(1);
 });
 
-it.each([false, true])("changes a visible decision without starting hidden dependencies (paused: %s)", async paused => {
+it.each([[false,false],[false,true],[true,false],[true,true]])("changes a visible decision without starting hidden dependencies (paused: %s, native: %s)", async (paused,native) => {
   const { b, x, thread, item, row, answer, answers, delivered, questions } = await work(false, "decidefornow");
   const other = await b.backend.createThread({ projectId: b.project.id, workspace: "local", prompt: "Private", hideFromComputers: !paused });
   await waitFor(() => b.statusOf(other.id) === "idle", "other thread");
@@ -422,12 +424,16 @@ it.each([false, true])("changes a visible decision without starting hidden depen
   await x.poll();
   const [decision] = questions()!;
   expect(decision.body.decided?.reliedOnBy).toEqual([{ label: "Private bookings" }]);
-  const change = { ...answer, answer: { receipt: decision.receipt, response: { choice: decision.body.options[1].label, note: "Change it" } } };
+  createHandlers(b.backend,{openPath:async()=>{},launch:async()=>{}} as never);
+  const response={ choice: decision.body.options[1].label, note: "Change it" };
+  const change:DesktopAction = native ? {op:"thread",device:answer.device,trustId:answer.trustId,grant:x.state().directory!.grant,
+    request:{kind:"call",id:thread.id,operation:randomUUID(),call:"answerDashboardItem",args:[item.id,{...response,revision:decision.revision,client:"phone"}]}}
+    : { ...answer, answer: { receipt: decision.receipt, response } };
   if (paused) {
     const stop = vi.spyOn(b.backend as unknown as { stopped: () => unknown }, "stopped").mockReturnValue({
       provider: "claude", percent: 90, window: { id: "seven_day", utilization: 0.95, resetsAt: null, status: "allowed" }, liftsAt: null,
     });
-    expect(await x.ui(change)).toEqual({ answerDelivery: "saved" });
+    expect(await x.ui(change)).toMatchObject(native ? {outcome:{value:{item:{answer:{delivery:"saved"}}}}} : { answerDelivery: "saved" });
     expect(b.backend.getQueue(thread.id).paused).toMatch(/weekly usage limit/);
     expect(delivered()).toEqual([]);
     stop.mockRestore();

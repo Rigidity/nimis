@@ -256,8 +256,12 @@ export function useDashboardItems(peers: readonly import("@shared/desktop").Desk
       || (part === "decided" && overtaken(card, me, startedBefore))));
   }, [shown, drafted, changing]);
   useLayoutEffect(() => {
+    if (snapshot) for (const p of peers) {
+      if (p.online && p.trustId && p.directory?.control && p.directory.dashboard)
+        drafts.pruneItems([...snapshot.items,...snapshot.closed].map(i=>i.id),p.trustId);
+    }
     if (snapshot) dropSent([...snapshot.items, ...snapshot.closed].filter(isQuestion));
-  }, [snapshot]);
+  }, [snapshot,peers]);
   // The original open questions still block Ship until the answer is confirmed.
   const current = useMemo(() => snapshot && shown !== snapshot ? { ...snapshot, actions: shown?.actions } : snapshot, [snapshot, shown]);
   return { snapshot: current, failed, cards, retry: retrying ? undefined : dashboardItems.retry };

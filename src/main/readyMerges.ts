@@ -66,15 +66,20 @@ export class ReadyMerges {
   private cache = new Map<string, { result?: MergeResult; retry: number }>();
   private running?: Promise<void>;
 
-  /** The pairs that conflict, of those checked so far. */
-  async conflicts(projects: Project[], linked:ThreadLink[]=[]): Promise<string[]> {
+  private candidates(projects: Project[], linked: ThreadLink[]) {
     const ready = this.ready();
-    for(const link of linked) {
-      const key=prIdentity(link.ref);
-      if(!key || ready.has(key) || link.pr?.below!==null) continue;
-      const matching=projects.filter(p=>p.githubRepo?.toLowerCase()===mergeRepo(link));
-      ready.set(key,{link,projects:new Set(matching.map(p=>p.id))});
+    for (const link of linked) {
+      const key = prIdentity(link.ref);
+      if (!key || ready.has(key) || link.pr?.below !== null) continue;
+      const matching = projects.filter((p) => p.githubRepo?.toLowerCase() === mergeRepo(link));
+      ready.set(key, { link, projects: new Set(matching.map((p) => p.id)) });
     }
+    return ready;
+  }
+
+  /** The pairs that conflict, of those checked so far. */
+  async conflicts(projects: Project[], linked: () => ThreadLink[] = () => []): Promise<string[]> {
+    const ready = this.candidates(projects, linked());
     const pairs = new Map<string, { path: string; left: ThreadLink; right: ThreadLink }>();
     let fresh = 0;
     for (const { id, githubRepo, path, assistant } of projects) {
@@ -116,7 +121,7 @@ export class ReadyMerges {
       }
     })().finally(() => { this.running = undefined; });
     await this.running;
-    const current = this.ready();
+    const current = this.candidates(projects, linked());
     return [...pairs].flatMap(([key, { left, right }]) => {
       const a = current.get(prIdentity(left.ref)!)?.link, b = current.get(prIdentity(right.ref)!)?.link;
       return a && b && pairRevision(a, b) === key && this.cache.get(key)?.result === "conflict" ? [key] : [];

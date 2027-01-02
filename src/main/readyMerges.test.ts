@@ -152,3 +152,13 @@ it("a coordinator following a snoozed worker cannot keep its PR eligible", async
   expect(await new ReadyMerges(t.store, compare).conflicts(t.projects)).toEqual([]);
   expect(compare).not.toHaveBeenCalled();
 });
+
+it("keeps cross-computer conflicts only while both revisions are still current",async()=>{
+  const t=await setup(1);
+  t.put(2);
+  const linked=t.get(2);
+  const merges=new ReadyMerges(t.store,async()=>"conflict");
+  expect(await merges.conflicts(t.projects,()=>[linked])).toEqual([t.pair(1,2)]);
+  let calls=0;
+  expect(await merges.conflicts(t.projects,()=>++calls===1?[linked]:[])).toEqual([]);
+});

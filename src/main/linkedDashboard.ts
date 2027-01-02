@@ -1,3 +1,7 @@
+import { isQuestion, marksReady, notesByPr } from "@shared/dashboard";
+import { openReviews, type ReviewTarget } from "@shared/dashboardReview";
+import { latestLink, mergeRevision } from "@shared/readyMerges";
+
 import type { Backend } from "./backend";
 import type { Thread } from "@shared/types";
 import { prIdentity } from "@shared/workDecision";
@@ -13,7 +17,7 @@ export function linkedDashboard(b: Backend, threads: Thread[], hidden: boolean):
   const live = b.dashboardLive(false);
   const filter = (items: DashboardItem[]) =>
     items.flatMap<DashboardItem>((i) => {
-      if (!i.threadId || !visible.has(i.threadId)) return [];
+      if (!i.threadId || !visible.has(i.threadId) || (isQuestion(i) && i.threadId === i.leadId)) return [];
       if (i.leadId && !visible.has(i.leadId)) i = { ...i, leadId: null };
       if (i.body.kind === "question" && i.body.decided) {
         const decided = i.body.decided;
@@ -70,10 +74,6 @@ export function linkedDashboard(b: Backend, threads: Thread[], hidden: boolean):
     },
   };
 }
-
-import { isQuestion, marksReady, notesByPr } from "@shared/dashboard";
-import { openReviews, type ReviewTarget } from "@shared/dashboardReview";
-import { latestLink, mergeRevision } from "@shared/readyMerges";
 
 /** Check the complete order, then this computer's portion against its current dashboard. */
 export function validateReview(prs: ReviewTarget[], threads: Thread[], snapshot: DashboardSnapshot, ship: boolean) {

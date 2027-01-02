@@ -48,6 +48,8 @@ export interface DesktopState {
   readyPrs?: LinkedReady[];
   /** A worker here owns these decisions, including any blocked or dismissed PRs. */
   readyElsewhere?: string[];
+  /** All marks and dismissals this peer owns, including blocked ones. */
+  electedReviews?: string[];
   readyBases?: string[];
   /** Per-device views. The top-level peer fields support the original two-Mac API. */
   peers?: DesktopState[];

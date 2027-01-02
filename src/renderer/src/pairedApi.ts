@@ -3,6 +3,7 @@
 // can't go there fails: it's never carried out on this computer instead. One that names no thread or project,
 // like getSettings, is about this computer, so shared pages take its value as a prop or use `fetchThere`.
 
+import { dashboardAction } from "@shared/dashboardReview";
 import { pairedItem } from "./dashboard/combined";
 import type { DashboardItem, DashboardResult } from "@shared/dashboard";
 import { operationId } from "@/operationId";
@@ -487,7 +488,8 @@ export function withPairedThreads(api: NimisApi): NimisApi {
       const {target}=args[1] as import("@shared/dashboardReview").ReplyInput;
       if (target && ("ref" in target || "stack" in target)) {
         const prs="stack" in target ? target.stack : [target];
-        if(prs.some(p=>pairedRef(p.threadId))) return api.desktop({op:"review",id:args[0] as string,input:args[1] as import("@shared/dashboardReview").ReplyInput}).then(r=>{
+        const ship=dashboardAction(args[0] as string,args[1] as import("@shared/dashboardReview").ReplyInput).ship;
+        if(prs.some(p=>pairedRef(p.threadId)) || (ship && peers.some(p=>p.online && p.directory?.control && p.directory.dashboard))) return api.desktop({op:"review",id:args[0] as string,input:args[1] as import("@shared/dashboardReview").ReplyInput}).then(r=>{
           if(!r.sent) throw Error("Check the receiving thread before trying again.");
           return r.sent;
         });

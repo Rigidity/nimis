@@ -234,14 +234,15 @@ export class Dashboard {
     if (item.answer?.revision !== item.revision) throw new Error("The question has changed since you answered it.");
   }
 
-  resend(answerId: string): DashboardItem {
+  resend(answerId: string, linked = false): DashboardItem {
     const answer = this.store.dashboard.getAnswer(answerId);
     const item = answer && this.question(answer.itemId);
     if (!item || item.answer?.id !== answerId) throw new Error("That answer no longer stands.");
     this.checkCurrent(item);
     if (answer.delivery === "unsent") {
       this.store.dashboard.takeOut(item.id);
-      this.store.dashboard.saidAgain(answerId, this.host.now());
+      if (linked) answer.client = LINKED_CLIENT;
+      this.store.dashboard.saidAgain(answerId, this.host.now(), answer.client);
       this.deliver(answer);
       this.changed();
     }

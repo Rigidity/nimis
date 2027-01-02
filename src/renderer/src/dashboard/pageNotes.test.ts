@@ -390,3 +390,13 @@ it("gives adjacent full-control and local reviews their own native Ship, with no
   peer.online = false;
   expect(render()).not.toContain("Tax 2");
 });
+
+it("uses the elected review owner in either directory order and projects live work before notes load", async ()=>{
+  const {combined}=await import("./combined");
+  const peer=(trustId:string,electedReviews:string[])=>({online:true,trustId,electedReviews,directory:{threads,projects,approvals:[],control:true,tasks:{},dashboard:{live,snapshot:{items:[note({})],closed:[]}}}} as unknown as DesktopState);
+  const winner=peer("one",["acme/web#1"]), loser=peer("two",[]);
+  for(const peers of [[winner,loser],[loser,winner]]){
+    expect(combined(peers,null).live.open["paired/one/t"]).toEqual(live.open.t);
+    expect(combined(peers,{items:[],closed:[]}).snapshot?.items.map(i=>i.threadId)).toEqual(["paired/one/t"]);
+  }
+});

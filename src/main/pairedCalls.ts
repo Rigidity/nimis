@@ -4,6 +4,7 @@
 
 import { buildAction } from "./buildAction";
 import { mergeRevision } from "@shared/readyMerges";
+import { LINKED_CLIENT } from "./linkedQuestions";
 import { dashboardAction } from "@shared/dashboardReview";
 import { linkedDashboard, validateReview } from "./linkedDashboard";
 import { realpathSync } from "node:fs";
@@ -41,13 +42,20 @@ const kept = z.union([
 ]);
 
 /** Each call's arguments, without the thread it's about. */
-const review = z.strictObject({threadId:word, ref:word, revision:text, afterEdit:word.optional(), mark:count.optional()});
+const review = z.strictObject({ threadId: word, ref: word, revision: text, afterEdit: word.optional(), mark: count.optional() });
 const reply = z.strictObject({
-  text, choice: text.optional(), viewing: word.optional(),
-  target:z.union([review,z.strictObject({stack:z.array(review).min(1).max(50)}),
-    z.strictObject({version:text,report:count.optional(),conflict:review.optional()}),
-    z.strictObject({outcome:word,revision:count}),z.strictObject({suggestion:word,revision:count})])
+  text,
+  choice: text.optional(),
+  viewing: word.optional(),
+  target: z.union([
+    review,
+    z.strictObject({ stack: z.array(review).min(1).max(50) }),
+    z.strictObject({ version: text, report: count.optional(), conflict: review.optional() }),
+    z.strictObject({ outcome: word, revision: count }),
+    z.strictObject({ suggestion: word, revision: count }),
+  ]),
 });
+
 export const ARGS = {
   dashboardReply:z.tuple([reply]),
   dashboardDescription:z.tuple([review]),
@@ -257,7 +265,9 @@ export class PairedCalls {
         (i) => i.threadId === id && (call === "resendDashboardAnswer" ? i.answer?.id : i.id) === args[0],
       );
       if (!item) throw Error(UNAVAILABLE);
-      const result = await (call === "answerDashboardItem" ? run({ ...(args[1] as object), id: item.id }, "Linked computer") : run(...args));
+      const result = await (call === "answerDashboardItem"
+        ? run({ ...(args[1] as object), id: item.id, client: LINKED_CLIENT }, "Linked computer")
+        : call === "resendDashboardAnswer" ? this.b.dashboard.resend(item.answer!.id, true) : run(...args));
       if (call === "startDashboardItem") {
         const thread = result as Thread;
         if (!this.shared(thread.id)) throw Error("Started on the owning computer. The new thread is hidden there.");

@@ -157,7 +157,7 @@ Before each run of a schedule that an agent on another computer made, Nimis chec
 
 With both computers updated, view access shows linked ready PRs. With control, review the description and checks, reply to a whole stack, request **Ship** or dismiss and undo a note. The dashboard names unavailable computers until they reconnect.
 
-Hidden threads contribute no rows or counts. While any threads are hidden, including deleted hidden threads, free text in PR notes stays on that computer because a coordinator can have written about other work. Results and suggestions stay there too. Questions and choices from visible threads stay shared with the computer that started them, even if the text mentions private work.
+Hidden threads contribute no rows or counts. While any threads are hidden, including deleted hidden threads, free text in PR notes stays on that computer because a coordinator can have written about other work. Visible threads can share questions, choices, results and suggestions with controlling computers, even if the text mentions private work.
 
 ## Hide threads from other computers
 

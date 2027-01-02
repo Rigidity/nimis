@@ -41,6 +41,18 @@ export function combined(peers: readonly DesktopState[], local: DashboardSnapsho
   );
   const approvals = full.flatMap((p) => p.directory!.approvals.map((a) => ({ ...a, threadId: pairedId(p.trustId!, a.threadId) })));
   const tasks = Object.fromEntries(full.flatMap((p) => Object.entries(p.directory!.tasks).map(([id, t]) => [pairedId(p.trustId!, id), t])));
+  for (const p of full) {
+    const id = (v: string) => pairedId(p.trustId!, v);
+    const l = p.directory!.dashboard!.live;
+    Object.assign(live.merged, l.merged);
+    for (const [key, o] of Object.entries(l.open))
+      live.open[id(key)] = {
+        ...o,
+        coordinators: o.coordinators.map(id),
+        heardBy: o.heardBy.map(id),
+        attendedBy: o.attendedBy?.map((a) => ({ ...a, id: id(a.id) })),
+      };
+  }
   if (!local || !full.length) return { legacy, threads, projects, approvals, tasks, live, snapshot: local };
   const moved = new Set(full.flatMap((p) => p.readyElsewhere ?? []));
   const snapshot: DashboardSnapshot = {
@@ -54,24 +66,18 @@ export function combined(peers: readonly DesktopState[], local: DashboardSnapsho
   };
   for (const p of full) {
     const id = (v: string) => pairedId(p.trustId!, v);
-    const { snapshot: s, live: l } = p.directory!.dashboard!;
+    const { snapshot: s } = p.directory!.dashboard!;
+    const elected = (ref:string) => !p.electedReviews || p.electedReviews.includes(ref);
     const item = (i: DashboardItem) => ({ ...pairedItem(p.trustId!, i), projectName: desktopName(p) + " · " + i.projectName });
-    snapshot.items.push(...s.items.map(item));
+    snapshot.items.push(...s.items.filter(i=>i.body.kind!=="ready" || elected(prIdentity(i.pr!)!)).map(item));
     snapshot.closed.push(...s.closed.map(item));
     snapshot.actions!.push(
       ...(s.actions ?? []).map((a) => ({ ...a, threadId: id(a.threadId), item: a.item && pairedPart(id(a.threadId), a.item) })),
     );
-    Object.assign(snapshot.edits!, s.edits);
-    snapshot.dismissed!.push(...(s.dismissed ?? []));
+    for (const [ref,edit] of Object.entries(s.edits??{})) if(elected(ref)) snapshot.edits![ref]=edit;
+    snapshot.dismissed!.push(...(s.dismissed ?? []).filter(elected));
     snapshot.stale!.push(...(s.stale ?? []));
-    Object.assign(live.merged, l.merged);
-    for (const [key, o] of Object.entries(l.open))
-      live.open[id(key)] = {
-        ...o,
-        coordinators: o.coordinators.map(id),
-        heardBy: o.heardBy.map(id),
-        attendedBy: o.attendedBy?.map((a) => ({ ...a, id: id(a.id) })),
-      };
+
   }
   return { legacy, threads, projects, approvals, tasks, live, snapshot };
 }

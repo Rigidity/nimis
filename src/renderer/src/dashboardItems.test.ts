@@ -501,3 +501,14 @@ describe("what a card's controls do", () => {
     reconciled(submissions());
   });
 });
+
+it("keeps linked drafts on local reload and prunes only the refreshed pairing",()=>{
+  const drafts=new DraftStore(()=>undefined);
+  const key=itemDraftKey("paired/a/worker/item");
+  drafts.set(key,"answer");
+  drafts.pruneItems([]);
+  drafts.pruneItems([],"b");
+  expect(drafts.get(key)).toBe("answer");
+  drafts.pruneItems([],"a");
+  expect(drafts.get(key)).toBe("");
+});
