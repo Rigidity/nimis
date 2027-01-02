@@ -175,6 +175,8 @@ const reachable = (trustId: string) => {
 /** What a linked computer is called in the pages of its threads: as in the sidebar. */
 export const machineName = (peer: DesktopState | undefined): string => (peer ? computerName(peer, peers) : "the linked computer");
 
+export const linkedComputerName = (trustId: string) => machineName(peerOf(trustId));
+
 /** What the thread's computer is called, or null for a thread on this one. */
 export function decisionOwner(threadId: string) {
   const ref = pairedRef(threadId);
@@ -185,7 +187,7 @@ export function decisionOwner(threadId: string) {
 
 export function machineOf(threadId: string | null | undefined): string | null {
   const ref = pairedRef(threadId);
-  return ref && machineName(peerOf(ref.trustId));
+  return ref && linkedComputerName(ref.trustId);
 }
 
 /** Whether a control that makes this call belongs on the thread's page: one on a linked computer can't take them all. */

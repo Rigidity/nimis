@@ -185,10 +185,12 @@ export function PendingApproval({ request, who, listed }: { request: ApprovalReq
   who = askedBy(request, who);
   const questions = questionsIn(request.toolName, request.input);
   const owner = useContext(Owner);
-  if (request.assistantProposal) return owner ? <p>Review assistant settings on the computer that owns this thread or a phone paired with it.</p>
-    : <AssistantSettingsReview key={request.id} id={request.id} />;
-  if (request.roleProposal) return owner ? <p>Review this role on the computer that owns this thread or a phone paired with it.</p>
-    : <RoleReview key={request.id} id={request.id} proposal={request.roleProposal} />;
+  if (request.assistantProposal || request.roleProposal) {
+    const review = request.roleProposal
+      ? <RoleReview key={request.id} id={request.id} proposal={request.roleProposal} />
+      : <AssistantSettingsReview key={request.id} id={request.id} />;
+    return owner ? <fieldset className="min-w-0" disabled={owner.disabled || owner.held}>{review}</fieldset> : review;
+  }
   const form = questions ? <QuestionForm request={request} questions={questions} who={who} listed={listed} /> : <Approval key={request.id} request={request} who={who} listed={listed} />;
   return owner ? <fieldset className="min-w-0" disabled={owner.disabled}>{form}</fieldset> : form;
 }

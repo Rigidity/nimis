@@ -110,7 +110,15 @@ export interface DesktopUpdate {
   expected?: string;
   failed?: string;
 }
+export interface RoleReviewData {
+  projects: Project[];
+  previous?: import("./templates").PromptTemplate;
+  providers: Readonly<Settings["providers"]>;
+}
+
 export interface DesktopResponse {
+  assistantReview?: import("./assistantPreferences").AssistantSettingsPreview;
+  roleReview?: RoleReviewData;
   answerDelivery?: import("./dashboard").AnswerDelivery;
   sent?: import("./dashboardReview").ReplySent;
   missingThread?: true;
@@ -158,7 +166,8 @@ export type DesktopAction =
       grant?: string;
       trustId: string;
       device: string;
-      method: "resolveApproval" | "answerQuestion" | "respondDecision" | "getEvents";
+      method: "resolveApproval" | "answerQuestion" | "respondDecision" | "getEvents"
+        | "reviewAssistantSettings" | "cancelAssistantSettings" | "approveAssistantSettings" | "reviewWorkerRole" | "approveWorkerRole";
       args: unknown[];
     }
   | {

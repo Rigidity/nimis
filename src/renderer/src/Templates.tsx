@@ -1,13 +1,15 @@
 import { Autosave, useEdits } from "./settingsDraft";
 import { AutosaveStatus } from "./AutosaveStatus";
-import { modelPickerOpen, useCodexModels } from "./codexModels";
+import { Owner, useDecisionComputer, useDecisionOwner } from "./decisionOwner";
+import { pairedId } from "./pairedId";
+import { modelPickerOpen, useCodexModels, useModelDiscovery } from "./codexModels";
 // Templates and worker roles: the new-thread composer's menu of them, the dialog that fills in a
 // template's {{placeholders}}, and the one that manages them all.
 
 import { toast } from "sonner";
 import { FileText, Pencil, Plus, Trash2 } from "lucide-react";
 import { createContext, type FormEvent, useContext, useRef, useState } from "react";
-import { type ApprovalRequest, EFFORT_LEVELS, modelOptions, permissionModeLabel, permissionModes, permissionWithin, providerOfModel, type Project, WORKSPACES } from "@shared/types";
+import { type ApprovalRequest, NO_PROJECT, EFFORT_LEVELS, modelOptions, permissionModeLabel, permissionModes, permissionWithin, providerOfModel, type Project, WORKSPACES } from "@shared/types";
 import type { ProviderId } from "@shared/providers";
 import { editedNames, plainNames } from "@shared/plainNames";
 import { duplicateRole, ROLE_CONTEXT, roleSummary, exportRoleSettings, fillTemplate, presetSummary, type PromptTemplate, type TemplateInput, type TemplateKind, templateFields } from "@shared/templates";
@@ -288,25 +290,31 @@ type RoleReviewProps = { id: string; proposal: NonNullable<ApprovalRequest["role
 
 export function RoleReview({ id, proposal }: RoleReviewProps) {
   const providers = useContext(RoleReviewProviders);
-  const [editor, setEditor] = useState<{ projects: Project[]; previous?: PromptTemplate }>();
-  const cancel = () => window.nimis.resolveApproval(id, false).catch(showError);
+  const decisions = useDecisionOwner();
+  const [editor, setEditor] = useState<import("@shared/desktop").RoleReviewData>();
+  const cancel = () => decisions.resolveApproval(id, false).catch(showError);
   const review = async () => {
     const api = window.nimis;
     const { replace, draft } = proposal;
-    const [projects, templates] = await Promise.all([api.listProjects(), replace ? api.listTemplates() : []]);
-    const previous = templates.find(t => t.id === replace?.id && t.kind === "role");
+    const { projects, previous, providers: enabled } = decisions.reviewWorkerRole
+      ? await decisions.reviewWorkerRole(id)
+      : {
+          projects: await api.listProjects(),
+          previous: replace ? (await api.listTemplates()).find(t => t.id === replace.id && t.kind === "role") : undefined,
+          providers: providers!,
+        };
     const repos = projects.filter(p => !p.assistant);
     if ((replace && previous?.updatedAt !== replace.updatedAt) || (draft.projectId !== null && !repos.some(p => p.id === draft.projectId))) {
       throw new Error("Role or project changed. Cancel and request a fresh proposal.");
     }
-    setEditor({ projects: repos, previous });
+    setEditor({ projects: repos, previous, providers: enabled });
   };
   return (
     <div className="flex flex-wrap items-center gap-2 p-3 text-sm">
       <span className="min-w-0 flex-1 break-words">{proposal.replace ? "Replace" : "Create"} shared worker role · {proposal.draft.name}</span>
       <Button size="sm" variant="outline" onClick={cancel}>Cancel</Button>
-      <Button size="sm" disabled={!providers} onClick={() => review().catch(showError)}>Review and edit</Button>
-      {editor && providers && <TemplateEditor providers={providers} id={null} initial={proposal.draft} missing={false} projects={editor.projects}
+      <Button size="sm" disabled={!decisions.reviewWorkerRole && !providers} onClick={() => review().catch(showError)}>Review and edit</Button>
+      {editor && <TemplateEditor providers={editor.providers} id={null} initial={proposal.draft} missing={false} projects={editor.projects}
         review={{ id, previous: editor.previous, cancel }} onClose={() => setEditor(undefined)} />}
     </div>
   );
@@ -315,7 +323,12 @@ export function RoleReview({ id, proposal }: RoleReviewProps) {
 function TemplateEditor({ slot, id, initial, missing, projects, providers, onClose, onCloseAutoFocus, syncTemplate, review }: {
   /** Where a new template is kept until it's created or cancelled. */
   slot?: string; review?: { id: string; previous?: PromptTemplate; cancel: () => void }; missing: boolean; syncTemplate?: SyncTemplate; id: string | null; initial: TemplateInput; projects: Project[]; providers: readonly ProviderId[]; onClose: () => void; onCloseAutoFocus?: (e: Event) => void }) {
-  const codexModels = useCodexModels();
+  const decisions = useDecisionOwner();
+  const owner = useContext(Owner);
+  const computer = useDecisionComputer();
+  const localModels = useCodexModels();
+  const linkedModels = useModelDiscovery(!!owner && !!review && providers.includes("codex"), owner && pairedId(owner.trustId, initial.projectId ?? NO_PROJECT));
+  const codexModels = owner && review ? linkedModels : localModels;
   const [created, setCreated] = useState(() => review ? { ...initial, plainNames: plainNames(initial.text) } : initial);
   const kept = useKeptForm(templateDraftKey(slot ?? "none"), initial);
   // The backend trims names. Keep the space between words during typing pauses.
@@ -348,7 +361,7 @@ function TemplateEditor({ slot, id, initial, missing, projects, providers, onClo
     if (slot) return kept.save(() => window.nimis.createTemplate(draft), onClose).catch(showError);
     setSaving(true);
     try {
-      if (review) await window.nimis.approveWorkerRole(review.id, draft);
+      if (review) await decisions.approveWorkerRole(review.id, draft);
       else await window.nimis.createTemplate(draft);
       onClose();
     } catch (err) {
@@ -375,6 +388,7 @@ function TemplateEditor({ slot, id, initial, missing, projects, providers, onClo
               {review ? "Review shared worker role" : (id === null ? "New" : "Edit") + " " + draft.kind}
             </DialogTitle>
             <DialogDescription>
+              {review && computer && <strong className="block break-words">On {computer}</strong>}
               {isRole ? "Shared instructions. Keep secrets out. Default fields use the launch settings." : "Fills in the new thread page's prompt and settings. Settings left at Default keep what the page has."}
             </DialogDescription>
           </DialogHeader>

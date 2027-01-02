@@ -1680,7 +1680,7 @@ export class Desktops {
         throw new Error("Unsupported protocol.");
     }
   }
-  private human(a: DesktopAction): DesktopResponse {
+  private async human(a: DesktopAction): Promise<DesktopResponse> {
     const b = this.backend;
     const view = b.desktopView;
     if (a.op === "view")
@@ -1705,6 +1705,31 @@ export class Desktops {
         const response = id as Parameters<Backend["respondDecision"]>[0];
         requireThat(!view.hidden(response?.target?.worker) && view.assignments(b.listPrAssignments()).some(w => w.id === response?.target?.id), STALE_DECISION);
         b.respondDecision(response);
+        break;
+      }
+      case "reviewAssistantSettings":
+      case "approveAssistantSettings":
+      case "cancelAssistantSettings":
+      case "reviewWorkerRole":
+      case "approveWorkerRole": {
+        const key = z.string().parse(id);
+        const proposal = b.remoteProposal(key, true);
+        requireThat(proposal && !view.hidden(proposal.threadId), "This proposal is no longer pending.");
+        if (a.method === "cancelAssistantSettings") {
+          b.cancelAssistantSettings(key);
+          break;
+        }
+        requireThat(!proposal.browserProfile, "Review browser profile changes on the computer running Nimis. You can cancel this proposal here.");
+        if (a.method === "reviewAssistantSettings") return { assistantReview: b.reviewAssistantSettings(key) };
+        if (a.method === "approveAssistantSettings") {
+          await b.approveAssistantSettings(key, z.string().parse(value), z.string().nullish().parse(reason) ?? undefined);
+        } else if (a.method === "reviewWorkerRole") {
+          const role = b.pendingApprovals().find(r => r.id === key)?.roleProposal;
+          requireThat(role, "This proposal is no longer pending.");
+          const previous = role.replace && b.listTemplates().find(t => t.kind === "role" && t.id === role.replace?.id);
+          requireThat(previous?.updatedAt === role.replace?.updatedAt, "Role changed. Cancel and request a fresh proposal.");
+          return { roleReview: { projects: b.listProjects().filter(p => !p.assistant), previous, providers: b.getSettings().providers } };
+        } else b.approveWorkerRole(key, value as Parameters<Backend["approveWorkerRole"]>[1]);
         break;
       }
       case "resolveApproval":

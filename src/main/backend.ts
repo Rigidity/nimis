@@ -3300,10 +3300,12 @@ export class Backend {
    * What remote access needs to scope a paired device's call on this pending proposal: its thread, and
    * whether it's a browser profile switch, which stays on the Mac. Undefined once it's gone.
    */
-  remoteProposal(id: string): { threadId: string; browserProfile: boolean } | undefined {
+  remoteProposal(id: string, linked = false): { threadId: string; browserProfile: boolean } | undefined {
     const request = this.approvals.get(id);
     if (!request?.assistantProposal && !request?.roleProposal) return undefined;
-    return { threadId: request.threadId, browserProfile: !!this.approvals.assistantProposal(id)?.browserProfile };
+    const proposal = this.approvals.assistantProposal(id);
+    if (linked && this.desktopView.hidden(proposal?.watchedThread)) return undefined;
+    return { threadId: request.threadId, browserProfile: !!proposal?.browserProfile };
   }
 
   private checkFollowUpWorkspace(owner: Thread, target?: Thread | null) {
@@ -3405,7 +3407,7 @@ export class Backend {
       // become managed schedules or confer control on the proposing thread.
       this.createSchedule({ ...input, ...edit.data });
     };
-    return { review, apply, release, reviewed: false };
+    return { review, apply, release, reviewed: false, watchedThread: threadId };
   }
 
   private creationProposal(self: string, change: AssistantCreation): AssistantProposal {

@@ -1,8 +1,18 @@
 import { createContext, useContext } from "react";
 import type { NimisApi } from "@shared/types";
-type Methods = { getEvents: (id: string, seq?: number) => ReturnType<NimisApi["getEvents"]> } & Pick<
+import { linkedComputerName } from "./pairedApi";
+
+export function useDecisionComputer() {
+  const owner = useContext(Owner);
+  return owner && linkedComputerName(owner.trustId);
+}
+
+type Methods = {
+  reviewWorkerRole?: (id: string) => Promise<import("@shared/desktop").RoleReviewData>;
+  getEvents: (id: string, seq?: number) => ReturnType<NimisApi["getEvents"]>;
+} & Pick<
   NimisApi,
-  "resolveApproval" | "answerQuestion"
+  "resolveApproval" | "answerQuestion" | "reviewAssistantSettings" | "approveAssistantSettings" | "cancelAssistantSettings" | "approveWorkerRole"
 >;
 /** The linked computer whose thread this is. `disabled`: nothing can be decided from here. `held`: not now, but answers can be written meanwhile. */
 export const Owner = createContext<{ device: string; trustId: string; grant?: string; disabled?: boolean; held?: boolean } | undefined>(undefined);
@@ -15,6 +25,10 @@ export function useDecisionOwner(): Methods {
   const owner = useContext(Owner);
   if (!owner)
     return {
+      reviewAssistantSettings: (...args) => window.nimis.reviewAssistantSettings(...args),
+      cancelAssistantSettings: (...args) => window.nimis.cancelAssistantSettings(...args),
+      approveAssistantSettings: (...args) => window.nimis.approveAssistantSettings(...args),
+      approveWorkerRole: (...args) => window.nimis.approveWorkerRole(...args),
       getEvents: (id) => window.nimis.getEvents(id),
       resolveApproval: (...args) => window.nimis.resolveApproval(...args),
       answerQuestion: (...args) => window.nimis.answerQuestion(...args),
@@ -25,6 +39,11 @@ export function useDecisionOwner(): Methods {
     return window.nimis.desktop({ op: "human", ...target, method, args });
   };
   return {
+    reviewWorkerRole: async id => (await respond("reviewWorkerRole", [id])).roleReview!,
+    reviewAssistantSettings: async id => (await respond("reviewAssistantSettings", [id])).assistantReview!,
+    cancelAssistantSettings: async id => { await respond("cancelAssistantSettings", [id]); },
+    approveAssistantSettings: async (...args) => { await respond("approveAssistantSettings", args); },
+    approveWorkerRole: async (...args) => { await respond("approveWorkerRole", args); },
     getEvents: async (id, seq) => (await respond("getEvents", [id, seq])).events!,
     resolveApproval: async (...args) => {
       await respond("resolveApproval", args);

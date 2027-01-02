@@ -151,6 +151,7 @@ export const PAIRED_CALLS = {
   manageAssistant: false,
   createAssistant: false,
   assistantFolder: false,
+  // Proposal ids are routed by the human decision owner, like resolveApproval.
   reviewAssistantSettings: false,
   cancelAssistantSettings: false,
   approveAssistantSettings: false,
