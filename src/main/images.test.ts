@@ -1,6 +1,6 @@
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 const disk = vi.hoisted(() => ({ full: false }));
@@ -87,6 +87,37 @@ describe("ImageFiles", () => {
     outside.removeThread(".");
     expect(existsSync(join(dir, name))).toBe(true);
     expect(existsSync(inside)).toBe(true);
+  });
+
+  it("keeps whose files an image came from beside it, until either goes", () => {
+    const { dir, images } = files();
+    const name = images.save("thread-1", "image/png", PNG)!;
+    images.saveOrigin("thread-1", name, ["a"]);
+    images.saveOrigin("thread-1", name, ["b", "a"]);
+    expect(images.origin("thread-1", name)).toEqual(["a", "b"]);
+    images.shareImages("thread-1", "thread-2", [name, "0".repeat(64) + ".png"]);
+    expect(images.origin("thread-2", name)).toEqual(["a", "b"]);
+    // One it had already stays its own.
+    images.save("thread-3", "image/png", PNG);
+    images.shareImages("thread-1", "thread-3", [name], ["c"]);
+    expect(images.origin("thread-3", name)).toEqual([]);
+    images.saveOrigin("thread-2", name, []);
+    expect(images.origin("thread-2", name)).toEqual([]);
+    images.remove("thread-1", name);
+    expect(readdirSync(join(dir, "thread-1"))).toEqual([]);
+  });
+
+  it("knows a path as one of a thread's images or files", () => {
+    const { dir, images } = files();
+    const image = images.path("thread-1", images.save("thread-1", "image/png", PNG)!)!;
+    const file = images.saveFile("thread-1", "a.png", Buffer.from("a"));
+    for (const path of [image, file]) expect(realpathSync(images.kept(realpathSync(path))!.path)).toBe(realpathSync(path));
+    expect(images.kept(realpathSync(file))!.threadId).toBe("thread-1");
+    // The same ending elsewhere, one that's missing, and one of no thread's.
+    const other = join(dir, "other", "thread-1");
+    mkdirSync(other, { recursive: true });
+    writeFileSync(join(other, basename(image)), "b");
+    for (const path of [join(other, basename(image)), join(dir, "thread-2", basename(image)), dir]) expect(images.kept(path), path).toBeNull();
   });
 
   it("deletes a thread's images and leaves the others", () => {

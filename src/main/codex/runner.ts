@@ -19,10 +19,11 @@ import { QUESTION_TOOL } from "@shared/questions";
 import { git } from "../git";
 import { NIMIS_NOTE } from "../prActivity";
 import type { Transcript } from "../resume";
-import { type AgentEvent, type AgentInput, type AgentRunner, type AgentToolResult, type ApprovalDecision, type InterruptOptions, type RunnerHooks, type SessionThread, sessionServers, type ToolServer, sessionPrompt, needsCurrentTurn } from "../runner";
+import { type AgentEvent, type AgentInput, type AgentRunner, type AgentToolResult, type ApprovalDecision, type InterruptOptions, type RunnerHooks, type SessionThread, sessionServers, type ToolServer, sessionPrompt, needsCurrentTurn, helperImages } from "../runner";
 import { type AccountLogin, accountEnv } from "../accounts";
 import { confirmCodexAccount } from "./account";
 import { CodexEvents, codexItemKey, codexInput, codexText, isObj, type Json, mcpName, initialLimitReport, shellCommand, toolBlock } from "./events";
+import { readAsCodex } from "./fileAccess";
 import { CodexConnection, CodexRpcError, processTransport, supportsProfile, type TransportFactory } from "./rpc";
 
 const PLAN_UNAVAILABLE = "Codex couldn't confirm read-only Plan mode. Update Codex and try again.";
@@ -530,6 +531,17 @@ export class CodexRunner implements AgentRunner {
     }
   }
 
+  async readFile(path: string, maxBytes: number): Promise<string | null> {
+    if (!this.conn || !this.threadId) return null;
+    // A running turn keeps the mode it started in.
+    const policy = codexPolicy((this.turnId && this.turnMode) || this.mode, this.writableRoots, this.planProfile ?? null);
+    const { account, accountsRoot } = this.hooks;
+    return readAsCodex(this.conn, {
+      threadId: this.threadId, cwd: this.thread.cwd,
+      ...(policy.sandboxPolicy ? { sandboxPolicy: policy.sandboxPolicy, hidden: {} } : { sandboxPolicy: { type: "readOnly", networkAccess: false }, hidden: hiddenSignIns(accountsRoot, account) }),
+    }, path, maxBytes);
+  }
+
   async setEffort(effort: EffortLevel): Promise<void> {
     await this.updateTurn({ effort });
     this.effort = effort;
@@ -992,7 +1004,7 @@ export class CodexRunner implements AgentRunner {
     const stale = (args: unknown) => turnBound(args)
       && (!this.liveTurn || p.threadId !== this.threadId || p.turnId !== this.turnId);
     // @prompt Codex stale tool request
-    if (stale(p.arguments)) return failed("This tool needs the current thread and turn.");
+    if (stale(p.arguments)) return failed(`This tool needs the current thread and turn.${helperImages(name)}`);
     // @endprompt
     const schedule = server.name === "nimis" ? scheduleRequestSchema(name) : undefined;
     const schema = schedule ?? (server.name === "nimis" && (strictAction(name) || name === "propose_assistant_settings" || name === "change_settings") ? z.strictObject(tool.shape) : z.object(tool.shape));

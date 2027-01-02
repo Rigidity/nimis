@@ -1,6 +1,7 @@
 import { git, headCommit } from "../main/git";
 import { randomUUID } from "node:crypto";
 import { appendFileSync, existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
+import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { BROWSER_TOOL_PREFIX, type EffortLevel, type ForkOrigin, type PermissionMode, type PrStatus, type Thread } from "@shared/types";
@@ -226,6 +227,11 @@ export class FakeRunner implements AgentRunner {
   async setPermissionMode(mode: PermissionMode): Promise<PermissionMode> {
     this.mode = mode;
     return mode;
+  }
+
+  /** It has no rules, so it may read what nimis can. */
+  async readFile(path: string, maxBytes: number): Promise<string | null> {
+    return readFile(path).then((data) => data.subarray(0, maxBytes).toString("base64"), () => null);
   }
 
   async setEffort(effort: EffortLevel): Promise<void> {

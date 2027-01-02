@@ -353,7 +353,7 @@ it("puts a result on the dashboard, and replaces its own by title", async () => 
   const t = await setUp();
   const share = (self: string, title: string, text = "Use CSV.") => t.call(self, "share_outcome", { title, text, choices: ["Add export"] });
   const { itemId } = await share(t.lead, "Export formats compared");
-  expect(await share(t.lead, "export formats\ncompared", "Use JSON.")).toEqual({ itemId });
+  expect(await share(t.lead, "export formats\ncompared", "Use JSON.")).toEqual({ itemId, image: "none" });
   expect(t.changes()).toBe(2);
   expect(t.items()).toMatchObject([{ threadId: t.lead, revision: 2, body: { kind: "outcome", title: "export formats compared", text: "Use JSON." } }]);
   // Another thread's result under the same title is its own.
@@ -753,7 +753,7 @@ it("keeps a saved result open and out of immediate view through updates, rejecti
   expect(t.items()).toMatchObject([{ state: "open", revision: 3, updatedAt: original.updatedAt, body: { saved: true, movedToTry: true } }]);
   expect(() => api.dashboardReply(t.lead, { target: { outcome: itemId, revision: 2 }, choice: "Start flight", text: "" })).toThrow(/changed/);
   const experience = { kind: "playtest", group: "Flight school", combined: true, seconds: 75 };
-  expect(await share({ experience })).toEqual({ itemId });
+  expect(await share({ experience })).toEqual({ itemId, image: "none" });
   expect(t.items()[0].body).toMatchObject({ saved: true, experience });
   expect(() => api.organizeOutcome(itemId, 3, "restore")).toThrow(/changed/);
   expect(() => api.organizeOutcome(itemId, 4, "ready")).toThrow(/organize/);
@@ -796,7 +796,7 @@ it("keeps saved and restored siblings independent of replies in flight on deskto
   expect(phone.getDashboard()).toMatchObject({ items: [], actions: [] });
 });
 
-it("accepts only explicit supported experiences, no arbitrary images or agent control over saving", async () => {
+it("accepts only explicit supported experiences, no unknown image fields or agent control over saving", async () => {
   const t = await setUp();
   const share = (extra: object) => t.call(t.lead, "share_outcome", { title: "Music", text: "Sample", choices: ["Compare"], ...extra });
   for (const experience of [{ kind: "run" }, { kind: "demo", combined: true }, { kind: "preview", url: "file:///tmp/x" },

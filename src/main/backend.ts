@@ -13,7 +13,7 @@ import { NO_PROJECT, generalTasks, importedMessage } from "@shared/types";
 import { canResend, resendsIn, type UnreadMessage } from "@shared/unreadMessages";
 import { newThreadDefaults, type NewThreadDefaults } from "@shared/projectDefaults";
 import { questionSource } from "./linkedQuestions";
-import { DASHBOARD_LIMITS, DEFAULT_QUESTION_MODES, QUESTION_MODES, type QuestionMode, chosenQuestionMode, type DashboardReply, type DashboardItem } from "@shared/dashboard";
+import { DASHBOARD_LIMITS, DEFAULT_QUESTION_MODES, QUESTION_MODES, type QuestionMode, chosenQuestionMode, type DashboardReply } from "@shared/dashboard";
 import { questionsChanged } from "@shared/questionGuidance";
 import { recapLine } from "./recapLine";
 import { Dashboard, type DashboardHost } from "./dashboard";
@@ -25,7 +25,7 @@ import { STALE_DECISION, prIdentity, workDecision, type DecisionResponse, type P
 import { notificationOrigin } from "../shared/notificationOrigin";
 import { mergeEdits } from "../shared/mergeSettings";
 import { createHash, randomUUID } from "node:crypto";
-import { accessSync, unlinkSync, constants, rmdirSync, copyFileSync, lstatSync, mkdirSync, mkdtempSync, existsSync, readdirSync, readlinkSync, statSync } from "node:fs";
+import { accessSync, constants, rmdirSync, copyFileSync, lstatSync, mkdirSync, mkdtempSync, existsSync, readdirSync, readlinkSync, statSync } from "node:fs";
 import { homedir, totalmem } from "node:os";
 import { basename, dirname, isAbsolute, join, resolve, sep } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
@@ -202,6 +202,7 @@ import { browserTools } from "./browserTools";
 import { viewedImageSource } from "@shared/localLink";
 import { readLocalImage } from "./localLink";
 import { ImageFiles, imageName } from "./images";
+import { QuestionImages } from "./questionImages";
 import { Themes } from "./themes";
 import type { OutcomeReport } from "./prOutcomes";
 import type { PrOutcome } from "@shared/prOutcomes";
@@ -267,6 +268,8 @@ function calibrationKey(account: AccountKey): string {
 }
 /** The agent processes sessions run in, so a start can stop what an earlier nimis left running (see sessionProcesses.ts). */
 const SESSION_PROCESSES_KEY = "sessionProcesses";
+/** How long a session gets to say whether its agent may read a file. */
+const AGENT_READ_TIMEOUT_MS = 15_000;
 /** How long quitting lets sessions stop by themselves before their processes are signalled. */
 const SESSION_STOP_GRACE_MS = 1_500;
 /** Queue pauses survive both a clean quit and a backend crash. */
@@ -840,7 +843,7 @@ type PendingMessage = Pick<Unanswered, "uuid" | "userMessages"> & {
   images?: {
     attachment: string[] | null;
     tool: string[] | null;
-    /** Codex output bytes live only until selected or the turn ends. */
+    /** Codex output bytes live only until the turn ends. */
     previews?: Map<string, { mediaType: string; data: string }>;
   };
   /** Original message IDs represented by a recovery turn. */
@@ -1370,6 +1373,7 @@ export class Backend {
   readonly dashboard: Dashboard;
   readonly dashboardAgents: DashboardAgents;
   readonly notes: DashboardNotes;
+  readonly questionImages: QuestionImages;
   private scheduler: Scheduler;
   readonly attention: DesktopAttention;
   private readonly phoneDigest: PhoneDigest;
@@ -1470,6 +1474,7 @@ export class Backend {
       console.warn(`[nimis] Couldn't delete the temporary files an Incognito conversation left: ${errorMessage(err)}`);
     });
     this.images = options.imagesDir ? new ImageFiles(options.imagesDir) : null;
+    this.questionImages = new QuestionImages(this, store, this.images);
     this.themes = new Themes(store, () => emit({ type: "themes-changed" }),
       options.imagesDir ? new ThemeImages(join(dirname(options.imagesDir), THEME_IMAGES_DIR)) : null);
     this.sizes = new SizeCache(() => this.now());
@@ -4030,50 +4035,37 @@ export class Backend {
     return (uuid === undefined ? pending[0] : pending.find(m => m.uuid === uuid))?.images;
   }
 
-  /** A steer can be saved before the model reads it, even across a restart. Count only live results since dispatch. */
-  questionImage(threadId: string, source: "attachment" | "tool", number: number): string {
+  /**
+   * The image at a position in the turn, for a dashboard question. A steer can be saved before the model reads it, even
+   * across a restart, so only live results since dispatch count.
+   */
+  numberedImage(threadId: string, source: "attachment" | "tool", number: number) {
+    // @prompt Numbered dashboard images
+    const instead = "Pass the image's path instead. current_thread with images lists the ones this thread has. One it doesn't list has to be saved to a file first. If the path it lists is refused too, don't use the image and say why.";
     const images = this.previewImages(threadId);
-    if (!images) throw new Error("Question images need an active turn started by a message. Omit the image.");
+    if (!images) throw new Error(`Image numbers need an active turn started by a message. ${instead}`);
     const files = images[source];
-    if (!files) throw new Error("Some images from this source are missing, so their numbers are uncertain. Codex may omit image data on resume or fork. Use a starting message attachment or omit the image.");
+    if (!files) throw new Error(`Some images from this source are missing, so their numbers are uncertain. ${instead}`);
     const file = files[number - 1];
-    if (!file) throw new Error(`No saved image at that position in this turn. ${files.length} available from ${source}. ` +
-      (source === "tool" ? "Return the image and finish the tool call first. Resumed or forked Codex sessions may only report a path. Use a starting message attachment or a direct screenshot outside functions.exec instead. " : "") +
-      "Check the source and number or omit the image.");
-    return file;
+    if (!file) throw new Error(`No saved image at that position in this turn. ${files.length} available from ${source}. ${instead}`);
+    // @endprompt
+    return { file, data: images.previews?.get(file) };
   }
 
-  /** Check ownership and delivery before writing previews. If any write fails,
-   * undo the item and only the files this call created, keeping a retry possible. */
-  withQuestionImages(threadId: string, change: () => DashboardItem): DashboardItem {
-    const previews = this.previewImages(threadId)?.previews;
-    if (!previews?.size) return change();
-    const created: string[] = [];
+  /** A file as base64, only if the thread's agent could read it itself now (see AgentRunner.readFile). Null if not, or if its session can't tell. */
+  async readAsAgent(threadId: string, path: string, maxBytes: number): Promise<string | null> {
+    const asked = this.runners.get(threadId)?.readFile(path, maxBytes);
+    if (!asked) return null;
+    let timer: NodeJS.Timeout | undefined;
+    const late = new Promise<never>((_, reject) => { timer = setTimeout(reject, AGENT_READ_TIMEOUT_MS, new Error("It didn't answer in time.")); });
     try {
-      const item = this.store.dashboard.atomic(() => {
-        const item = change();
-        for (const file of new Set(item.images?.map(i => i.file))) {
-          const image = previews.get(file);
-          if (!image) continue;
-          const existing = this.images?.path(threadId, file);
-          if (!this.images || this.images.save(threadId, image.mediaType, image.data) !== file)
-            throw new Error("Could not save the dashboard image. Retry or omit it.");
-          if (!existing) created.push(this.images.path(threadId, file)!);
-        }
-        return item;
-      });
-      for (const { file } of item.images ?? []) previews.delete(file);
-      return item;
-    } catch (error) {
-      for (const path of created) {
-        try { unlinkSync(path); } catch { /* Never return a local path in tool feedback. */ }
-      }
-      throw error;
+      return await Promise.race([asked, late]);
+    } catch (err) {
+      console.warn(`[nimis] Couldn't check whether thread ${threadId} may read a file: ${errorMessage(err)}`);
+      throw err;
+    } finally {
+      clearTimeout(timer);
     }
-  }
-
-  hasQuestionImage(threadId: string | null, file: string): boolean {
-    return !!threadId && !!this.images?.path(threadId, file);
   }
 
   /** An image saved from one of a thread's tool results, as a data: URL; null if there's none. */
@@ -7472,7 +7464,7 @@ export class Backend {
   }
 
   /** Whether a thread this one descends from by forking was deleted, so handoffHistory can't quote it. */
-  private forkSourceMissing(thread: Thread): boolean {
+  forkSourceMissing(thread: Thread): boolean {
     for (let fork = thread.forkedFrom; fork;) {
       const source = this.store.getThread(fork.threadId);
       if (!source) return true;
@@ -9458,6 +9450,7 @@ export class Backend {
         clearAssistantMemory(this.store, thread.projectId);
         this.store.setSetting(this.store.assistantKey("assistantPreferences", thread.projectId), { revision: readPreferences(this.store, thread.projectId).revision + 1, items: [] });
       });
+      if (next) this.questionImages.handOver(threadId, next.id);
     } else this.store.deleteThread(threadId);
     if (thread.projectId === NO_PROJECT) {
       // Never recursively delete files the user or the agent may have saved.
@@ -10758,6 +10751,7 @@ export class Backend {
       now: () => this.now(),
       update: (id, patch) => this.update(id, patch),
       emit: (event) => this.emit(event),
+      moving: (item, to) => this.questionImages.move(item, to),
       unreachable: (id) => this.unreachableFor(id),
       waiting: (threadId) => {
         // A fresh answer can start a turn, but must not take paused answers along.

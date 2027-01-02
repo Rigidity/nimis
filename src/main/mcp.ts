@@ -277,10 +277,12 @@ const TOOLS = {
       }, replaceRoleId, call.signal),
   }),
   current_thread: def({
-    description: "Current thread ID, project, status, branch, links, watches and wake settings. Pass roleProject to preview shared worker roles without overrides. Your replies show images written as `![alt](path)`, from any path on this computer, with `%20` for spaces.",
-    shape: { roleProject: z.string().optional().describe("Destination project ID, name or @no-project.") },
+    description: "Current thread ID, project, status, branch, links, watches and wake settings. Pass roleProject to preview shared worker roles without overrides, or images to list earlier images of this thread for ask_user and share_outcome. Your replies show images written as `![alt](path)`, from any path on this computer, with `%20` for spaces.",
+    shape: { roleProject: z.string().optional().describe("Destination project ID, name or @no-project."),
+      images: z.number().int().positive().optional().describe("List this many of this thread's latest images that still have a file, newest first, with their paths: attached to any of its messages, returned by tools or sub-agents, or put on the dashboard. Open one first if you aren't sure which it is. missing counts those it passed over without a usable file."),
+    },
     readOnly: true,
-    run: ({ backend, self }, { roleProject }) => {
+    run: ({ backend, self }, { roleProject, images }) => {
       const settings = backend.getSettings();
       const caller = mustThread(backend, self);
       const target = roleProject === undefined || roleProject === NO_PROJECT ? roleProject : mustProject(backend, roleProject).id;
@@ -295,6 +297,7 @@ const TOOLS = {
       );
       return {
         ...(roles && { roles, access: ROLE_CONTEXT }),
+        ...(images && backend.questionImages.list(self, images)),
         ...threadDetails(backend, caller, self),
         supersededChecks: backend.checkWatches.history(self),
         wakeAlarms: settings.wakeAlarms,

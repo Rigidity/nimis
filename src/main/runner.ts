@@ -22,12 +22,20 @@ import type { AccountLogin } from "./accounts";
  */
 export const TURN_BOUND_TOOLS: readonly string[] = ["ask_user", "manage_thread", "manage_project", "add_project", "create_thread", "notify_user", "complete_worker", "watch_thread", "manage_desktop_work", "propose_assistant_settings", "send_message", "snooze_thread", "unsnooze_thread"] satisfies NimisToolName[];
 
+const numbered = (image: unknown) => !!image && typeof image === "object" && ("source" in image || "number" in image);
+
+// @prompt Images from a helper
+/** Added when a helper's call, or a late one, is refused for giving images by number: what to do instead. */
+export const helperImages = (name: string) => (name === "ask_user" || name === "share_outcome" ? " Give images by path instead. current_thread with images lists the copies of ones you opened. If that path is refused too, don't use the image and say why." : "");
+// @endprompt
+
 // Ordinary sends retain their existing behavior, including from helpers.
 export function needsCurrentTurn(name: string, input: unknown): boolean {
   const args = input as Record<string, unknown> | undefined;
   switch (name) {
-    case "share_outcome": return args?.image !== undefined;
-    case "ask_user": return args?.image !== undefined || (Array.isArray(args?.options) && args.options.some(o => o?.image !== undefined));
+    // A number counts the current turn's images. A path means the same to anyone.
+    case "share_outcome": return numbered(args?.image);
+    case "ask_user": return numbered(args?.image) || (Array.isArray(args?.options) && args.options.some(o => numbered(o?.image)));
     case "send_message": return args?.delivery !== undefined || args?.overrideUsageStop === true;
     case "create_thread": return args?.overrideUsageStop === true;
     case "add_project": return args?.repo !== undefined || args?.device !== undefined;
@@ -250,6 +258,11 @@ export interface AgentRunner {
   setModel(model: string): Promise<void>;
   /** Stops one task (a sub-agent, say) without ending the turn. */
   stopTask(taskId: string, recheck?: () => void): Promise<void>;
+  /**
+   * The start of a file as base64, up to `maxBytes`, read only if the session's agent could read it itself
+   * right now: by its rules, sandbox and mode. Null if it couldn't, or if that can't be told.
+   */
+  readFile(path: string, maxBytes: number): Promise<string | null>;
   /** Offers the agent RunnerHooks.note now, for a session that can add to a turn while a tool runs. Others wait for its result. */
   checkNotes?(): void;
   /** Moves the foreground task the tool call started to the background; false if there was none. */
@@ -295,6 +308,7 @@ export function deferredRunner(ready: Promise<unknown>, make: () => AgentRunner,
     setEffort: (effort) => later((r) => r.setEffort(effort)),
     setModel: (model) => later((r) => r.setModel(model)),
     checkNotes: () => active?.checkNotes?.(),
+    readFile: (path, maxBytes) => real.then((r) => r?.readFile(path, maxBytes) ?? null),
     stopTask: (taskId, recheck) => later((r) => r.stopTask(taskId, recheck)),
     backgroundTask: (toolUseId) => real.then((r) => r?.backgroundTask(toolUseId) ?? false),
     stop() {

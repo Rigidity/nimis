@@ -53,6 +53,10 @@ vi.mock("@anthropic-ai/claude-agent-sdk", async (importOriginal) => ({
       stopTask: session.stopTask,
       backgroundTasks: session.backgroundTasks,
       accountInfo: session.accountInfo,
+      getHooksListing: async () => ({ hooks: [], policy: {} }),
+      listPermissionRules: async () => ({ state: { rules: [], originalCwd: "/repo/worktree" } }),
+      getSettings: async () => ({ applied: { outsideFileToolReadsBlocked: false } }),
+      readFile: async (path: string) => (options.permissionMode === "dontAsk" ? { contents: "outside", encoding: "base64" } : path === "/repo/in.png" ? { contents: "inside", encoding: "base64" } : null),
       close,
     };
   },
@@ -125,6 +129,87 @@ it("allows ordinary Plan results through canUseTool but keeps explicit asks and 
     t.backend.resolveApproval(card.id, false);
     expect(await pending).toMatchObject({ behavior: "deny" });
   }
+});
+
+it("reads files outside its folders only while the session says it's in bypass", async () => {
+  let say!: (mode: string) => void;
+  const heard = vi.fn();
+  let plugins: { path: string }[] = [];
+  session.output = (async function* () {
+    for (let mode; mode !== "over"; ) {
+      mode = await new Promise<string>((resolve) => (say = resolve));
+      // It says so in passing when its agent enters Plan.
+      yield mode === "plan" ? { type: "system", subtype: "status", permissionMode: mode } : { type: "system", subtype: "init", permissionMode: mode, plugins };
+    }
+  })();
+  onTestFinished(() => void (session.output = undefined));
+  const nimis: NimisMcp = { server: () => ({ name: "nimis", instructions: "", tools: [] }), call: async () => ({ content: [] }) };
+  const account: AccountLogin = { key: "claude:work", provider: "claude", label: "Work", home: "/accounts/claude-work", identity: identityOf("me@example.com", null) };
+  session.accountInfo.mockResolvedValue({ email: "me@example.com", subscriptionType: "max", tokenSource: "claude.ai", apiProvider: "firstParty" });
+  const tracked: number[] = [];
+  const runner = new ClaudeRunner(thread, { onEvent: heard, onExit: () => {}, requestApproval: vi.fn(), nimis, account, env: { NIMIS_TEST: "kept" }, track: (c) => tracked.push(c.pid!) });
+  const live = session.options;
+  const prompted = (more = {}) => (live!.hooks as { UserPromptSubmit: { hooks: ((input: unknown) => Promise<unknown>)[] }[] }).UserPromptSubmit[0].hooks[0]({ hook_event_name: "UserPromptSubmit", ...more });
+  const read = () => runner.readFile("/out/a.png", 9);
+  expect(await read()).toBeNull();
+  // Not even in its own folder before it has said which plugins it has.
+  expect(await runner.readFile("/repo/in.png", 9)).toBeNull();
+  await vi.waitFor(() => expect(say).toBeTypeOf("function"));
+  say("bypassPermissions");
+  await vi.waitFor(() => expect(runner["said"]).toMatchObject({ mode: "bypassPermissions", codedHooks: false }));
+  // Nor before it has said whether it runs as an agent of its own, or if it does.
+  expect(await read()).toBeNull();
+  await prompted({ agent_type: "guard" });
+  expect(await read()).toBeNull();
+  await prompted();
+  expect(await read()).toBe("outside");
+  // A helper it starts doesn't count.
+  await prompted({ agent_id: "helper", agent_type: "Explore" });
+  expect(await read()).toBe("outside");
+  expect(session.options).toMatchObject({ cwd: "/repo/worktree", additionalDirectories: ["/"], permissionMode: "dontAsk", settings: accountSettings(account), spawnClaudeCodeProcess: expect.any(Function) });
+  // The helper is signed in as the thread is.
+  const child = (session.options!.spawnClaudeCodeProcess as (o: unknown) => ChildProcess)({ command: process.execPath, args: ["-e", "console.log(process.env.CLAUDE_CONFIG_DIR, process.env.NIMIS_TEST)"], cwd: tmpdir(), env: { PATH: process.env.PATH, CLAUDE_CONFIG_DIR: "/existing" }, signal: new AbortController().signal });
+  let out = "";
+  child.stdout!.on("data", (chunk) => (out += chunk));
+  await new Promise((exited) => child.once("close", exited));
+  expect(out.trim()).toBe("/accounts/claude-work kept");
+  // And stopped with Nimis, as its sessions are.
+  expect(tracked).toEqual([child.pid]);
+  expect(await runner.readFile("/repo/in.png", 9)).toBe("inside");
+  // Not while a change is on its way, nor after one it didn't confirm or that left bypass.
+  session.options = live;
+  let answer!: (set: { mode: string } | undefined) => void;
+  session.setPermissionMode.mockReturnValueOnce(new Promise((resolve) => (answer = resolve)));
+  const changing = runner.setPermissionMode("bypassPermissions");
+  expect(await read()).toBeNull();
+  answer(undefined);
+  await changing;
+  expect(await read()).toBeNull();
+  await runner.setPermissionMode("bypassPermissions");
+  expect(await read()).toBeNull();
+  expect(session.options).toBe(live);
+  session.setPermissionMode.mockResolvedValueOnce({ mode: "bypassPermissions" });
+  await runner.setPermissionMode("bypassPermissions");
+  expect(await read()).toBe("outside");
+  // Nor once the session says it left by itself.
+  say("plan");
+  await vi.waitFor(async () => expect(await read()).toBeNull());
+  // Nor in its own folder once it has a plugin whose hooks can't be seen.
+  const dir = mkdtempSync(join(tmpdir(), "nimis-plugin-"));
+  onTestFinished(() => rmSync(dir, { recursive: true, force: true }));
+  mkdirSync(join(dir, "hooks"));
+  writeFileSync(join(dir, "hooks", "hooks.json"), '{"modules":["./mod.ts"]}');
+  plugins = [{ path: dir }];
+  say("auto");
+  await vi.waitFor(async () => expect(await runner.readFile("/repo/in.png", 9)).toBeNull());
+  // Which the session keeps even if the plugin is changed or gone since.
+  rmSync(dir, { recursive: true });
+  plugins = [];
+  say("bypassPermissions");
+  await vi.waitFor(() => expect(runner["said"].mode).toBe("bypassPermissions"));
+  expect(await runner.readFile("/repo/in.png", 9)).toBeNull();
+  say("over");
+  await runner.stop();
 });
 
 describe("on an added account", () => {
@@ -380,13 +465,17 @@ describe("ClaudeRunner", () => {
     expect(matcher.test("mcp__nimis__ask_user")).toBe(true);
     const image = { source: "attachment", number: 1, alt: "Ship" };
     for (const illustrated of [{ image }, { options: [{}, { image }] }]) {
-      expect(await ask(illustrated, "child")).toMatchObject({ hookSpecificOutput: { permissionDecision: "deny" } });
+      expect(await ask(illustrated, "child")).toMatchObject({ hookSpecificOutput: { permissionDecision: "deny", permissionDecisionReason: expect.stringContaining("Give images by path instead.") } });
       expect(await ask(illustrated)).toEqual({});
     }
     expect(await ask({ options: [{}] }, "child")).toEqual({});
+    // A path doesn't count the main agent's turn, so a helper can give one.
+    const byPath = { path: "/tmp/plan.png", alt: "Ship" };
+    expect(await ask({ image: byPath, options: [{ image: byPath }, { image: null }] }, "child")).toEqual({});
     const preview = { ...parent, tool_name: "mcp__nimis__share_outcome", tool_input: { image, experience: { kind: "demo" } } };
     expect(await guard.hooks[0](preview)).toEqual({});
     expect(await guard.hooks[0]({ ...preview, agent_id: "child" })).toMatchObject({ hookSpecificOutput: { permissionDecision: "deny" } });
+    expect(await guard.hooks[0]({ ...preview, agent_id: "child", tool_input: { image: byPath, experience: { kind: "demo" } } })).toEqual({});
     // What agents put on the dashboard names no other thread.
     for (const [name, tool_input] of [["mark_ready", { pr: "#1", notReady: "x" }], ["share_outcome", { title: "x", text: "x", choices: ["Add export"] }], ["suggest_work", { project: "p", title: "x", why: "x", prompt: "x" }]] as const) {
       const tool_name = "mcp__nimis__" + name;

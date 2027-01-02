@@ -1,4 +1,4 @@
-import { isQuestion, marksReady, notesByPr } from "@shared/dashboard";
+import { isQuestion, marksReady, notesByPr, type QuestionImage } from "@shared/dashboard";
 import { openReviews, type ReviewTarget } from "@shared/dashboardReview";
 import { latestLink, mergeRevision } from "@shared/readyMerges";
 
@@ -16,9 +16,13 @@ export function linkedDashboard(b: Backend, threads: Thread[], hidden: boolean):
   const snapshot = b.getDashboard();
   // Only the viewer knows when their previous visit ended.
   const live = b.dashboardLive(false, 0);
+  // One copied from a hidden thread's files shows as unavailable, with this for its description.
+  const sharedImages = (threadId: string, images: QuestionImage[]) => images.map((image) =>
+    b.questionImages.withheld(threadId, image.file) ? { ...image, file: "not-shared", alt: "It isn't shared with linked computers." } : image);
   const filter = (items: DashboardItem[]) =>
     items.flatMap<DashboardItem>((i) => {
       if (!i.threadId || !visible.has(i.threadId) || (isQuestion(i) && i.threadId === i.leadId)) return [];
+      if (i.images) i = { ...i, images: sharedImages(i.threadId, i.images) };
       if (i.leadId && !visible.has(i.leadId)) i = { ...i, leadId: null };
       if (i.body.kind === "question" && i.body.decided) {
         const decided = i.body.decided;

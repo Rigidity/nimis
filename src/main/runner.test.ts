@@ -7,6 +7,7 @@ function recording() {
   const runner: AgentRunner = {
     send: (input) => void calls.push(`send ${input.text}`),
     interrupt: async () => void calls.push("interrupt"),
+    readFile: async (path, maxBytes) => `${path} ${maxBytes}`,
     setPermissionMode: async (mode) => { calls.push(`mode ${mode}`); return mode; },
     setEffort: async () => {},
     setModel: async () => {},
@@ -36,6 +37,7 @@ describe("deferredRunner", () => {
     deferred.send(input("one"), "u1");
     void deferred.setPermissionMode("plan");
     deferred.send(input("two"), "u2");
+    const file = deferred.readFile("/a.png", 9);
     await flush();
     expect(make).not.toHaveBeenCalled();
     expect(deferred.canSteer).toBe(false);
@@ -46,6 +48,7 @@ describe("deferredRunner", () => {
     expect(deferred.canSteer).toBe(true);
     expect(calls).toEqual(["send one", "mode plan", "send two"]);
     expect(await deferred.backgroundTask("t")).toBe(true);
+    expect(await file).toBe("/a.png 9");
     deferred.checkNotes!();
     expect(calls.at(-1)).toBe("check notes");
     await deferred.stop();

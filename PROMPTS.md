@@ -97,9 +97,8 @@ Claude and Codex receive shared instructions plus role and session context. Exam
 > \- Ask one plain question about what they'd notice, without code names, thread IDs or "as discussed".\
 > \- Say why it came up. Give two to four choices that really differ, each with what it means for them.\
 > \- Recommend one and say why. Name only the work that's held, and what carries on.\
-> \- For visual decisions, attach relevant screenshots or images directly in ask_user when available and safe to share on the dashboard. Use the question's image for shared context and each relevant option's image for its own preview.\
-> \- In alt text, describe what to notice in each image. Keep the question and choices clear without images. When updating or asking again with itemId, reattach any available previews you want to keep. Omitting them removes them.\
-> \- Even fresh tool results can have uncertain image numbers. Never guess or assume another capture fixes this. Use a verified alternative such as a relevant attachment from the message that started this turn. If requested images remain unavailable, report the blocker instead of asking or reasking without them.\
+> \- For visual decisions, attach relevant screenshots or images directly in ask_user, by file path, when available and safe to share on the dashboard. Use the question's image for shared context and each relevant option's image for its own preview.\
+> \- In alt text, describe what to notice in each image. Keep the question and choices clear without images. If a requested image remains unavailable, report the blocker instead of asking or reasking without it.\
 > Good: "Should guests still see a booking after they cancel it?" with "Keep it, marked Cancelled. Guests can look up old bookings. Their list gets longer."\
 > Bad: "Soft delete vs TTL for the booking entity?"
 
@@ -131,9 +130,8 @@ Claude and Codex receive shared instructions plus role and session context. Exam
 > \- Ask one plain question about what they'd notice, without code names, thread IDs or "as discussed".\
 > \- Say why it came up. Give two to four choices that really differ, each with what it means for them.\
 > \- Recommend one and say why. Name only the work that's held, and what carries on.\
-> \- For visual decisions, attach relevant screenshots or images directly in ask_user when available and safe to share on the dashboard. Use the question's image for shared context and each relevant option's image for its own preview.\
-> \- In alt text, describe what to notice in each image. Keep the question and choices clear without images. When updating or asking again with itemId, reattach any available previews you want to keep. Omitting them removes them.\
-> \- Even fresh tool results can have uncertain image numbers. Never guess or assume another capture fixes this. Use a verified alternative such as a relevant attachment from the message that started this turn. If requested images remain unavailable, report the blocker instead of asking or reasking without them.\
+> \- For visual decisions, attach relevant screenshots or images directly in ask_user, by file path, when available and safe to share on the dashboard. Use the question's image for shared context and each relevant option's image for its own preview.\
+> \- In alt text, describe what to notice in each image. Keep the question and choices clear without images. If a requested image remains unavailable, report the blocker instead of asking or reasking without it.\
 > Good: "Should guests still see a booking after they cancel it?" with "Keep it, marked Cancelled. Guests can look up old bookings. Their list gets longer."\
 > Bad: "Soft delete vs TTL for the booking entity?"
 
@@ -1131,6 +1129,20 @@ return `${why} Report the blocked work. After usage resets, check delivery and r
 if (!bypass && this.approvals.hasAssistantProposal()) throw new Error("Another assistant settings proposal is waiting for the user. Tell them they can approve or cancel it in Nimis on the computer running it or from a paired phone, then stop. Don't retry until they've decided.");
 ~~~~
 
+### Numbered dashboard images
+
+[`src/main/backend.ts`](src/main/backend.ts)
+
+~~~~ts
+const instead = "Pass the image's path instead. current_thread with images lists the ones this thread has. One it doesn't list has to be saved to a file first. If the path it lists is refused too, don't use the image and say why.";
+const images = this.previewImages(threadId);
+if (!images) throw new Error(`Image numbers need an active turn started by a message. ${instead}`);
+const files = images[source];
+if (!files) throw new Error(`Some images from this source are missing, so their numbers are uncertain. ${instead}`);
+const file = files[number - 1];
+if (!file) throw new Error(`No saved image at that position in this turn. ${files.length} available from ${source}. ${instead}`);
+~~~~
+
 ### Assignment origin
 
 [`src/main/backend.ts`](src/main/backend.ts)
@@ -1378,7 +1390,7 @@ permissionDecisionReason: unsupported ? "Unsupported field. Check the tool argum
   : invalidSchedule ? "Invalid schedule request. Check the destination inside input."
   : invalid ? "Provide one supported assistant settings change."
   : invalidSettings ? "Change only the settings change_settings lists. The usage stop and relaunch policy stay in Settings."
-  : "Only the main agent can request this action for the current turn.",
+  : `Only the main agent can request this action for the current turn.${helperImages(name)}`,
 ~~~~
 
 ### Claude side chat restriction
@@ -1422,7 +1434,7 @@ const text = decision.userReason ? `Denied ${name}: ${decision.userReason}` : de
 [`src/main/codex/runner.ts`](src/main/codex/runner.ts)
 
 ~~~~ts
-if (stale(p.arguments)) return failed("This tool needs the current thread and turn.");
+if (stale(p.arguments)) return failed(`This tool needs the current thread and turn.${helperImages(name)}`);
 ~~~~
 
 ### Codex side chat restriction
@@ -1453,6 +1465,14 @@ if (mode === "ask" && !asked && !before) {
 if (args.decidedForNow && mode !== "decide" && !asked && !before?.body.decided) {
   throw new Error("The user makes the choices in this thread. Ask without decidedForNow, or pass userRequested if they told you to decide.");
 }
+~~~~
+
+### Images that went with a choice
+
+[`src/main/dashboardAgents.ts`](src/main/dashboardAgents.ts)
+
+~~~~ts
+const warning = dropped.length ? `These images went with choices that aren't there now: ${dropped.map((i) => `"${i.option}" (${questionImages.path(before!.threadId, i) ?? "its file is gone"})`).join(", ")}. If you only renamed one and its image should have stayed, give it again by that path.` : null;
 ~~~~
 
 ### Repeated dashboard questions
@@ -1857,6 +1877,52 @@ const text = `From Nimis: ${route.ref} at ${after.head} — ${reasons.join(", ")
 ${memory.trim() ? `Standing instructions the user saved for this conversation (quoted):\n${quoted(memory)}\n` : ""}${recent ? `Recent conversation, oldest first:\n${recent}\nEnd of recent conversation.` : "No earlier messages."}`;
 ~~~~
 
+### Dashboard image arguments
+
+[`src/main/questionImages.ts`](src/main/questionImages.ts)
+
+~~~~ts
+export const dashboardImage = z.strictObject({
+  path: z.string().min(1).optional().describe(`A PNG, JPEG, GIF or WebP file on this computer, up to ${MAX_PREVIEW_IMAGE / 1024 ** 2} MB, by its absolute path. Works in any turn, without opening it first, if Nimis can confirm you may read it. If it can't, the error says what to do. Nimis keeps a copy. For an image from earlier in this thread without a file you know, current_thread with images lists paths.`),
+  source: z.enum(["attachment", "tool"]).optional().describe("Instead of path, with number. Only for the main agent, in a turn started by a message: images attached to that message, or returned by your completed tools since. In functions.exec, forward images with image(...) and finish that call first."),
+  number: z.number().int().positive().optional().describe("With source: which image, from 1 in conversation order. Use path if you aren't sure."),
+  alt: z.string().trim().min(1).max(DASHBOARD_LIMITS.alt).describe("Describe the relevant visual difference for someone who can't see it. Leave out secrets."),
+}).nullable().optional().describe("An image to show, given by path. Use only images safe for the dashboard. Keep the text understandable alone. On update, omit to keep the current one, or pass null to remove it.");
+~~~~
+
+### Dashboard image path errors
+
+[`src/main/questionImages.ts`](src/main/questionImages.ts)
+
+~~~~ts
+if (/^(?:https?|data|blob):/i.test(given)) throw new Error("Give a file on this computer. Download an image from the web first.");
+const paths = pathsFor(given, this.store.getThread(threadId)?.cwd);
+if (!paths.length) throw new Error("Give the file's absolute path.");
+const path = paths.find((p) => existsSync(p));
+if (!path) throw new Error("The file is missing or can't be read. If it was temporary, it may have been deleted. current_thread with images lists the ones this thread still has.");
+~~~~
+
+### Dashboard image the agent may not read
+
+[`src/main/questionImages.ts`](src/main/questionImages.ts)
+
+~~~~ts
+const otherwise = "open it with your own tools first, then give the path of the copy current_thread with images lists, or source with number. If it lists this same path, Nimis saved no copy, so only source with number can work, for the main agent in a turn started by a message. If that's refused too, don't use the image and say why.";
+const data = await this.backend.readAsAgent(threadId, path, MAX_PREVIEW_IMAGE + 1).catch(() => {
+  throw new Error(`Nimis couldn't check whether you may read this file, as your session gave no answer. Try the same call once more. If that fails too, ${otherwise}`);
+});
+if (data === null) throw new Error(`Nimis can't confirm that you may read this file. Your permission rules, mode, sandbox, hooks, plugins, agent or an administrator's settings may not allow it. If a rule forbids it, don't use it. Otherwise ${otherwise}`);
+~~~~
+
+### Images of a fork whose source is gone
+
+[`src/main/questionImages.ts`](src/main/questionImages.ts)
+
+~~~~ts
+const thread = this.store.getThread(threadId);
+const note = !!thread && this.backend.forkSourceMissing(thread) && { note: "The thread this one was forked from was deleted. Of its images, only files attached to its messages can be left." };
+~~~~
+
 ### Edited queue history
 
 [`src/main/rotation.ts`](src/main/rotation.ts)
@@ -1919,6 +1985,15 @@ export function omittedAssignments(entries: StoredEvent[]): string {
   });
   return [...lines, "Older history omitted. Earlier requests may be superseded. Recover missing corrections before acting on them. get_events gives incomplete excerpts and omits answers. Use current instructions or ask the coordinator for missing context."].join("\n");
 }
+~~~~
+
+### Images from a helper
+
+[`src/main/runner.ts`](src/main/runner.ts)
+
+~~~~ts
+/** Added when a helper's call, or a late one, is refused for giving images by number: what to do instead. */
+export const helperImages = (name: string) => (name === "ask_user" || name === "share_outcome" ? " Give images by path instead. current_thread with images lists the copies of ones you opened. If that path is refused too, don't use the image and say why." : "");
 ~~~~
 
 ### Changed follow-up binding
@@ -2052,16 +2127,19 @@ Answer all questions from a needs-input watch, on this or a paired desktop, usin
 
 Ask the user something on their dashboard without stopping, or with decidedForNow, record a choice you made for now. Returns at once, and their answer arrives as a message. Only for what they'd care about: decide names, code style and other details yourself. Hold only the work that depends on it. Unanswered is never a yes, and an answer can't approve a tool or permission request.
 
-- `image` — Show an existing image from this thread. Use only images safe for the dashboard. Keep the text understandable alone. On update, omit to remove.
-- `image.source` — Main agent only. Images attached to the message that started this turn, or images returned by your completed tools since then. With functions.exec, forward images with image(...) and finish the call before asking. Resumed or forked Codex sessions may omit image data and wrapped outputs. Use a starting attachment or a direct screenshot outside functions.exec.
-- `image.number` — Which image from that source, starting at 1 in conversation order.
-- `image.alt` — Describe the relevant visual difference for someone who can't see it. Leave out secrets.
+- `image` — An image to show, given by path. Use only images safe for the dashboard. Keep the text understandable alone. On update, omit to keep the current one, or pass null to remove it.
+- `image.anyOf.0.path` — A PNG, JPEG, GIF or WebP file on this computer, up to 8 MB, by its absolute path. Works in any turn, without opening it first, if Nimis can confirm you may read it. If it can't, the error says what to do. Nimis keeps a copy. For an image from earlier in this thread without a file you know, current_thread with images lists paths.
+- `image.anyOf.0.source` — Instead of path, with number. Only for the main agent, in a turn started by a message: images attached to that message, or returned by your completed tools since. In functions.exec, forward images with image(...) and finish that call first.
+- `image.anyOf.0.number` — With source: which image, from 1 in conversation order. Use path if you aren't sure.
+- `image.anyOf.0.alt` — Describe the relevant visual difference for someone who can't see it. Leave out secrets.
 - `question` — One plain question about what the user will notice, ending in "?". Like "Should guests still see a booking after they cancel it?"
-- `context` — Why it came up, for someone who hasn't seen this conversation. No jargon, ids or commit hashes.
-- `options.items.image` — Show an existing image from this thread. Use only images safe for the dashboard. Keep the text understandable alone. On update, omit to remove.
-- `options.items.image.source` — Main agent only. Images attached to the message that started this turn, or images returned by your completed tools since then. With functions.exec, forward images with image(...) and finish the call before asking. Resumed or forked Codex sessions may omit image data and wrapped outputs. Use a starting attachment or a direct screenshot outside functions.exec.
-- `options.items.image.number` — Which image from that source, starting at 1 in conversation order.
-- `options.items.image.alt` — Describe the relevant visual difference for someone who can't see it. Leave out secrets.
+- `context` — Why it came up, for someone who hasn't seen this conversation. No jargon, ids or commit hashes. The question's image shows below this text.
+- `options.items.renamedFrom` — With itemId: the label this choice had before, if this call changes it. Its image stays with it. Leave it out of later calls.
+- `options.items.image` — An image to show, given by path. Use only images safe for the dashboard. Keep the text understandable alone. On update, omit to keep the current one, or pass null to remove it.
+- `options.items.image.anyOf.0.path` — A PNG, JPEG, GIF or WebP file on this computer, up to 8 MB, by its absolute path. Works in any turn, without opening it first, if Nimis can confirm you may read it. If it can't, the error says what to do. Nimis keeps a copy. For an image from earlier in this thread without a file you know, current_thread with images lists paths.
+- `options.items.image.anyOf.0.source` — Instead of path, with number. Only for the main agent, in a turn started by a message: images attached to that message, or returned by your completed tools since. In functions.exec, forward images with image(...) and finish that call first.
+- `options.items.image.anyOf.0.number` — With source: which image, from 1 in conversation order. Use path if you aren't sure.
+- `options.items.image.anyOf.0.alt` — Describe the relevant visual difference for someone who can't see it. Leave out secrets.
 - `options.items.consequence` — What picking it means for the user, not how it's built.
 - `options` — The choices that really differ. Not "Other": the user can always write their own.
 - `recommended` — The label of the choice you recommend. With decidedForNow, the one you made.
@@ -2195,9 +2273,10 @@ Start a visible paid session for separate work and return its ID. Unless explici
 
 ### current_thread
 
-Current thread ID, project, status, branch, links, watches and wake settings. Pass roleProject to preview shared worker roles without overrides. Your replies show images written as `![alt](path)`, from any path on this computer, with `%20` for spaces.
+Current thread ID, project, status, branch, links, watches and wake settings. Pass roleProject to preview shared worker roles without overrides, or images to list earlier images of this thread for ask_user and share_outcome. Your replies show images written as `![alt](path)`, from any path on this computer, with `%20` for spaces.
 
 - `roleProject` — Destination project ID, name or @no-project.
+- `images` — List this many of this thread's latest images that still have a file, newest first, with their paths: attached to any of its messages, returned by tools or sub-agents, or put on the dashboard. Open one first if you aren't sure which it is. missing counts those it passed over without a usable file.
 
 ### delete_schedule
 
@@ -2569,20 +2648,21 @@ Archive finished work, on this or a paired desktop. Self-settlement waits for tu
 
 ### share_outcome
 
-Share a result only when the user can act on it here. Give concrete choices they can send back to you in one tap. Leave reports with no next step in chat. Nimis already lists merged PRs and a finished thread's final reply, so don't repeat those. The same title replaces yours.
+Share a result only when the user can act on it here. Give concrete choices they can send back to you in one tap. Leave reports with no next step in chat. Nimis already lists merged PRs and a finished thread's final reply, so don't repeat those. The same title replaces yours. Only its image stays unless you pass another or null, even after the user replied to it. Pass experience again to keep it in Things to try.
 
 - `experience` — Put a hands-on result in Things to try. Say how to try it in text. Omit for ordinary results.
 - `experience.kind` — What the user can try. Previewing the instructions starts nothing.
 - `experience.seconds` — Known clip length or timed exercise in seconds. Omit if uncertain. Never guess.
 - `experience.group` — Short shared name for related options in this project. Use the same name on each.
 - `experience.combined` — True only for a session covering multiple options in this group. Keep individual options available.
-- `image` — Show an existing image from this thread. Use only images safe for the dashboard. Keep the text understandable alone. On update, omit to remove.
-- `image.source` — Main agent only. Images attached to the message that started this turn, or images returned by your completed tools since then. With functions.exec, forward images with image(...) and finish the call before asking. Resumed or forked Codex sessions may omit image data and wrapped outputs. Use a starting attachment or a direct screenshot outside functions.exec.
-- `image.number` — Which image from that source, starting at 1 in conversation order.
-- `image.alt` — Describe the relevant visual difference for someone who can't see it. Leave out secrets.
+- `image` — An image to show, given by path. Use only images safe for the dashboard. Keep the text understandable alone. On update, omit to keep the current one, or pass null to remove it.
+- `image.anyOf.0.path` — A PNG, JPEG, GIF or WebP file on this computer, up to 8 MB, by its absolute path. Works in any turn, without opening it first, if Nimis can confirm you may read it. If it can't, the error says what to do. Nimis keeps a copy. For an image from earlier in this thread without a file you know, current_thread with images lists paths.
+- `image.anyOf.0.source` — Instead of path, with number. Only for the main agent, in a turn started by a message: images attached to that message, or returned by your completed tools since. In functions.exec, forward images with image(...) and finish that call first.
+- `image.anyOf.0.number` — With source: which image, from 1 in conversation order. Use path if you aren't sure.
+- `image.anyOf.0.alt` — Describe the relevant visual difference for someone who can't see it. Leave out secrets.
 - `choices` — One to four distinct next steps, like "Add CSV export" or "Compare Excel support". Each button sends exactly those words to this thread. Name the activity in each choice and use distinct messages across your experiences. No tool approvals.
 - `title` — What came of it, in one line, like "CSV is the best export format for us".
-- `text` — The result in Markdown, complete without this conversation: what was done or found, then what's left.
+- `text` — The result in Markdown, complete without this conversation: what was done or found, then what's left. Its image shows above this, or beside the title in Things to try.
 
 ### snapshot
 

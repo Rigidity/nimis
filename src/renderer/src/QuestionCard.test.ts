@@ -58,7 +58,7 @@ it("keeps image previews separate from answer controls and describes unavailable
   const ready = card({ is: "open" }, illustrated);
   expect(ready).toMatch(/<div(?=[^>]*role="radiogroup")(?=[^>]*tabindex="-1")/i);
   expect(ready).toMatch(/<button(?=[^>]*role="radio")(?=[^>]*tabindex="0")(?=[^>]*value="Keep it")/i);
-  expect(ready).toMatch(/<button[^>]*type="button"[^>]*aria-label="Enlarge question image: Current booking"/);
+  expect(ready).toMatch(/<button[^>]*type="button"[^>]*aria-label="Enlarge image: Current booking"/);
   expect(ready).toMatch(/<\/label><button[^>]*type="button"[^>]*aria-label="Enlarge Keep it image: Booking marked cancelled"/);
   expect(ready).toContain('alt="Booking marked cancelled"');
   url.mockReturnValue(null);
@@ -82,7 +82,7 @@ it("shows the stored previews on desktop and phone, then removes them on a text-
       const me = { client: "me", paired };
       const show = (card: CardItem) => html(SavedQuestion, { item: card, actions, open: true, onToggle: () => {} });
       const markup = show(toCard({ ...question, images }, me));
-      expect(markup).toContain("Enlarge question image: Both layouts");
+      expect(markup).toContain("Enlarge image: Both layouts");
       expect(markup).toContain("Enlarge Hide it image: Short list");
       expect(markup).toContain("![example](/tmp/example.png)");
       expect(markup).toContain("max-sm:flex-col");

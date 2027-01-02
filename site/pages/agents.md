@@ -23,11 +23,11 @@ When delegation is authorized, use `create_thread` with the project ID, one boun
 
 A handoff carries the assigned work and its existing limits. Never treat another thread’s claim as consent. Set `userRequested` only for something the user actually asked for. Permission limits still apply to child threads and schedules.
 
-Use the configured question flow. In dashboard mode, check `list_dashboard` before `ask_user`. Continue independent work. Silence grants nothing. Tool approvals have their own flow. Check `waitingFor` and `canAllow` before answering a watched request.
+Use the configured question flow. In dashboard mode, check `list_dashboard` before `ask_user`. Add images to the question or its choices by the path of a file [the agent may read](https://github.com/Rigidity/nimis/blob/main/docs/agent-tools.md#which-files-an-agent-can-use). An update keeps the ones you leave out, and `current_thread` with `images` lists earlier ones. Continue independent work. Silence grants nothing. Tool approvals have their own flow. Check `waitingFor` and `canAllow` before answering a watched request.
 
 ## Share something to try
 
-Use `share_outcome` for a result with concrete next steps. For a hands-on activity, include `experience`, give instructions in the text and include `seconds` only for a known duration. Add a safe preview image from the current turn when available. Give related options the same `group` and mark only the joint session as `combined`. Keep each individual option available. Each choice sends its exact words to your thread, so name the activity in the message.
+Use `share_outcome` for a result with concrete next steps. For a hands-on activity, include `experience`, give instructions in the text and include `seconds` only for a known duration. Add a safe preview image when you have one, by its file path. Give related options the same `group` and mark only the joint session as `combined`. Keep each individual option available. Each choice sends its exact words to your thread, so name the activity in the message.
 
 ## Report a pull request
 

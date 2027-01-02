@@ -9,7 +9,7 @@ import { openReviews } from "@shared/dashboardReview";
 import { latestLink } from "@shared/readyMerges";
 import { prIdentity } from "@shared/workDecision";
 import { hasCredential } from "@shared/credentialMarkers";
-import { dashboardImage } from "./dashboardAgents";
+import { dashboardImage } from "./questionImages";
 import type { Backend } from "./backend";
 import type { Store } from "./db";
 import { type FoundLink, type LinkContext, mustLinkTarget } from "./links";
@@ -55,7 +55,7 @@ const outcomeShape = {
   choices: z.array(text(DASHBOARD_LIMITS.title).regex(/^(?!\/)[^\p{Cc}\p{Cf}\p{Default_Ignorable_Code_Point}\u2800]+$/u)).min(1).max(4)
     .describe('One to four distinct next steps, like "Add CSV export" or "Compare Excel support". Each button sends exactly those words to this thread. Name the activity in each choice and use distinct messages across your experiences. No tool approvals.'),
   title: text(DASHBOARD_LIMITS.title).describe('What came of it, in one line, like "CSV is the best export format for us".'),
-  text: text(DASHBOARD_LIMITS.outcome).describe("The result in Markdown, complete without this conversation: what was done or found, then what's left."),
+  text: text(DASHBOARD_LIMITS.outcome).describe("The result in Markdown, complete without this conversation: what was done or found, then what's left. Its image shows above this, or beside the title in Things to try."),
 };
 
 type ReadyArgs = z.infer<z.ZodObject<typeof readyShape>>;
@@ -169,7 +169,10 @@ export class DashboardNotes {
     return item;
   }
 
-  shareOutcome(self: string, { title: rawTitle, text, choices, experience, image }: OutcomeArgs): DashboardItem {
+  async shareOutcome(self: string, { title: rawTitle, text, choices, experience, image }: OutcomeArgs, signal?: AbortSignal): Promise<DashboardItem> {
+    const { questionImages } = this.backend;
+    const picked = await questionImages.pick(self, [image]);
+    signal?.throwIfAborted();
     const caller = this.backend.activeCaller(self, "personal");
     const steps = choices.map(oneLine);
     if (new Set(steps.map(step => step.toLowerCase())).size !== steps.length) throw new Error("Give different next steps.");
@@ -182,14 +185,15 @@ export class DashboardNotes {
       throw new Error("Another experience in this thread offers the same message. Name this activity in each choice.");
     }
     if (experience?.combined && !experience.group) throw new Error("Name the group for a combined session.");
-    if (image && !experience) throw new Error("Only an experience takes a preview image.");
     if (hasCredential([experience?.group, image?.alt].join("\n"))) throw new Error("Leave passwords and keys out of the preview.");
     if (experience) body.experience = { ...experience, ...(experience.group && { group: oneLine(experience.group) }) };
     if (before?.body.saved) body.saved = true;
     if (before?.body.movedToTry) body.movedToTry = true;
-    const images = image && [{ file: this.backend.questionImage(self, image.source, image.number), alt: oneLine(image.alt), option: null }];
+    // One the user replied to or dismissed is closed. Sharing it again still keeps its image.
+    const last = before ?? named(dashboard.closed(self), "outcome").find(i => same(i.body.title, body.title));
+    const images = image ? [questionImages.chosen(picked, image, oneLine(image.alt), null)] : image === null || last?.closed?.reason === "withdrawn" ? undefined : last?.images;
     const stored = images ? { ...body, images } : body;
-    const item = this.backend.withQuestionImages(self, () => before ? dashboard.reword(before.id, stored, this.now())
+    const item = questionImages.save(self, picked, () => before ? dashboard.reword(before.id, stored, this.now())
       : dashboard.add({ body: stored, ...this.about(caller), leadId: caller.parentId }, this.now()));
     this.backend.dashboard.changed();
     return item;
@@ -253,9 +257,12 @@ export function dashboardNoteTools(define: DefineTool, mustProject: (backend: Ba
     share_outcome: define({
       description:
         "Share a result only when the user can act on it here. Give concrete choices they can send back to you in one tap. Leave reports with no next step in chat. " +
-        "Nimis already lists merged PRs and a finished thread's final reply, so don't repeat those. The same title replaces yours.",
+        "Nimis already lists merged PRs and a finished thread's final reply, so don't repeat those. The same title replaces yours. Only its image stays unless you pass another or null, even after the user replied to it. Pass experience again to keep it in Things to try.",
       shape: outcomeShape,
-      run: ({ backend, self }, args) => ({ itemId: backend.notes.shareOutcome(self, args).id }),
+      run: async ({ backend, self, call }, args) => {
+        const { id, threadId, images } = await backend.notes.shareOutcome(self, args, call.signal);
+        return { itemId: id, image: backend.questionImages.status(threadId, images?.[0]) };
+      },
     }),
     suggest_work: define({
       description:

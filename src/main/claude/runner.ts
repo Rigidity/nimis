@@ -22,13 +22,14 @@ import type { EffortLevel, PermissionMode, Thread } from "@shared/types";
 import type { ImageMediaType } from "../attachments";
 import { outputRead } from "../processOutput";
 import type { Transcript } from "../resume";
-import { type AgentInput, type AgentRunner, type AgentToolCall, type ApprovalDecision, type InterruptOptions, type RunnerHooks, type SessionThread, sessionServers, sessionPrompt, TURN_BOUND_TOOLS, needsCurrentTurn, type SafetyCheck, type ToolServer, type UserOnly } from "../runner";
+import { type AgentInput, type AgentRunner, type AgentToolCall, type ApprovalDecision, type InterruptOptions, type RunnerHooks, type SessionThread, sessionServers, sessionPrompt, TURN_BOUND_TOOLS, needsCurrentTurn, helperImages, type SafetyCheck, type ToolServer, type UserOnly } from "../runner";
 import { settingsProposal } from "../assistantPreferences";
 import { NIMIS_SERVER, strictActions, unsupportedActionField } from "../mcp";
 import { settingsChangeRequest } from "../settingsTool";
 import { accountEnv } from "../accounts";
 import { accountSettings, confirmClaudeAccount } from "./account";
 import { liveClaudeEvents } from "./events";
+import { hasHooksModule, readAsClaude, type SaidOfItself, wholeDisk } from "./fileAccess";
 import { homeSessions } from "./homeSessions";
 import { LOOKUP_AGENT, lookupAgent } from "../assistant";
 
@@ -268,6 +269,8 @@ export class ClaudeRunner implements AgentRunner {
   /** Set by a turn's end, when Claude Code says no background work or scheduled wakeup is left. */
   canClose = false;
   private exited: Promise<void>;
+  private readonly said: SaidOfItself = { mode: null, codedHooks: null, asAgent: null };
+  private wholeDisk: (cwd: string) => Query;
   /** The end of what Claude Code wrote to stderr, for the error if it exits with one. */
   private stderr: StderrTail = { tail: "" };
   /** The messages sent, by uuid: whether Claude Code has taken it, and how it was interrupted before that. */
@@ -296,6 +299,11 @@ export class ClaudeRunner implements AgentRunner {
       await ready;
       yield* queue;
     }
+    // Started by nimis rather than the SDK, in a process group of its own and recorded, so it and
+    // what it runs are stopped with nimis (see sessionProcesses.ts).
+    const spawn = (stderr: StderrTail) => (options: SpawnOptions) =>
+      spawnClaudeCode({ ...options, env: { ...options.env, ...hooks.env, ...accountEnv(account) } }, stderr, hooks.track);
+    this.wholeDisk = (cwd) => query({ prompt: silent(), options: wholeDisk({ cwd, settings: accountSettings(account), spawnClaudeCodeProcess: spawn({ tail: "" }) }) });
     const q = query({
       prompt: account ? confirmedOnly() : this.queue,
       options: {
@@ -330,6 +338,13 @@ export class ClaudeRunner implements AgentRunner {
               return {};
             }],
           }],
+          // Only hooks are told which agent the session itself runs as. Before each prompt is soon enough.
+          UserPromptSubmit: [{
+            hooks: [async input => {
+              if (!input.agent_id) this.said.asAgent = !!input.agent_type;
+              return {};
+            }],
+          }],
           PostToolUse: [addNote],
           PostToolUseFailure: [addNote],
           PreToolUse: [{
@@ -352,16 +367,14 @@ export class ClaudeRunner implements AgentRunner {
                     : invalidSchedule ? "Invalid schedule request. Check the destination inside input."
                     : invalid ? "Provide one supported assistant settings change."
                     : invalidSettings ? "Change only the settings change_settings lists. The usage stop and relaunch policy stay in Settings."
-                    : "Only the main agent can request this action for the current turn.",
+                    : `Only the main agent can request this action for the current turn.${helperImages(name)}`,
                   // @endprompt
                 },
               };
             }],
           }],
         },
-        // Started by nimis rather than the SDK, in a process group of its own and recorded, so it and
-        // what it runs are stopped with nimis (see sessionProcesses.ts).
-        spawnClaudeCodeProcess: (options) => spawnClaudeCode({ ...options, env: { ...options.env, ...hooks.env, ...accountEnv(account) } }, this.stderr, hooks.track),
+        spawnClaudeCodeProcess: spawn(this.stderr),
         canUseTool: (toolName, input, options) => {
           const { signal, decisionReason, toolUseID, agentID } = options;
           const safety = safetyCheckOf(options);
@@ -387,6 +400,8 @@ export class ClaudeRunner implements AgentRunner {
         for await (const message of q) {
           for (const event of claudeEvents(message)) hooks.onEvent(event);
           this.noteTaken(message);
+          if (message.type === "system" && "permissionMode" in message && message.permissionMode) this.said.mode = message.permissionMode;
+          if (message.type === "system" && message.subtype === "init") this.said.codedHooks ||= message.plugins.some(hasHooksModule);
         }
         const error = refused && (await withStderr(refused, this.stderr));
         hooks.onExit(this.stopped ? null : error);
@@ -445,7 +460,13 @@ export class ClaudeRunner implements AgentRunner {
 
   async setPermissionMode(mode: PermissionMode) {
     // The SDK also returns undefined for an unrecognized mode. Never infer success from it.
-    return (await this.q.setPermissionMode(mode))?.mode ?? null;
+    // Neither mode can be counted on until it answers.
+    this.said.mode = null;
+    return (this.said.mode = (await this.q.setPermissionMode(mode))?.mode ?? null);
+  }
+
+  async readFile(path: string, maxBytes: number): Promise<string | null> {
+    return readAsClaude(this.q, this.said, path, maxBytes, this.wholeDisk);
   }
 
   async setEffort(effort: EffortLevel): Promise<void> {
@@ -471,6 +492,11 @@ export class ClaudeRunner implements AgentRunner {
     this.q.close();
     return this.exited;
   }
+}
+
+/** A prompt that never comes, for a session that's only asked about itself. */
+async function* silent(): AsyncGenerator<never> {
+  await new Promise(() => {});
 }
 
 /** How much of Claude Code's stderr is kept for an exit error. */

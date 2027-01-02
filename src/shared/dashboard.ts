@@ -28,7 +28,7 @@ export const questionMode = (thread: Pick<Thread, "questionMode" | "startedByAge
 /** Longest texts, in characters. */
 export const DASHBOARD_LIMITS = {
   question: 160, context: 600, label: 60, consequence: 160, why: 200, held: 160, cost: 200,
-  reply: 600, title: 120, outcome: 4000, note: 500, prompt: 4000, answer: 4000,
+  reply: 600, alt: 600, title: 120, outcome: 4000, note: 500, prompt: 4000, answer: 4000,
 } as const;
 
 export interface DashboardOption {

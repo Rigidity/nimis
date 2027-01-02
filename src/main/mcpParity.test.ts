@@ -1589,7 +1589,23 @@ for (const path of ["server", "direct"] as const) {
     await invoke("suggest_work", { ...idea, project: "missing" }, /No project is/);
     const suggested = JSON.parse(await invoke("suggest_work", idea));
     const shared = JSON.parse(await invoke("share_outcome", { title: "Compared exports", text: "CSV.", choices: ["Add CSV export"] }));
-    expect(JSON.parse(await invoke("share_outcome", demo))).toEqual(shared);
+    expect(JSON.parse(await invoke("share_outcome", demo))).toEqual({ ...shared, image: "saved" });
+    // A file works for either, without opening it first.
+    writeFileSync(join(t.dir, "plan.png"), Buffer.from("iVBORw0KGgoBAgME", "base64"));
+    const byPath = { path: join(t.dir, "plan.png"), alt: "The plan" };
+    expect(JSON.parse(await invoke("ask_user", { ...asked, question: "Which plan?", userRequested: true, image: byPath })).images).toEqual(status);
+    // Only one its session says it may read.
+    const refused = vi.spyOn(backend, "readAsAgent").mockResolvedValue(null);
+    await invoke("ask_user", { ...asked, question: "Which plan?", userRequested: true, image: byPath }, /can't confirm that you may read/);
+    await invoke("share_outcome", { ...demo, image: byPath }, /can't confirm that you may read/);
+    expect(refused).toHaveBeenCalledWith(self, byPath.path, expect.any(Number));
+    refused.mockRestore();
+    const pictured = JSON.parse(await invoke("list_dashboard")).items.find((i: { question?: string }) => i.question === "Which plan?");
+    await invoke("close_item", { itemId: pictured.itemId, as: "withdrawn", note: "Not needed" });
+    await invoke("ask_user", { ...asked, question: "Which plan?", userRequested: true, image: { ...byPath, path: join(t.dir, "gone.png") } }, /missing or can't be read/);
+    // The screenshot and the plan, each once, though the dashboard has both.
+    const { images: earlier } = JSON.parse(await invoke("current_thread", { images: 5 }));
+    expect(earlier.map((i: { name: string }) => i.name).sort()).toEqual([demo.image.alt, "The plan"].sort());
     expect(t.store.dashboard.get(shared.itemId)).toMatchObject({ images: t.store.dashboard.get(askedId)?.images, body: { experience: demo.experience } });
     backend.dashboard.organizeOutcome(shared.itemId, 2, "save");
     expect(t.store.dashboard.get(shared.itemId)?.images).toEqual(t.store.dashboard.get(askedId)?.images);
@@ -1624,7 +1640,7 @@ for (const path of ["server", "direct"] as const) {
     expect(t.store.getQueued(foreign.messageId)?.text).toBe("foreign");
     await invoke("resume_queue", { threadId, revision: foreign.revision }, /paused queue/);
     // Neither role can replace what the user wrote on the dashboard.
-    const result = backend.notes.shareOutcome(threadId, { title: "Result", text: "Done.", choices: ["Add CSV"] });
+    const result = await backend.notes.shareOutcome(threadId, { title: "Result", text: "Done.", choices: ["Add CSV"] });
     expect(backend.dashboardReply(threadId, { target: { outcome: result.id, revision: result.revision }, text: "Dashboard reply" })).toBe("queued");
     const messageId = backend.getQueue(threadId).items.at(-1)!.id;
     const replyRevision = backend["queueRevisions"].get(threadId)!;

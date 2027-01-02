@@ -212,10 +212,11 @@ export function QuestionCard({ item, actions, who, onDone, store = drafts }: {
 
 function preview({ images, threadId }: CardItem, option: string | null) {
   const image = images?.find(i => i.option === option);
-  return image && <Preview key={`${threadId}/${image.file}`} image={image} threadId={threadId} />;
+  return image && <ImagePreview key={`${threadId}/${image.file}`} image={image} threadId={threadId} />;
 }
 
-function Preview({ image: { file, alt, option }, threadId }: { image: QuestionImage; threadId: string | null }) {
+/** An image on a dashboard item, which enlarges. With `shown`, it is elsewhere, so this only says if there's a problem with it. */
+export function ImagePreview({ image: { file, alt, option }, threadId, shown = false }: { image: QuestionImage; threadId: string | null; shown?: boolean }) {
   const url = useImageUrl({ kind: "file", threadId: threadId ?? "", name: file });
   const [broken, setBroken] = useState(false);
   const [actual, setActual] = useState(false);
@@ -225,11 +226,12 @@ function Preview({ image: { file, alt, option }, threadId }: { image: QuestionIm
   if (!threadId || url === null || broken) return (
     <span className={cn(size, "text-xs text-muted-foreground")}>Image unavailable. {alt}</span>
   );
+  if (shown) return null;
   if (!url) return <span role="status" className={cn(size, "h-14 rounded-md bg-muted")}><span className="sr-only">Loading image. {alt}</span></span>;
   return (
     <Dialog onOpenChange={open => { if (!open) setActual(false); }}>
       <DialogTrigger asChild>
-        <button type="button" aria-label={`Enlarge ${option ?? "question"} image: ${alt}`}
+        <button type="button" aria-label={`Enlarge ${option ? `${option} ` : ""}image: ${alt}`}
           className={cn(size, "relative min-h-11 min-w-11 cursor-zoom-in overflow-hidden rounded-md border bg-muted hover:border-ring focus-visible:ring-2 focus-visible:ring-ring")}>
           <img src={url} alt={alt} onError={() => setBroken(true)} className={cn("mx-auto object-contain max-sm:w-full max-sm:max-h-64", option ? "sm:max-h-20" : "sm:max-h-28")} />
           <ZoomIn aria-hidden className="absolute right-0.5 bottom-0.5 size-4 rounded-sm bg-background/90 p-0.5" />
@@ -238,7 +240,7 @@ function Preview({ image: { file, alt, option }, threadId }: { image: QuestionIm
       <DialogContent showCloseButton={false} aria-describedby={undefined}
         className={cn("max-h-[94dvh] w-[94vw] max-w-[94vw] grid-cols-1 gap-2 overflow-auto p-2", option ? "sm:max-w-md" : "sm:max-w-5xl")}>
         <div className="flex flex-wrap items-center justify-between gap-2 pl-2">
-          <DialogTitle className="text-sm wrap-anywhere">{option ?? "Question image"}</DialogTitle>
+          <DialogTitle className="text-sm wrap-anywhere">{option ?? "Image"}</DialogTitle>
           <div className="ml-auto flex gap-2">
             <Button type="button" variant="outline" size="sm" className="pointer-coarse:h-11"
               onClick={() => setActual(!actual)}>{actual ? "Fit" : "Actual size"}</Button>

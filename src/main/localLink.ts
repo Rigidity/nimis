@@ -142,7 +142,8 @@ export async function readThemeImage(path: string, places: Places): Promise<Buff
 }
 
 export const MAX_PREVIEW_IMAGE = 8 * 1024 * 1024;
-const NOT_IMAGE = "It isn't a PNG, JPEG, GIF or WebP image.";
+export const TOO_LARGE = `It's larger than ${MAX_PREVIEW_IMAGE / 1024 ** 2} MB.`;
+export const NOT_IMAGE = "It isn't a PNG, JPEG, GIF or WebP image.";
 
 // Automatic reads from a linked HTML document also obey the stricter file preview policy.
 async function imagePath(src: unknown, home: string | Places, cwd?: string) {
@@ -166,14 +167,19 @@ export async function previewLocalImage(src: unknown, home: string | Places, cwd
   return `data:${mediaType};base64,${data}`;
 }
 
-export async function readLocalImage(src: unknown, home: string | Places, cwd?: string) {
+export const readLocalImage = (src: unknown, home: string | Places, cwd?: string) => readImage(() => imagePath(src, home, cwd));
+
+/** The same for a real path (see realpath), rather than as Markdown writes it. */
+export const readImageFile = (real: string) => readImage(async () => ({ real, check: undefined }));
+
+async function readImage(locate: () => ReturnType<typeof imagePath>) {
   let problem = "The file is missing or can't be read. If it was temporary, it may have been deleted.";
   try {
-    const { real, check } = await imagePath(src, home, cwd);
+    const { real, check } = await locate();
     const bytes = await readPreview(real, ({ size }) => size, (info) => {
       check?.(info);
       if (info.isFile() && info.size <= MAX_PREVIEW_IMAGE) return;
-      problem = info.isFile() ? `It's larger than ${MAX_PREVIEW_IMAGE / 1024 ** 2} MB.` : NOT_IMAGE;
+      problem = info.isFile() ? TOO_LARGE : NOT_IMAGE;
       throw new Error(problem);
     });
     const type = sniffImageType(bytes);

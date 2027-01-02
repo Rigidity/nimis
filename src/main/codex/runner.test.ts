@@ -1398,16 +1398,19 @@ describe("CodexRunner", () => {
     const image = { source: "tool", number: 1, alt: "Ship" };
     for (const illustrated of [{ image }, { options: [{}, { image }] }]) {
       for (const patch of [{ threadId: "child" }, { turnId: "old" }])
-        expect(await call(illustrated, patch)).toMatchObject({ result: { success: false } });
+        expect(await call(illustrated, patch)).toMatchObject({ result: { success: false, contentItems: [{ text: expect.stringContaining("Give images by path instead.") }] } });
       expect(await call(illustrated)).toMatchObject({ result: { success: true } });
     }
     expect(await call({ options: [{}] }, { threadId: "child" })).toMatchObject({ result: { success: true } });
-    expect(action.run).toHaveBeenCalledTimes(3);
+    const byPath = { path: "/tmp/plan.png", alt: "Ship" };
+    expect(await call({ image: byPath, options: [{ image: byPath }] }, { threadId: "child" })).toMatchObject({ result: { success: true } });
+    expect(action.run).toHaveBeenCalledTimes(4);
     const demo = { image, experience: { kind: "demo" } };
     for (const patch of [{ threadId: "child" }, { turnId: "old" }])
       expect(await call(demo, { tool: "share_outcome", ...patch })).toMatchObject({ result: { success: false } });
     expect(await call(demo, { tool: "share_outcome" })).toMatchObject({ result: { success: true } });
     expect(share.run).toHaveBeenCalledOnce();
+    expect(await call({ ...demo, image: byPath }, { tool: "share_outcome", threadId: "child" })).toMatchObject({ result: { success: true } });
     await runner.stop();
   });
 
@@ -2505,21 +2508,21 @@ describe("a Codex thread in the backend", () => {
     server.handle("thread/backgroundTerminals/list", () => ({ data: [], nextCursor: null }));
     release();
     await tick();
-    expect(() => backend.questionImage(id, "attachment", 1)).toThrow(/active turn/);
+    expect(() => backend.numberedImage(id, "attachment", 1)).toThrow(/active turn/);
     server.handle("turn/start", () => ({ turn: { id: "retry" } }));
     server.notify("turn/completed", { threadId, turn: { id: "own", status: "completed" } });
     await waitFor(() => server.count("turn/start") === 2, "retried steer");
     // Requests are counted synchronously. Previews wait for the matching server response.
     await tick();
     server.notify("turn/started", { threadId, turn: { id: "retry" } });
-    expect(backend.toolImage(id, backend.questionImage(id, "attachment", 1))).toBe("data:image/png;base64," + data);
+    expect(backend.toolImage(id, backend.numberedImage(id, "attachment", 1).file)).toBe("data:image/png;base64," + data);
     screenshot("first");
-    expect(() => backend.questionImage(id, "tool", 1)).toThrow(/No saved image/);
+    expect(() => backend.numberedImage(id, "tool", 1)).toThrow(/No saved image/);
     screenshot("retry");
-    expect(backend.questionImage(id, "tool", 1)).toBe(backend.questionImage(id, "attachment", 1));
+    expect(backend.numberedImage(id, "tool", 1).file).toBe(backend.numberedImage(id, "attachment", 1).file);
     server.notify("turn/started", { threadId, turn: { id: "replacement" } });
     for (const source of ["attachment", "tool"] as const)
-      expect(() => backend.questionImage(id, source, 1)).toThrow(/active turn/);
+      expect(() => backend.numberedImage(id, source, 1)).toThrow(/active turn/);
     backend.shutdown();
   });
 

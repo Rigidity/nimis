@@ -110,10 +110,10 @@ describe("ask_user", () => {
     ] } });
     screenshot(png.data);
     feedSdk(t.backend, id, { type: "result", subtype: "success", is_error: false, user_message_uuid: send.mock.calls[0][1] });
-    expect(() => t.backend.questionImage(id, "tool", 1)).toThrow(/No saved image/);
+    expect(() => t.backend.numberedImage(id, "tool", 1)).toThrow(/No saved image/);
     screenshot(png.data + "BBBB");
-    expect(t.backend.toolImage(id, t.backend.questionImage(id, "tool", 1))).toBe("data:image/png;base64," + png.data + "BBBB");
-    expect(t.backend.toolImage(id, t.backend.questionImage(id, "attachment", 1))).toBe("data:image/png;base64," + png.data + "AAAA");
+    expect(t.backend.toolImage(id, t.backend.numberedImage(id, "tool", 1).file)).toBe("data:image/png;base64," + png.data + "BBBB");
+    expect(t.backend.toolImage(id, t.backend.numberedImage(id, "attachment", 1).file)).toBe("data:image/png;base64," + png.data + "AAAA");
     send.mockRestore();
   });
 
@@ -175,7 +175,7 @@ describe("ask_user", () => {
     const another = await t.call(id, "ask_user", { ...illustrated, options: swapped });
     expect(another.itemId).toEqual(expect.any(String));
     expect(another.itemId).not.toBe(itemId);
-    for (const bad of [{ path: "/tmp/x.png" }, { url: "https://example.org" }, { threadId: id }, { alt: " " },
+    for (const bad of [{ path: "/tmp/x.png" }, { source: undefined }, { url: "https://example.org" }, { threadId: id }, { alt: " " },
       { number: 0 }, { number: 2 }, { alt: "See ghp_abcdefghij0123456789" }]) {
       expect(await t.call(id, "ask_user", { ...illustrated, itemId, image: { ...image, ...bad } })).toHaveProperty("error");
     }
@@ -183,7 +183,8 @@ describe("ask_user", () => {
     release();
     await waitFor(() => t.statusOf(id) === "idle", "the turn to end");
     expect((await t.call(id, "ask_user", { ...illustrated, itemId })).error).toMatch(/active turn/);
-    expect(await t.call(id, "ask_user", { ...ask, itemId })).toMatchObject({ itemId, images: noImages });
+    const removed = { ...ask, image: null, options: ask.options.map(o => ({ ...o, image: null })) };
+    expect(await t.call(id, "ask_user", { ...removed, itemId })).toMatchObject({ itemId, images: noImages });
     expect((await t.call(id, "list_dashboard", {})).items.find((i: { itemId: string }) => i.itemId === itemId).images).toEqual(noImages);
     expect(t.item(itemId).images).toBeUndefined();
     expect(t.item(itemId).revision).toBe(2);
