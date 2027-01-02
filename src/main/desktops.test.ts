@@ -412,7 +412,10 @@ it("delivers an assignment on a later poll when the first try never reached the 
   expect(x.state().jobs[0].pending).toBeUndefined();
   expect(report.mock.calls.filter(([, text]) => text.includes("is blocked"))).toEqual([]);
 });
-it("tells the lead once for each reason an assignment is blocked, and never repeats one that may have been delivered", async () => {
+it.each([
+  ["the connection hung up", new Error("socket hang up")],
+  ["an open connection lost its route", new TypeError("fetch failed", { cause: Object.assign(new Error("read EHOSTUNREACH"), { code: "EHOSTUNREACH", syscall: "read" }) })],
+])("tells the lead once for each reason an assignment is blocked, and never repeats one that may have been delivered (%s)", async (_, lost) => {
   const { a, b, x, y } = await setup();
   const owner = await a.backend.createThread({ projectId: a.project.id, workspace: "local", prompt: "lead", permissionMode: "bypassPermissions" });
   const wire = x.transport;
@@ -420,7 +423,7 @@ it("tells the lead once for each reason an assignment is blocked, and never repe
   x.transport = async (...args) => {
     if (args[1] !== "work") return wire(...args);
     sent++;
-    throw new Error("socket hang up");
+    throw lost;
   };
   const report = vi.spyOn(a.backend, "desktopReport");
   x.submit(owner.id, { request: randomUUID(), action: "start", project: b.project.id, device: y.state().id, text: "one task", reason: "Only there" });
@@ -1929,11 +1932,19 @@ describe("news after a watcher stops a paired thread", () => {
     expect(t.news()).toBe(0);
   });
 
-  it.each([true, false])("reports the turn if the stop failed (certain it never got there: %s)", async (certain) => {
+  it.each([
+    ["refused", true, Object.assign(new Error("connect ECONNREFUSED"), { code: "ECONNREFUSED", syscall: "connect" })],
+    ["no route to connect", true, new TypeError("fetch failed", { cause: Object.assign(new Error("connect EHOSTUNREACH"), { code: "EHOSTUNREACH", syscall: "connect" }) })],
+    ["timed out", false, new Error("timed out")],
+    ["hung up", false, Object.assign(new Error("socket hang up"), { code: "ECONNRESET" })],
+    ["connection reset", false, Object.assign(new Error("read ECONNRESET"), { code: "ECONNRESET", syscall: "read" })],
+    ["route lost while reading", false, new TypeError("fetch failed", { cause: Object.assign(new Error("read EHOSTUNREACH"), { code: "EHOSTUNREACH", syscall: "read" }) })],
+    ["route lost while writing", false, Object.assign(new Error("write ENETUNREACH"), { code: "ENETUNREACH", syscall: "write" })],
+  ])("reports the turn if the stop failed (%s, certain it never got there: %s)", async (_, certain, failure) => {
     const t = await scene();
     const wire = t.x.transport;
     t.x.transport = async () => {
-      throw certain ? Object.assign(new Error("connect ECONNREFUSED"), { code: "ECONNREFUSED", syscall: "connect" }) : new Error("timed out");
+      throw failure;
     };
     const failed = await t.stop();
     expect(failed.error).toBe(true);
@@ -2620,6 +2631,7 @@ it("answers paired approvals only where the owning desktop takes them, never the
   // A route lost after the cycle check, before the answer leaves the caller.
   for (const failure of [
     Object.assign(new Error("No route"), { name: "BeforeDelivery" }),
+    Object.assign(new Error("No route"), { name: "BeforeDelivery", code: "EHOSTUNREACH", syscall: "read" }),
     new TypeError("No route", { cause: Object.assign(new Error(), { syscall: "connect", code: "EADDRNOTAVAIL" }) }),
     new TypeError("No route", { cause: Object.assign(new Error("Client network socket disconnected before secure TLS connection was established"), { code: "ECONNRESET" }) }),
     new TypeError("No route", { cause: Object.assign(new Error(), { code: "ECONNREFUSED" }) }),
@@ -2648,7 +2660,8 @@ it("answers paired approvals only where the owning desktop takes them, never the
       return transport(...args);
     }
     await transport(...args);
-    throw Object.assign(new Error("Connection reset."), { code: "ECONNRESET" });
+    // The route was lost on the open connection, after the answer got there.
+    throw new TypeError("fetch failed", { cause: Object.assign(new Error("read EHOSTUNREACH"), { code: "EHOSTUNREACH", syscall: "read" }) });
   };
   expect(await call("answer_approval", { threadId: worker.id, approvalId: plain.id, allow: true, userRequested: true }))
     .toMatchObject({ error: true, text: expect.stringMatching(/outcome is unknown/) });
