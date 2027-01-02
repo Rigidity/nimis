@@ -130,14 +130,13 @@ it("merges a change to one group with one made elsewhere to the other", async ()
 it.each([false, true])("guides visual decisions only in dashboard modes (assistant=%s)", (assistant) => {
   for (const step of ["dashboard", "decide"] as const) {
     const guidance = questionGuidance(step, assistant);
-    expect(guidance).toContain("attach relevant screenshots or images directly in ask_user when available and safe");
+    expect(guidance).toContain("attach relevant screenshots or images directly in ask_user, by file path, when available and safe");
     expect(guidance).toContain("question's image for shared context and each relevant option's image for its own preview");
     expect(guidance).toContain("In alt text, describe what to notice");
     expect(guidance).toContain("question and choices clear without images");
-    expect(guidance).toContain("updating or asking again with itemId, reattach");
-    expect(guidance).toContain("Even fresh tool results can have uncertain image numbers. Never guess");
-    expect(guidance).toContain("verified alternative such as a relevant attachment from the message that started this turn");
-    expect(guidance).toContain("If requested images remain unavailable, report the blocker instead of asking or reasking without them");
+    // An update keeps them, and a path needs no count.
+    expect(guidance).not.toMatch(/reattach|image numbers/);
+    expect(guidance).toContain("If a requested image remains unavailable, report the blocker instead of asking or reasking without it");
     expect(guidance).toContain("In Plan mode, use native questions instead.");
   }
   expect(questionGuidance("ask", assistant)).toBe("Use native questions for blocking input.");

@@ -189,7 +189,7 @@ export class DashboardNotes {
     if (before?.body.saved) body.saved = true;
     if (before?.body.movedToTry) body.movedToTry = true;
     // One the user replied to or dismissed is closed. Sharing it again still keeps its image.
-    const last = before ?? named(dashboard.closed(self), "outcome").find(i => i.threadId === self && i.closed!.reason !== "withdrawn" && same(i.body.title, body.title));
+    const last = before ?? named(dashboard.closed(self), "outcome").find(i => i.closed!.reason !== "withdrawn" && same(i.body.title, body.title));
     const images = image ? [questionImages.chosen(picked, image, oneLine(image.alt), null)] : image === null ? undefined : last?.images;
     const stored = images ? { ...body, images } : body;
     const item = questionImages.save(self, picked, () => before ? dashboard.reword(before.id, stored, this.now())
@@ -256,7 +256,7 @@ export function dashboardNoteTools(define: DefineTool, mustProject: (backend: Ba
     share_outcome: define({
       description:
         "Share a result only when the user can act on it here. Give concrete choices they can send back to you in one tap. Leave reports with no next step in chat. " +
-        "Nimis already lists merged PRs and a finished thread's final reply, so don't repeat those. The same title updates yours, and its image stays unless you pass another or null.",
+        "Nimis already lists merged PRs and a finished thread's final reply, so don't repeat those. The same title replaces yours. Only its image stays unless you pass another or null, even after the user replied to it. Pass experience again to keep it in Things to try.",
       shape: outcomeShape,
       run: async ({ backend, self }, args) => {
         const { id, threadId, images } = await backend.notes.shareOutcome(self, args);

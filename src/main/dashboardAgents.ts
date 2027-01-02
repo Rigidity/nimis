@@ -94,7 +94,7 @@ const normal = (text: string) => text.normalize("NFKC").replace(/[“”]/g, '"'
 const UUID = /\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b/i;
 const COMMIT = /\b(?=[0-9a-f]*[a-f])(?=[0-9a-f]*\d)[0-9a-f]{7,40}\b/;
 const ELSEWHERE = /\bas (?:we )?(?:discussed|mentioned|agreed|noted|said)\b|\bsee above\b|\bthe above\b|\bmentioned (?:above|earlier)\b|\bearlier in (?:this|our)\b/i;
-const IMAGE_ABOVE = /\b(?:image|picture|preview|screenshot)s? (?:shown )?above\b(?!\s+(?:\d|(?:the|an?|its|all|each|every)\b))/i;
+const IMAGE_ABOVE = /\b(?:image|picture|preview|screenshot)s? (?:shown above\b|above (?:is|are|shows?|has|have)\b)/i;
 const OTHER = /^(?:other|others|something else|none of (?:these|the above))\b/i;
 
 /** Checks what the schema can't, naming the field to fix, and builds the item's body. */
@@ -133,8 +133,7 @@ export function questionBody(args: AskArgs, instructed: boolean): { body: Questi
     } : null,
   };
   const elsewhere = Object.entries(texts).find(([, text]) => text && ELSEWHERE.test(text))?.[0];
-  const warning = elsewhere ? `${elsewhere} points at a conversation the user may not have open. Update the item (itemId) so that it makes sense alone.` : null;
-  return { body, warning };
+  return { body, warning: elsewhere ? `${elsewhere} points at a conversation the user may not have open. Update the item (itemId) so that it makes sense alone.` : null };
 }
 
 // @prompt Dashboard tool results

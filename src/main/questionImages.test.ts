@@ -9,6 +9,7 @@ import { holdNextTurn, makeBackend, makeProject, waitFor } from "../test/helpers
 import { setup as linkedPair } from "../test/pairedDesktops";
 import { feedSdk } from "../test/sdkEvents";
 import { createHandlers } from "./api";
+import { quotesDashboard } from "./dashboardText";
 import { UNKNOWN_OWNER } from "./fileOwners";
 import { ImageFiles } from "./images";
 import { MAX_PREVIEW_IMAGE } from "./localLink";
@@ -66,7 +67,7 @@ it("takes files by path in a turn a background task started, and keeps its own c
   expect(images).toEqual({ question: "saved", options: ["saved", "none"] });
   const says = async (context: string, extra = {}) => (await t.call("ask_user", { ...ask, itemId, context, ...extra })).warning;
   expect(await says("The image above is the one we have.")).toMatch(/image shows below/);
-  expect(await says("It puts the image above the title.")).toBeUndefined();
+  expect(await says("Put the preview above or below the text. Images above that size fail.")).toBeUndefined();
   const demo = await t.call("share_outcome", { ...result, image: { path: both, alt: "Both" } });
   expect(demo).toEqual({ itemId: expect.any(String), image: "saved" });
   rmSync(both);
@@ -356,6 +357,8 @@ it("shows linked computers a question's images, except one from a hidden thread'
   await call("ask_user", { ...ask, itemId, recommended: "Navy", options: [{ ...blue, label: "Navy", image: { path: copy, alt: "Plan" } }, green] });
   expect(await linked()).toEqual([images[0], withheld("Navy")]);
   const listed = (await call("current_thread", { images: 9 })).images.find((i: { name: string }) => i.name === "Plan").path;
+  // Such a listing is among what linked computers don't get while a thread is hidden.
+  expect(quotesDashboard(JSON.stringify(await call("current_thread", { images: 9 })))).toBe(true);
   const link = join(b.dir, "link.png");
   symlinkSync(secret, link);
   for (const [n, from, path] of [[1, id, listed], [2, await start(), copy], [3, id, link]] as const) {
@@ -375,7 +378,7 @@ it("shows linked computers a question's images, except one from a hidden thread'
   expect((await linked(own.itemId)).map((i) => i.alt)).toEqual(["Plan"]);
 });
 
-it("treats a worktree nobody has, or a note that can't be read, as a hidden thread's while there is one", async () => {
+it("treats an unknown owner, or a note that can't be read, as a hidden thread's while there is one", async () => {
   const { b } = await linkedPair();
   const { id } = await b.backend.createThread({ projectId: b.project.id, workspace: "local", prompt: "hello" });
   await waitFor(() => b.statusOf(id) === "idle", "idle");

@@ -35,7 +35,7 @@ Pins for local and linked threads stay on the computer or browser where you set 
 
 Press ⌘D on Mac or Ctrl+D on Linux for **Dashboard**. Open **Waiting for you** to answer local questions. For work started on a [linked computer](devices.md), check **Questions from** that computer. Expand permission requests and check the actual command, files and project. Deny anything unexpected. A reply can start another agent turn.
 
-Open a question to see its images. On phones, previews span the card below the question or choice. Select an image to enlarge it without choosing an answer. Images show on the computer running the thread, its paired phones and [linked computers that share their dashboard](devices.md). An image from a hidden thread’s files isn’t shown on linked computers, unless the agent asking had already opened it. A path typed into a question’s text stays plain text.
+Open a question to see its images. On phones, previews span the card below the question or choice. Select an image to enlarge it without choosing an answer. Images show on the computer running the thread, its paired phones and [linked computers that share their dashboard](devices.md). An image from a hidden thread’s files isn’t shown on linked computers, unless the thread asking already had a saved copy of its own. A path typed into a question’s text stays plain text.
 
 An agent can show any PNG, JPEG, GIF or WebP file up to 8 MB that Nimis can read, at any time, including after you resume or fork a session. Nimis keeps a copy with the thread, even when automatic gallery saving is off.
 

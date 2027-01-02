@@ -77,7 +77,7 @@ export class QuestionImages {
       if (source !== undefined || number !== undefined) throw new Error("Give path, or source with number, not both.");
       return this.read(threadId, path);
     }
-    if (!source || !number) throw new Error("Give the image's path, or source with number.");
+    if (!source || !number) throw new Error("Give the image's path, or source with number. current_thread with images lists paths, also of those on the dashboard. To keep one as it is, leave image out.");
     return this.backend.numberedImage(threadId, source, number);
   }
 
@@ -112,6 +112,7 @@ export class QuestionImages {
    */
   save(threadId: string, picked: PickedImages, change: () => DashboardItem): DashboardItem {
     const created: string[] = [];
+    const own: string[] = [];
     try {
       return this.store.dashboard.atomic(() => {
         const item = change();
@@ -122,9 +123,12 @@ export class QuestionImages {
           const existing = this.files?.path(threadId, file);
           if (!existing) created.push(file);
           // One the thread already had from elsewhere stays its own.
-          if (from && !(existing && !this.files!.origin(threadId, file).length)) this.files?.saveOrigin(threadId, file, from);
+          if (from?.length && !(existing && !this.files!.origin(threadId, file).length)) this.files?.saveOrigin(threadId, file, from);
+          if (from && !from.length) own.push(file);
           if (this.files?.save(threadId, data.mediaType, data.data) !== file) throw new Error("Could not save the dashboard image. Retry or omit it.");
         }
+        // Only once nothing can fail any more, as an earlier note isn't put back.
+        for (const file of own) this.files?.saveOrigin(threadId, file, []);
         return item;
       });
     } catch (error) {

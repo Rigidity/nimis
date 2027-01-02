@@ -1410,6 +1410,7 @@ describe("CodexRunner", () => {
       expect(await call(demo, { tool: "share_outcome", ...patch })).toMatchObject({ result: { success: false } });
     expect(await call(demo, { tool: "share_outcome" })).toMatchObject({ result: { success: true } });
     expect(share.run).toHaveBeenCalledOnce();
+    expect(await call({ ...demo, image: byPath }, { tool: "share_outcome", threadId: "child" })).toMatchObject({ result: { success: true } });
     await runner.stop();
   });
 

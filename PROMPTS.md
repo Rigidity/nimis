@@ -2635,7 +2635,7 @@ Archive finished work, on this or a paired desktop. Self-settlement waits for tu
 
 ### share_outcome
 
-Share a result only when the user can act on it here. Give concrete choices they can send back to you in one tap. Leave reports with no next step in chat. Nimis already lists merged PRs and a finished thread's final reply, so don't repeat those. The same title updates yours, and its image stays unless you pass another or null.
+Share a result only when the user can act on it here. Give concrete choices they can send back to you in one tap. Leave reports with no next step in chat. Nimis already lists merged PRs and a finished thread's final reply, so don't repeat those. The same title replaces yours. Only its image stays unless you pass another or null, even after the user replied to it. Pass experience again to keep it in Things to try.
 
 - `experience` — Put a hands-on result in Things to try. Say how to try it in text. Omit for ordinary results.
 - `experience.kind` — What the user can try. Previewing the instructions starts nothing.
