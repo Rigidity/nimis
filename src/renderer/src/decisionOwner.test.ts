@@ -86,3 +86,9 @@ it("routes proposal previews, edits and cancellation to the decision owner", asy
   await expect(under({ ...studio, disabled: true }).reviewAssistantSettings("a")).rejects.toThrow();
   expect(nimis.desktop).toHaveBeenCalledTimes(6);
 });
+
+it("explains how to review on an older owner without falling back locally", async () => {
+  nimis.desktop.mockRejectedValueOnce(new Error("Unsupported decision."));
+  await expect(under(studio).reviewAssistantSettings("a")).rejects.toThrow(/Update the linked computer/);
+  expect(nimis.desktop).toHaveBeenCalledTimes(1);
+});

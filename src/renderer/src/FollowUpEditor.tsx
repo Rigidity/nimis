@@ -26,6 +26,7 @@ export function FollowUpEditor({ preview, draft, setDraft, busy, save, cancel }:
   const recipient = route.delivery === "thread" ? watched : undefined;
   const { name, prompt, when } = draft ?? input;
   const next = nextRunOrError(when, useNow(when.kind !== "idle", 10_000));
+  const localZone = Intl.DateTimeFormat().resolvedOptions().timeZone;
   const repeating = when.kind === "cron";
   return <>
     <DialogHeader>
@@ -65,14 +66,15 @@ export function FollowUpEditor({ preview, draft, setDraft, busy, save, cancel }:
     <label className="text-sm">Prompt
       <Textarea className="min-h-24" maxLength={32000} value={prompt} disabled={busy} onChange={e => setDraft({ name, prompt: e.target.value, when })} />
     </label>
-    {when.kind === "cron" ? <label className="text-sm">Repeat · five-field cron or macro
+    {when.kind === "cron" ? <label className="text-sm">Repeat · five-field cron or macro · {preview.timeZone}
       <Input value={when.cron} maxLength={256} disabled={busy} onChange={e => setDraft({ name, prompt, when: { kind: "cron", cron: e.target.value } })} />
-    </label> : when.kind === "once" ? <label className="text-sm">Once · date and time
+    </label> : when.kind === "once" ? <label className="text-sm">Once · date and time · {localZone}
       <Input type="datetime-local" value={when.at ? toLocalInput(when.at) : ""} disabled={busy}
         onChange={e => setDraft({ name, prompt, when: { kind: "once", at: fromLocalInput(e.target.value) ?? 0 } })} />
     </label> : <p>First check one minute after creation. Check every minute and send once when ready.</p>}
     {when.kind !== "idle" && <p className="text-sm" aria-live="polite">{"error" in next ? next.error :
-      "Next check · " + new Date(next.at).toLocaleString() + " · " + preview.timeZone}</p>}
+      repeating && preview.timeZone !== localZone ? "Repeats in the owning computer’s time zone · " + preview.timeZone :
+      "Next check · " + new Date(next.at).toLocaleString() + " · " + localZone}</p>}
     <DialogFooter>
       <Button variant="outline" disabled={busy} onClick={cancel}>Cancel proposal</Button>
       <Button disabled={busy || !prompt.trim() || "error" in next} onClick={() => save(JSON.stringify({ name, prompt, when }))}>

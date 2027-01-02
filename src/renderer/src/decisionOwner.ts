@@ -1,5 +1,6 @@
 import { createContext, useContext } from "react";
 import type { NimisApi } from "@shared/types";
+import { errorText } from "./errors";
 import { linkedComputerName } from "./pairedApi";
 
 export function useDecisionComputer() {
@@ -36,7 +37,14 @@ export function useDecisionOwner(): Methods {
   const respond = async (method: keyof Methods, args: unknown[]) => {
     const { disabled, held, ...target } = owner;
     if (disabled || held) throw new Error("Paired decisions are disabled.");
-    return window.nimis.desktop({ op: "human", ...target, method, args });
+    try {
+      return await window.nimis.desktop({ op: "human", ...target, method, args });
+    } catch (error) {
+      if (errorText(error).endsWith("Unsupported decision.")) {
+        throw new Error("Update the linked computer or review this request on that computer.");
+      }
+      throw error;
+    }
   };
   return {
     reviewWorkerRole: async id => (await respond("reviewWorkerRole", [id])).roleReview!,
