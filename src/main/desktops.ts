@@ -996,19 +996,21 @@ export class Desktops {
     const prs = "stack" in target ? target.stack : "ref" in target ? [target] : [];
     const changed = "Review unavailable. Check the owning computers and refresh the dashboard.";
     requireThat(prs.length && prs[0].threadId === id && prs.length <= 50, changed);
-    const peers = [...this.peers.values()].filter((p) => p.online && p.directory?.control && p.directory.dashboard);
-    const preflight = peers.map((p) => p.directory!.grant);
+    const connected = [...this.peers.values()].filter((p) => p.online && p.directory?.control && p.directory.dashboard);
     const owners = prs.map((pr) => {
       if (!pr.threadId.startsWith("paired/")) {
         requireThat(pr.threadId !== "external" && !this.store.isLocalOnly(pr.threadId), changed);
         return undefined;
       }
-      const p = peers.find((p) => pr.threadId.startsWith("paired/" + this.trustId(p) + "/"));
+      const p = connected.find((p) => pr.threadId.startsWith("paired/" + this.trustId(p) + "/"));
       requireThat(p && pr.threadId.split("/").length === 3, changed);
       return p;
     });
     const received = Date.now();
     const ship = !input.written && dashboardAction(id, input).ship;
+    // A reply or stop does not depend on unrelated computers being reachable.
+    const peers = ship ? connected : connected.filter(p => owners.includes(p));
+    const preflight = peers.map(p => p.directory!.grant);
     await Promise.all(
       peers.map(async (p) => {
         if (p.refreshing) await p.refreshing;
@@ -1026,12 +1028,14 @@ export class Desktops {
     const validate = () => {
       if (owners.some(Boolean))
         for (const [i, owner] of owners.entries()) requireThat(owner || !this.backend.desktopView.hidden(prs[i].threadId), changed);
-      requireThat(
-        ![...this.peers.values()].some((p) => p.online && p.directory?.control && p.directory.dashboard && !peers.includes(p)),
-        changed,
-      );
-      const { homes } = this.readyHomes([...this.peers.values()].filter((p) => p.online));
-      if (ship) prs.forEach((pr, i) => requireThat(homes.get(pr.ref) === owners[i], changed));
+      if (ship) {
+        requireThat(
+          ![...this.peers.values()].some((p) => p.online && p.directory?.control && p.directory.dashboard && !peers.includes(p)),
+          changed,
+        );
+        const { homes } = this.readyHomes([...this.peers.values()].filter((p) => p.online));
+        prs.forEach((pr, i) => requireThat(homes.get(pr.ref) === owners[i], changed));
+      }
       const here = this.backend.pollThreads();
       const current = ship ? openReviews([...here, ...peers.flatMap(p => p.directory?.threads ?? [])]) : undefined;
       if (ship && [...this.peers.values()].some(p => prs.some(pr => p.missingStackBases?.includes(pr.ref))))

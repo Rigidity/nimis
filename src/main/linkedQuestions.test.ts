@@ -533,7 +533,7 @@ it("keeps both copies of a hidden coordinator's chat answer off the shared dashb
   expect(JSON.stringify(snapshot)).not.toContain(note);
 });
 
-it("organizes results and starts suggested work once on the linked owner", async () => {
+it.each([false, true])("organizes results and starts suggested work once on the linked owner (hidden threads: %s)", async hidden => {
   const { b, x, thread } = await work();
   createHandlers(b.backend, { openPath: async () => {}, launch: async () => {} } as never);
   const about = b.backend.dashboard.about(thread);
@@ -548,10 +548,16 @@ it("organizes results and starts suggested work once on the linked owner", async
   await send("organizeOutcome", [result.id, 1, "save"]);
   await x.poll();
   expect(x.state().directory!.dashboard!.snapshot.items.find(i => i.id === result.id)?.body).toMatchObject({ saved: true });
-  const started = await send("startDashboardItem", [idea.id, 1]);
-  expect(started.outcome).toMatchObject({ state: "done", value: { title: "Sort" } });
+  if (hidden) {
+    await b.backend.createThread({ projectId: b.project.id, workspace: "local", prompt: "Private", hideFromComputers: true });
+    await expect(send("startDashboardItem", [idea.id, 1])).rejects.toThrow(/Started.*hidden/);
+  } else {
+    const started = await send("startDashboardItem", [idea.id, 1]);
+    expect(started.outcome).toMatchObject({ state: "done", value: { title: "Sort" } });
+  }
   await expect(send("startDashboardItem", [idea.id, 1])).rejects.toThrow();
   await x.poll();
   expect(x.state().directory!.dashboard!.snapshot.closed.find(i => i.id === idea.id)?.closed?.reason).toBe("started");
   expect(b.backend.listThreads().filter(t => t.title === "Sort")).toHaveLength(1);
+  expect(x.state().directory!.threads.some(t => t.title === "Sort")).toBe(!hidden);
 });
