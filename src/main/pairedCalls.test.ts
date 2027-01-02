@@ -885,9 +885,9 @@ it.each(["desktop", "phone"])("reviews only visible pending proposals on their o
     name: "Check", prompt: "Review", when: { kind: "idle" },
   } });
   const watch = b.backend.pendingApprovals()[0].id;
-  await expect(decide("reviewAssistantSettings", watch)).rejects.toThrow();
+  await expect(decide("reviewAssistantSettings", watch)).rejects.toThrow(/owning computer.*cancel/);
   expect(b.backend.reviewAssistantSettings(watch)).toMatchObject({ action: "followUp" });
-  await expect(decide("approveAssistantSettings", watch, "{}")).rejects.toThrow(/pending/);
-  b.backend.cancelAssistantSettings(watch);
-  await follow;
+  await expect(decide("approveAssistantSettings", watch, "{}")).rejects.toThrow(/owning computer/);
+  await decide("cancelAssistantSettings", watch);
+  expect((await follow).isError).toBe(true);
 });

@@ -1713,12 +1713,13 @@ export class Desktops {
       case "reviewWorkerRole":
       case "approveWorkerRole": {
         const key = z.string().parse(id);
-        const proposal = b.remoteProposal(key, true);
+        const proposal = b.remoteProposal(key);
         requireThat(proposal && !view.hidden(proposal.threadId), "This proposal is no longer pending.");
         if (a.method === "cancelAssistantSettings") {
           b.cancelAssistantSettings(key);
           break;
         }
+        requireThat(!view.hidden(proposal.watchedThread), "Review this follow-up on the owning computer. You can cancel this proposal here.");
         requireThat(!proposal.browserProfile, "Review browser profile changes on the computer running Nimis. You can cancel this proposal here.");
         if (a.method === "reviewAssistantSettings") return { assistantReview: b.reviewAssistantSettings(key) };
         if (a.method === "approveAssistantSettings") {

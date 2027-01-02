@@ -69,10 +69,12 @@ Click a linked computer's thread to open it. It looks and works like a thread on
 
 **Both computers need a version of Nimis with this.** If the other one is older, its threads open on a simpler page that says so, and unsent text there is lost when you close Nimis. Update it to get the rest.
 
+You can review, edit, approve or cancel proposed assistant settings and worker roles from the linked dashboard. For a browser profile switch or a follow-up watching a thread hidden from this computer, you can cancel here and review on the owning computer.
+
 Some things still differ:
 
 - **On the other computer's screen:** **Open in…** says which computer it opens the folder on. A web page the thread has open is drawn there. Here you can see its address, go to another and close it. A development server's port opens there too, and a link to `localhost` in a reply doesn't open here.
-- **Only on the thread's own computer:** answering a form from one of Codex's MCP servers, the cards in a chat for [dashboard questions](dashboard.md#linked-computers), an assistant's memory and tracking, reviewing settings and worker roles an agent proposes, choosing what a thread does **When it has a question**, [importing a session](conversations.md#importing-a-claude-code-session), managing templates, clearing build output, and [hiding a thread](#hide-threads-from-other-computers).
+- **Only on the thread's own computer:** answering a form from one of Codex's MCP servers, the cards in a chat for [dashboard questions](dashboard.md#linked-computers), an assistant's memory and tracking, choosing what a thread does **When it has a question**, [importing a session](conversations.md#importing-a-claude-code-session), managing templates, clearing build output, and [hiding a thread](#hide-threads-from-other-computers).
 - **[Accounts](accounts.md):** which ones the other computer has isn't shown here. A new thread there goes to the account its Automatic picks, and a thread's usage limit is that of the account it's on. When that account is turned off or its sign-in needs checking, you see why once you send a message.
 - **After you reload Nimis,** it opens on the dashboard instead of the linked thread you had open.
 
