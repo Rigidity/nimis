@@ -5653,7 +5653,7 @@ export class Backend {
         throw new Error("This review moved to another computer. Check the dashboard again.");
       }
       const targets = "stack" in target ? target.stack : "ref" in target ? [target] : [];
-      if (targets.some(pr => requests.editedShips.has(pr.ref) || requests.edits[pr.ref] !== pr.afterEdit)) {
+      if (targets.some(pr => !(linked && pr.threadId === "external") && (requests.editedShips.has(pr.ref) || requests.edits[pr.ref] !== pr.afterEdit))) {
         throw new Error("The earlier Ship request was edited or removed. Review it again before sending.");
       }
       const current = requests.tracked.find(a => a.ship && a.reviews.some(pr => action.reviews.some(p => p.ref === pr.ref))
@@ -5683,12 +5683,7 @@ export class Backend {
     this.prInput(threadId, said, { direct: true });
     const others = "stack" in target ? new Set(target.stack.map((pr) => pr.threadId).filter((id) => id !== threadId && id!=="external")) : [];
     // Only the bottom thread gets the message, but a stop, or work that lifts one, is for all of them.
-    const pausing = scopedConflictPause(said);
-    for (const other of others) {
-      if (hold || (pausing && this.store.conflictOwners(pausing.pr, true).includes(other))) this.prInput(other, said, { direct: true });
-      else if (refusesFixes(said)) this.conflicts.keepStopped(other);
-      else if (givesWork(said)) this.conflicts.resumeStopped(other, Date.now());
-    }
+    this.stackInstructions(others, said);
     const id = choice
       ? this.deliverMessage(threadId, chosenStep(choice), { note: true, chosen: true, source: chosenSource(chosenStep(choice)), unsnooze: true })
       : this.deliverMessage(threadId, joinReply(quoted ? replyBlock(quoted, onPr) : "", text), { direct: true, fromUser: true, unsnooze: true, current: onPr });
@@ -5698,6 +5693,26 @@ export class Backend {
     if (stays) this.repliedFrom.set(threadId, { key, id, at: Date.now() });
     if ("outcome" in target) this.dashboard.dismiss(target.outcome);
     return state(id);
+  }
+
+  /** Apply conflict instructions on the workers' computer without sending additional messages. */
+  linkedStackInstructions(workers: import("@shared/dashboardReview").ReviewTarget[], instruction: string, received = Date.now()) {
+    const ids = new Set(workers.map((w) => w.threadId));
+    if (instruction === "keep") for (const id of ids) this.conflicts.keepStopped(id);
+    else if (instruction === "resume") for (const id of ids) this.conflicts.resumeStopped(id, received);
+    else if (holdsPrWork(instruction) || workers.some((w) => w.ref === scopedConflictPause(instruction)?.pr))
+      this.stackInstructions(ids, instruction);
+    else throw Error("Check the stack instruction.");
+  }
+
+  private stackInstructions(others: Iterable<string>, said: string) {
+    const hold = holdsPrWork(said);
+    const pausing = scopedConflictPause(said);
+    for (const other of others) {
+      if (hold || (pausing && this.store.conflictOwners(pausing.pr, true).includes(other))) this.prInput(other, said, { direct: true });
+      else if (refusesFixes(said)) this.conflicts.keepStopped(other);
+      else if (givesWork(said)) this.conflicts.resumeStopped(other, Date.now());
+    }
   }
 
   /** What a reply on the dashboard quotes. Throws if that changed since the user saw it. */

@@ -11,7 +11,7 @@ import type { DesktopRequest, DesktopResponse, DesktopState } from "@shared/desk
 import { type PAIRED_CALLS, PAIRED_CALLS_FEATURE, PAIRED_CHUNK_BYTES, pairedRule, type PairedCall, type PairedFetch } from "@shared/pairedCalls";
 import type { AttachmentInput, BackendEvent, NimisApi, QueuedMessagePatch, Thread } from "@shared/types";
 import { blobBase64 } from "./attachmentFiles";
-import { AlreadyShown, errorText, NoAnswer } from "./errors";
+import { AlreadyShown, errorText, NoAnswer, UNREACHABLE } from "./errors";
 import { pairedId, pairedPart, pairedRef, type PairedRef } from "./pairedId";
 import { PairedSession } from "./pairedSession";
 import { computerName } from "./sidebarLayout";
@@ -490,7 +490,7 @@ export function withPairedThreads(api: NimisApi): NimisApi {
         const prs="stack" in target ? target.stack : [target];
         const ship=dashboardAction(args[0] as string,args[1] as import("@shared/dashboardReview").ReplyInput).ship;
         if(prs.some(p=>pairedRef(p.threadId)) || (ship && peers.some(p=>p.online && p.directory?.control && p.directory.dashboard))) return api.desktop({op:"review",id:args[0] as string,input:args[1] as import("@shared/dashboardReview").ReplyInput}).then(r=>{
-          if(!r.sent) throw Error("Check the receiving thread before trying again.");
+          if(!r.sent) throw Error(UNREACHABLE);
           return r.sent;
         });
       }

@@ -738,3 +738,12 @@ it("routes dashboard cards, linked reports and a confirmed stack to their named 
   expect(here.desktop).toHaveBeenLastCalledWith({ op: "review", id: ID, input });
   expect(here.dashboardReply).not.toHaveBeenCalled();
 });
+
+it("doesn't tell a user that a linked review wasn't sent after losing its receipt",async()=>{
+  const target={threadId:ID,ref:"a/b#1",revision:"r"};
+  for(const text of ["Ship it","Check this please"]){
+    here.desktop.mockResolvedValueOnce({unconfirmed:true});
+    await expect(api.dashboardReply(ID,{target,text})).rejects.toThrow(/Couldn't reach Nimis/);
+  }
+  expect(here.dashboardReply).not.toHaveBeenCalled();
+});

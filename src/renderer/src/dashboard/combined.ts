@@ -60,7 +60,7 @@ export function combined(peers: readonly DesktopState[], local: DashboardSnapsho
     items: local.items.filter((i) => i.body.kind !== "ready" || !moved.has(prIdentity(i.pr!)!)),
     closed: [...local.closed],
     actions: [...(local.actions ?? [])],
-    edits: { ...local.edits },
+    edits: Object.fromEntries(Object.entries(local.edits ?? {}).filter(([ref]) => !full.some(p=>p.electedReviews?.includes(ref)))),
     dismissed: [...(local.dismissed ?? [])],
     stale: [...(local.stale ?? [])],
   };

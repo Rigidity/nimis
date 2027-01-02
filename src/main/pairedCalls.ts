@@ -57,7 +57,7 @@ const reply = z.strictObject({
 });
 
 export const ARGS = {
-  dashboardReply:z.tuple([reply]),
+  dashboardReply: z.tuple([z.union([reply, z.strictObject({workers: z.array(review).min(1).max(50), instruction: word, received:z.number().int().nonnegative()})])]),
   dashboardDescription:z.tuple([review]),
   latestReply:none,
   readyConflicts:none,
@@ -225,7 +225,13 @@ export class PairedCalls {
       return run(target);
     }
     if (call === "dashboardReply") {
-      const [input] = args as [import("@shared/dashboardReview").ReplyInput];
+      const [input] = args as [import("@shared/dashboardReview").ReplyInput | {workers:import("@shared/dashboardReview").ReviewTarget[];instruction:string;received:number}];
+      if ("workers" in input) {
+        if (input.workers[0].threadId !== id || input.workers.some(w=>w.threadId==="external")) throw Error(UNAVAILABLE);
+        validateReview(input.workers,view.threads(this.b.pollThreads()),board(),false);
+        this.b.linkedStackInstructions(input.workers,input.instruction, Math.min(Date.now(), input.received));
+        return;
+      }
       const { target } = input;
       if ("outcome" in target || "suggestion" in target) {
         const key = "outcome" in target ? target.outcome : target.suggestion;

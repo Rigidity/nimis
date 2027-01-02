@@ -1,3 +1,4 @@
+import { holdsPrWork, refusesFixes, scopedConflictPause, givesWork } from "./links";
 import { latestLink } from "@shared/readyMerges";
 import { openReviews, dashboardAction, type ReplyInput, type ReplySent } from "@shared/dashboardReview";
 import { linkedDashboard, validateReview } from "./linkedDashboard";
@@ -130,6 +131,7 @@ type Peer = Pair & {
   refreshing?: Promise<void>;
   /** When the current directory was requested, by Desktops.ticks. */
   directoryAt?: number;
+  directoryCheckedAt?: number;
   /** The owner's stamp for the current directory, so it can answer that it's unchanged. Older desktops give none. */
   directoryStamp?: string;
   timer?: NodeJS.Timeout;
@@ -644,13 +646,14 @@ export class Desktops {
     const requested = ++this.ticks;
     const current = p.directory;
     const have = current && p.directoryStamp;
-    const refresh: Promise<void> = this.send(p, "human", { op: "directory", device: p.device, have, ready: true }).then(({ directory, readyPrs, owners, confirmed, prompted, unchanged, stamp, inputs, schedules }) => {
+    const refresh: Promise<void> = this.send(p, "human", { op: "directory", device: p.device, have, ready: true }).then(({ directory, readyPrs, owners, confirmed, prompted, unchanged, stamp, inputs, schedules, checkedAt }) => {
       if (p.refreshing !== refresh) return;
       this.check(p);
       this.rememberSchedules(p, schedules);
       p.inputs = inputs;
       if (p.online && (p.peerSharing === "view" || p.peerSharing === "control")) {
         p.directoryAt = requested;
+        p.directoryCheckedAt = checkedAt;
         // Set only once it's all gone through. If saving fails halfway, the next request gets the whole list.
         p.directoryStamp = undefined;
         // Even an unchanged one is gone through again: what to alert about also depends on this Mac.
@@ -984,9 +987,7 @@ export class Desktops {
       requireThat(p && pr.threadId.split("/").length === 3, changed);
       return p;
     });
-    if (owners.some(Boolean))
-      for (const [i, owner] of owners.entries()) requireThat(owner || !this.backend.desktopView.hidden(prs[i].threadId), changed);
-
+    const received = Date.now();
     const ship = dashboardAction(id, input).ship;
     await Promise.all(
       peers.map(async (p) => {
@@ -994,28 +995,88 @@ export class Desktops {
         await this.refreshDirectory(p);
       }),
     );
+    // Compare stops on each owner’s clock, even if the delivery receipt is delayed.
+    const checked = peers.map((p) => p.directoryCheckedAt);
     const forOwner = (p?: Peer) =>
       prs.map((pr, i) =>
         owners[i] === p
           ? { ...pr, threadId: p ? pr.threadId.split("/")[2] : pr.threadId }
           : { ref: pr.ref, revision: pr.revision, threadId: "external" },
       );
-    requireThat(
-      ![...this.peers.values()].some((p) => p.online && p.directory?.control && p.directory.dashboard && !peers.includes(p)),
-      changed,
-    );
-    const { homes } = this.readyHomes([...this.peers.values()].filter((p) => p.online));
-    if (ship) prs.forEach((pr, i) => requireThat(homes.get(pr.ref) === owners[i], changed));
-    validateReview(forOwner(), this.backend.pollThreads(), this.backend.getDashboard(), ship);
-    peers.forEach((p, i) => {
-      const d = this.check(p).directory;
-      requireThat(p.online && d?.control && d.grant === preflight[i] && d.dashboard, changed);
-      validateReview(forOwner(p), d.threads, d.dashboard.snapshot, ship);
-    });
+    const validate = () => {
+      if (owners.some(Boolean))
+        for (const [i, owner] of owners.entries()) requireThat(owner || !this.backend.desktopView.hidden(prs[i].threadId), changed);
+      requireThat(
+        ![...this.peers.values()].some((p) => p.online && p.directory?.control && p.directory.dashboard && !peers.includes(p)),
+        changed,
+      );
+      const { homes } = this.readyHomes([...this.peers.values()].filter((p) => p.online));
+      if (ship) prs.forEach((pr, i) => requireThat(homes.get(pr.ref) === owners[i], changed));
+      validateReview(forOwner(), this.backend.pollThreads(), this.backend.getDashboard(), ship);
+      peers.forEach((p, i) => {
+        const d = this.check(p).directory;
+        requireThat(p.online && d?.control && d.grant === preflight[i] && d.dashboard, changed);
+        validateReview(forOwner(p), d.threads, d.dashboard.snapshot, ship);
+      });
+    };
+    validate();
     const p = owners[0];
+    // Only the bottom worker gets the user's message. Send other computers just
+    // the conflict instruction, scoped to their own validated stack members.
+    const pause = scopedConflictPause(input.text);
+    const instruction = pause
+      ? "Pause conflict resolution on " + pause.pr
+      : holdsPrWork(input.text)
+        ? refusesFixes(input.text)
+          ? "Do not push"
+          : "Stop"
+        : refusesFixes(input.text)
+          ? "keep"
+          : givesWork(input.text)
+            ? "resume"
+            : undefined;
+    const applyInstructions = async () => {
+      if (instruction)
+        for (const owner of new Set(owners)) {
+          if (owner === p) continue;
+          const workers = forOwner(owner).filter((w) => w.threadId !== "external" && (!pause || w.ref === pause.pr));
+          if (!workers.length) continue;
+          if (!owner) this.backend.linkedStackInstructions(workers, instruction, received);
+          else {
+            const result = await this.ui({
+              op: "thread",
+              trustId: this.trustId(owner),
+              device: owner.device,
+              grant: preflight[peers.indexOf(owner)],
+              request: {
+                kind: "call",
+                call: "dashboardReply",
+                operation: randomUUID(),
+                id: workers[0].threadId,
+                args: [{ workers, instruction, received: checked[peers.indexOf(owner)] }],
+              },
+            });
+            if (result.unconfirmed) throw Error("Check conflict settings on " + desktopName(owner) + " before retrying.");
+          }
+        }
+    };
+    if (instruction && instruction !== "resume") {
+      await applyInstructions();
+      validate();
+    }
     const scoped = forOwner(p);
     const message = { ...input, target: "stack" in target ? { stack: scoped } : scoped[0] };
-    if (!p) return { sent: this.backend.dashboardReply(id, message, owners.some(Boolean)) };
+    const delivered = async (sent: ReplySent): Promise<DesktopResponse> => {
+      if (instruction === "resume") {
+        try {
+          await applyInstructions();
+        } catch {
+          return { unconfirmed: true };
+        }
+      }
+      return { sent };
+    };
+    if (!p) return delivered(this.backend.dashboardReply(id, message, owners.some(Boolean)));
     const result = await this.ui({
       op: "thread",
       trustId: this.trustId(p),
@@ -1023,8 +1084,8 @@ export class Desktops {
       grant: p.directory!.grant,
       request: { kind: "call", call: "dashboardReply", operation: randomUUID(), id: scoped[0].threadId, args: [message] },
     });
-    if (result.outcome?.state !== "done") throw Error("Check the receiving thread before trying again.");
-    return { sent: result.outcome.value as ReplySent };
+    if (result.outcome?.state !== "done") return { unconfirmed: true };
+    return delivered(result.outcome.value as ReplySent);
   }
 
   async ui(a: DesktopAction): Promise<DesktopResponse> {
@@ -1088,6 +1149,7 @@ export class Desktops {
         if (request.kind === "call") requireThat(p.directory?.control, "View only on the owning computer.");
         const result = request.kind === "call" ? await this.pairedCall(p, { ...a, request }) : await this.send(p, "human", { ...a, request });
         if (result.unconfirmed) return result;
+        if (request.kind==="call" && request.call==="dashboardReply" && p.directory?.grant!==a.grant) return {unconfirmed:true};
         requireThat(p.directory?.grant === a.grant, "Access changed. Check the owning computer.");
         const thread: Thread | undefined = result.conversation?.thread;
         if (thread) {
@@ -1539,7 +1601,7 @@ export class Desktops {
               l.kind === "github-pr" && l.role === "implementing" && l.pr?.head &&
               this.store.getValue("readyReminder:" + prIdentity(l.ref) + ":" + l.pr.head) === t.id ? [l.id] : []));
             const stamp = readyPrs ? digest([directory, readyPrs, owners, confirmed, prompted]) : digest(directory);
-            return { ...(body.have === stamp ? { unchanged: true } : { directory, readyPrs, owners, confirmed, prompted }), stamp, ...(host.control && { schedules: this.scheduleOwners(p), inputs: { boot: this.boot, changes } }) };
+            return { ...(body.have === stamp ? { unchanged: true } : { directory, readyPrs, owners, confirmed, prompted }), stamp, ...(host.control && { checkedAt: Date.now(), schedules: this.scheduleOwners(p), inputs: { boot: this.boot, changes } }) };
           }
           const check = () => {
             this.check(p);

@@ -121,7 +121,7 @@ Look in **Stuck** for a paused queue, a failed or stopped request, or a Ship req
 
 **To take something back**, say so. About a pull request, it joins the current turn when it can. If what you said before still waits in the thread's queue, such as "Ship it", the agent gets it together with everything you've said in that thread since, and is told to go by the last. That includes a message you edit in the queue. The agent may already have acted, so if it can't wait, stop the turn in the thread.
 
-**To hold work, reply only "stop" or "do not push".** For stacks with linked PRs, tell each worker separately. On a local stack, Nimis then stops having any of its threads [resolve conflicts](github.md#automatic-base-conflict-resolution), though only the bottom one gets your message. After "stop", telling the stack to go ahead lifts that. After "do not push", resume each pull request yourself.
+**To hold work, reply only "stop" or "do not push".** With control on all computers in the stack, Nimis then stops having any of its threads [resolve conflicts](github.md#automatic-base-conflict-resolution), though only the bottom one gets your message. If delivery fails, check each worker before retrying. After "stop", telling the stack to go ahead lifts that. After "do not push", resume each pull request yourself.
 
 "Since you last looked" is shared by your computer and your phone. Looks less than half an hour apart count as one visit, so Done doesn't empty while you're using it.
 

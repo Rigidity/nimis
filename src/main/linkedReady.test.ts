@@ -728,3 +728,63 @@ it("checks newly added remote members before accepting an old local preview and 
   expect(a.backend.getDashboard().actions).toMatchObject([{threadId:base.id,ship:true,reviews:[{ref},{ref:second.ref}]}]);
   expect(b.backend.getDashboard().actions).toEqual([]);
 });
+
+it.each([true, false])(
+  "preserves split-stack holds and lets a fresh preview replace a withdrawn request (bottom here: %s)",
+  async (here) => {
+    const { a, b, x, y, hold } = await setup();
+    hold.a = false;
+    createHandlers(b.backend, { openPath: async () => {}, launch: async () => {} } as never);
+    const bottom = here ? a : b,
+      upper = here ? b : a;
+    const base = await worker(bottom, 12, null, "a".repeat(40)),
+      top = await worker(upper, 13, 12, "b".repeat(40));
+    await y.poll();
+    await x.poll();
+    const member = (home: typeof a, id: string) =>
+      reviewTarget(home === a ? id : "paired/" + x.state().trustId + "/" + id, home.backend.getThread(id)!.links[0]);
+    const first = member(bottom, base.id),
+      second = member(upper, top.id);
+    const send = (text: string, afterEdit?: string) =>
+      x.ui({ op: "review", id: first.threadId, input: { text, target: { stack: [{ ...first, afterEdit }, second] } } });
+    bottom.backend.sendUserMessage(base.id, "question");
+    await waitFor(() => bottom.statusOf(base.id) === "awaiting-approval", "worker waiting");
+    bottom.backend.pauseForUser(base.id);
+    expect((await send("Ship the stack")).sent).toBe("paused");
+    const [message] = bottom.backend.getQueue(base.id).items;
+    bottom.backend.removeQueuedMessage(message.id);
+    await x.poll();
+    await expect(send("Ship the stack")).rejects.toThrow();
+    const edits = here ? a.backend.getDashboard().edits : x.state().directory!.dashboard!.snapshot.edits;
+    expect((await send("Ship the stack", edits![ref])).sent).toBe("paused");
+    const paused = () => [bottom.thread(base.id), upper.thread(top.id)].map((t) => !!t!.links[0].conflictResolution?.paused);
+    await send("Pause conflict resolution on acme/app#13");
+    expect(paused()).toEqual([false, true]);
+    await send("Do not push");
+    expect(paused()).toEqual([true, true]);
+    expect(upper.backend.getQueue(top.id).items).toEqual([]);
+  },
+);
+
+it("does not forward an upper PR hidden while the bottom worker refreshes", async () => {
+  const { a, b, x, hold } = await setup();
+  hold.a = false;
+  const base = await worker(b, 12, null, "a".repeat(40)),
+    top = await worker(a, 13, 12, "b".repeat(40));
+  await x.poll();
+  const id = "paired/" + x.state().trustId + "/" + base.id;
+  const stack = [reviewTarget(id, b.thread(base.id)!.links[0]), reviewTarget(top.id, a.thread(top.id)!.links[0])];
+  const wire = x.transport;
+  let changed = false;
+  x.transport = async (...args) => {
+    const result = await wire(...args);
+    if (!changed) {
+      changed = true;
+      a.backend.setHideFromComputers(top.id, true);
+    }
+    return result;
+  };
+  await expect(x.ui({ op: "review", id, input: { target: { stack }, text: "Ship the stack" } })).rejects.toThrow(/unavailable/);
+  expect(changed).toBe(true);
+  expect(b.backend.getDashboard().actions).toEqual([]);
+});
