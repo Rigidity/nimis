@@ -2630,6 +2630,7 @@ it("answers paired approvals only where the owning desktop takes them, never the
   // A route lost after the cycle check, before the answer leaves the caller.
   for (const failure of [
     Object.assign(new Error("No route"), { name: "BeforeDelivery" }),
+    Object.assign(new Error("No route"), { name: "BeforeDelivery", code: "EHOSTUNREACH", syscall: "read" }),
     new TypeError("No route", { cause: Object.assign(new Error(), { syscall: "connect", code: "EADDRNOTAVAIL" }) }),
     new TypeError("No route", { cause: Object.assign(new Error("Client network socket disconnected before secure TLS connection was established"), { code: "ECONNRESET" }) }),
     new TypeError("No route", { cause: Object.assign(new Error(), { code: "ECONNREFUSED" }) }),
