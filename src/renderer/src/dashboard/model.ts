@@ -50,7 +50,7 @@ export type ReadyItem =
       holdsUp: number;
       /** The open PR this one is stacked on, which is ready too. */
       basedOn?: string;
-      snoozedAbove?: string;
+      incomplete?: string;
       missingAbove?: string;
       /** The agent's note that marked it ready. */
       note: ReadyNote;
@@ -179,7 +179,7 @@ export interface DashboardInput {
 
 interface OpenPr {
   missingAbove?: string;
-  snoozedAbove?: string;
+  incomplete?: string;
   key: string;
   thread: Thread;
   /** One coordinator handling this PR, even if a different worker supplies the row. */
@@ -357,9 +357,12 @@ export function dashboard({ offlineBases, connected, projects, threads, waiting,
   if (offlineBases?.size) for (const pr of listed) pr.missingAbove = offlineBases.get(pr.key);
   if (connected) {
     const visible = new Map(listed.map(p => [p.key, p]));
-    for (const p of all) {
-      const lower = p.below && visible.get(p.below);
-      if (lower && p.thread.snoozedUntil !== null) lower.snoozedAbove = p.link.ref;
+    for (const [ref, links] of openReviews(threads)) {
+      if (visible.has(ref)) continue;
+      const below = latestLink(links).pr?.below;
+      const lower = below && visible.get(ref.replace(/\d+$/, String(below)));
+      if (lower) lower.incomplete = all.some(p => p.key === ref && p.thread.snoozedUntil !== null)
+        ? `Wake ${ref} to ship the stack` : `Check the missing review for ${ref}`;
     }
   }
   const progress: ProgressItem[] = [];
@@ -614,7 +617,7 @@ function reviewGroups(local: readonly OpenPr[], linked: readonly LinkedPr[], edi
   type Member = ReviewPr | LinkedPr;
   const prs: Member[] = [...local.map((p): ReviewPr => ({
     kind: "pr", id: "pr:" + p.key, thread: p.thread, link: p.link, since: p.link.createdAt,
-    holdsUp: 0, afterEdit: edits?.[p.key], basedOn: p.below, snoozedAbove: p.snoozedAbove, missingAbove: p.missingAbove, note: p.note, blocker: reasons(p.blocker, p.note?.body.notReady && `not ready: ${p.note.body.notReady}`), stuck: p.stuck, needsWork: p.needsWork, ...(p.blocker && p.doing && { doing: p.doing }),
+    holdsUp: 0, afterEdit: edits?.[p.key], basedOn: p.below, incomplete: p.incomplete, missingAbove: p.missingAbove, note: p.note, blocker: reasons(p.blocker, p.note?.body.notReady && `not ready: ${p.note.body.notReady}`), stuck: p.stuck, needsWork: p.needsWork, ...(p.blocker && p.doing && { doing: p.doing }),
   })), ...linked];
   const ids = new Set(prs.map(p => p.id));
   const groups = new Map<string, Member[]>();

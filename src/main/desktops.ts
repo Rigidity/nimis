@@ -980,6 +980,16 @@ export class Desktops {
     if (outcome.state === "unknown") throw new Error("The other computer didn't get this. Try again.");
     return { outcome };
   }
+  /** The phone's directory can lag behind this host, especially across a reconnect. */
+  dashboardReply(id: string, input: ReplyInput) {
+    if (dashboardAction(id, input).ship && [...this.peers.values()].some(p => p.online && p.directory?.control && p.directory.dashboard))
+      return this.review(id, input).then(result => {
+        if (!result.sent) throw Error("Check the receiving thread before trying again.");
+        return result.sent;
+      });
+    return this.backend.dashboardReply(id, input);
+  }
+
   private async review(id: string, input: ReplyInput): Promise<DesktopResponse> {
     const { target } = input;
     const prs = "stack" in target ? target.stack : "ref" in target ? [target] : [];

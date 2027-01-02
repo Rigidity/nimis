@@ -32,6 +32,8 @@ export function linkedDashboard(b: Backend, threads: Thread[], hidden: boolean):
           },
         };
       }
+      // The withdrawal reason may be written by a coordinator who is now hidden.
+      if (hidden && i.closed?.note) i = { ...i, closed: { ...i.closed, note: null } };
       if (view.mentions(i)) return [];
       if (i.body.kind === "ready" && hidden) {
         const { kind, reviewedHead, noCi, notReady } = i.body;

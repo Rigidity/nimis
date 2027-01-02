@@ -393,6 +393,12 @@ it("gives adjacent full-control and local reviews their own native Ship, with no
     expect(render().match(/>Ship</g)).toHaveLength(1);
     owner.pop();
   }
+  here.push({ ...worker(3, 2), id: "dismissed" });
+  Object.assign(local, { dismissed: ["acme/web#3"] });
+  expect(render()).toContain("Check the missing review for acme/web#3");
+  expect(render().match(/>Ship</g)).toHaveLength(1);
+  here.pop();
+  Object.assign(local, { dismissed: [] });
   peer.directory!.threads[0].links.push({ ...worker(3, 2).links[0], state: "draft" });
   expect(render().match(/>Ship</g)).toHaveLength(1);
   peer.online = false;

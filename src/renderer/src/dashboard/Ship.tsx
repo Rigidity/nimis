@@ -22,8 +22,8 @@ export function shipAction(prs: ReviewPr[], questions: readonly QuestionItem[], 
   // A snoozed thread still counts for readiness but is missing from the quote.
   const offline = prs.find(p => p.missingAbove)?.missingAbove;
   if (offline) return <span className="mr-2 text-xs text-warning">Reconnect {offline} to check the stack</span>;
-  const missing = prs.find(p => p.snoozedAbove)?.snoozedAbove;
-  if (missing) return <span className="mr-2 text-xs text-warning">Wake {missing} to ship the stack</span>;
+  const missing = prs.find(p => p.incomplete)?.incomplete;
+  if (missing) return <span className="mr-2 text-xs text-warning">{missing}</span>;
   if (prs[0].basedOn) return <span className="mr-2 text-xs text-warning @max-md/ready:max-w-16">Lower PR missing</span>;
   if (questionOpen(prs, questions))
     return <span className="mr-2 text-xs text-warning @max-md/ready:max-w-16">Question open</span>;

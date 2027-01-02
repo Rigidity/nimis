@@ -132,6 +132,11 @@ it("uses the visible stack and keeps dashboard prose private while any thread is
   await x.poll();
   expect(x.state().readyPrs).toHaveLength(1);
   expect(x.state().readyPrs![0].note).toBeUndefined();
+  b.store.dashboard.close(bottom.item.id, "withdrawn", Date.now(), "private coordinator detail");
+  await x.poll();
+  const projected = x.state().directory!.dashboard!.snapshot.closed.find(i => i.id === bottom.item.id);
+  expect(projected?.closed).toMatchObject({ reason: "withdrawn", note: null });
+  expect(JSON.stringify(x.state())).not.toContain("private coordinator detail");
   b.backend.setHideFromComputers(bottom.id, true);
   b.backend.setHideFromComputers(top.id, false);
   await x.poll();
@@ -815,6 +820,10 @@ it("keeps the lower Ship incomplete across disconnect until the upper worker ref
   x.transport = wire;
   await x.poll();
   expect(x.state().missingStackBases).toBeUndefined();
+  // A stale phone may still assume it can use the local-only route.
+  const stale = await call(phone, "dashboardReply", [base.id, input], cookie);
+  expect(stale.ok).toBe(false);
+  expect(await stale.text()).toContain("changed");
   await expect(x.ui({ op: "review", id: base.id, input })).rejects.toThrow(/changed/);
   expect(a.backend.getDashboard().actions).toEqual([]);
 });
@@ -837,4 +846,27 @@ it("rechecks newer failing checks held by a duplicate implementer after preview"
   await expect(x.ui({ op: "review", id, input: { target, text: "Ship it" } })).rejects.toThrow(/changed/);
   expect(a.backend.getDashboard().actions).toEqual([]);
   expect(b.backend.getDashboard().actions).toEqual([]);
+});
+
+it("checks the upper revision on a relayed phone request and sends once to the linked bottom", async () => {
+  const { a, b, x, y, hold } = await setup();
+  hold.a = false;
+  createHandlers(b.backend, { openPath: async () => {}, launch: async () => {} } as never);
+  const first = await worker(b, 12, null, "a".repeat(40));
+  const top = await worker(a, 13, 12, "b".repeat(40));
+  await y.poll();
+  await x.poll();
+  const { phone, cookie } = await dashboardPhone(a);
+  const id = "paired/" + x.state().trustId + "/" + first.id;
+  const base = reviewTarget(id, b.thread(first.id)!.links[0]);
+  const upper = reviewTarget(top.id, a.thread(top.id)!.links[0]);
+  const send = (revision: string) => call(phone, "desktop", [{ op: "review", id, input: {
+    target: { stack: [base, { ...upper, revision }] }, text: "Ship the stack",
+  } }], cookie);
+  expect((await send(upper.revision.replace("b".repeat(40), "c".repeat(40)))).ok).toBe(false);
+  expect(b.backend.getDashboard().actions).toEqual([]);
+  expect((await send(upper.revision)).ok).toBe(true);
+  expect((await send(upper.revision)).ok).toBe(false);
+  expect(b.backend.getDashboard().actions).toMatchObject([{ threadId: first.id, ship: true }]);
+  expect(a.backend.getDashboard().actions).toEqual([]);
 });

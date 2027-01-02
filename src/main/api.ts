@@ -204,7 +204,7 @@ export function createHandlers(backend: Backend, host: HostServices): Handlers {
     organizeOutcome: (id, revision, action) => backend.dashboard.organizeOutcome(id, revision, action),
     reopenDashboardItem: (id) => backend.dashboard.reopen(id),
     startDashboardItem: (id, revision) => backend.dashboard.start(id, revision),
-    dashboardReply: (threadId, input) => backend.dashboardReply(threadId, input),
+    dashboardReply: (threadId, input) => backend.desktops.dashboardReply(threadId, input),
     setQuestionMode: (...args) => backend.dashboard.setMode(...args),
     getAssistantPresetUpdate: id => backend.getAssistantPresetUpdate(id),
     keepAssistantInstructions: (id, version) => backend.keepAssistantInstructions(id, version),
