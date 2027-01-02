@@ -19,7 +19,7 @@ import { QUESTION_TOOL } from "@shared/questions";
 import { git } from "../git";
 import { NIMIS_NOTE } from "../prActivity";
 import type { Transcript } from "../resume";
-import { type AgentEvent, type AgentInput, type AgentRunner, type AgentToolResult, type ApprovalDecision, type InterruptOptions, type RunnerHooks, type SessionThread, sessionServers, type ToolServer, sessionPrompt, needsCurrentTurn } from "../runner";
+import { type AgentEvent, type AgentInput, type AgentRunner, type AgentToolResult, type ApprovalDecision, type InterruptOptions, type RunnerHooks, type SessionThread, sessionServers, type ToolServer, sessionPrompt, needsCurrentTurn, helperImages } from "../runner";
 import { type AccountLogin, accountEnv } from "../accounts";
 import { confirmCodexAccount } from "./account";
 import { CodexEvents, codexItemKey, codexInput, codexText, isObj, type Json, mcpName, initialLimitReport, shellCommand, toolBlock } from "./events";
@@ -992,7 +992,7 @@ export class CodexRunner implements AgentRunner {
     const stale = (args: unknown) => turnBound(args)
       && (!this.liveTurn || p.threadId !== this.threadId || p.turnId !== this.turnId);
     // @prompt Codex stale tool request
-    if (stale(p.arguments)) return failed("This tool needs the current thread and turn.");
+    if (stale(p.arguments)) return failed(`This tool needs the current thread and turn.${helperImages(name)}`);
     // @endprompt
     const schedule = server.name === "nimis" ? scheduleRequestSchema(name) : undefined;
     const schema = schedule ?? (server.name === "nimis" && (strictAction(name) || name === "propose_assistant_settings" || name === "change_settings") ? z.strictObject(tool.shape) : z.object(tool.shape));

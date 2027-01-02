@@ -380,7 +380,7 @@ describe("ClaudeRunner", () => {
     expect(matcher.test("mcp__nimis__ask_user")).toBe(true);
     const image = { source: "attachment", number: 1, alt: "Ship" };
     for (const illustrated of [{ image }, { options: [{}, { image }] }]) {
-      expect(await ask(illustrated, "child")).toMatchObject({ hookSpecificOutput: { permissionDecision: "deny" } });
+      expect(await ask(illustrated, "child")).toMatchObject({ hookSpecificOutput: { permissionDecision: "deny", permissionDecisionReason: expect.stringContaining("Give images by path instead.") } });
       expect(await ask(illustrated)).toEqual({});
     }
     expect(await ask({ options: [{}] }, "child")).toEqual({});

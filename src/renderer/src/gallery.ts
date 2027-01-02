@@ -1,7 +1,7 @@
 import type { Nodes } from "hast";
 import { replyHeadline } from "@shared/headline";
 import type { CardItem } from "./cardAnswer";
-import { canPreviewLocalImage, localImageSource, viewedImageSource, VIEWED_IMAGE } from "@shared/localLink";
+import { canPreviewLocalImage, localImageSource, viewedImageSource, isViewedImage, VIEWED_IMAGE } from "@shared/localLink";
 import { isAgentTool, toolLabel } from "@shared/tools";
 import type { ToolImage } from "@shared/types";
 import { parseChatBlocks, parseChatBlock } from "./lib/markdownPlugins";
@@ -47,7 +47,7 @@ function toolImages(tool: ToolItem): Picture[] {
   if (!result) return [];
   if (result.images.length) return result.images.map(image => ({ image, title }));
   // Only a completed image view, never an arbitrary Read, a denial, or a filename in output.
-  const src = !tool.denied && !result.isError && (result.text === VIEWED_IMAGE || result.text === VIEWED_IMAGE + "\n[image]") && viewedImageSource(path);
+  const src = !tool.denied && !result.isError && isViewedImage(result.text) && viewedImageSource(path);
   return src ? [{ image: { kind: "local", path: src }, title }] : [];
 }
 

@@ -97,9 +97,8 @@ Claude and Codex receive shared instructions plus role and session context. Exam
 > \- Ask one plain question about what they'd notice, without code names, thread IDs or "as discussed".\
 > \- Say why it came up. Give two to four choices that really differ, each with what it means for them.\
 > \- Recommend one and say why. Name only the work that's held, and what carries on.\
-> \- For visual decisions, attach relevant screenshots or images directly in ask_user when available and safe to share on the dashboard. Give each by its file path, from any turn. current_thread with images lists the paths of earlier ones. Use the question's image for shared context and each relevant option's image for its own preview.\
-> \- In alt text, describe what to notice in each image. Keep the question and choices clear without images. An update with itemId keeps the images you leave out. Give another to replace one, or null to remove it. When you change a choice's label, pass renamedFrom so its image stays.\
-> \- Only use image numbers (source and number) if you're sure of them. Otherwise pass the path. If a requested image remains unavailable, report the blocker instead of asking or reasking without it.\
+> \- For visual decisions, attach relevant screenshots or images directly in ask_user, by file path, when available and safe to share on the dashboard. Use the question's image for shared context and each relevant option's image for its own preview.\
+> \- In alt text, describe what to notice in each image. Keep the question and choices clear without images. If a requested image remains unavailable, report the blocker instead of asking or reasking without it.\
 > Good: "Should guests still see a booking after they cancel it?" with "Keep it, marked Cancelled. Guests can look up old bookings. Their list gets longer."\
 > Bad: "Soft delete vs TTL for the booking entity?"
 
@@ -131,9 +130,8 @@ Claude and Codex receive shared instructions plus role and session context. Exam
 > \- Ask one plain question about what they'd notice, without code names, thread IDs or "as discussed".\
 > \- Say why it came up. Give two to four choices that really differ, each with what it means for them.\
 > \- Recommend one and say why. Name only the work that's held, and what carries on.\
-> \- For visual decisions, attach relevant screenshots or images directly in ask_user when available and safe to share on the dashboard. Give each by its file path, from any turn. current_thread with images lists the paths of earlier ones. Use the question's image for shared context and each relevant option's image for its own preview.\
-> \- In alt text, describe what to notice in each image. Keep the question and choices clear without images. An update with itemId keeps the images you leave out. Give another to replace one, or null to remove it. When you change a choice's label, pass renamedFrom so its image stays.\
-> \- Only use image numbers (source and number) if you're sure of them. Otherwise pass the path. If a requested image remains unavailable, report the blocker instead of asking or reasking without it.\
+> \- For visual decisions, attach relevant screenshots or images directly in ask_user, by file path, when available and safe to share on the dashboard. Use the question's image for shared context and each relevant option's image for its own preview.\
+> \- In alt text, describe what to notice in each image. Keep the question and choices clear without images. If a requested image remains unavailable, report the blocker instead of asking or reasking without it.\
 > Good: "Should guests still see a booking after they cancel it?" with "Keep it, marked Cancelled. Guests can look up old bookings. Their list gets longer."\
 > Bad: "Soft delete vs TTL for the booking entity?"
 
@@ -1392,7 +1390,7 @@ permissionDecisionReason: unsupported ? "Unsupported field. Check the tool argum
   : invalidSchedule ? "Invalid schedule request. Check the destination inside input."
   : invalid ? "Provide one supported assistant settings change."
   : invalidSettings ? "Change only the settings change_settings lists. The usage stop and relaunch policy stay in Settings."
-  : "Only the main agent can request this action for the current turn.",
+  : `Only the main agent can request this action for the current turn.${helperImages(name)}`,
 ~~~~
 
 ### Claude side chat restriction
@@ -1436,7 +1434,7 @@ const text = decision.userReason ? `Denied ${name}: ${decision.userReason}` : de
 [`src/main/codex/runner.ts`](src/main/codex/runner.ts)
 
 ~~~~ts
-if (stale(p.arguments)) return failed("This tool needs the current thread and turn.");
+if (stale(p.arguments)) return failed(`This tool needs the current thread and turn.${helperImages(name)}`);
 ~~~~
 
 ### Codex side chat restriction
@@ -1474,8 +1472,7 @@ if (args.decidedForNow && mode !== "decide" && !asked && !before?.body.decided) 
 [`src/main/dashboardAgents.ts`](src/main/dashboardAgents.ts)
 
 ~~~~ts
-const warning = dropped.length ? `No choice has ${dropped.map((i) => `"${i.option}"`).join(" or ")} as its label now, so the image went too. If you renamed it, update the item with that image again: ${
-  dropped.map((i) => questionImages.path(before!.threadId, i) ?? "its file is gone").join(", ")}.` : null;
+const warning = dropped.length ? `These images went with choices that aren't there now: ${dropped.map((i) => `"${i.option}" (${questionImages.path(before!.threadId, i) ?? "its file is gone"})`).join(", ")}. If you only renamed one and its image should have stayed, give it again by that path.` : null;
 ~~~~
 
 ### Repeated dashboard questions
@@ -1893,6 +1890,25 @@ export const dashboardImage = z.strictObject({
 }).nullable().optional().describe("An image to show, given by path. Use only images safe for the dashboard. Keep the text understandable alone. On update, omit to keep the current one, or pass null to remove it.");
 ~~~~
 
+### Dashboard image path errors
+
+[`src/main/questionImages.ts`](src/main/questionImages.ts)
+
+~~~~ts
+if (/^(?:https?|data|blob):/i.test(given)) throw new Error("Give a file on this computer. Download an image from the web first.");
+if (!pathsFor(given, this.store.getThread(threadId)?.cwd).length) throw new Error("Give the file's absolute path.");
+const path = this.localFile(threadId, given);
+if (!path) throw new Error("The file is missing or can't be read. If it was temporary, it may have been deleted. current_thread with images lists the ones this thread still has.");
+~~~~
+
+### Images of a fork whose source is gone
+
+[`src/main/questionImages.ts`](src/main/questionImages.ts)
+
+~~~~ts
+const note = this.sourceGone(threadId) && { note: "This thread's source was deleted, and its images with it. Only files attached to its messages are left." };
+~~~~
+
 ### Edited queue history
 
 [`src/main/rotation.ts`](src/main/rotation.ts)
@@ -1955,6 +1971,15 @@ export function omittedAssignments(entries: StoredEvent[]): string {
   });
   return [...lines, "Older history omitted. Earlier requests may be superseded. Recover missing corrections before acting on them. get_events gives incomplete excerpts and omits answers. Use current instructions or ask the coordinator for missing context."].join("\n");
 }
+~~~~
+
+### Images from a helper
+
+[`src/main/runner.ts`](src/main/runner.ts)
+
+~~~~ts
+/** What a helper can do instead, when a call it can't make counts the current turn's images. */
+export const helperImages = (name: string) => (name === "ask_user" || name === "share_outcome" ? " Give images by path instead." : "");
 ~~~~
 
 ### Changed follow-up binding
@@ -2237,7 +2262,7 @@ Start a visible paid session for separate work and return its ID. Unless explici
 Current thread ID, project, status, branch, links, watches and wake settings. Pass roleProject to preview shared worker roles without overrides, or images to list earlier images of this thread for ask_user and share_outcome. Your replies show images written as `![alt](path)`, from any path on this computer, with `%20` for spaces.
 
 - `roleProject` — Destination project ID, name or @no-project.
-- `images` — List this many of this thread's latest images that still have a file, newest first, with their paths: attached to any of its messages, returned by tools or sub-agents, or put on the dashboard.
+- `images` — List this many of this thread's latest images that still have a file, newest first, with their paths: attached to any of its messages, returned by tools or sub-agents, or put on the dashboard. Open one first if you aren't sure which it is. missing counts those it passed over without a usable file.
 
 ### delete_schedule
 
@@ -2609,7 +2634,7 @@ Archive finished work, on this or a paired desktop. Self-settlement waits for tu
 
 ### share_outcome
 
-Share a result only when the user can act on it here. Give concrete choices they can send back to you in one tap. Leave reports with no next step in chat. Nimis already lists merged PRs and a finished thread's final reply, so don't repeat those. The same title replaces yours, keeping its image unless you give another or null.
+Share a result only when the user can act on it here. Give concrete choices they can send back to you in one tap. Leave reports with no next step in chat. Nimis already lists merged PRs and a finished thread's final reply, so don't repeat those. The same title replaces yours.
 
 - `experience` — Put a hands-on result in Things to try. Say how to try it in text. Omit for ordinary results.
 - `experience.kind` — What the user can try. Previewing the instructions starts nothing.

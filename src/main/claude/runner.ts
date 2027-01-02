@@ -22,7 +22,7 @@ import type { EffortLevel, PermissionMode, Thread } from "@shared/types";
 import type { ImageMediaType } from "../attachments";
 import { outputRead } from "../processOutput";
 import type { Transcript } from "../resume";
-import { type AgentInput, type AgentRunner, type AgentToolCall, type ApprovalDecision, type InterruptOptions, type RunnerHooks, type SessionThread, sessionServers, sessionPrompt, TURN_BOUND_TOOLS, needsCurrentTurn, type SafetyCheck, type ToolServer, type UserOnly } from "../runner";
+import { type AgentInput, type AgentRunner, type AgentToolCall, type ApprovalDecision, type InterruptOptions, type RunnerHooks, type SessionThread, sessionServers, sessionPrompt, TURN_BOUND_TOOLS, needsCurrentTurn, helperImages, type SafetyCheck, type ToolServer, type UserOnly } from "../runner";
 import { settingsProposal } from "../assistantPreferences";
 import { NIMIS_SERVER, strictActions, unsupportedActionField } from "../mcp";
 import { settingsChangeRequest } from "../settingsTool";
@@ -352,7 +352,7 @@ export class ClaudeRunner implements AgentRunner {
                     : invalidSchedule ? "Invalid schedule request. Check the destination inside input."
                     : invalid ? "Provide one supported assistant settings change."
                     : invalidSettings ? "Change only the settings change_settings lists. The usage stop and relaunch policy stay in Settings."
-                    : "Only the main agent can request this action for the current turn.",
+                    : `Only the main agent can request this action for the current turn.${helperImages(name)}`,
                   // @endprompt
                 },
               };

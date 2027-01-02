@@ -254,7 +254,7 @@ export function dashboardNoteTools(define: DefineTool, mustProject: (backend: Ba
     share_outcome: define({
       description:
         "Share a result only when the user can act on it here. Give concrete choices they can send back to you in one tap. Leave reports with no next step in chat. " +
-        "Nimis already lists merged PRs and a finished thread's final reply, so don't repeat those. The same title replaces yours, keeping its image unless you give another or null.",
+        "Nimis already lists merged PRs and a finished thread's final reply, so don't repeat those. The same title replaces yours.",
       shape: outcomeShape,
       run: async ({ backend, self }, args) => {
         const { id, threadId, images } = await backend.notes.shareOutcome(self, args);

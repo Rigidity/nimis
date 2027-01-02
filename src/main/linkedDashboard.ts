@@ -1,4 +1,4 @@
-import { isQuestion, marksReady, notesByPr, type QuestionImage, UNKNOWN_OWNER } from "@shared/dashboard";
+import { isQuestion, marksReady, notesByPr, type QuestionImage } from "@shared/dashboard";
 import { openReviews, type ReviewTarget } from "@shared/dashboardReview";
 import { latestLink, mergeRevision } from "@shared/readyMerges";
 
@@ -50,11 +50,9 @@ export function linkedDashboard(b: Backend, threads: Thread[], hidden: boolean):
       }
       return [i];
     });
-  // Whose files they were is this computer's business, and a hidden thread's aren't shown.
-  const sharedImages = (images: QuestionImage[]) => {
-    const shown = images.filter(({ from }) => !hidden || !from?.some((id) => id === UNKNOWN_OWNER || view.hidden(id)));
-    return shown.length ? shown.map(({ from: _, ...image }) => image) : undefined;
-  };
+  // Whose files they were is this computer's business. One of a hidden thread's shows as unavailable, with this for its description.
+  const sharedImages = (images: QuestionImage[]) => images.map(({ from, ...image }) =>
+    from?.some((id) => view.hidesOwner(id)) ? { file: "not-shared", alt: "It isn't shared with linked computers.", option: image.option } : image);
   const known = <T>(values: Record<string, T>) => Object.fromEntries(Object.entries(values).filter(([key]) => refs.has(key)));
   return {
     snapshot: {

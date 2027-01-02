@@ -202,7 +202,7 @@ import { browserTools } from "./browserTools";
 import { viewedImageSource } from "@shared/localLink";
 import { readLocalImage } from "./localLink";
 import { ImageFiles, imageName } from "./images";
-import { pathsFor, QuestionImages } from "./questionImages";
+import { QuestionImages } from "./questionImages";
 import { Themes } from "./themes";
 import type { OutcomeReport } from "./prOutcomes";
 import type { PrOutcome } from "@shared/prOutcomes";
@@ -4048,11 +4048,6 @@ export class Backend {
     if (!file) throw new Error(`No saved image at that position in this turn. ${files.length} available from ${source}. ${instead}`);
     // @endprompt
     return { file, data: images.previews?.get(file) };
-  }
-
-  /** Where a file an agent named is, or null if it's gone. */
-  localFile(threadId: string, path: string): string | null {
-    return pathsFor(path, this.store.getThread(threadId)?.cwd).find((p) => existsSync(p)) ?? null;
   }
 
   /** An image saved from one of a thread's tool results, as a data: URL; null if there's none. */

@@ -12,6 +12,7 @@ import type { PrAssignment } from "@shared/workDecision";
 import type { WatchDisplay } from "@shared/watchUpdate";
 import { withoutHiddenRefs } from "@shared/messageRefs";
 import { FOLLOW_UP_FOR, FORKED_FROM, parseSenderNote, WATCHER_ANSWER, WATCHER_DENIAL } from "@shared/threadRefs";
+import { PRIVATE_OWNER, UNKNOWN_OWNER } from "./fileOwners";
 import { promptStart, type Store } from "./db";
 import { BRIEFING_CONTEXT_START } from "./resume";
 import { frameWatchNote, isNimisNote, watchNoteLines } from "@shared/watchNote";
@@ -85,6 +86,11 @@ export class DesktopView {
 
   /** Whether an id (a thread's, or a private assistant home's) must not be known elsewhere. */
   hidden = (id: unknown): boolean => typeof id === "string" && (this.store.isHiddenFromComputers(id) || this.store.isPrivateHome(id));
+
+  /** Whether a file with this owner must not be seen elsewhere (see fileOwners.ts). */
+  hidesOwner(owner: string): boolean {
+    return owner === PRIVATE_OWNER || (this.store.hasHiddenThreads() && (owner === UNKNOWN_OWNER || this.hidden(owner)));
+  }
 
   /** Whether `value` names a hidden thread anywhere in it. */
   mentions(value: unknown): boolean {

@@ -5,7 +5,6 @@
 import { buildAction } from "./buildAction";
 import { mergeRevision } from "@shared/readyMerges";
 import { LINKED_CLIENT } from "./linkedQuestions";
-import { UNKNOWN_OWNER } from "@shared/dashboard";
 import { dashboardAction } from "@shared/dashboardReview";
 import { linkedDashboard, validateReview } from "./linkedDashboard";
 import { homedir } from "node:os";
@@ -359,8 +358,7 @@ export class PairedCalls {
    */
   private checkPath(id: string, path: string | undefined): void {
     if (!path || !this.store.hasHiddenThreads()) return;
-    const hidden = fileOwners(this.b, this.store, path, id).some((owner) => owner === UNKNOWN_OWNER || this.b.desktopView.hidden(owner));
-    if (hidden) throw new Error("That file isn't shared with linked computers.");
+    if (fileOwners(this.b, this.store, path, id).some((owner) => this.b.desktopView.hidesOwner(owner))) throw new Error("That file isn't shared with linked computers.");
   }
 
   /**

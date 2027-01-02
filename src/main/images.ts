@@ -4,7 +4,7 @@
 
 import { createHash, randomUUID } from "node:crypto";
 import { appendFileSync, existsSync, linkSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
-import { basename, dirname, join, sep } from "node:path";
+import { basename, dirname, join, relative, sep } from "node:path";
 import { IMAGE_EXTENSIONS, isShownImageType, MAX_ATTACHMENT_BYTES, UPLOAD_CHUNK_BYTES } from "@shared/types";
 
 /** Each shown image format by its file extension. */
@@ -15,6 +15,8 @@ const NAME = new RegExp(`^[0-9a-f]{64}\\.(${[...MEDIA_TYPES.keys()].join("|")})$
 const THREAD_ID = /^[0-9a-zA-Z-]{1,64}$/;
 /** Where uploads wait to be attached, in the images folder; not a thread id, so never a thread's folder. */
 const UPLOADS = ".uploads";
+/** Ends the name of what saveOrigin notes beside an image. */
+const ORIGIN = ".from";
 /** An upload untouched for this long is deleted, as one nothing will attach. */
 export const UPLOAD_TTL_MS = 24 * 60 * 60_000;
 
@@ -99,11 +101,28 @@ export class ImageFiles {
     return file && existsSync(file) ? file : null;
   }
 
+  /** Notes beside a saved image which other threads' files it was copied from, so that using the copy again can't lose it. */
+  saveOrigin(threadId: string, name: string, from: string[]): void {
+    const file = this.path(threadId, name);
+    if (!file) throw new Error("There's no such image.");
+    writeFileSync(file + ORIGIN, JSON.stringify([...new Set([...this.origin(file), ...from])]));
+  }
+
+  /** What saveOrigin noted about the image at a real path, if it's one of these. */
+  origin(path: string): string[] {
+    try {
+      const [thread, name, ...rest] = relative(realpathSync.native(this.dir), path).split(sep);
+      return !rest.length && THREAD_ID.test(thread) && NAME.test(name ?? "") ? JSON.parse(readFileSync(path + ORIGIN, "utf8")) as string[] : [];
+    } catch {
+      return [];
+    }
+  }
+
   /** Deletes one saved image. Never throws. */
   remove(threadId: string, name: string): void {
     const file = this.path(threadId, name);
     try {
-      if (file) rmSync(file);
+      if (file) for (const path of [file, file + ORIGIN]) rmSync(path, { force: true });
     } catch { /* Never return a local path in tool feedback. */ }
   }
 
@@ -174,6 +193,8 @@ export class ImageFiles {
       try {
         mkdirSync(join(this.dir, threadId), { recursive: true });
         linkSync(source, join(this.dir, threadId, name));
+        const from = this.origin(realpathSync.native(source));
+        if (from.length) this.saveOrigin(threadId, name, from);
       } catch (err) {
         console.warn(`[nimis] Couldn't share an image with thread ${threadId}: ${err instanceof Error ? err.message : String(err)}`);
       }

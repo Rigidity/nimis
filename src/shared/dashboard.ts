@@ -204,13 +204,9 @@ export interface QuestionImage {
   file: string;
   alt: string;
   option: string | null;
-  /** The other threads whose files it was copied from, or "unknown" for a worktree nobody has now. Linked computers
-   * don't get one from a hidden thread, and are never sent this. */
+  /** Whose files it was copied from, besides its own thread's (see fileOwners.ts). Linked computers are never sent this. */
   from?: string[];
 }
-
-/** Stands in QuestionImage.from for a thread that can't be told any more. */
-export const UNKNOWN_OWNER = "unknown";
 
 export interface DashboardItem<B extends DashboardBody = DashboardBody> {
   /** On the owner's dashboard, for work started from a linked computer. */

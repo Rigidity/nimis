@@ -1398,11 +1398,13 @@ describe("CodexRunner", () => {
     const image = { source: "tool", number: 1, alt: "Ship" };
     for (const illustrated of [{ image }, { options: [{}, { image }] }]) {
       for (const patch of [{ threadId: "child" }, { turnId: "old" }])
-        expect(await call(illustrated, patch)).toMatchObject({ result: { success: false } });
+        expect(await call(illustrated, patch)).toMatchObject({ result: { success: false, contentItems: [{ text: expect.stringContaining("Give images by path instead.") }] } });
       expect(await call(illustrated)).toMatchObject({ result: { success: true } });
     }
     expect(await call({ options: [{}] }, { threadId: "child" })).toMatchObject({ result: { success: true } });
-    expect(action.run).toHaveBeenCalledTimes(3);
+    const byPath = { path: "/tmp/plan.png", alt: "Ship" };
+    expect(await call({ image: byPath, options: [{ image: byPath }] }, { threadId: "child" })).toMatchObject({ result: { success: true } });
+    expect(action.run).toHaveBeenCalledTimes(4);
     const demo = { image, experience: { kind: "demo" } };
     for (const patch of [{ threadId: "child" }, { turnId: "old" }])
       expect(await call(demo, { tool: "share_outcome", ...patch })).toMatchObject({ result: { success: false } });

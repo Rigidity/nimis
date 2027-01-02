@@ -24,6 +24,11 @@ export const TURN_BOUND_TOOLS: readonly string[] = ["ask_user", "manage_thread",
 
 const numbered = (image: unknown) => !!image && typeof image === "object" && ("source" in image || "number" in image);
 
+// @prompt Images from a helper
+/** What a helper can do instead, when a call it can't make counts the current turn's images. */
+export const helperImages = (name: string) => (name === "ask_user" || name === "share_outcome" ? " Give images by path instead." : "");
+// @endprompt
+
 // Ordinary sends retain their existing behavior, including from helpers.
 export function needsCurrentTurn(name: string, input: unknown): boolean {
   const args = input as Record<string, unknown> | undefined;

@@ -191,18 +191,20 @@ export class DashboardAgents {
     const give = (input: ImageInput, option: string | null) => input && questionImages.chosen(picked, input, flat(input.alt), option);
     const old = before?.images ?? [];
     const same = (a: string, b: string) => normal(a) === normal(b);
-    const was = args.options.flatMap((o) => (o.renamedFrom === undefined ? [] : [o.renamedFrom]));
+    const has = (label: string) => !!before?.body.options.some((o) => same(o.label, label));
+    // A repeat of an update that went through finds the choice under its new label.
+    const options = args.options.map((o) => ({ label: flat(o.label), was: o.renamedFrom !== undefined && !has(o.renamedFrom) && has(o.label) ? undefined : o.renamedFrom, image: o.image }));
+    const was = options.flatMap((o) => (o.was === undefined ? [] : [o.was]));
     for (const [i, label] of was.entries()) {
       if (!before) throw new Error("renamedFrom goes with the itemId of the question you're updating.");
-      if (!before.body.options.some((o) => same(o.label, label))) throw new Error(`renamedFrom: the question has no choice "${label}". Its choices are ${before.body.options.map((o) => `"${o.label}"`).join(", ")}.`);
+      if (!has(label)) throw new Error(`renamedFrom: the question has no choice "${label}". Its choices are ${before.body.options.map((o) => `"${o.label}"`).join(", ")}.`);
       if (was.findIndex((other) => same(other, label)) !== i) throw new Error("renamedFrom: two choices name the same one.");
     }
     const shared = give(args.image, null) ?? (args.image === null ? undefined : old.find((i) => i.option === null));
-    const { images, dropped } = keptImages(old, args.options.map((o) => ({ label: flat(o.label), was: o.renamedFrom, image: give(o.image, flat(o.label)) })), same);
+    const { images, dropped } = keptImages(old, options.map((o) => ({ ...o, image: give(o.image, o.label) })), same);
     const all = [...(shared ? [shared] : []), ...images];
     // @prompt Images that went with a choice
-    const warning = dropped.length ? `No choice has ${dropped.map((i) => `"${i.option}"`).join(" or ")} as its label now, so the image went too. If you renamed it, update the item with that image again: ${
-      dropped.map((i) => questionImages.path(before!.threadId, i) ?? "its file is gone").join(", ")}.` : null;
+    const warning = dropped.length ? `These images went with choices that aren't there now: ${dropped.map((i) => `"${i.option}" (${questionImages.path(before!.threadId, i) ?? "its file is gone"})`).join(", ")}. If you only renamed one and its image should have stayed, give it again by that path.` : null;
     // @endprompt
     return { ...(all.length && { images: all }), warning };
   }

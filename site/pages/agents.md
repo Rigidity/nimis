@@ -27,7 +27,7 @@ Use the configured question flow. In dashboard mode, check `list_dashboard` befo
 
 ## Share something to try
 
-Use `share_outcome` for a result with concrete next steps. For a hands-on activity, include `experience`, give instructions in the text and include `seconds` only for a known duration. Add a safe preview image from the current turn when available. Give related options the same `group` and mark only the joint session as `combined`. Keep each individual option available. Each choice sends its exact words to your thread, so name the activity in the message.
+Use `share_outcome` for a result with concrete next steps. For a hands-on activity, include `experience`, give instructions in the text and include `seconds` only for a known duration. Add a safe preview image when you have one, by its file path. Give related options the same `group` and mark only the joint session as `combined`. Keep each individual option available. Each choice sends its exact words to your thread, so name the activity in the message.
 
 ## Report a pull request
 

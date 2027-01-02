@@ -1,10 +1,14 @@
 import { realpathSync } from "node:fs";
-import { UNKNOWN_OWNER } from "@shared/dashboard";
 import type { Backend } from "./backend";
 import type { Store } from "./db";
 import { withinFolder } from "./insideFolder";
 
 const ID = /[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}/gi;
+
+/** A worktree no thread has now, which may have been a hidden one's. */
+export const UNKNOWN_OWNER = "unknown";
+/** A withheld private thread. Kept in place of its id, which nothing remembers once it's deleted. */
+export const PRIVATE_OWNER = "private";
 
 /**
  * The threads a file belongs to: those with a folder around it that only they work in, and any its path names, as

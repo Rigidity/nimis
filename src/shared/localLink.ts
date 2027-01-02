@@ -36,3 +36,6 @@ export function viewedImageSource(path: unknown): string | null {
 
 /** Older Codex imageView completions carry just this result alongside the Read call. */
 export const VIEWED_IMAGE = "Viewed the image.";
+
+/** Whether a Read's result is such a completion: never an arbitrary Read, or a filename in output. */
+export const isViewedImage = (text: string) => text === VIEWED_IMAGE || text === VIEWED_IMAGE + "\n[image]";
