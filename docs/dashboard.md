@@ -56,9 +56,9 @@ Open a pull request to read its GitHub description, with everything you can do a
 
 **Conflicts between ready pull requests.** When you open **Ship**, the preview names other ready pull requests that would need conflicts fixed if this one merges first. For a stack, it shows conflicts between the bottom pull request and ready pull requests outside the stack. This note never holds up shipping. Reopen the preview to see later results. A conflict with a pull request’s own base branch still blocks it and appears on its row.
 
-Nimis compares pairs of heads with Git’s built-in merge rules in the background, using commits already on this computer. Both must point to the same base branch and revision in the same project. Nimis skips forks, checks at most 24 new pairs at a time and tries failed ones again later. A new head or base invalidates the result. A pull request with no note may not have been checked yet, and even without a conflict the combined code can still break.
+Nimis compares pairs of heads with Git’s built-in merge rules in the background, using commits already on the computer doing the comparison. Both must point to the same base branch and revision in the same project. Nimis skips forks, checks at most 24 new pairs at a time and tries failed ones again later. A new head or base invalidates the result. A pull request with no note may not have been checked yet, and even without a conflict the combined code can still break.
 
-These actions cover this computer’s dashboard and its paired phones. They don’t compare work across linked computers.
+With control, comparisons can include visible Ready PRs from linked computers. The dashboard and paired phones show the available results.
 
 When a thread row represents a pull request, the pull request title comes first, with the thread name below if it differs. Other pull requests on the same row show their titles beside their numbers. Until the first title loads, the thread name stands in.
 
@@ -80,7 +80,7 @@ Pick a session or an individual option. **How to play**, **How to listen** and *
 
 Older results and ordinary reports shared as results stay in **Ready to look at**. Open one to save it or choose **Move to Things to try**. You can move it back to Ready. Nimis never categorizes a result by its title.
 
-These controls work on this computer and its paired phones. They don’t organize another computer’s dashboard.
+With control, you can organize visible results from linked computers here or on a paired phone. Changes appear on the computer that shared the result too.
 
 ## What you can do there
 

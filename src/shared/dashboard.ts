@@ -211,7 +211,7 @@ export interface DashboardItem<B extends DashboardBody = DashboardBody> {
   linkedOrigin?: true;
   id: string;
   body: B;
-  /** Local to the owning dashboard and its paired phones. Keep out of the shareable question text. */
+  /** Shared with visible items on controlling dashboards. Keep out of the question text. */
   images?: QuestionImage[];
   state: DashboardState;
   /** Goes up each time the agent rewords it. An answer names the one it was written for. */
