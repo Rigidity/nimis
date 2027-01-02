@@ -4,7 +4,7 @@ import { DASHBOARD_LIMITS } from "@shared/dashboard";
 import type { ReplyInput, ReplyTarget } from "@shared/dashboardReview";
 import type { Thread } from "@shared/types";
 import { Button } from "@/components/ui/button";
-import { errorText, UNREACHABLE } from "../errors";
+import { AlreadyShown, errorText, UNREACHABLE } from "../errors";
 import { ReplyField } from "../ReplyField";
 import { deliveries, type Delivery, type Draft, hasKeptDraft, useKeptDraft } from "./keep";
 import { cannotReply } from "./model";
@@ -44,6 +44,7 @@ function useReply(keys: string[], revision: string, remote?: string) {
 }
 
 export function replyFailure(err: unknown) {
+  if (err instanceof AlreadyShown) return "Delivery unconfirmed. Open the thread, check the chat and queue, then choose I’ve checked.";
   const reason = errorText(err);
   return reason === UNREACHABLE ? "It may not have been sent. Check the thread before trying again." : `Not sent. ${reason}`;
 }
@@ -66,13 +67,15 @@ export function Reply({ thread, target, choices, viewing, placeholder, paired, m
     : ["outcome" in target ? target.outcome : "suggestion" in target ? target.suggestion : thread.id];
   const revision = JSON.stringify([target, choices]);
   const remote = paired && JSON.stringify([paired.trust, thread.id, items[0]]);
-  const owners=("stack" in target ? target.stack.map(p=>p.threadId) : [thread.id]).filter(id=>id.startsWith("paired/"));
-  const scope=owners.length ? JSON.stringify(owners)+":" : "";
+  const scope = (index: number) => {
+    const id = "stack" in target ? target.stack[index].threadId : "ref" in target ? target.threadId : thread.id;
+    return id.startsWith("paired/") ? id + ":" : "";
+  };
   // When the last linked sibling merges, keep a draft for this PR
   // separate from any earlier draft about the whole stack.
-  const single = "ref" in target && (member || hasKeptDraft(`member:${target.ref}`));
+  const single = "ref" in target && (member || hasKeptDraft(scope(0) + `member:${target.ref}`));
   const { draft, write, busy, setBusy, status, setStatus } = useReply(
-    items.map(item => remote ?? scope+(single ? `member:${item}` : `reply:${item}`)), revision, remote);
+    items.map((item, i) => remote ?? scope(i) + (single ? `member:${item}` : `reply:${item}`)), revision, remote);
   // They reply to what they opened, even if they began writing after it changed: "Ship it" is about the commit they
   // read. Only a thread's version also moves by itself, such as once its report is loaded.
   const seen = "version" in target && !draft.text ? revision : draft.revision;

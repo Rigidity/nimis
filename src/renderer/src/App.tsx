@@ -44,7 +44,6 @@ import { afterDeletion, projectBeside, reopened, START } from "./startView";
 import { BuildProvider, BuildIndicator, BuildSlotsPage, BuildSlotsRow } from "./BuildQueue";
 import { DashboardButton, DashboardRow } from "./dashboard/DashboardButton";
 import { linkedQuestions } from "./dashboard/LinkedQuestions";
-import { combined } from "./dashboard/combined";
 import { DashboardPage } from "./dashboard/DashboardPage";
 import { movedAnswer, needsYou, remainingWaiting } from "./dashboard/model";
 import { cardsNeeded, nothingOpen, useDashboardItems, useSavedFailure } from "./dashboardItems";
@@ -359,8 +358,8 @@ export function App() {
     const ref=pairedRef(threadId);
     setView(ref ? {kind:"peer",trustId:ref.trustId,id:ref.id,from:"dashboard"} : {kind:"thread",threadId,from:"dashboard"});
   }, []);
-  const board=useMemo(()=>combined(pair.error ? [] : peers,null),[peers,pair.error]);
   const saved = useDashboardItems(pair.error ? NO_PEERS : peers);
+  const board = saved.board;
   const dashboardThreads=useMemo(()=>[...threads,...board.threads],[threads,board]);
   const stale = saved.snapshot?.stale;
   const waiting = useMemo(() => needsYou({ threads:dashboardThreads, approvals:[...approvals,...board.approvals], stale }), [dashboardThreads, board, approvals, stale]);
@@ -645,7 +644,7 @@ export function App() {
         )}
         {view.kind === "build-slots" && <BuildSlotsPage />}
         {onDashboard && (
-          <DashboardPage extra={board.live} questions={questions} projects={[...allProjects,...board.projects]} threads={dashboardThreads} waiting={waiting} saved={saved} tasks={{...tasks,...board.tasks}} settings={settings} loadRemoteImages={loadRemoteImages}
+          <DashboardPage extra={board.connected ? board.live : undefined} questions={questions} projects={[...allProjects,...board.projects]} threads={dashboardThreads} waiting={waiting} saved={saved} tasks={{...tasks,...board.tasks}} settings={settings} loadRemoteImages={loadRemoteImages}
             loaded={loaded} failure={listsFailure} visit={view.kind === "dashboard" ? view.visit : undefined} linked={board.legacy.length ? linkedCount : null}
             peers={board.legacy} peerError={!!pair.error} onPeer={(trustId, id) => setView({ kind: "peer", id, trustId, from: "dashboard" })} onOpen={openFromDashboard} />
         )}

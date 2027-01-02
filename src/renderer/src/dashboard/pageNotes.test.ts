@@ -364,12 +364,13 @@ it("gives adjacent full-control and local reviews their own native Ship, with no
     },
   } as unknown as DesktopState;
   const local = { items: [note({ reviewedHead: head })], closed: [] };
+  const here = [worker(1, null)];
   const render = () => {
     const all = combined([peer], local);
     return renderToStaticMarkup(
       createElement(DashboardPage, {
         projects: [...projects, ...all.projects],
-        threads: [worker(1, null), ...all.threads],
+        threads: [...here, ...all.threads],
         saved: { snapshot: all.snapshot, cards: null, failed: "test" },
         waiting: [],
         tasks: {},
@@ -385,6 +386,12 @@ it("gives adjacent full-control and local reviews their own native Ship, with no
   const html = render();
   expect(html.match(/>Ship</g)).toHaveLength(2);
   expect(html).toContain("Studio · studio01 · web acme/web#2");
+  for (const [owner, below] of [[here, 2], [peer.directory!.threads, 1]] as const) {
+    owner.push({ ...worker(3, below), id: "asleep", snoozedUntil: Date.now() + 60000 });
+    expect(render()).toContain("Wake acme/web#3 to ship the stack");
+    expect(render().match(/>Ship</g)).toHaveLength(1);
+    owner.pop();
+  }
   peer.directory!.threads[0].links.push({ ...worker(3, 2).links[0], state: "draft" });
   expect(render().match(/>Ship</g)).toHaveLength(1);
   peer.online = false;

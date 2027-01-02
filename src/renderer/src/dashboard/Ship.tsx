@@ -20,6 +20,8 @@ export const questionOpen = (prs: readonly ReviewPr[], questions: readonly Quest
 export function shipAction(prs: ReviewPr[], questions: readonly QuestionItem[], viewing?: string, conflicts: string[] = []) {
   if (prs.some(p => p.blocker) || cannotReply(prs[0].thread)) return null;
   // A snoozed thread still counts for readiness but is missing from the quote.
+  const missing = prs.find(p => p.snoozedAbove)?.snoozedAbove;
+  if (missing) return <span className="mr-2 text-xs text-warning">Wake {missing} to ship the stack</span>;
   if (prs[0].basedOn) return <span className="mr-2 text-xs text-warning @max-md/ready:max-w-16">Lower PR missing</span>;
   if (questionOpen(prs, questions))
     return <span className="mr-2 text-xs text-warning @max-md/ready:max-w-16">Question open</span>;

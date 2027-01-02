@@ -3,14 +3,14 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { DASHBOARD_LIMITS, type ReadyNote } from "@shared/dashboard";
 import type { PrStatus, Thread, ThreadLink } from "@shared/types";
-import { UNREACHABLE } from "../errors";
+import { AlreadyShown, UNREACHABLE } from "../errors";
 import { PrDescription } from "./Description";
 import type { ReviewPr } from "./model";
 import { reviewTarget } from "@shared/dashboardReview";
 import { reconciled, submissions } from "./submissions";
 import { shipAction } from "./Ship";
 import { deliveries, hasUnsentReply } from "./keep";
-import { Reply } from "./Reply";
+import { Reply, replyFailure } from "./Reply";
 
 // Static markup can't be clicked and runs no effects, so state lives here between renders and buttons are kept by label.
 const state = vi.hoisted(() => ({ slots: [] as unknown[], next: 0, kept: new Map<string, unknown>(), effects: [] as { run: () => unknown; deps: string }[] }));
@@ -19,9 +19,10 @@ vi.mock("react", async original => ({ ...await original<object>(), useSyncExtern
   if (!(at in state.slots)) state.slots[at] = typeof initial === "function" ? initial() : initial;
   return [state.slots[at], (value: unknown) => { state.slots[at] = typeof value === "function" ? value(state.slots[at]) : value; }];
 }, useEffect: (run: () => unknown, deps: unknown[]) => { state.effects.push({ run, deps: JSON.stringify(deps) }); } }));
-vi.mock("./keep", async original => ({ ...await original<object>(), hasKeptDraft: (key: string) => state.kept.has(key), useKeptDraft: ([key]: string[], initial: unknown) => {
+vi.mock("./keep", async original => ({ ...await original<object>(), hasKeptDraft: (key: string) => state.kept.has(key), useKeptDraft: (keys: string[], initial: unknown) => {
+  const key = keys.find(k => state.kept.has(k)) ?? keys[0];
   if (!state.kept.has(key)) state.kept.set(key, initial);
-  return [state.kept.get(key), (value: unknown) => state.kept.set(key, value)];
+  return [state.kept.get(key), (value: unknown) => keys.forEach(k => state.kept.set(k, value))];
 } }));
 vi.mock("./parts", () => ({ JustOpened: ({ children }: { children: ReactNode }) => children, Section: ({ title, children }: { title: string; children: ReactNode }) => createElement("section", null, title, children) }));
 const { toast } = vi.hoisted(() => ({ toast: Object.assign(vi.fn(), { success: vi.fn(), error: vi.fn() }) }));
@@ -385,4 +386,28 @@ it("allows retry on a refusal, distinguishes lost connections, and ties receipts
   send();
   await vi.waitFor(() => expect(submissions()).toMatchObject([{ reviews: [{ revision: reviewTarget("t1", pr.link).revision }], status: "unknown" }]));
   expect(toast.error).toHaveBeenCalledWith(expect.stringContaining("Check the thread"));
+});
+
+it("keeps a split stack draft on its remaining member and explains lost receipts", () => {
+  const a = { ...target("a"), threadId: "paired/one/t" };
+  const b = { ...target("b"), ref: "acme/web#2", threadId: "paired/two/t" };
+  field({ target: { stack: [a, b] } });
+  fields.at(-1)!("Wait for tests");
+  state.slots = [];
+  expect(field({ target: b })).toContain("This changed since you opened it.");
+  expect(replyFailure(new AlreadyShown("unknown"))).toContain("Delivery unconfirmed");
+});
+
+it.each([1, 2])("identifies both owners before confirming a split stack with linked PR %i", linked => {
+  const prs = [1, 2].map(n => reviewPr(n, n === linked ? { thread: { id: "paired/one/t" } } : {}));
+  const show = () => draw(shipAction(prs, []));
+  show();
+  buttons.get("preview")!();
+  const preview = show();
+  expect(preview).toContain("Send to acme/web#1 on <bdi>" + (linked === 1 ? "the linked computer" : "this computer"));
+  expect(preview).toContain("the linked computer · acme/web#" + linked);
+  expect(preview).toContain("This computer · acme/web#" + (3 - linked));
+  buttons.get("Cancel")!();
+  expect(show()).not.toContain("Send “Ship");
+  expect(api.dashboardReply).not.toHaveBeenCalled();
 });

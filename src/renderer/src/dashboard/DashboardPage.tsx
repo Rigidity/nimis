@@ -91,8 +91,8 @@ export function DashboardPage({ extra, questions: linkedQuestions, projects, thr
     for (const peer of peers) for (const ref of peer.readyElsewhere ?? []) elsewhere.set(ref, false);
     for (const ref of bases) elsewhere.set(ref, true);
     for (const { row } of rows) elsewhere.set(prIdentity(row.ref)!, true);
-    return { missing, model: dashboard({ linked: rows, elsewhere, projects, threads, waiting, tasks, live, asking, notes, reading, actions: requests, edits: snapshot?.edits, stale: snapshot?.stale, answers, itemTitles }) };
-  }, [projects, threads, waiting, tasks, live, questions, notes, reading, requests, snapshot, peers, peerError, answers, itemTitles, now]);
+    return { missing, model: dashboard({ connected: !!extra, linked: rows, elsewhere, projects, threads, waiting, tasks, live, asking, notes, reading, actions: requests, edits: snapshot?.edits, stale: snapshot?.stale, answers, itemTitles }) };
+  }, [extra, projects, threads, waiting, tasks, live, questions, notes, reading, requests, snapshot, peers, peerError, answers, itemTitles, now]);
   const moved = new Set(answers.map(card => card.id));
   const holding = useRef(new Set<string>());
   const asked = useMemo(() => holdingFirst(cards?.waiting ?? [], threads, tasks, holding.current), [cards, threads, tasks]).filter(c => !moved.has(c.id));

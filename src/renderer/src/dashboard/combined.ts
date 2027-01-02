@@ -53,7 +53,7 @@ export function combined(peers: readonly DesktopState[], local: DashboardSnapsho
         attendedBy: o.attendedBy?.map((a) => ({ ...a, id: id(a.id) })),
       };
   }
-  if (!local || !full.length) return { legacy, threads, projects, approvals, tasks, live, snapshot: local };
+  if (!local || !full.length) return { legacy, connected: !!full.length, threads, projects, approvals, tasks, live, snapshot: local };
   const moved = new Set(full.flatMap((p) => p.readyElsewhere ?? []));
   const snapshot: DashboardSnapshot = {
     ...local,
@@ -79,5 +79,5 @@ export function combined(peers: readonly DesktopState[], local: DashboardSnapsho
     snapshot.stale!.push(...(s.stale ?? []));
 
   }
-  return { legacy, threads, projects, approvals, tasks, live, snapshot };
+  return { legacy, connected: true, threads, projects, approvals, tasks, live, snapshot };
 }

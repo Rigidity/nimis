@@ -232,10 +232,11 @@ export const cardsNeeded = ({ waiting, decided }: Pick<DashboardCards, "waiting"
 /** The dashboard's saved items, with the questions among them as cards. `cards` is null until they've loaded. */
 export type SavedCards = Omit<State, "retrying"> & { cards: DashboardCards | null; retry?: () => void };
 
-export function useDashboardItems(peers: readonly import("@shared/desktop").DesktopState[] = []): SavedCards {
+export function useDashboardItems(peers: readonly import("@shared/desktop").DesktopState[] = []): SavedCards & { board: ReturnType<typeof combined> } {
   const state = useSyncExternalStore(dashboardItems.subscribe, dashboardItems.get, dashboardItems.get);
   const { failed, retrying } = state;
-  const snapshot = useMemo(()=>combined(peers,state.snapshot).snapshot,[peers,state.snapshot]);
+  const board = useMemo(() => combined(peers, state.snapshot), [peers, state.snapshot]);
+  const { snapshot } = board;
   const local = useSyncExternalStore(onSubmission, submissions, submissions);
   const shown = useMemo(() => {
     if (!snapshot || !local.length) return snapshot;
@@ -264,7 +265,7 @@ export function useDashboardItems(peers: readonly import("@shared/desktop").Desk
   }, [snapshot,peers]);
   // The original open questions still block Ship until the answer is confirmed.
   const current = useMemo(() => snapshot && shown !== snapshot ? { ...snapshot, actions: shown?.actions } : snapshot, [snapshot, shown]);
-  return { snapshot: current, failed, cards, retry: retrying ? undefined : dashboardItems.retry };
+  return { board, snapshot: current, failed, cards, retry: retrying ? undefined : dashboardItems.retry };
 }
 
 /** Says once why saved items never loaded, unless the dashboard is there to say it. */
